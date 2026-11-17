@@ -73,7 +73,7 @@
 
 | 方法/路径 | 说明 |
 |---|---|
-| `GET /membership/summary` | 会员中心聚合概览：`{membership, credit_account{account_id,balance,total_granted,total_consumed}, recent_transactions[10], recent_tasks[6]}`；`recent_tasks` 按任务聚合返回最近 6 条用户提问任务（每任务=用户消息+扣费合计） |
+| `GET /membership/summary` | 会员中心聚合概览：`{membership:{id,status,is_active,started_at,expires_at,source,source_id,plan}, credit_account{account_id,balance,total_granted,total_consumed}, recent_transactions[10], recent_tasks[6]}`；`recent_tasks` 按任务聚合返回最近 6 条用户提问任务（每任务=用户消息+扣费合计）。**`is_active` 是「当前身份」唯一权威**：由 `membership_resolver.resolve_current_membership`（生效优先→档位优先→确定性）解析，前端（含移动端）必须直接用它，不得再按 status/expires_at 二次判定——两处判定会分叉出「权益可用但身份免费」的矛盾态（2026-11-17 修复：响应 schema 曾漏透出该字段，移动端据此把高级会员显示成免费用户） |
 | `GET /membership/redeem-records` | 卡密兑换记录：`{list:[{code_mask, plan, redeemed_at, membership_expires_at, grant_token_credits}]}` |
 | `GET /membership/credit-transactions?page&page_size` | **算力流水（任务级聚合，分页）**：`{list:[{id,amount,transaction_type,source,source_id,description,created_at,ref_id,tx_count,task_message}], total, total_consumed, page, page_size}`；`total_consumed`=账户全部负向流水（消费）绝对值合计，与 `credit_account.total_consumed` 账本一致 |
 

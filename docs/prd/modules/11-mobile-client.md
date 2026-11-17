@@ -48,6 +48,17 @@
 **会话板块规则**：只有产生过会话的位置才出现（自动绑定但没用过的设备不出现）；清空某位置全部会话后自动消失；**云端默认置顶**。
 **导航形态开关已下线**：不再有「底部标签 / 抽屉」两套导航，见 §2.1。
 
+### 1.7 会员中心与分享赚钱（`/m/membership`、`/m/referral`）
+
+会员能力在移动端**拆成两页**，避免单页堆满两套业务；两页都在移动壳内，不再跳桌面 `/membership`（旧入口会带用户离开移动端且没有返回，2026-11-17 修复）：
+
+| 页面 | 负责 | 数据/操作 |
+|---|---|---|
+| 会员中心 `/m/membership` | **充值、兑换、订单记录、算力流水** | 会员状态与算力余额（`/membership/summary`，`is_active` 为身份唯一权威）；会员套餐（`plan_type=membership`，默认选第一个付费套餐避免落到 0 元体验卡）与算力充值（`balance` 余额充值 + `credits` 算力包）；余额/在线支付下单（`/orders`）；兑换码；算力流水（`/membership/credit-transactions`，10 条/页「加载更多」）；最近订单 |
+| 分享赚钱 `/m/referral` | **分销、提现、查看下级** | 可提现佣金/累计提现/下级人数（`/account/balance` + `/distribution/me`）；邀请码、邀请链接、二维码（`/distribution/qrcode`）、佣金比例；申请提现（`/balance/withdraw`，最低 1 元且不超过佣金余额）与提现记录；我的下级（`/distribution/subordinates`）；佣金记录（`/distribution/commissions`） |
+
+入口均在「我的 → 我的东西」，两页都用 `MobileTopBar` 返回 `/m/mine`。
+
 ### 1.6 设备（`/m/devices`）与审批（`/m/approvals`）
 - 设备：状态 + 「会话」入口（**仅对有会话的设备出现**，与位置聚合同源）+ 绑定说明；设备绑定/重命名/解绑仍在桌面端或网页端完成；
 - **审批中心**（原「通知」页签升级）：
@@ -77,7 +88,7 @@
 | 页面骨架/间距 | `ui/src/mobile/ui.css`（`m2-*` 基座 + 过渡期 `m-*` 统一值） | 页面左右留白统一 14px；卡片 `m2-card`（表面色 + 边框 + 圆角 + 卡片阴影）；列表行 `m2-row`（整行可点 + 分隔线）；空/加载态 `m-empty` / `m-state`；区块标题 `m-sectitle` / `m2-section__title` 统一 12px/600/muted |
 | 顶栏 | `ui/src/mobile/components/MobileTopBar.vue` | 返回 + 标题 + `right` 插槽；`plain` 变体用于非吸顶场景；**页面不再各写 header** |
 | 入口壳 | `MobileShell.vue` | 纯容器（`router-view` + 首次引导判定），无 tabbar/drawer；`use-mobile-shell.ts` 只保留 `place/onboarded` 与 UA 判定 |
-| 卡片化二级页 | 我的 / 设置 / 会话记录 / 会话管理 / 设备 / 审批 | 分组标题 + 白卡 + 行分隔；会话管理底部操作条改为 sticky（`重命名 / 删除`） |
+| 卡片化二级页 | 我的 / 设置 / 会话记录 / 会话管理 / 设备 / 审批 / 会员中心 / 分享赚钱 | 分组标题 + 白卡 + 行分隔；会话管理底部操作条改为 sticky（`重命名 / 删除`）；会员/分享页 hero 卡用主题强调色渐变，选中套餐带勾选与高亮 |
 | 颜色 | 只用主题 token | 移动端已清零硬编码 hex/rgb：强调文字 `--color-white`、危险 `--aicss-danger(-soft)`、成功 `--aicss-success`、遮罩 `--color-mask-bg`、阴影 `--aicss-shadow-*` |
 | 主题选择卡 | `shared/components/ThemePicker.vue` | 两列卡片压缩预览（64×48）+ 标题不换行，修复「芭比粉」在移动端换行成两行 |
 
