@@ -761,40 +761,88 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--color-white) 24%, transparent);
 }
 
-/* 左右落点：滑过 90px 才点亮，松手生效 */
+/* 左右落点：两个独立胶囊（不再是浅灰长条），滑过 90px 点亮并带脉冲/箭头引导 */
 .mh__sides {
   display: flex;
   align-items: center;
-  gap: 26px;
+  justify-content: center;
+  gap: 14px;
   margin-top: 8px;
-  padding: 7px 18px;
-  border-radius: 999px;
-  background: var(--aicss-surface-2);
-  color: var(--aicss-subtle);
-  font-size: 11.5px;
 }
 .mh__side {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  padding: 10px 20px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+  box-shadow: var(--aicss-shadow-card);
+  color: var(--aicss-text-2);
+  font-size: 13px;
+  font-weight: 600;
   transition:
-    color 0.14s ease,
-    transform 0.14s ease;
+    color 0.16s ease,
+    background 0.16s ease,
+    border-color 0.16s ease,
+    transform 0.16s ease,
+    box-shadow 0.16s ease;
 }
 .mh__side-arrow {
   font-style: normal;
-  font-size: 13px;
-  font-weight: 700;
-  opacity: 0.55;
-  transition: opacity 0.14s ease;
+  font-size: 15px;
+  font-weight: 800;
+  opacity: 0.7;
+  transition: opacity 0.16s ease;
 }
 .mh__side.is-on {
-  color: var(--aicss-accent-text);
+  color: var(--color-white);
   font-weight: 700;
-  transform: scale(1.04);
+  background: var(--aicss-accent);
+  border-color: var(--aicss-accent);
+  transform: scale(1.1);
+  animation: mh-side-pulse 1.1s ease-in-out infinite;
 }
 .mh__side.is-on .mh__side-arrow {
   opacity: 1;
+  animation: mh-side-nudge 0.9s ease-in-out infinite;
+}
+/* 箭头持续往外轻推，强化“还能继续往这个方向滑”的方向感 */
+@keyframes mh-side-nudge {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(-4px);
+  }
+}
+.mh__side.is-on:last-child .mh__side-arrow {
+  animation-name: mh-side-nudge-right;
+}
+@keyframes mh-side-nudge-right {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(4px);
+  }
+}
+@keyframes mh-side-pulse {
+  0%,
+  100% {
+    box-shadow: 0 8px 22px color-mix(in srgb, var(--aicss-accent) 40%, transparent);
+  }
+  50% {
+    box-shadow: 0 8px 30px color-mix(in srgb, var(--aicss-accent) 62%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mh__side.is-on,
+  .mh__side.is-on .mh__side-arrow {
+    animation: none;
+  }
 }
 
 .mh__lock-actions {
