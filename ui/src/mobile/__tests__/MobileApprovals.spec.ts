@@ -98,6 +98,7 @@ const stubs = {
   'icon-menu': { template: '<i />' },
   'icon-refresh': { template: '<i />' },
   'icon-check-circle': { template: '<i />' },
+  'icon-exclamation-circle': { template: '<i />' },
   'icon-notification': { template: '<i />' },
   AppButton: {
     props: ['disabled', 'loading'],

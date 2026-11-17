@@ -1,13 +1,4 @@
 export default {
-  shell: {
-    sessions: 'Chats',
-    approvals: 'Approvals',
-    devices: 'Devices',
-    mine: 'Me',
-    openNav: 'Open navigation',
-    close: 'Close',
-    drawerHint: 'Yujianwo · Mobile',
-  },
   common: {
     refresh: 'Refresh',
     loading: 'Loading…',
@@ -40,8 +31,6 @@ export default {
     lockHint: 'Locked · keeps recording after release',
     lockFinish: 'Finish & send',
     cancelRecording: 'Cancel',
-    gestureLive: '← Swipe left: live talk',
-    gestureLock: 'Swipe right: lock →',
     liveTitle: 'Live conversation',
     liveClose: 'Close',
     liveHint: 'Just talk; you can interrupt anytime',
@@ -98,7 +87,6 @@ export default {
     cancelTitle: 'Cancel this operation?',
     cancelHint: 'The agent will skip it and this turn will not continue automatically.',
     hideDetails: 'Hide details',
-    badgeLabel: '{count} to review',
   },
   schedules: {
     title: 'Scheduled tasks',
@@ -108,7 +96,6 @@ export default {
     empty: 'No scheduled-task conversations yet',
     detailTitle: 'Run history',
     noRuns: 'This task has no runs yet',
-    openRun: 'Open this chat',
   },
   time: {
     justNow: 'just now',
@@ -132,7 +119,6 @@ export default {
     locationsHint: 'Only locations with sessions appear here. Cloud is pinned first; open one to continue.',
     count: '{count} sessions',
     manage: 'Manage',
-    backLocations: 'Back to locations',
     sortLabel: 'Sort',
     sortByUpdated: 'By updated',
     sortByCreated: 'By created',
@@ -144,7 +130,6 @@ export default {
     empty: 'No chats in this location yet',
     emptyHint:
       'Say something and it appears here; chats that ran on a device are grouped under that device.',
-    newHere: 'Start a new chat on {place}',
   },
   settings: {
     title: 'Account settings',
@@ -172,16 +157,18 @@ export default {
     noDevices: 'No other signed-in devices',
   },
   mine: {
-    manageSection: 'Organize',
+    myStuff: 'My stuff',
+    deviceManage: 'Devices',
+    membershipCenter: 'Membership',
+    appearance: 'Appearance',
     sessionManage: 'Session management',
     freeUser: 'Free',
     credits: '{n} credits',
     title: 'Me',
-    memberHint: 'Yujianwo · Mobile',
     sessionsSection: 'Chats',
     sessionCount: '{count} chats',
     sessionsRule:
-      'Only locations with chats appear here: empty a location and it disappears; the cloud stays on top.',
+      'Only locations you have chatted in appear here, with cloud pinned first.',
     sessionsEmpty: 'No chats yet',
     sessionsEmptyHint:
       'Say something in Chats and the cloud appears here; a device joins once you actually work on it.',
@@ -189,10 +176,6 @@ export default {
     theme: 'Theme & appearance',
     themeLight: 'Light',
     themeDark: 'Dark',
-    navShape: 'Navigation',
-    navTabs: 'Bottom tabs',
-    navDrawer: 'Drawer',
-    devices: 'My devices',
     replayOnboarding: 'Replay onboarding',
     logout: 'Sign out',
     logoutConfirmTitle: 'Sign out?',

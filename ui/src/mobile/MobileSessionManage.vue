@@ -1,45 +1,42 @@
 <template>
-  <div class="ms">
-    <header class="ms__head">
-      <button
-        type="button"
-        class="ms__icon"
-        :aria-label="t('mobile.common.back')"
-        @click="goBack"
-      >
-        <icon-left />
-      </button>
-      <h1 class="ms__title">{{ placeLabel || t('mobile.sessionManage.title') }}</h1>
-      <button type="button" class="ms__toggle" @click="toggleAll">
-        {{ allSelected ? t('mobile.sessionManage.clearAll') : t('mobile.sessionManage.selectAll') }}
-      </button>
-    </header>
+  <div class="m-page">
+    <MobileTopBar :title="placeLabel || t('mobile.sessionManage.title')" back-to="/m/chat">
+      <template #right>
+        <button type="button" class="ms__toggle" @click="toggleAll">
+          {{ allSelected ? t('mobile.sessionManage.clearAll') : t('mobile.sessionManage.selectAll') }}
+        </button>
+      </template>
+    </MobileTopBar>
 
-    <p class="ms__hint">{{ t('mobile.sessionManage.hint') }}</p>
+    <p class="m-note">{{ t('mobile.sessionManage.hint') }}</p>
 
-    <p v-if="loading" class="ms__state">{{ t('mobile.common.loading') }}</p>
-    <template v-else>
-      <section v-for="group in groups" :key="group.key" class="ms__group">
-        <h2 class="ms__group-title">{{ group.label }}</h2>
-        <div v-for="item in group.items" :key="item.id" class="ms__row">
-          <button
-            type="button"
-            class="ms__check"
-            :class="{ 'is-on': selected.has(item.id) }"
-            :aria-label="t('mobile.sessionManage.selectOne')"
-            @click="toggle(item.id)"
-          >
-            <icon-check v-if="selected.has(item.id)" />
-          </button>
-          <button type="button" class="ms__main" @click="toggle(item.id)">
-            <span class="ms__name">{{ displayName(item) }}</span>
-            <span class="ms__meta">{{ relativeTime(sortTs(item)) }}</span>
-          </button>
+    <p v-if="loading" class="m-state">{{ t('mobile.common.loading') }}</p>
+    <div v-else class="ms__list">
+      <section v-for="group in groups" :key="group.key" class="m2-section">
+        <div class="m2-section__head">
+          <span class="m2-section__title">{{ group.label }}</span>
+        </div>
+        <div class="m2-card">
+          <div v-for="item in group.items" :key="item.id" class="m2-row">
+            <button
+              type="button"
+              class="ms__check"
+              :class="{ 'is-on': selected.has(item.id) }"
+              :aria-label="t('mobile.sessionManage.selectOne')"
+              @click="toggle(item.id)"
+            >
+              <icon-check v-if="selected.has(item.id)" />
+            </button>
+            <button type="button" class="ms__main" @click="toggle(item.id)">
+              <span class="ms__name">{{ displayName(item) }}</span>
+              <span class="ms__meta">{{ relativeTime(sortTs(item)) }}</span>
+            </button>
+          </div>
         </div>
       </section>
 
-      <p v-if="!groups.length" class="ms__state">{{ t('mobile.sessionManage.empty') }}</p>
-    </template>
+      <p v-if="!groups.length" class="m-state">{{ t('mobile.sessionManage.empty') }}</p>
+    </div>
 
     <footer class="ms__actions">
       <button
@@ -92,7 +89,9 @@
  * - 不做置顶（后端无接口）。
  */
 import { computed, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
+
+import MobileTopBar from './components/MobileTopBar.vue'
 import { useI18n } from 'vue-i18n'
 import { Message, Modal } from '@arco-design/web-vue'
 
@@ -111,7 +110,6 @@ import {
 type SessionItem = RecentConversation & { is_running?: boolean }
 
 const route = useRoute()
-const router = useRouter()
 const { t } = useI18n()
 
 const items = ref<SessionItem[]>([])
@@ -212,13 +210,6 @@ const load = async () => {
   }
 }
 
-const goBack = () => {
-  void router.replace({
-    path: '/m/chat',
-    query: scopedPlace.value ? { place: scopedPlace.value } : {},
-  })
-}
-
 const startRename = () => {
   const target = items.value.find((item) => selected.value.has(item.id))
   if (!target) return
@@ -266,42 +257,11 @@ onMounted(load)
 </script>
 
 <style scoped>
-.ms {
+.ms__list {
   display: flex;
   flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-.ms__head {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 12px 6px;
-}
-.ms__icon {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--aicss-text-2);
-  width: 34px;
-  height: 34px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-.ms__title {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--aicss-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  gap: 14px;
+  padding: 10px 14px 0;
 }
 .ms__toggle {
   appearance: none;
@@ -312,35 +272,6 @@ onMounted(load)
   font-weight: 600;
   padding: 6px 4px;
   cursor: pointer;
-}
-.ms__hint {
-  margin: 0 16px 8px;
-  font-size: 11px;
-  line-height: 1.55;
-  color: var(--aicss-subtle);
-}
-.ms__state {
-  padding: 24px 16px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--aicss-muted);
-}
-.ms__group {
-  padding: 0 12px;
-}
-.ms__group-title {
-  margin: 10px 4px 4px;
-  font-size: 10.5px;
-  font-weight: 700;
-  color: var(--aicss-subtle);
-  letter-spacing: 0.2px;
-}
-.ms__row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 4px;
-  border-bottom: 1px solid var(--aicss-border);
 }
 .ms__check {
   appearance: none;
@@ -359,7 +290,7 @@ onMounted(load)
 .ms__check.is-on {
   background: var(--aicss-accent);
   border-color: var(--aicss-accent);
-  color: #fff;
+  color: var(--color-white);
 }
 .ms__main {
   appearance: none;
@@ -386,10 +317,17 @@ onMounted(load)
   color: var(--aicss-subtle);
 }
 .ms__actions {
-  flex: 0 0 auto;
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  margin-top: auto;
   display: flex;
   gap: 10px;
-  padding: 10px 14px calc(14px + env(safe-area-inset-bottom));
+  padding: 10px 14px calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--aicss-border);
+  background: color-mix(in srgb, var(--aicss-bg) 92%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 .ms__btn {
   appearance: none;
@@ -408,13 +346,13 @@ onMounted(load)
   cursor: default;
 }
 .ms__btn.is-danger {
-  color: #dc2626;
-  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--aicss-danger);
+  border-color: var(--aicss-danger);
 }
 .ms__btn.is-primary {
   background: var(--aicss-accent);
   border-color: var(--aicss-accent);
-  color: #fff;
+  color: var(--color-white);
 }
 .ms__modal {
   position: fixed;
@@ -427,7 +365,7 @@ onMounted(load)
 .ms__modal-mask {
   position: absolute;
   inset: 0;
-  background: rgba(15, 23, 42, 0.45);
+  background: var(--color-mask-bg);
 }
 .ms__modal-card {
   position: relative;
@@ -435,7 +373,7 @@ onMounted(load)
   background: var(--aicss-surface);
   border-radius: 16px;
   padding: 16px;
-  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.28);
+  box-shadow: var(--aicss-shadow-elevated);
 }
 .ms__modal-title {
   margin: 0 0 10px;

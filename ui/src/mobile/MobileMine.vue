@@ -1,115 +1,120 @@
 <template>
-  <div class="m-page">
-    <header class="m-page__head">
-      <button
-        v-if="nav === 'drawer'"
-        type="button"
-        class="m-iconbtn"
-        :aria-label="t('mobile.shell.openNav')"
-        @click="openDrawer?.()"
-      >
-        <icon-menu />
-      </button>
-      <h1 class="m-page__title">{{ t('mobile.mine.title') }}</h1>
-      <span class="m-iconbtn" aria-hidden="true" />
-    </header>
+  <div class="m2-page">
+    <MobileTopBar :title="t('mobile.mine.title')" back-to="/m/home" />
 
-    <!-- 用户卡：会员标识 + 剩余算力；点击进入账号设置 -->
-    <button type="button" class="m-user" @click="goSettings">
-      <span class="m-user__avatar">{{ accountInitial }}</span>
-      <span class="m-user__who">
-        <span class="m-user__name">{{ accountStore.account.name || '-' }}</span>
-        <span class="m-user__meta">
-          <span class="m-user__member">{{ membershipLabel }}</span>
-          <span v-if="creditsLabel" class="m-user__credits">{{ creditsLabel }}</span>
+    <div class="m2-body">
+      <button type="button" class="m2-card mm-user" @click="goSettings">
+        <span class="mm-avatar">{{ accountInitial }}</span>
+        <span class="mm-who">
+          <span class="mm-name">{{ accountStore.account.name || '-' }}</span>
+          <span class="mm-meta">
+            {{ membershipLabel }}<template v-if="creditsLabel"> · {{ creditsLabel }}</template>
+          </span>
         </span>
-      </span>
-      <icon-right class="m-user__chev" />
-    </button>
-
-    <!-- 会话板块：云端置顶 + 有会话的设备；只列产生过会话的位置 -->
-    <div class="m-sectitle">{{ t('mobile.mine.sessionsSection') }}</div>
-
-    <template v-if="placements.length">
-      <button
-        v-for="item in placements"
-        :key="item.device_id || 'cloud'"
-        type="button"
-        class="m-row m-row--clickable"
-        @click="openPlace(item)"
-      >
-        <component
-          :is="item.type === 'cloud' ? 'icon-message' : 'icon-computer'"
-          class="m-row__icon"
-          :class="{ 'is-brand': item.type === 'cloud' }"
-        />
-        <span class="m-row__label">{{ placeLabel(item) }}</span>
-        <span class="m-row__value">
-          {{ t('mobile.mine.sessionCount', { count: item.count }) }}
-        </span>
-        <icon-right class="m-row__chev" />
+        <icon-right class="m2-row__chev" />
       </button>
-      <p class="m-note">{{ t('mobile.mine.sessionsRule') }}</p>
-    </template>
 
-    <div v-else class="m-emptycard">
-      <icon-message class="m-emptycard__icon" />
-      <p class="m-emptycard__title">{{ t('mobile.mine.sessionsEmpty') }}</p>
-      <p class="m-emptycard__hint">{{ t('mobile.mine.sessionsEmptyHint') }}</p>
+      <section class="m2-section">
+        <div class="m2-section__head">
+          <span class="m2-section__title">{{ t('mobile.mine.sessionsSection') }}</span>
+        </div>
+        <div class="m2-card">
+          <button
+            v-for="item in placements"
+            :key="item.device_id || 'cloud'"
+            type="button"
+            class="m2-row m2-row--button"
+            @click="openPlace(item)"
+          >
+            <component
+              :is="item.type === 'cloud' ? 'icon-message' : 'icon-computer'"
+              class="m2-row__icon"
+              :class="{ 'is-brand': item.type === 'cloud' }"
+            />
+            <span class="m2-row__label">{{ placeLabel(item) }}</span>
+            <span class="m2-row__value">
+              {{ t('mobile.mine.sessionCount', { count: item.count }) }}
+            </span>
+            <icon-right class="m2-row__chev" />
+          </button>
+          <div v-if="!placements.length" class="m2-empty m2-empty--sm">
+            <icon-message class="m2-empty__icon" />
+            <p class="m2-empty__title">{{ t('mobile.mine.sessionsEmpty') }}</p>
+            <p class="m2-empty__hint">{{ t('mobile.mine.sessionsEmptyHint') }}</p>
+          </div>
+        </div>
+        <p class="m2-note">{{ t('mobile.mine.sessionsRule') }}</p>
+      </section>
+
+      <section class="m2-section">
+        <div class="m2-section__head">
+          <span class="m2-section__title">{{ t('mobile.mine.myStuff') }}</span>
+        </div>
+        <div class="m2-card">
+          <button type="button" class="m2-row m2-row--button" @click="goDevices">
+            <icon-computer class="m2-row__icon" />
+            <span class="m2-row__label">{{ t('mobile.mine.deviceManage') }}</span>
+            <icon-right class="m2-row__chev" />
+          </button>
+          <button type="button" class="m2-row m2-row--button" @click="goSessionManage">
+            <icon-message class="m2-row__icon" />
+            <span class="m2-row__label">{{ t('mobile.mine.sessionManage') }}</span>
+            <span v-if="totalConversations" class="m2-row__value">
+              {{ t('mobile.mine.sessionCount', { count: totalConversations }) }}
+            </span>
+            <icon-right class="m2-row__chev" />
+          </button>
+        </div>
+      </section>
+
+      <section class="m2-section">
+        <div class="m2-section__head">
+          <span class="m2-section__title">{{ t('mobile.mine.prefSection') }}</span>
+        </div>
+        <div class="m2-card">
+          <button type="button" class="m2-row m2-row--button" @click="goSettings">
+            <icon-sun class="m2-row__icon" />
+            <span class="m2-row__label">{{ t('mobile.mine.appearance') }}</span>
+            <span class="m2-row__value">{{ themeLabel }}</span>
+            <icon-right class="m2-row__chev" />
+          </button>
+          <button type="button" class="m2-row m2-row--button" @click="restartOnboarding">
+            <icon-question-circle class="m2-row__icon" />
+            <span class="m2-row__label">{{ t('mobile.mine.replayOnboarding') }}</span>
+            <icon-right class="m2-row__chev" />
+          </button>
+        </div>
+      </section>
+
+      <section class="m2-section">
+        <div class="m2-card">
+          <button type="button" class="m2-row m2-row--button" @click="goMembership">
+            <icon-user class="m2-row__icon" />
+            <span class="m2-row__label">{{ t('mobile.mine.membershipCenter') }}</span>
+            <icon-right class="m2-row__chev" />
+          </button>
+        </div>
+      </section>
+
+      <button
+        type="button"
+        class="m2-btn m2-btn--danger m2-btn--block"
+        :disabled="loggingOut"
+        @click="confirmLogout"
+      >
+        {{ t('mobile.mine.logout') }}
+      </button>
     </div>
-
-    <!-- 整理：会话管理（按位置聚合 → 组内按时间） -->
-    <div class="m-sectitle">{{ t('mobile.mine.manageSection') }}</div>
-    <button type="button" class="m-row m-row--clickable" @click="goSessionManage">
-      <icon-message class="m-row__icon" />
-      <span class="m-row__label">{{ t('mobile.mine.sessionManage') }}</span>
-      <span v-if="totalConversations" class="m-row__value">
-        {{ t('mobile.mine.sessionCount', { count: totalConversations }) }}
-      </span>
-      <icon-right class="m-row__chev" />
-    </button>
-
-    <!-- 偏好 -->
-    <div class="m-sectitle">{{ t('mobile.mine.prefSection') }}</div>
-    <button type="button" class="m-row m-row--clickable" @click="toggleTheme">
-      <icon-sun class="m-row__icon" />
-      <span class="m-row__label">{{ t('mobile.mine.theme') }}</span>
-      <span class="m-row__value">{{ isDark ? t('mobile.mine.themeDark') : t('mobile.mine.themeLight') }}</span>
-      <icon-right class="m-row__chev" />
-    </button>
-    <button type="button" class="m-row m-row--clickable" @click="toggleNav">
-      <icon-menu class="m-row__icon" />
-      <span class="m-row__label">{{ t('mobile.mine.navShape') }}</span>
-      <span class="m-row__value">
-        {{ nav === 'tabs' ? t('mobile.mine.navTabs') : t('mobile.mine.navDrawer') }}
-      </span>
-      <icon-right class="m-row__chev" />
-    </button>
-    <button type="button" class="m-row m-row--clickable" @click="goDevices">
-      <icon-computer class="m-row__icon" />
-      <span class="m-row__label">{{ t('mobile.mine.devices') }}</span>
-      <icon-right class="m-row__chev" />
-    </button>
-
-    <button type="button" class="m-cta" @click="restartOnboarding">
-      {{ t('mobile.mine.replayOnboarding') }}
-    </button>
-
-    <button type="button" class="m-cta m-cta--danger" :disabled="loggingOut" @click="confirmLogout">
-      {{ t('mobile.mine.logout') }}
-    </button>
   </div>
 </template>
 
 <script setup lang="ts">
 /**
- * 「我的」页：用户卡 + **会话板块**（按执行位置分区的入口）+ 偏好。
- *
- * 会话板块规则（与产品确认一致）：只有产生过会话的位置才出现（自动绑定但
- * 没用过的设备不出现）；清空某位置全部会话后自动消失；云端默认置顶。
- * 点某一行 = 切换当前位置并进入该位置的会话列表。
+ * 「我的」页（2026-11-17 统一设计）：
+ * 用户卡（→ 设置）+ 会话位置入口 + 设备/会话管理 + 外观/重播教程 + 会员 + 退出。
+ * 会话位置规则不变：只列产生过会话的位置，云端置顶，清空后自动消失。
  */
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message, Modal } from '@arco-design/web-vue'
@@ -120,25 +125,33 @@ import { getMembershipSummary } from '@/shared/services/billing'
 import { logout } from '@/shared/services/auth'
 import { useCredentialStore } from '@/shared/stores/credential'
 import type { ConversationPlacement } from '@/shared/services/conversation'
-import { useTheme } from '@/shared/theme'
-import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
+import { THEME_OPTIONS, useTheme } from '@/shared/theme'
+import { useMobileShell } from './use-mobile-shell'
+import MobileTopBar from './components/MobileTopBar.vue'
 
 const { t } = useI18n()
 const router = useRouter()
 const accountStore = useAccountStore()
 const credentialStore = useCredentialStore()
-const context = inject(MOBILE_SHELL_CONTEXT, null)
-const openDrawer = context?.openDrawer
-const { nav, setNav, setPlace } = useMobileShell()
-const { isDark, toggleTheme } = useTheme()
+const { setPlace } = useMobileShell()
+const { themeId, isDark } = useTheme()
 
 const placements = ref<ConversationPlacement[]>([])
 const membershipLabel = ref('')
 const creditsLabel = ref('')
+const loggingOut = ref(false)
 
 const accountInitial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
+const totalConversations = computed(() =>
+  placements.value.reduce((sum, item) => sum + (item.count || 0), 0),
+)
+const themeLabel = computed(() => {
+  const option = THEME_OPTIONS.find((item) => item.id === themeId.value)
+  if (!option) return ''
+  const mode = isDark.value ? t('mobile.mine.themeDark') : t('mobile.mine.themeLight')
+  return `${t(option.labelKey)} · ${mode}`
+})
 
-/** 位置展示名：云端固定；设备取注册名，设备已移除时兜底「未知设备」。 */
 const placeLabel = (item: ConversationPlacement) =>
   item.type === 'cloud' ? t('mobile.place.cloud') : item.name || t('mobile.place.unknownDevice')
 
@@ -151,7 +164,6 @@ const loadPlacements = async () => {
   }
 }
 
-/** 会员标识与剩余算力（与桌面端同源：服务端生效判定 + 算力账户余额）。 */
 const loadAccountSummary = async () => {
   try {
     const summary = await getMembershipSummary()
@@ -169,19 +181,6 @@ const loadAccountSummary = async () => {
   }
 }
 
-const totalConversations = computed(() =>
-  placements.value.reduce((sum, item) => sum + (item.count || 0), 0),
-)
-
-const goSessionManage = () => {
-  void router.push({ path: '/m/sessions/manage' })
-}
-
-const goSettings = () => {
-  void router.push({ path: '/m/settings' })
-}
-
-/** 账号资料兜底加载：凭证被重建（如重新登录）后本地资料可能为空。 */
 const ensureAccount = async () => {
   if (accountStore.account.name) return
   try {
@@ -195,23 +194,28 @@ const ensureAccount = async () => {
 const openPlace = (item: ConversationPlacement) => {
   const scope = item.type === 'cloud' ? 'cloud' : item.device_id || 'cloud'
   setPlace(scope)
-  // 进入该位置的会话列表（对话页按 place 筛选；全部=不带参数）
   void router.push({ path: '/m/chat', query: { place: scope } })
 }
 
-const toggleNav = () => {
-  setNav(nav.value === 'tabs' ? 'drawer' : 'tabs')
+const goSettings = () => {
+  void router.push({ path: '/m/settings' })
 }
 
 const goDevices = () => {
   void router.push({ path: '/m/devices' })
 }
 
+const goSessionManage = () => {
+  void router.push({ path: '/m/sessions/manage' })
+}
+
+const goMembership = () => {
+  void router.push({ path: '/membership' })
+}
+
 const restartOnboarding = () => {
   void router.push({ path: '/m/onboarding' })
 }
-
-const loggingOut = ref(false)
 
 const handleLogout = async () => {
   if (loggingOut.value) return
@@ -247,151 +251,51 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.m-page {
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 20px;
-}
-.m-page__head {
+.mm-user {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px 6px;
+  gap: 12px;
+  padding: 16px 14px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  font: inherit;
+  color: var(--aicss-text);
 }
-.m-page__title {
+.mm-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: linear-gradient(
+    135deg,
+    var(--aicss-accent),
+    color-mix(in srgb, var(--aicss-accent) 45%, var(--color-white))
+  );
+  color: var(--color-white);
+  font-size: 19px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.mm-who {
   flex: 1;
   min-width: 0;
-  font-size: 16px;
-  font-weight: 500;
-  margin: 0;
-  padding-left: 2px;
-}
-.m-iconbtn {
-  appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--aicss-text-2);
-  width: 34px;
-  height: 34px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex: 0 0 auto;
-}
-.m-iconbtn:hover { background: var(--aicss-surface-2); }
-
-.m-user {
-  appearance: none;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 2px 12px 8px;
-  padding: 12px;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
-  border-radius: var(--aicss-radius);
-  width: calc(100% - 24px);
-  color: var(--aicss-text-2);
-}
-.m-user__avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, var(--aicss-accent), var(--aicss-violet));
-  color: #fff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 500;
-  flex: 0 0 auto;
-}
-.m-user__who { min-width: 0; }
-.m-user__name { font-weight: 500; }
-.m-user__meta { display: flex; align-items: center; gap: 6px; margin-top: 3px; flex-wrap: wrap; }
-.m-user__member {
-  font-size: 11px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--aicss-accent-soft);
-  color: var(--aicss-accent-text);
-}
-.m-user__credits { font-size: 11.5px; color: var(--aicss-muted); }
-.m-user__chev { color: var(--aicss-subtle); flex: 0 0 auto; margin-left: auto; }
-
-.m-sectitle {
-  font-size: 12px;
-  color: var(--aicss-subtle);
-  padding: 12px 16px 6px;
-}
-
-.m-row {
-  appearance: none;
-  font: inherit;
-  text-align: left;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 12px 8px;
-  padding: 11px 12px;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
-  border-radius: var(--aicss-radius);
-  color: var(--aicss-text-2);
-  font-size: 14px;
-  width: calc(100% - 24px);
-}
-.m-row--clickable { cursor: pointer; }
-.m-row__icon { font-size: 17px; color: var(--aicss-muted); flex: 0 0 auto; }
-.m-row__icon.is-brand { color: var(--aicss-accent-text); }
-.m-row__label { flex: 1; min-width: 0; color: var(--aicss-text); }
-.m-row__value { font-size: 12px; color: var(--aicss-muted); flex: 0 0 auto; }
-.m-row__chev { color: var(--aicss-subtle); flex: 0 0 auto; }
-
-.m-note {
-  font-size: 11.5px;
-  color: var(--aicss-muted);
-  margin: 0 16px 6px;
-  line-height: 1.5;
-}
-
-.m-emptycard {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  margin: 0 12px;
-  padding: 20px 16px;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
-  border-radius: var(--aicss-radius);
-  text-align: center;
+  gap: 3px;
 }
-.m-emptycard__icon { font-size: 26px; color: var(--aicss-subtle); }
-.m-emptycard__title { color: var(--aicss-text); margin: 4px 0 0; font-size: 13.5px; }
-.m-emptycard__hint { font-size: 11.5px; color: var(--aicss-muted); margin: 0; line-height: 1.6; }
-
-.m-cta {
-  appearance: none;
-  font: inherit;
-  align-self: center;
-  margin: 16px 12px 0;
-  padding: 9px 18px;
-  border: 1px dashed var(--aicss-border-strong);
-  border-radius: 999px;
-  background: transparent;
+.mm-name {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--aicss-text);
+}
+.mm-meta {
+  font-size: 10.5px;
   color: var(--aicss-muted);
-  cursor: pointer;
-  font-size: 12.5px;
 }
-
-.m-cta--danger {
-  color: var(--aicss-danger);
-  border-color: color-mix(in srgb, var(--aicss-danger) 35%, transparent);
+.m2-row__icon.is-brand {
+  color: var(--aicss-accent-text);
 }
 </style>

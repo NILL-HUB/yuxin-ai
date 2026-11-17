@@ -1,15 +1,10 @@
 <template>
-  <div class="m-page">
-    <header class="m-page__head">
-      <button type="button" class="m-iconbtn" :aria-label="t('mobile.chat.back')" @click="goBack">
-        <icon-left />
-      </button>
-      <h1 class="m-page__title">{{ t('mobile.settings.title') }}</h1>
-      <span class="m-iconbtn" aria-hidden="true" />
-    </header>
+  <div class="m-page m-page--inset">
+    <MobileTopBar :title="t('mobile.settings.title')" />
 
     <!-- 基本资料 -->
     <div class="m-sectitle">{{ t('mobile.settings.profile') }}</div>
+    <div class="m2-card">
     <div class="m-row">
       <span class="m-row__label">{{ t('mobile.settings.avatar') }}</span>
       <span class="m-row__spacer" />
@@ -32,8 +27,11 @@
       <span class="m-row__value">{{ accountStore.account.email || '-' }}</span>
     </div>
 
+    </div>
+
     <!-- 安全中心 -->
     <div class="m-sectitle">{{ t('mobile.settings.security') }}</div>
+    <div class="m2-card">
     <div class="m-row m-row--stack">
       <input v-model="currentPassword" type="password" class="m-input" :placeholder="t('mobile.settings.currentPassword')" />
       <input v-model="newPassword" type="password" class="m-input" :placeholder="t('mobile.settings.newPassword')" />
@@ -42,8 +40,11 @@
       </button>
     </div>
 
+    </div>
+
     <!-- 语言 -->
     <div class="m-sectitle">{{ t('mobile.settings.language') }}</div>
+    <div class="m2-card">
     <div class="m-row">
       <button
         v-for="option in localeOptions"
@@ -57,6 +58,8 @@
       </button>
     </div>
 
+    </div>
+
     <!-- 主题与外观 -->
     <div class="m-sectitle">{{ t('mobile.settings.appearance') }}</div>
     <div class="m-theme">
@@ -65,6 +68,7 @@
 
     <!-- 登录设备 -->
     <div class="m-sectitle">{{ t('mobile.settings.devices') }}</div>
+    <div class="m2-card">
     <p v-if="sessionsLoading" class="m-state">{{ t('mobile.common.loading') }}</p>
     <div v-for="session in sessions" :key="session.id" class="m-row m-row--stack-start">
       <div class="m-device__head">
@@ -79,6 +83,7 @@
     <p v-if="!sessionsLoading && !sessions.length" class="m-state">
       {{ t('mobile.settings.noDevices') }}
     </p>
+    </div>
   </div>
 </template>
 
@@ -92,11 +97,11 @@
  * 与邮箱换绑暂不在移动端提供，桌面端仍可用。
  */
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { useAccountStore } from '@/shared/stores/account'
 import ThemePicker from '@/shared/components/ThemePicker.vue'
+import MobileTopBar from './components/MobileTopBar.vue'
 import {
   getAccountSessions,
   updateAvatar,
@@ -112,7 +117,6 @@ import { getErrorMessage } from '@/shared/utils/error'
 import { isPasswordValid } from '@/shared/utils/password-policy'
 
 const { t, locale } = useI18n()
-const router = useRouter()
 const accountStore = useAccountStore()
 
 const { image_url: uploadedAvatar, handleUploadImage } = useUploadImage()
@@ -141,7 +145,6 @@ const localeOptions: Array<{ value: AppLocale; label: string }> = [
   { value: 'en-US', label: 'English' },
 ]
 
-const goBack = () => router.back()
 
 /* ---------------- 基本资料 ---------------- */
 
@@ -233,53 +236,8 @@ onMounted(loadSessions)
 
 <style scoped>
 .m-theme { padding: 0 16px 4px; }
-.m-page {
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 20px;
-}
-.m-page__head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px 6px;
-}
-.m-page__title { flex: 1; min-width: 0; font-size: 16px; font-weight: 500; margin: 0; text-align: center; }
-.m-iconbtn {
-  appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--aicss-text-2);
-  width: 34px;
-  height: 34px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex: 0 0 auto;
-}
-.m-iconbtn:hover { background: var(--aicss-surface-2); }
 
-.m-sectitle {
-  font-size: 12px;
-  color: var(--aicss-subtle);
-  padding: 14px 16px 6px;
-}
 
-.m-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 12px 8px;
-  padding: 11px 12px;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
-  border-radius: var(--aicss-radius);
-  color: var(--aicss-text-2);
-  font-size: 14px;
-}
 .m-row--stack { flex-direction: column; align-items: stretch; }
 .m-row--stack-start { flex-direction: column; align-items: stretch; gap: 4px; }
 .m-row__label { flex: 0 0 auto; color: var(--aicss-text); }
@@ -309,7 +267,7 @@ onMounted(loadSessions)
   border: 0;
   border-radius: 999px;
   background: var(--aicss-accent);
-  color: #fff;
+  color: var(--color-white);
   cursor: pointer;
   flex: 0 0 auto;
 }
@@ -323,7 +281,7 @@ onMounted(loadSessions)
   padding: 0;
   border: 1px solid var(--aicss-border-strong);
   background: linear-gradient(135deg, var(--aicss-accent), var(--aicss-violet));
-  color: #fff;
+  color: var(--color-white);
   font-weight: 500;
   cursor: pointer;
   overflow: hidden;
@@ -345,7 +303,7 @@ onMounted(loadSessions)
   color: var(--aicss-text-2);
   cursor: pointer;
 }
-.m-chipbtn.is-on { background: var(--aicss-accent); border-color: var(--aicss-accent); color: #fff; }
+.m-chipbtn.is-on { background: var(--aicss-accent); border-color: var(--aicss-accent); color: var(--color-white); }
 
 .m-badge-inline {
   font-size: 11px;
@@ -355,5 +313,4 @@ onMounted(loadSessions)
   color: var(--aicss-accent-text);
 }
 
-.m-state { padding: 12px 16px; color: var(--aicss-muted); font-size: 12.5px; }
 </style>

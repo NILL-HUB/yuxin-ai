@@ -112,7 +112,7 @@ watch(
 .pk__mask {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.45);
+  background: var(--color-mask-bg);
 }
 .pk__sheet {
   position: relative;

@@ -520,7 +520,7 @@ onUnmounted(() => {
   height: 24px;
   border-radius: 8px;
   background: var(--aicss-accent);
-  color: #fff;
+  color: var(--color-white);
   font-size: 11px;
   font-weight: 700;
   display: inline-flex;
@@ -579,8 +579,8 @@ onUnmounted(() => {
   height: 15px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--aicss-warning, #e08a00);
-  color: #fff;
+  background: var(--aicss-warning);
+  color: var(--color-white);
   font-size: 9px;
   font-weight: 700;
   display: inline-flex;
@@ -596,7 +596,7 @@ onUnmounted(() => {
   border-radius: 50%;
   border: 0;
   background: var(--aicss-accent);
-  color: #fff;
+  color: var(--color-white);
   font-size: 11.5px;
   font-weight: 700;
 }
@@ -640,7 +640,7 @@ onUnmounted(() => {
   border-radius: 50%;
   border: 0;
   background: var(--aicss-accent);
-  color: #fff;
+  color: var(--color-white);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -756,7 +756,7 @@ onUnmounted(() => {
   );
 }
 .mh__track.is-cancel .mh__track-rail {
-  background: color-mix(in srgb, #dc2626 18%, var(--aicss-surface-2));
+  background: var(--aicss-danger-soft);
 }
 .mh__track-thumb {
   position: absolute;
@@ -772,8 +772,8 @@ onUnmounted(() => {
   transition: transform 0.08s linear, background 0.15s ease;
 }
 .mh__track.is-cancel .mh__track-thumb {
-  background: #dc2626;
-  box-shadow: 0 2px 10px rgba(220, 38, 38, 0.42);
+  background: var(--aicss-danger);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--aicss-danger) 42%, transparent);
 }
 .mh__track-hint {
   margin: 0;
@@ -789,7 +789,7 @@ onUnmounted(() => {
   font-weight: 600;
 }
 .mh__track.is-cancel .mh__track-hint {
-  color: #dc2626;
+  color: var(--aicss-danger);
   font-weight: 600;
 }
 
@@ -836,7 +836,7 @@ onUnmounted(() => {
   border-radius: 999px;
   border: 0;
   background: var(--aicss-accent);
-  color: #fff;
+  color: var(--color-white);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
@@ -898,7 +898,7 @@ onUnmounted(() => {
   border-radius: 999px;
   background: linear-gradient(
     180deg,
-    color-mix(in srgb, var(--aicss-accent) 55%, #fff),
+    color-mix(in srgb, var(--aicss-accent) 55%, var(--color-white)),
     var(--aicss-accent)
   );
   display: block;
@@ -948,7 +948,7 @@ onUnmounted(() => {
   border-radius: 50%;
   border: 0;
   background: var(--aicss-accent);
-  color: #fff;
+  color: var(--color-white);
   display: inline-flex;
   align-items: center;
   justify-content: center;

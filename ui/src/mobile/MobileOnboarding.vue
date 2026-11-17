@@ -256,7 +256,7 @@ onMounted(() => {
   border-radius: 50%;
   background: radial-gradient(
     circle at 32% 30%,
-    color-mix(in srgb, var(--aicss-accent) 55%, #fff),
+    color-mix(in srgb, var(--aicss-accent) 55%, var(--color-white)),
     var(--aicss-accent) 72%
   );
   box-shadow:
@@ -279,7 +279,7 @@ onMounted(() => {
   border-radius: 50%;
   flex: 0 0 auto;
   background: var(--aicss-accent);
-  color: #fff;
+  color: var(--color-white);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -348,7 +348,7 @@ onMounted(() => {
   border: 0;
   border-radius: 999px;
   background: var(--aicss-accent);
-  color: #fff;
+  color: var(--color-white);
   cursor: pointer;
 }
 </style>

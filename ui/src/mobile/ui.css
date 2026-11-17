@@ -1,0 +1,323 @@
+/* ============================================================
+   移动端统一设计基座（2026-11-17）
+   所有 /m 页面共用；只在这里定义页面骨架、列表、按钮、空状态。
+   页面特有样式（对话流、审批卡、设备卡等）留在各自组件内。
+   命名前缀 m2-，避免与旧页面（m-*）过渡期冲突。
+   ============================================================ */
+
+.m2-page {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  background: var(--aicss-bg);
+  color: var(--aicss-text);
+}
+
+/* 顶栏：返回 + 标题 + 右侧动作（sticky，半透明模糊） */
+.m2-top {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 52px;
+  padding: 0 10px;
+  background: color-mix(in srgb, var(--aicss-bg) 90%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.m2-top--plain {
+  position: relative;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.m2-back {
+  appearance: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--aicss-text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.m2-back:active {
+  background: var(--aicss-surface-2);
+}
+.m2-top__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0 2px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--aicss-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m2-top__right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+/* 页面主体：统一左右留白与区块间距 */
+.m2-body {
+  padding: 0 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* 区块：小标题 + 卡片 */
+.m2-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.m2-section__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+.m2-section__title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--aicss-muted);
+}
+
+/* 卡片容器 */
+.m2-card {
+  background: var(--aicss-surface);
+  border: 1px solid var(--aicss-border);
+  border-radius: var(--aicss-radius);
+  box-shadow: var(--aicss-shadow-card);
+  overflow: hidden;
+}
+
+/* 列表行：整行可点（button/a）或纯展示 */
+.m2-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 13px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--aicss-border);
+  background: transparent;
+  font: inherit;
+  color: var(--aicss-text);
+  text-align: left;
+}
+.m2-row:last-child {
+  border-bottom: 0;
+}
+.m2-row--button {
+  cursor: pointer;
+}
+.m2-row--button:active {
+  background: var(--aicss-surface-2);
+}
+.m2-row__icon {
+  width: 18px;
+  height: 18px;
+  color: var(--aicss-muted);
+  flex: 0 0 auto;
+}
+.m2-row__label {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m2-row__value {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--aicss-subtle);
+}
+.m2-row__chev {
+  width: 14px;
+  height: 14px;
+  color: var(--aicss-subtle);
+  flex: 0 0 auto;
+}
+
+/* 输入与按钮 */
+.m2-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border: 1px solid var(--aicss-border-strong);
+  background: var(--aicss-surface);
+  color: var(--aicss-text-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.m2-btn--danger {
+  color: var(--aicss-danger);
+  border-color: var(--aicss-danger);
+}
+.m2-btn--block {
+  width: 100%;
+}
+.m2-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 空状态与提示 */
+.m2-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 34px 16px;
+  text-align: center;
+}
+.m2-empty--sm {
+  padding: 18px 12px;
+}
+.m2-empty__icon {
+  width: 26px;
+  height: 26px;
+  color: var(--aicss-subtle);
+}
+.m2-empty__title {
+  margin: 0;
+  font-size: 13px;
+  color: var(--aicss-text-2);
+}
+.m2-empty__hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--aicss-subtle);
+}
+.m2-note {
+  margin: 0;
+  padding: 0 2px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--aicss-subtle);
+}
+
+
+/* ---------- 过渡期：旧页面使用的 m-* 基础类统一到这里 ----------
+   各页 scoped 里同名基础样式已移除；页面只保留特有样式（卡片/表单/审批等）。 */
+.m-page--inset {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+.m-page {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  background: var(--aicss-bg);
+  color: var(--aicss-text);
+}
+.m-iconbtn {
+  appearance: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--aicss-text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.m-iconbtn:hover {
+  background: var(--aicss-surface-2);
+}
+/* 区块标题：全移动端唯一字号/字重（10.5px 在小屏偏小，统一 12px/600） */
+.m-sectitle {
+  padding: 14px 2px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--aicss-muted);
+}
+.m-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 14px;
+  border-bottom: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+}
+.m-row__label {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--aicss-text);
+}
+.m-row__value {
+  font-size: 11px;
+  color: var(--aicss-subtle);
+  text-align: right;
+}
+.m-row__spacer {
+  flex: 1;
+}
+.m-state {
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--aicss-muted);
+}
+.m-note {
+  margin: 10px 14px 0;
+  padding: 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--aicss-subtle);
+}
+.m-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 34px 16px;
+  text-align: center;
+}
+.m-empty__icon {
+  width: 26px;
+  height: 26px;
+  color: var(--aicss-subtle);
+}
+.m-empty__title {
+  margin: 0;
+  font-size: 13px;
+  color: var(--aicss-text-2);
+}
+.m-empty__hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--aicss-subtle);
+}

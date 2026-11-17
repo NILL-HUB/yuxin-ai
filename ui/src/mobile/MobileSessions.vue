@@ -1,61 +1,66 @@
 <template>
   <div class="m-page">
-    <header class="m-page__head">
-      <button
-        v-if="scopedPlace"
-        type="button"
-        class="m-iconbtn"
-        :aria-label="t('mobile.sessions.backLocations')"
-        @click="backToLocations"
-      >
-        <icon-left />
-      </button>
-      <button
-        v-else-if="nav === 'drawer'"
-        type="button"
-        class="m-iconbtn"
-        :aria-label="t('mobile.shell.openNav')"
-        @click="openDrawer?.()"
-      >
-        <icon-menu />
-      </button>
-      <h1 class="m-page__title">
-        {{ t('mobile.sessions.title') }}<span v-if="placeLabel"> · {{ placeLabel }}</span>
-      </h1>
-      <button
-        type="button"
-        class="m-sortbtn"
-        :aria-label="t('mobile.sessions.sortLabel')"
-        @click="toggleSort"
-      >
-        <icon-swap />
-        {{ sortBy === 'updated' ? t('mobile.sessions.sortByUpdated') : t('mobile.sessions.sortByCreated') }}
-      </button>
-      <button type="button" class="m-iconbtn" :aria-label="t('mobile.common.refresh')" @click="load">
-        <icon-refresh />
-      </button>
-      <button
-        v-if="scopedPlace"
-        type="button"
-        class="m-managebtn"
-        @click="openManage"
-      >
-        {{ t('mobile.sessions.manage') }}
-      </button>
-      <!-- 新建会话：先选执行环境（云端 / 某台设备）再进入新会话 -->
-      <button
-        type="button"
-        class="m-iconbtn"
-        :aria-label="t('mobile.sessions.newChat')"
-        @click="pickerVisible = true"
-      >
-        <icon-plus />
-      </button>
-    </header>
+    <MobileTopBar :title="headTitle" back-to="/m/home">
+      <template #right>
+        <button
+          type="button"
+          class="m-sortbtn"
+          :aria-label="t('mobile.sessions.sortLabel')"
+          @click="toggleSort"
+        >
+          <icon-swap />
+          <span v-if="!scopedPlace">{{
+            sortBy === 'updated' ? t('mobile.sessions.sortByUpdated') : t('mobile.sessions.sortByCreated')
+          }}</span>
+        </button>
+        <button type="button" class="m-iconbtn" :aria-label="t('mobile.common.refresh')" @click="load">
+          <icon-refresh />
+        </button>
+        <button
+          v-if="scopedPlace"
+          type="button"
+          class="m-managebtn"
+          @click="openManage"
+        >
+          {{ t('mobile.sessions.manage') }}
+        </button>
+        <!-- 新建会话：先选执行环境（云端 / 某台设备）再进入新会话 -->
+        <button
+          type="button"
+          class="m-iconbtn"
+          :aria-label="t('mobile.sessions.newChat')"
+          @click="pickerVisible = true"
+        >
+          <icon-plus />
+        </button>
+      </template>
+    </MobileTopBar>
 
     <p v-if="loading" class="m-state">{{ t('mobile.common.loading') }}</p>
 
     <template v-else>
+      <!-- 定时任务：按任务聚合（点任务看运行记录），入口保留在会话记录页 -->
+      <section v-if="!scopedPlace && scheduleGroups.length" class="m-group">
+        <h2 class="m-group__title">{{ t('mobile.schedules.title') }}</h2>
+        <button
+          v-for="group in scheduleGroups"
+          :key="group.schedule_task_id"
+          type="button"
+          class="m-card m-card--schedule"
+          @click="openScheduleGroup(group)"
+        >
+          <span class="m-card__main">
+            <span class="m-card__title">{{ group.task_name }}</span>
+            <span class="m-card__meta">
+              {{ t('mobile.schedules.runCount', { count: group.run_count }) }}
+              <template v-if="group.last_run_at"> · {{ t('mobile.schedules.latest', { time: relativeTime(group.last_run_at) }) }}</template>
+            </span>
+          </span>
+          <span v-if="!group.enabled" class="m-badge m-badge--muted">{{ t('mobile.schedules.disabled') }}</span>
+          <icon-right v-else class="m-card__chev" />
+        </button>
+      </section>
+
       <!-- 未选位置：按执行位置聚合（云端 / 各设备） -->
       <section v-if="!scopedPlace" class="m-group">
         <h2 class="m-group__title">{{ t('mobile.sessions.locationsTitle') }}</h2>
@@ -118,6 +123,11 @@
     </template>
 
     <MobilePlacePicker v-model:visible="pickerVisible" @select="onPickPlace" />
+    <MobileScheduleGroupSheet
+      v-model:visible="scheduleSheetVisible"
+      :group="activeScheduleGroup"
+      @open="openScheduleRun"
+    />
   </div>
 </template>
 
@@ -133,17 +143,19 @@
  * 数据：`/conversations/recent`（带 `is_running` 与 `desktop_device_id`）；
  * `?place=cloud|<device_id>` 时只看该位置（「我的 → 会话」入口）。
  */
-import { computed, inject, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   getConversationPlacements,
   getRecentConversations,
+  getScheduleGroups,
 } from '@/shared/services/conversation'
 import type { ConversationPlacement } from '@/shared/services/conversation'
-import type { RecentConversation } from '@/shared/models/conversation'
-import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
+import type { RecentConversation, ScheduleGroup } from '@/shared/models/conversation'
+import MobileTopBar from './components/MobileTopBar.vue'
 import MobilePlacePicker from './MobilePlacePicker.vue'
+import MobileScheduleGroupSheet from './MobileScheduleGroupSheet.vue'
 import {
   DEFAULT_CONVERSATION_NAME,
   displayConversationName,
@@ -154,18 +166,24 @@ type SessionItem = RecentConversation & { is_running?: boolean }
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const context = inject(MOBILE_SHELL_CONTEXT, null)
-const openDrawer = context?.openDrawer
-const { nav } = useMobileShell()
 
 const items = ref<SessionItem[]>([])
 const placements = ref<ConversationPlacement[]>([])
+const scheduleGroups = ref<ScheduleGroup[]>([])
+const scheduleSheetVisible = ref(false)
+const activeScheduleGroup = ref<ScheduleGroup | null>(null)
 const loading = ref(false)
 const deviceNames = ref<Record<string, string>>({})
 /** 排序字段：默认按更新时间（与 ZCode 手机端默认一致） */
 const sortBy = ref<'updated' | 'created'>('updated')
 
 const scopedPlace = computed(() => String(route.query.place || '').trim())
+
+const headTitle = computed(() =>
+  placeLabel.value
+    ? `${t('mobile.sessions.title')} · ${placeLabel.value}`
+    : t('mobile.sessions.title'),
+)
 
 const placeLabel = computed(() => {
   const scope = scopedPlace.value
@@ -241,8 +259,15 @@ const load = async () => {
     }
     if (!scopedPlace.value) {
       items.value = []
+      try {
+        const scheduleResp = await getScheduleGroups(20)
+        scheduleGroups.value = (scheduleResp.data || []) as ScheduleGroup[]
+      } catch {
+        scheduleGroups.value = []
+      }
       return
     }
+    scheduleGroups.value = []
     const recentResp = await getRecentConversations(50, scopedPlace.value)
     items.value = (recentResp.data || []) as SessionItem[]
   } catch {
@@ -270,8 +295,13 @@ const openPlace = (place: ConversationPlacement) => {
   })
 }
 
-const backToLocations = () => {
-  void router.push({ path: '/m/chat' })
+const openScheduleGroup = (group: ScheduleGroup) => {
+  activeScheduleGroup.value = group
+  scheduleSheetVisible.value = true
+}
+
+const openScheduleRun = (conversationId: string) => {
+  void router.push({ path: `/m/session/${conversationId}` })
 }
 
 const openManage = () => {
@@ -296,48 +326,6 @@ watch(() => route.query.place, load)
 </script>
 
 <style scoped>
-.m-page {
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 12px;
-}
-.m-page__head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 12px 6px;
-  position: sticky;
-  top: 0;
-  background: var(--aicss-bg);
-  z-index: 5;
-}
-.m-page__title {
-  flex: 1;
-  min-width: 0;
-  font-size: 16px;
-  font-weight: 500;
-  margin: 0;
-  padding-left: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.m-iconbtn {
-  appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--aicss-text-2);
-  width: 34px;
-  height: 34px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex: 0 0 auto;
-}
-.m-iconbtn:hover { background: var(--aicss-surface-2); }
 
 /* 管理入口（位置视图） */
 .m-managebtn {
@@ -353,7 +341,7 @@ watch(() => route.query.place, load)
   flex: 0 0 auto;
 }
 .m-page__hint {
-  margin: 10px 4px 0;
+  margin: 10px 14px 0;
   font-size: 11px;
   line-height: 1.55;
   color: var(--aicss-subtle);
@@ -377,16 +365,16 @@ watch(() => route.query.place, load)
   white-space: nowrap;
 }
 
-.m-state { padding: 24px 16px; color: var(--aicss-muted); text-align: center; }
 
 /* ---------- 时间分区 ---------- */
 .m-group { display: flex; flex-direction: column; }
 .m-group__title {
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--aicss-muted);
   margin: 0;
-  padding: 12px 16px 6px;
+  padding: 14px 14px 6px;
 }
 
 /* ---------- 会话卡片（对齐 ZCode 手机端） ---------- */
@@ -397,14 +385,14 @@ watch(() => route.query.place, load)
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  margin: 0 12px 8px;
+  margin: 0 14px 8px;
   padding: 12px;
   border: 1px solid var(--aicss-border);
   background: var(--aicss-surface);
   border-radius: var(--aicss-radius);
   color: var(--aicss-text-2);
   cursor: pointer;
-  width: calc(100% - 24px);
+  width: calc(100% - 28px);
 }
 .m-card__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .m-card__title {
@@ -437,14 +425,14 @@ watch(() => route.query.place, load)
   margin-top: 2px;
 }
 .m-badge.is-running {
-  color: #2563eb;
-  border: 1px solid #93c5fd;
-  background: rgba(37, 99, 235, 0.12);
+  color: var(--aicss-accent-text);
+  border: 1px solid var(--aicss-accent);
+  background: var(--aicss-accent-soft);
 }
 .m-badge.is-done {
-  color: #fff;
+  color: var(--color-white);
   border: 1px solid transparent;
-  background: #22c55e;
+  background: var(--aicss-success);
 }
 .m-badge__icon { font-size: 12px; }
 .m-badge--muted {

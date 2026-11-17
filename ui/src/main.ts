@@ -14,6 +14,7 @@ import '@arco-design/web-vue/dist/arco.css'
 import '@/shared/assets/styles/main.css'
 import '@/shared/assets/styles/ai-chat-ui.css'
 import '@/shared/theme/theme.css'
+import '@/mobile/ui.css'
 
 // 初始化主题（挂载前设置 data-theme/arco-theme，避免首屏闪烁）
 // 直接打开 /admin 时先应用 admin 主题，避免先闪一下用户端主题

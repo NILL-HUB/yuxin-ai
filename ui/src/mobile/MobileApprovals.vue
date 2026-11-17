@@ -1,25 +1,17 @@
 <template>
   <div class="m-page">
-    <header class="m-page__head">
-      <button
-        v-if="nav === 'drawer'"
-        type="button"
-        class="m-iconbtn"
-        :aria-label="t('mobile.shell.openNav')"
-        @click="openDrawer?.()"
-      >
-        <icon-menu />
-      </button>
-      <h1 class="m-page__title">{{ t('mobile.approvals.title') }}</h1>
-      <button
-        type="button"
-        class="m-iconbtn"
-        :aria-label="t('mobile.common.refresh')"
-        @click="load"
-      >
-        <icon-refresh />
-      </button>
-    </header>
+    <MobileTopBar :title="t('mobile.approvals.title')">
+      <template #right>
+        <button
+          type="button"
+          class="m-iconbtn"
+          :aria-label="t('mobile.common.refresh')"
+          @click="load"
+        >
+          <icon-refresh />
+        </button>
+      </template>
+    </MobileTopBar>
 
     <!-- 待处理 / 小钰动态：移动端用分段控件，避免 Arco Tabs 在小屏的换行与 change 时序问题 -->
     <div class="m-seg" role="tablist">
@@ -310,8 +302,10 @@
  * 与桌面侧的差异只在布局：移动端用分段控件与纵向卡片，不搬「主动性设置 /
  * 行动授权 / 长期目标」这些管理面；这些仍在桌面审批页维护。
  */
-import { inject, onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+
+import MobileTopBar from './components/MobileTopBar.vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import AppButton from '@/shared/components/AppButton.vue'
@@ -335,14 +329,11 @@ import type { ToolConfirmation } from '@/shared/models/tool-confirmation'
 import type { ProactiveFeedItem } from '@/shared/services/proactive-feed'
 import { proactiveKindI18nKey } from '@/shared/views/proactive-feed-display'
 import { MOBILE_APPROVALS_REFRESH_EVENT, useMobileApprovalsLive } from './use-mobile-approvals-live'
-import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
 
 type ApprovalsTab = 'pending' | 'feed'
 
 const { t } = useI18n()
 const router = useRouter()
-const context = inject(MOBILE_SHELL_CONTEXT, null)
-const { nav } = useMobileShell()
 const {
   pendingTotal,
   proactiveUnread,
@@ -370,7 +361,6 @@ const cancelling = ref(false)
 const feedDetail = ref<ProactiveFeedItem | null>(null)
 const feedDetailVisible = ref(false)
 
-const openDrawer = context?.openDrawer
 
 const switchTab = (tab: ApprovalsTab) => {
   if (activeTab.value === tab) return
@@ -625,43 +615,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.m-page {
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 20px;
-}
-.m-page__head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px 6px;
-}
-.m-page__title {
-  flex: 1;
-  min-width: 0;
-  font-size: 16px;
-  font-weight: 500;
-  margin: 0;
-  padding-left: 2px;
-}
-.m-iconbtn {
-  appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--aicss-text-2);
-  width: 34px;
-  height: 34px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex: 0 0 auto;
-}
-.m-iconbtn:hover {
-  background: var(--aicss-surface-2);
-}
 
 /* 分段控件 */
 .m-seg {
@@ -704,23 +657,12 @@ onUnmounted(() => {
   padding: 0 4px;
   border-radius: 999px;
   background: var(--aicss-accent);
-  color: #fff;
+  color: var(--color-white);
   font-size: 10px;
   line-height: 16px;
   text-align: center;
 }
 
-.m-state {
-  padding: 24px 16px;
-  color: var(--aicss-muted);
-  text-align: center;
-}
-.m-sectitle {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--aicss-muted);
-  margin: 10px 16px 6px;
-}
 
 .m-card {
   display: flex;
@@ -874,26 +816,4 @@ onUnmounted(() => {
   justify-content: flex-end;
 }
 
-.m-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 44px 24px 20px;
-  text-align: center;
-  color: var(--aicss-muted);
-}
-.m-empty__icon {
-  font-size: 30px;
-  color: var(--aicss-subtle);
-}
-.m-empty__title {
-  color: var(--aicss-text);
-  margin: 6px 0 0;
-}
-.m-empty__hint {
-  font-size: 12px;
-  margin: 0;
-  line-height: 1.6;
-}
 </style>
