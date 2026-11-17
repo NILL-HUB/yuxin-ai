@@ -154,7 +154,7 @@ export default {
     noDevices: '暂无其他登录设备',
   },
   mine: {
-    myStuff: '我的东西',
+    servicesSection: '服务',
     referral: '分享赚钱',
     deviceManage: '设备管理',
     membershipCenter: '会员中心',
@@ -169,7 +169,7 @@ export default {
     sessionsEmpty: '还没有任何会话',
     sessionsEmptyHint:
       '去「对话」说一句话，云端就会出现在这里；在设备上真正干过活之后，那台设备也会自动加入。',
-    prefSection: '偏好',
+    settingsSection: '设置',
     theme: '主题与外观',
     themeLight: '浅色',
     themeDark: '深色',

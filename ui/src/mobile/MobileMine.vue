@@ -46,9 +46,10 @@
         <p class="m2-note">{{ t('mobile.mine.sessionsRule') }}</p>
       </section>
 
+      <!-- 设置：设备 / 外观 / 新手引导 -->
       <section class="m2-section">
         <div class="m2-section__head">
-          <span class="m2-section__title">{{ t('mobile.mine.myStuff') }}</span>
+          <span class="m2-section__title">{{ t('mobile.mine.settingsSection') }}</span>
         </div>
         <div class="m2-card">
           <button type="button" class="m2-row m2-row--button" @click="goDevices">
@@ -56,19 +57,6 @@
             <span class="m2-row__label">{{ t('mobile.mine.deviceManage') }}</span>
             <icon-right class="m2-row__chev" />
           </button>
-          <button type="button" class="m2-row m2-row--button" @click="goReferral">
-            <icon-share-alt class="m2-row__icon" />
-            <span class="m2-row__label">{{ t('mobile.mine.referral') }}</span>
-            <icon-right class="m2-row__chev" />
-          </button>
-        </div>
-      </section>
-
-      <section class="m2-section">
-        <div class="m2-section__head">
-          <span class="m2-section__title">{{ t('mobile.mine.prefSection') }}</span>
-        </div>
-        <div class="m2-card">
           <button type="button" class="m2-row m2-row--button" @click="goSettings">
             <icon-sun class="m2-row__icon" />
             <span class="m2-row__label">{{ t('mobile.mine.appearance') }}</span>
@@ -83,11 +71,20 @@
         </div>
       </section>
 
+      <!-- 服务：会员中心 / 分享赚钱 -->
       <section class="m2-section">
+        <div class="m2-section__head">
+          <span class="m2-section__title">{{ t('mobile.mine.servicesSection') }}</span>
+        </div>
         <div class="m2-card">
           <button type="button" class="m2-row m2-row--button" @click="goMembership">
-            <icon-user class="m2-row__icon" />
+            <icon-star class="m2-row__icon" />
             <span class="m2-row__label">{{ t('mobile.mine.membershipCenter') }}</span>
+            <icon-right class="m2-row__chev" />
+          </button>
+          <button type="button" class="m2-row m2-row--button" @click="goReferral">
+            <icon-share-alt class="m2-row__icon" />
+            <span class="m2-row__label">{{ t('mobile.mine.referral') }}</span>
             <icon-right class="m2-row__chev" />
           </button>
         </div>

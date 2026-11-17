@@ -155,7 +155,7 @@ export default {
     noDevices: 'No other signed-in devices',
   },
   mine: {
-    myStuff: 'My stuff',
+    servicesSection: 'Services',
     referral: 'Refer & earn',
     deviceManage: 'Devices',
     membershipCenter: 'Membership',
@@ -170,7 +170,7 @@ export default {
     sessionsEmpty: 'No chats yet',
     sessionsEmptyHint:
       'Say something in Chats and the cloud appears here; a device joins once you actually work on it.',
-    prefSection: 'Preferences',
+    settingsSection: 'Settings',
     theme: 'Theme & appearance',
     themeLight: 'Light',
     themeDark: 'Dark',
