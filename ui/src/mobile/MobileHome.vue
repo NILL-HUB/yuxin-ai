@@ -38,6 +38,37 @@
       <p v-if="routing" class="mh__routing">{{ t('mobile.home.routing') }}</p>
 
       <div v-if="voiceMode === 'recording' || voiceMode === 'locked'" class="mh__rec">
+        <!-- 取消落点：指针真的滑到胶囊上才取消（不再按上滑距离判定，避免误触） -->
+        <button
+          v-if="voiceMode === 'recording'"
+          ref="cancelPillEl"
+          type="button"
+          class="mh__cancel"
+          :class="{ 'is-active': gesture === 'cancel' }"
+          @click="abortRecording"
+        >
+          <span class="mh__cancel-x" aria-hidden="true">
+            <svg
+              viewBox="0 0 24 24"
+              width="12"
+              height="12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.6"
+              stroke-linecap="round"
+            >
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </span>
+          <span class="mh__cancel-text">
+            {{
+              gesture === 'cancel'
+                ? t('mobile.home.releaseToCancel')
+                : t('mobile.home.slideUpToCancel')
+            }}
+          </span>
+        </button>
+
         <div class="mh__wave">
           <i v-for="bar in 9" :key="bar" :style="{ height: `${10 + ((bar * 7) % 34)}px` }" />
         </div>
@@ -45,31 +76,17 @@
           {{ t('mobile.home.lockHint') }}
         </p>
         <p v-else>{{ t('mobile.home.listening') }}</p>
-        <div
-          v-if="voiceMode === 'recording'"
-          class="mh__track"
-          :class="{
-            'is-live': gesture === 'live',
-            'is-lock': gesture === 'lock',
-            'is-cancel': gesture === 'cancel',
-          }"
-        >
-          <div class="mh__track-head">
-            <span class="mh__track-side is-left">{{ t('mobile.home.trackLive') }}</span>
-            <span class="mh__track-side is-right">{{ t('mobile.home.trackLock') }}</span>
-          </div>
-          <div class="mh__track-rail">
-            <i
-              class="mh__track-thumb"
-              :style="{ transform: `translateX(${thumbX}px)` }"
-            />
-          </div>
-          <p class="mh__track-hint">
-            <template v-if="gesture === 'cancel'">{{ t('mobile.home.releaseToCancel') }}</template>
-            <template v-else-if="gesture === 'lock'">{{ t('mobile.home.releaseToLock') }}</template>
-            <template v-else-if="gesture === 'live'">{{ t('mobile.home.releaseToLive') }}</template>
-            <template v-else>{{ t('mobile.home.slideHint') }}</template>
-          </p>
+
+        <!-- 左右落点：滑过 90px 才点亮，松手生效 -->
+        <div v-if="voiceMode === 'recording'" class="mh__sides">
+          <span class="mh__side" :class="{ 'is-on': gesture === 'live' }">
+            <i class="mh__side-arrow" aria-hidden="true">←</i>
+            {{ t('mobile.home.trackLive') }}
+          </span>
+          <span class="mh__side" :class="{ 'is-on': gesture === 'lock' }">
+            {{ t('mobile.home.trackLock') }}
+            <i class="mh__side-arrow" aria-hidden="true">→</i>
+          </span>
         </div>
         <div v-else class="mh__lock-actions">
           <button type="button" class="mh__lock-cancel" @click="abortRecording">
@@ -254,13 +271,9 @@ const typing = ref(false)
 const routing = ref(false)
 const voiceMode = ref<VoiceMode>('idle')
 const gesture = ref<'none' | 'lock' | 'live' | 'cancel'>('none')
-const dragX = ref(0)
-const dragY = ref(0)
-/** 轨道滑块位置（clamp 到轨道内，避免拇指跑出轨道）。 */
-const thumbX = computed(() => Math.max(-100, Math.min(100, dragX.value)))
+/** 取消胶囊 DOM：指针命中它的矩形热区才取消（而不是上滑距离）。 */
+const cancelPillEl = ref<HTMLButtonElement | null>(null)
 const resetDrag = () => {
-  dragX.value = 0
-  dragY.value = 0
   gesture.value = 'none'
 }
 const candidates = ref<HomeRouteCandidate[]>([])
@@ -376,18 +389,29 @@ const onPressStart = async (event: PointerEvent) => {
   }
 }
 
-/** 按住后左滑=实时对话；右滑=锁定持续收听；上滑=取消（判定见 voice-gesture.ts）。 */
+/** 指针是否落在取消胶囊（含 12px 扩展热区）。 */
+const isOverCancelPill = (event: PointerEvent) => {
+  const rect = cancelPillEl.value?.getBoundingClientRect()
+  if (!rect) return false
+  const pad = 12
+  return (
+    event.clientX >= rect.left - pad &&
+    event.clientX <= rect.right + pad &&
+    event.clientY >= rect.top - pad &&
+    event.clientY <= rect.bottom + pad
+  )
+}
+
 /**
- * 拖动过程只做可视化（轨道 + 方向高亮），**不在拖动中切换模式**：
- * 2026-11-17 反馈“容易误触”——松手时才按最终位移执行，避免滑到一半就被锁定/进实时。
+ * 按住后左滑=实时对话；右滑=锁定持续收听；指针滑到上方 ✕ 胶囊=取消。
+ * 判定见 voice-gesture.ts（纯函数）；**不在拖动中切换模式**，松手时才执行，
+ * 拖动过程只点亮落点/取消胶囊做反馈——2026-11-17 反馈“容易误触”后的收敛。
  */
 const onPressMove = (event: PointerEvent) => {
   if (voiceMode.value !== 'recording') return
   const dx = event.clientX - pressStartX
   const dy = event.clientY - pressStartY
-  dragX.value = Math.max(-120, Math.min(120, dx))
-  dragY.value = dy
-  gesture.value = resolveVoiceGesture(dx, dy)
+  gesture.value = resolveVoiceGesture(dx, dy, isOverCancelPill(event))
 }
 
 const abortRecording = async () => {
@@ -682,7 +706,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   margin-top: 72px;
 }
 @media (max-height: 720px) {
@@ -696,121 +720,81 @@ onUnmounted(() => {
   font-size: 12px;
   color: var(--aicss-muted);
 }
-/* 滑动轨道（录音态）：左=实时、右=锁定、上滑=取消；松手才生效 */
-.mh__track {
-  width: 300px;
-  max-width: 86vw;
-  margin-top: 14px;
-  display: flex;
-  flex-direction: column;
+/* 取消落点（录音态）：按住后浮在上方，指针碰到才取消——上滑距离不再触发取消 */
+.mh__cancel {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
-  transition: transform 0.16s ease;
-}
-.mh__track.is-cancel {
-  transform: translateY(-10px);
-}
-.mh__track-head {
-  display: flex;
-  justify-content: space-between;
-  font-size: 10.5px;
-  color: var(--aicss-subtle);
-}
-.mh__track-side {
-  transition: color 0.15s ease;
-}
-.mh__track.is-live .is-left,
-.mh__track.is-lock .is-right {
-  color: var(--aicss-accent-text);
-  font-weight: 700;
-}
-.mh__track-rail {
-  position: relative;
-  height: 6px;
+  padding: 8px 16px 8px 10px;
   border-radius: 999px;
-  background: var(--aicss-surface-2);
-  transition: background 0.18s ease;
-}
-.mh__track-rail::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: -4px;
-  bottom: -4px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--aicss-border);
-  transform: translateX(-50%);
-}
-.mh__track.is-live .mh__track-rail {
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--aicss-accent) 24%, var(--aicss-surface-2)),
-    var(--aicss-surface-2)
-  );
-}
-.mh__track.is-lock .mh__track-rail {
-  background: linear-gradient(
-    270deg,
-    color-mix(in srgb, var(--aicss-accent) 24%, var(--aicss-surface-2)),
-    var(--aicss-surface-2)
-  );
-}
-.mh__track.is-cancel .mh__track-rail {
+  border: 1px dashed color-mix(in srgb, var(--aicss-danger) 55%, transparent);
   background: var(--aicss-danger-soft);
+  color: var(--aicss-danger);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform 0.14s ease,
+    background 0.14s ease,
+    border-color 0.14s ease;
 }
-.mh__track-thumb {
-  position: absolute;
-  left: 50%;
-  top: 50%;
+.mh__cancel-x {
   width: 20px;
   height: 20px;
-  margin: -10px 0 0 -10px;
   border-radius: 50%;
-  display: block;
-  background: var(--aicss-accent);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--aicss-accent) 42%, transparent);
-  transition: transform 0.08s linear, background 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--aicss-danger) 18%, transparent);
 }
-.mh__track.is-cancel .mh__track-thumb {
+.mh__cancel.is-active {
+  transform: scale(1.06);
+  border-style: solid;
+  border-color: var(--aicss-danger);
   background: var(--aicss-danger);
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--aicss-danger) 42%, transparent);
+  color: var(--color-white);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--aicss-danger) 35%, transparent);
 }
-.mh__track-hint {
-  margin: 0;
-  min-height: 14px;
-  text-align: center;
-  font-size: 10.5px;
-  color: var(--aicss-subtle);
-  transition: color 0.15s ease;
-}
-.mh__track.is-live .mh__track-hint,
-.mh__track.is-lock .mh__track-hint {
-  color: var(--aicss-accent-text);
-  font-weight: 600;
-}
-.mh__track.is-cancel .mh__track-hint {
-  color: var(--aicss-danger);
-  font-weight: 600;
+.mh__cancel.is-active .mh__cancel-x {
+  background: color-mix(in srgb, var(--color-white) 24%, transparent);
 }
 
-
-.mh__lock-hint {
-  color: var(--aicss-accent-text) !important;
-  font-weight: 600;
-}
-
-.mh__gesture {
+/* 左右落点：滑过 90px 才点亮，松手生效 */
+.mh__sides {
   display: flex;
-  gap: 10px;
-  margin-top: 4px;
-  font-size: 10.5px;
-  color: var(--aicss-subtle);
-}
-.mh__gesture span {
-  padding: 4px 10px;
+  align-items: center;
+  gap: 26px;
+  margin-top: 8px;
+  padding: 7px 18px;
   border-radius: 999px;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
+  background: var(--aicss-surface-2);
+  color: var(--aicss-subtle);
+  font-size: 11.5px;
+}
+.mh__side {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition:
+    color 0.14s ease,
+    transform 0.14s ease;
+}
+.mh__side-arrow {
+  font-style: normal;
+  font-size: 13px;
+  font-weight: 700;
+  opacity: 0.55;
+  transition: opacity 0.14s ease;
+}
+.mh__side.is-on {
+  color: var(--aicss-accent-text);
+  font-weight: 700;
+  transform: scale(1.04);
+}
+.mh__side.is-on .mh__side-arrow {
+  opacity: 1;
 }
 
 .mh__lock-actions {

@@ -61,14 +61,6 @@
             <span class="m2-row__label">{{ t('mobile.mine.referral') }}</span>
             <icon-right class="m2-row__chev" />
           </button>
-          <button type="button" class="m2-row m2-row--button" @click="goSessionManage">
-            <icon-message class="m2-row__icon" />
-            <span class="m2-row__label">{{ t('mobile.mine.sessionManage') }}</span>
-            <span v-if="totalConversations" class="m2-row__value">
-              {{ t('mobile.mine.sessionCount', { count: totalConversations }) }}
-            </span>
-            <icon-right class="m2-row__chev" />
-          </button>
         </div>
       </section>
 
@@ -147,9 +139,6 @@ const creditsLabel = ref('')
 const loggingOut = ref(false)
 
 const accountInitial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
-const totalConversations = computed(() =>
-  placements.value.reduce((sum, item) => sum + (item.count || 0), 0),
-)
 const themeLabel = computed(() => {
   const option = THEME_OPTIONS.find((item) => item.id === themeId.value)
   if (!option) return ''
@@ -208,10 +197,6 @@ const goSettings = () => {
 
 const goDevices = () => {
   void router.push({ path: '/m/devices' })
-}
-
-const goSessionManage = () => {
-  void router.push({ path: '/m/sessions/manage' })
 }
 
 const goReferral = () => {

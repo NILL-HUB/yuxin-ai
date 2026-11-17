@@ -6,20 +6,19 @@ export type VoiceGesture = 'none' | 'cancel' | 'lock' | 'live'
  * 2026-11-17 从 60 提到 90：60px 在手机上太容易误触（按住时手指轻微偏移就进锁定/实时）。
  */
 export const VOICE_GESTURE_THRESHOLD = 90
-/** 上滑取消阈值：比横向略小，避免想取消却滑不到。 */
-export const VOICE_CANCEL_THRESHOLD = 80
 
 /**
- * 根据按下后的累计位移判定手势（**只在松手时执行**；拖动过程仅用于轨道可视化）：
- * - 上滑（纵向占优且超过取消阈值）→ `cancel`；
+ * 根据按下后的累计位移判定手势（**只在松手时执行**；拖动过程仅用于落点高亮）：
+ * - 指针中心进入「取消胶囊」热区（`overCancel`，由调用方按 DOM 矩形命中判定）→ `cancel`；
+ *   取消**不再按纵向位移阈值判定**——必须真的滑到胶囊上才取消，避免上滑误触。
  * - 右滑（横向占优且超过横向阈值）→ `lock`（锁定持续收听）；
  * - 左滑 → `live`（进入实时对话）；
  * - 否则 `none`（正常发送）。
  */
-export function resolveVoiceGesture(dx: number, dy: number): VoiceGesture {
+export function resolveVoiceGesture(dx: number, dy: number, overCancel = false): VoiceGesture {
+  if (overCancel) return 'cancel'
   const absX = Math.abs(dx)
   const absY = Math.abs(dy)
-  if (dy < -VOICE_CANCEL_THRESHOLD && absY >= absX) return 'cancel'
   if (absX < VOICE_GESTURE_THRESHOLD || absX < absY) return 'none'
   return dx > 0 ? 'lock' : 'live'
 }

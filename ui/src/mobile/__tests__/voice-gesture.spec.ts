@@ -21,20 +21,21 @@ describe('resolveVoiceGesture（语音手势）', () => {
     expect(resolveVoiceGesture(-85, 1)).toBe('none')
   })
 
-  it('上滑超过 80px → 取消', () => {
-    expect(resolveVoiceGesture(5, -90)).toBe('cancel')
-    expect(resolveVoiceGesture(40, -85)).toBe('cancel')
+  it('纯上滑但没碰到取消胶囊 → 不取消（发送）', () => {
+    expect(resolveVoiceGesture(0, -140)).toBe('none')
+    expect(resolveVoiceGesture(5, -90)).toBe('none')
+    expect(resolveVoiceGesture(40, -85)).toBe('none')
+  })
+
+  it('指针进入取消胶囊热区 → 取消（与位移无关）', () => {
+    expect(resolveVoiceGesture(0, -140, true)).toBe('cancel')
+    expect(resolveVoiceGesture(0, -30, true)).toBe('cancel')
+    expect(resolveVoiceGesture(120, 0, true)).toBe('cancel')
   })
 
   it('小幅抖动/斜向偏垂直 → 不触发', () => {
     expect(resolveVoiceGesture(10, 5)).toBe('none')
     expect(resolveVoiceGesture(45, 70)).toBe('none')
     expect(resolveVoiceGesture(80, -50)).toBe('none')
-  })
-
-  it('上滑优先于横向（纵向占优时）', () => {
-    expect(resolveVoiceGesture(85, -90)).toBe('cancel')
-    // 横向明显大于纵向时按横向处理（更符合手指意图）
-    expect(resolveVoiceGesture(120, -85)).toBe('lock')
   })
 })
