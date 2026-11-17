@@ -419,6 +419,8 @@ class ChatRunService:
             "status": status.get("status", "queued"),
             "conversation_id": status.get("conversation_id", ""),
             "message_id": status.get("message_id", ""),
+            # 合成引导帧：不占事件游标（`after` 只统计原始帧），前端重连计数需跳过它
+            "synthetic": True,
         }
         return f"event: ping\ndata:{json.dumps(payload, ensure_ascii=False)}\n\n"
 
