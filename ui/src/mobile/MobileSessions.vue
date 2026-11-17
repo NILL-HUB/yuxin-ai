@@ -91,6 +91,16 @@
 
       <!-- 已选位置：时间分区（今天 / 昨天 / 本周 / 更早） -->
       <template v-else>
+        <div v-if="scopedDeviceNotice" class="m-device-notice">
+          <icon-exclamation-circle class="m-device-notice__icon" />
+          <span>
+            {{
+              scopedDeviceNotice === 'offline'
+                ? t('mobile.sessions.deviceOfflineHint', { name: placeLabel })
+                : t('mobile.sessions.deviceRemovedHint')
+            }}
+          </span>
+        </div>
         <section v-for="group in groups" :key="group.key" class="m-group">
           <h2 class="m-group__title">{{ group.label }}</h2>
           <button
@@ -152,6 +162,7 @@ import {
   getScheduleGroups,
 } from '@/shared/services/conversation'
 import type { ConversationPlacement } from '@/shared/services/conversation'
+import { listDesktopDevices } from '@/shared/services/desktop-device'
 import type { RecentConversation, ScheduleGroup } from '@/shared/models/conversation'
 import MobileTopBar from './components/MobileTopBar.vue'
 import MobilePlacePicker from './MobilePlacePicker.vue'
@@ -174,10 +185,23 @@ const scheduleSheetVisible = ref(false)
 const activeScheduleGroup = ref<ScheduleGroup | null>(null)
 const loading = ref(false)
 const deviceNames = ref<Record<string, string>>({})
+/**
+ * 设备位置提示：offline=设备离线（历史会话仍可看，但不能在它上面继续干活）；
+ * removed=设备已解绑（历史会话仍在）。空串=无提示。
+ *
+ * 在线态由后端 `/desktop/devices` 读时计算（`DEVICE_ONLINE_TTL_SECONDS`），前端只消费，
+ * 不按 status/时间自行二次判定。
+ */
+const scopedDeviceNotice = ref<'' | 'offline' | 'removed'>('')
 /** 排序字段：默认按更新时间（与 ZCode 手机端默认一致） */
 const sortBy = ref<'updated' | 'created'>('updated')
 
 const scopedPlace = computed(() => String(route.query.place || '').trim())
+/** 当前位置若是设备则返回 device_id，云端/未选位置返回空串。 */
+const scopedDeviceId = computed(() => {
+  const scope = scopedPlace.value
+  return scope && scope !== 'cloud' ? scope : ''
+})
 
 const headTitle = computed(() =>
   placeLabel.value
@@ -270,11 +294,29 @@ const load = async () => {
     scheduleGroups.value = []
     const recentResp = await getRecentConversations(50, scopedPlace.value)
     items.value = (recentResp.data || []) as SessionItem[]
+    void loadScopedDeviceNotice()
   } catch {
     items.value = []
     placements.value = []
   } finally {
     loading.value = false
+  }
+}
+
+/** 探测当前设备位置的在线/解绑状态（失败静默，不误报）。 */
+const loadScopedDeviceNotice = async () => {
+  scopedDeviceNotice.value = ''
+  if (!scopedDeviceId.value) return
+  try {
+    const resp = await listDesktopDevices()
+    const device = (resp.data || []).find((item) => item.device_id === scopedDeviceId.value)
+    if (!device) {
+      scopedDeviceNotice.value = 'removed'
+      return
+    }
+    scopedDeviceNotice.value = device.status === 'online' ? '' : 'offline'
+  } catch {
+    scopedDeviceNotice.value = ''
   }
 }
 
@@ -326,6 +368,27 @@ watch(() => route.query.place, load)
 </script>
 
 <style scoped>
+
+/* 设备位置提示条：离线/已解绑时说明「历史仍可看、但不能在设备上继续执行」 */
+.m-device-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 14px 0;
+  padding: 10px 12px;
+  border-radius: var(--aicss-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--aicss-warning) 45%, transparent);
+  background: var(--aicss-warning-soft);
+  color: var(--aicss-text);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.m-device-notice__icon {
+  color: var(--aicss-warning);
+  font-size: 14px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
 
 /* 管理入口（位置视图） */
 .m-managebtn {

@@ -31,6 +31,8 @@
 - **先位置、后时间**：首层按 `GET /conversations/placements` 列出「有会话的位置」（云端置顶、设备按最近活跃；某位置清零后自动消失）；点入 `?place=cloud|<device_id>` 再看该位置的会话；
 - 组内按时间分区（今天 / 昨天 / 本周 / 更早），卡片=标题 + 「位置 · 相对时间」+ 运行/完成徽标（运行=主题强调色、完成=success 语义色）；支持更新时间 / 创建时间排序切换（位置内视图收为图标按钮，避免顶栏拥挤）；
 - **导航闭环**：根级与位置内视图都有返回（深链直达时回落到 `/m/home`），不再依赖系统手势；
+- **设备离线/解绑提示**：位置视图进入前探测 `/desktop/devices` 的读时状态（后端 `DEVICE_ONLINE_TTL_SECONDS` 权威），离线显示「历史会话仍可查看；要让它继续干活请先在电脑上打开桌面端」，已解绑显示「不能再在它上面执行」——避免用户把「看不到/不能继续」误判为数据丢失；
+- **计数与列表同源（2026-11-17 修复）**：`device_scope` 在「取最近 N 条消息」**之前**应用（消息查询 join conversation）。此前先截断再过滤，云端会话多、更新频繁时会把设备上的旧会话挤出扫描窗口，表现为入口显示「10 个会话」、点进去空列表；
 - 右上 **+** 新建会话（先选执行环境，与首屏共用 `MobilePlacePicker`）；位置视图右上「管理」→ `/m/sessions/manage`（**唯一入口**：从「我的」会话分组或会话记录的位置分组进入，不再在「我的」另设独立入口）；
 - **会话管理**（`/m/sessions/manage`）：多选删除（进回收站 7 天）/ 单条重命名；**不做置顶**（后端无接口）。
 
@@ -100,7 +102,7 @@
 | 能力 | 入口 | 说明 |
 |---|---|---|
 | 会话位置聚合 | `GET /conversations/placements` | 只返回产生过会话的位置（云端置顶、设备按最近活跃），计数与列表口径一致 |
-| 会话位置过滤 | `GET /conversations/recent?device_id=cloud\|<id>` | 缺省为既有混排（桌面端行为不变） |
+| 会话位置过滤 | `GET /conversations/recent?device_id=cloud\|<id>` | 缺省为既有混排（桌面端行为不变）。**位置条件在消息截断前生效**（join conversation），保证入口计数与列表口径一致；返回 `desktop_device_id`/`is_running`，设备在线态由 `/desktop/devices` 的读时计算提供 |
 | 主页会话路由 | `POST /assistant-agent/home-route` | 只读：指代检测 + 最近会话词面检索 + 轻量模型精判，返回 `new/resume/clarify` 与候选；不创建会话；阈值/超时在 admin `home_routing` |
 | 列表字段 | `recent` 返回 `desktop_device_id` + `is_running` | 移动端位置标识与运行徽标的数据源 |
 | 执行态标记 | Redis `agent:conv-running:<id>`（TTL 600s） | 写入/清除由 **Celery 对话任务**负责（任务拿到 conversation_id 后 mark，finally unmark）；不再由 SSE 生命周期控制 |

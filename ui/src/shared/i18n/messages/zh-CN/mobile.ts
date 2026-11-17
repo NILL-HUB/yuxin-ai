@@ -115,6 +115,9 @@ export default {
     newChat: '新建会话',
     locationsTitle: '会话',
     locationsHint: '只有产生过会话的位置才出现；云端默认置顶，点位置进去继续聊。',
+    deviceOfflineHint:
+      '「{name}」当前离线：历史会话仍可查看；要让它继续在上面干活，请先在电脑上打开桌面端。',
+    deviceRemovedHint: '这台设备已解绑：历史会话仍可查看，但不能再在它上面执行。',
     count: '{count} 个会话',
     manage: '管理',
     sortLabel: '排序方式',

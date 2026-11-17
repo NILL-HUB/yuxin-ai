@@ -115,6 +115,9 @@ export default {
     newChat: 'New chat',
     locationsTitle: 'Sessions',
     locationsHint: 'Only locations with sessions appear here. Cloud is pinned first; open one to continue.',
+    deviceOfflineHint:
+      '"{name}" is offline: past sessions are still viewable; open the desktop app on that computer to run new work there.',
+    deviceRemovedHint: 'This device was unlinked: past sessions are still viewable, but it can no longer run work.',
     count: '{count} sessions',
     manage: 'Manage',
     sortLabel: 'Sort',
