@@ -1,9 +1,19 @@
 #!/bin/bash
 # 前端生产模式：编译产物塞进 nginx 镜像（体积小），切换回标准部署
+#
+# 用法：
+#   docker/ui-prod.sh              常规构建（命中 Docker 层缓存，最快）
+#   docker/ui-prod.sh --no-cache   强制全量重建（源码已改但产物仍旧时的兜底）
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-docker compose -f "$SCRIPT_DIR/docker-compose.yaml" build llmops-ui
+BUILD_ARGS=()
+if [ "${1:-}" = "--no-cache" ]; then
+  BUILD_ARGS+=(--no-cache)
+  echo "已启用 --no-cache：忽略层缓存，全量重建前端产物。"
+fi
+
+docker compose -f "$SCRIPT_DIR/docker-compose.yaml" build "${BUILD_ARGS[@]}" llmops-ui
 docker compose -f "$SCRIPT_DIR/docker-compose.yaml" up -d llmops-ui
 # UI 重建后重启 nginx，重新生成其上游配置（见项目规范：UI 重建后必须重启 nginx）
 docker restart llmops-nginx
