@@ -86,7 +86,7 @@
 | 层 | 单一实现 | 说明 |
 |---|---|---|
 | 页面骨架/间距 | `ui/src/mobile/ui.css`（`m2-*` 基座 + 过渡期 `m-*` 统一值） | 页面左右留白统一 14px；卡片 `m2-card`（表面色 + 边框 + 圆角 + 卡片阴影）；列表行 `m2-row`（整行可点 + 分隔线）；空/加载态 `m-empty` / `m-state`；区块标题 `m-sectitle` / `m2-section__title` 统一 12px/600/muted |
-| 顶栏 | `ui/src/mobile/components/MobileTopBar.vue` | 返回 + 标题 + `right` 插槽；`plain` 变体用于非吸顶场景；**页面不再各写 header** |
+| 顶栏 | `ui/src/mobile/components/MobileTopBar.vue` | 返回 + 标题 + `right` 插槽；`plain` 变体用于非吸顶场景；**页面不再各写 header**。返回按钮是全端唯一实现 `.m2-back`：38px 白底圆钮 + 边框 + 轻阴影 + 深色箭头（会话详情页同一份），避免「找不到返回」；顶栏/首页/会话头统一加 `env(safe-area-inset-top)`，防止刘海与状态栏压住入口 |
 | 入口壳 | `MobileShell.vue` | 纯容器（`router-view` + 首次引导判定），无 tabbar/drawer；`use-mobile-shell.ts` 只保留 `place/onboarded` 与 UA 判定 |
 | 卡片化二级页 | 我的 / 设置 / 会话记录 / 会话管理 / 设备 / 审批 / 会员中心 / 分享赚钱 | 分组标题 + 白卡 + 行分隔；会话管理底部操作条改为 sticky（`重命名 / 删除`）；会员/分享页 hero 卡用主题强调色渐变，选中套餐带勾选与高亮 |
 | 颜色 | 只用主题 token | 移动端已清零硬编码 hex/rgb：强调文字 `--color-white`、危险 `--aicss-danger(-soft)`、成功 `--aicss-success`、遮罩 `--color-mask-bg`、阴影 `--aicss-shadow-*` |

@@ -507,7 +507,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px 4px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 4px;
 }
 .mh__brand {
   display: flex;

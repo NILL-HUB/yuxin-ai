@@ -3,7 +3,7 @@
     <header class="m-chat__head">
       <button
         type="button"
-        class="m-iconbtn"
+        class="m2-back"
         :aria-label="t('mobile.chat.back')"
         @click="goBack"
       >
@@ -870,7 +870,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px 4px;
+  padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 4px;
   flex: 0 0 auto;
 }
 .m-chat__title {
