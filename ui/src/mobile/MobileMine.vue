@@ -56,6 +56,11 @@
             <span class="m2-row__label">{{ t('mobile.mine.deviceManage') }}</span>
             <icon-right class="m2-row__chev" />
           </button>
+          <button type="button" class="m2-row m2-row--button" @click="goReferral">
+            <icon-share-alt class="m2-row__icon" />
+            <span class="m2-row__label">{{ t('mobile.mine.referral') }}</span>
+            <icon-right class="m2-row__chev" />
+          </button>
           <button type="button" class="m2-row m2-row--button" @click="goSessionManage">
             <icon-message class="m2-row__icon" />
             <span class="m2-row__label">{{ t('mobile.mine.sessionManage') }}</span>
@@ -209,8 +214,12 @@ const goSessionManage = () => {
   void router.push({ path: '/m/sessions/manage' })
 }
 
+const goReferral = () => {
+  void router.push({ path: '/m/referral' })
+}
+
 const goMembership = () => {
-  void router.push({ path: '/membership' })
+  void router.push({ path: '/m/membership' })
 }
 
 const restartOnboarding = () => {

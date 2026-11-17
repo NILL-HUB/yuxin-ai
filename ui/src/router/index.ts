@@ -209,6 +209,16 @@ const router = createRouter({
           name: 'mobile-settings',
           component: () => import('@/mobile/MobileSettings.vue'),
         },
+        {
+          path: 'membership',
+          name: 'mobile-membership',
+          component: () => import('@/mobile/MobileMembership.vue'),
+        },
+        {
+          path: 'referral',
+          name: 'mobile-referral',
+          component: () => import('@/mobile/MobileReferral.vue'),
+        },
       ],
     },
     // 移动端管理台属于管理端代码面：桌面安装包面向普通用户，构建时整段排除，
