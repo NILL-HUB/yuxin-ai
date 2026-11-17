@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>钰见我 · PC 客户端：完整面板 ↔ 组件（互斥切换）原型</title>
+<style>
+  /* ============================================================
+     仅 PC 客户端（Electron）：完整面板 与 组件 二选一，互斥显示
+     Web 端不提供此切换：手机 → 移动端；桌面浏览器 → 完整面板
+     - 仅评审，不参与构建；token 取自 theme.css（barbie / barbie-dark）
+     ============================================================ */
+  :root {
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --st-run: #2d6bff; --st-wait: #e08a00; --st-done: #0e9f6e;
+  }
+  [data-theme="light"] {
+    --surface: #fffafc; --surface2: #fff0f6; --brand: #e91e63; --brand-soft: #fce4ec;
+    --brand-text: #c2185b; --border: #f8d8e6; --border-strong: #f0bcd2;
+    --text: #310015; --text2: #5a1f3a; --muted: #a64b74; --subtle: #c988a6;
+    --island: #1a1116; --island-text: #f8e9f0;
+    --radius-lg: 22px;
+    --shadow-pop: 0 10px 26px rgba(0, 0, 0, .22), 0 34px 80px rgba(0, 0, 0, .30);
+    --shadow-card: 0 2px 8px rgba(233, 30, 99, .06), 0 10px 26px rgba(233, 30, 99, .08);
+    --desk: #d9e0ea; --desk-card: #ffffff; --desk-line: #e5eaf2;
+    --desk-text: #0f172a; --desk-muted: #8a97a8;
+  }
+  [data-theme="dark"] {
+    --surface: #24101b; --surface2: #2e1622; --brand: #ff4d8d; --brand-soft: rgba(255, 77, 141, .16);
+    --brand-text: #ff8fb6; --border: #3a1b2a; --border-strong: #4d2538;
+    --text: #ffe8f1; --text2: #f2c9da; --muted: #c07d9b; --subtle: #8f5c74;
+    --island: #0b0b0e; --island-text: #f3e6ec;
+    --radius-lg: 22px;
+    --shadow-pop: 0 12px 30px rgba(0, 0, 0, .55), 0 40px 90px rgba(0, 0, 0, .65);
+    --shadow-card: 0 4px 14px rgba(0, 0, 0, .35);
+    --desk: #0d1117; --desk-card: #171e28; --desk-line: #232c39;
+    --desk-text: #e2e8f0; --desk-muted: #7b8798;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { font-family: var(--font); background: #0f1218; -webkit-font-smoothing: antialiased; }
+
+  .proto-bar {
+    position: sticky; top: 0; z-index: 60; display: flex; align-items: center; gap: 14px;
+    padding: 12px 24px; background: #111827; color: #e5e7eb; font-size: 13px;
+  }
+  .proto-bar strong { color: #fff; }
+  .proto-bar .sep { width: 1px; height: 18px; background: #374151; }
+  .proto-bar .warn { color: #fbbf24; }
+  .proto-bar button {
+    font: inherit; cursor: pointer; border: 1px solid #374151; background: #1f2937;
+    color: #d1d5db; padding: 5px 12px; border-radius: 999px;
+  }
+  .proto-bar button.on { background: #fff; color: #111827; border-color: #fff; }
+
+  .stage { padding: 26px 24px 70px; display: flex; flex-direction: column; align-items: center; gap: 26px; }
+  .board-wrap { width: 1440px; max-width: 100%; }
+  .board-cap { display: flex; align-items: baseline; gap: 10px; margin: 0 2px 10px; font-size: 13px; color: #94a3b8; }
+  .board-cap b { color: #f1f5f9; font-size: 14px; }
+  .board-cap .exclusive {
+    margin-left: auto; font-size: 11px; color: #fbbf24;
+    border: 1px solid rgba(251, 191, 36, .4); background: rgba(251, 191, 36, .1);
+    padding: 3px 9px; border-radius: 999px;
+  }
+
+  .board {
+    position: relative; width: 1440px; height: 900px; overflow: hidden;
+    border-radius: 18px; box-shadow: 0 30px 80px rgba(0, 0, 0, .45);
+    color: var(--text); background: var(--desk);
+  }
+
+  /* ---------- 桌面背景：其它应用窗口 ---------- */
+  .desk-win {
+    position: absolute; background: var(--desk-card); border: 1px solid var(--desk-line);
+    border-radius: 12px; box-shadow: 0 18px 50px rgba(0, 0, 0, .18); overflow: hidden;
+  }
+  .desk-win .bar {
+    height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+    border-bottom: 1px solid var(--desk-line); font-size: 11.5px; color: var(--desk-muted);
+  }
+  .desk-win .bar i { width: 8px; height: 8px; border-radius: 50%; background: var(--desk-line); }
+  .desk-win .body { padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .desk-win .line { height: 9px; border-radius: 5px; background: var(--desk-line); }
+  .desk-win .line.w70 { width: 70%; }
+  .desk-win .line.w50 { width: 50%; }
+  .desk-win .block { height: 90px; border-radius: 8px; background: var(--desk-line); opacity: .55; }
+
+  /* ---------- 完整面板窗口（Electron 主窗口） ---------- */
+  .app-win {
+    position: absolute; inset: 24px; background: var(--desk-card); border-radius: 14px;
+    border: 1px solid var(--desk-line); box-shadow: 0 24px 70px rgba(0, 0, 0, .28);
+    display: flex; overflow: hidden;
+  }
+  [data-theme="light"] .app-win { background: #fff; }
+  .app-nav { width: 230px; border-right: 1px solid var(--desk-line); padding: 18px 14px; display: flex; flex-direction: column; }
+  .app-logo { display: flex; align-items: center; gap: 9px; margin-bottom: 22px; }
+  .app-logo i { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, #e91e63, #ff8fb6); color: #fff; font-style: normal; font-size: 12px; font-weight: 800; }
+  .app-logo span { font-size: 13px; font-weight: 700; color: var(--desk-text); }
+  .app-item { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 9px; font-size: 12.5px; color: var(--desk-muted); }
+  .app-item.on { background: var(--brand-soft); color: var(--brand-text); font-weight: 600; }
+  .app-item i { width: 14px; height: 14px; border-radius: 4px; background: currentColor; opacity: .35; }
+  .app-foot { margin-top: auto; padding-top: 14px; border-top: 1px solid var(--desk-line); }
+  .mode-switch {
+    display: flex; align-items: center; gap: 10px; padding: 10px 11px; border-radius: 11px;
+    background: var(--brand-soft); border: 1px solid var(--border);
+  }
+  .mode-switch .ms-ic { width: 30px; height: 30px; border-radius: 9px; background: #fff; display: grid; place-items: center; }
+  .mode-switch .ms-ic svg { width: 15px; height: 15px; color: var(--brand-text); }
+  .mode-switch .ms-main { flex: 1; }
+  .mode-switch .ms-title { font-size: 12px; font-weight: 700; color: var(--text); }
+  .mode-switch .ms-sub { font-size: 10px; color: var(--muted); margin-top: 1px; }
+  .mode-switch .ms-go { font-size: 10.5px; font-weight: 700; color: var(--brand-text); }
+  .app-main { flex: 1; padding: 26px 32px; }
+  .app-title { font-size: 19px; font-weight: 700; color: var(--desk-text); margin: 6px 0 6px; }
+  .app-sub { font-size: 12.5px; color: var(--desk-muted); margin-bottom: 22px; }
+  .app-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .app-tile { height: 118px; border-radius: 12px; border: 1px solid var(--desk-line); background: var(--desk-card); }
+  .app-tile.tall { height: 260px; grid-column: span 2; }
+
+  /* ---------- 组件窗口（无边框置顶悬浮） ---------- */
+  .widget-win {
+    position: absolute; left: 50%; top: 22px; transform: translateX(-50%);
+    border-radius: 999px; background: var(--island); color: var(--island-text);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, .35), 0 3px 10px rgba(0, 0, 0, .25);
+    display: flex; align-items: center; gap: 10px; padding: 0 10px 0 14px;
+    width: 470px; height: 54px;
+  }
+  .widget-win .dotmark {
+    width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #e91e63, #ff8fb6); color: #fff; font-size: 10.5px; font-weight: 800;
+  }
+  .widget-win .ph { flex: 1; font-size: 12.5px; color: rgba(255, 255, 255, .6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .widget-win .mic-mini { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, .1); color: #fff; }
+  .widget-win .mic-mini svg { width: 16px; height: 16px; }
+  .widget-win .bell { position: relative; width: 22px; height: 22px; display: grid; place-items: center; }
+  .widget-win .bell::before { content: ""; width: 13px; height: 13px; border-radius: 7px 7px 3px 3px; background: rgba(255, 255, 255, .55); }
+  .widget-win .bell::after {
+    content: "2"; position: absolute; top: -3px; right: -4px; min-width: 14px; height: 14px; padding: 0 3px;
+    border-radius: 999px; background: var(--st-wait); color: #fff; font-size: 9px; font-weight: 800;
+    display: grid; place-items: center; border: 1.5px solid var(--island);
+  }
+  .widget-win .avatar-mini {
+    width: 30px; height: 30px; border-radius: 50%; background: linear-gradient(135deg, #e91e63, #ff8fb6);
+    color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center;
+  }
+  .widget-win .expand {
+    width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+    background: rgba(255, 255, 255, .12); color: #fff;
+  }
+  .widget-win .expand svg { width: 14px; height: 14px; }
+  .widget-win .kbd { font-size: 9.5px; color: rgba(255, 255, 255, .5); border: 1px solid rgba(255, 255, 255, .18); border-radius: 5px; padding: 2px 5px; }
+
+  /* 组件展开：同窗口向下长成面板 */
+  .widget-panel {
+    position: absolute; left: 50%; top: 84px; transform: translateX(-50%);
+    width: 470px; border-radius: var(--radius-lg); overflow: hidden;
+    background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-pop);
+  }
+  .wp-head { padding: 14px 14px 10px; }
+  .big-input {
+    display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 8px 0 16px;
+    border-radius: 15px; border: 1px solid var(--border-strong); background: var(--surface2);
+  }
+  .big-input .ph { flex: 1; font-size: 13px; color: var(--subtle); }
+  .big-input .mic {
+    width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; color: #fff;
+    background: linear-gradient(135deg, #e91e63, #ff7eb3);
+  }
+  .big-input .mic svg { width: 18px; height: 18px; }
+  .panel-meta { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+  .chip { font-size: 10.5px; padding: 3px 9px; border-radius: 999px; color: var(--text2); background: var(--surface2); border: 1px solid var(--border); }
+  .chip.brand { color: var(--brand-text); background: var(--brand-soft); border-color: transparent; }
+  .panel-sec { padding: 0 14px 12px; }
+  .sec-title { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; color: var(--subtle); margin: 8px 2px 6px; text-transform: uppercase; }
+  .recent-row { display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 12px; }
+  .recent-row .r-ic { width: 28px; height: 28px; border-radius: 9px; background: var(--brand-soft); display: grid; place-items: center; }
+  .recent-row .r-ic::after { content: ""; width: 12px; height: 12px; border-radius: 4px; background: var(--brand); opacity: .6; }
+  .recent-row .r-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .recent-row .r-name { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .recent-row .r-meta { font-size: 10.5px; color: var(--subtle); }
+  .badge-run { font-size: 9.5px; font-weight: 700; color: var(--st-run); background: rgba(45, 107, 255, .1); padding: 2px 7px; border-radius: 999px; }
+  .badge-done { font-size: 9.5px; font-weight: 700; color: var(--st-done); background: rgba(14, 159, 110, .12); padding: 2px 7px; border-radius: 999px; }
+  .quick { display: flex; gap: 8px; padding: 0 14px 14px; }
+  .quick-btn {
+    flex: 1; height: 40px; border-radius: 11px; border: 1px solid var(--border); background: var(--surface);
+    display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--text2);
+  }
+  .quick-btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .panel-foot {
+    display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border);
+    font-size: 10.5px; color: var(--subtle);
+  }
+  .panel-foot .link { margin-left: auto; color: var(--brand-text); font-weight: 700; }
+  .panel-foot .k { border: 1px solid var(--border-strong); border-radius: 5px; padding: 1px 5px; }
+
+  /* 互斥提示标记（原型标注，非产品 UI） */
+  .callout {
+    position: absolute; display: flex; align-items: center; gap: 8px;
+    padding: 8px 13px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+    background: rgba(17, 24, 39, .82); color: #fde68a; border: 1px solid rgba(251, 191, 36, .45);
+  }
+  .callout::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #fbbf24; }
+
+  /* 切换入口小卡（画板 04） */
+  .switch-card {
+    position: absolute; width: 420px; border-radius: 16px; background: var(--surface);
+    border: 1px solid var(--border); box-shadow: var(--shadow-card); overflow: hidden;
+  }
+  .switch-card .sc-title { padding: 12px 14px; font-size: 12.5px; font-weight: 700; color: var(--text); border-bottom: 1px solid var(--border); }
+  .switch-card .sc-body { padding: 14px; }
+  .full-switch {
+    display: flex; align-items: center; gap: 11px; padding: 12px; border-radius: 12px;
+    background: var(--brand-soft); border: 1px solid var(--border);
+  }
+  .full-switch .fs-ic { width: 34px; height: 34px; border-radius: 10px; background: #fff; display: grid; place-items: center; }
+  .full-switch .fs-ic svg { width: 17px; height: 17px; color: var(--brand-text); }
+  .full-switch .fs-main { flex: 1; }
+  .full-switch .fs-t { font-size: 12.5px; font-weight: 700; color: var(--text); }
+  .full-switch .fs-d { font-size: 10.5px; color: var(--muted); margin-top: 1px; }
+  .full-switch .fs-go { font-size: 11px; font-weight: 700; color: var(--brand-text); }
+  .tray-menu {
+    width: 220px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border);
+    box-shadow: var(--shadow-pop); padding: 6px; font-size: 12px; color: var(--text2);
+  }
+  .tray-menu .tm-item { padding: 8px 10px; border-radius: 8px; }
+  .tray-menu .tm-item.on { background: var(--brand-soft); color: var(--brand-text); font-weight: 700; }
+  .tray-menu .tm-sep { height: 1px; background: var(--border); margin: 5px 6px; }
+
+  /* 首次启动二选一 */
+  .first-card {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: 560px; border-radius: 20px; background: var(--surface); border: 1px solid var(--border);
+    box-shadow: var(--shadow-pop); overflow: hidden;
+  }
+  .first-card .fc-head { padding: 22px 24px 6px; }
+  .first-card .fc-title { font-size: 18px; font-weight: 800; color: var(--text); }
+  .first-card .fc-sub { font-size: 12.5px; color: var(--muted); margin-top: 6px; line-height: 1.6; }
+  .first-card .fc-body { padding: 16px 24px 8px; display: flex; gap: 12px; }
+  .fc-option {
+    flex: 1; padding: 16px; border-radius: 14px; border: 1.5px solid var(--border); background: var(--surface);
+  }
+  .fc-option.on { border-color: var(--brand); background: var(--brand-soft); }
+  .fc-option .fo-ic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: #fff; margin-bottom: 10px; }
+  .fc-option .fo-ic svg { width: 20px; height: 20px; color: var(--brand-text); }
+  .fc-option .fo-t { font-size: 14px; font-weight: 800; color: var(--text); }
+  .fc-option .fo-tag { font-size: 9.5px; font-weight: 700; color: #fff; background: var(--brand); border-radius: 999px; padding: 2px 7px; margin-left: 6px; }
+  .fc-option .fo-d { font-size: 11px; color: var(--muted); line-height: 1.55; margin-top: 6px; }
+  .first-card .fc-foot { padding: 8px 24px 22px; display: flex; align-items: center; gap: 10px; }
+  .first-card .fc-note { font-size: 10.5px; color: var(--subtle); flex: 1; }
+  .first-card .fc-btn { padding: 11px 22px; border-radius: 999px; font-size: 12.5px; font-weight: 700; }
+  .first-card .fc-btn.ghost { color: var(--muted); }
+  .first-card .fc-btn.main { background: var(--brand); color: #fff; }
+</style>
+</head>
+<body data-theme="light">
+  <div class="proto-bar">
+    <strong>PC 客户端 · 完整面板 ↔ 组件（互斥）</strong>
+    <span class="sep"></span>
+    <span>仅 PC 客户端（Electron）：一次只显示一种，切换时隐藏另一个</span>
+    <span class="sep"></span>
+    <span class="warn">Web 不提供此切换：手机 → 移动端；桌面浏览器 → 完整面板</span>
+    <span class="sep"></span>
+    <span>主题</span>
+    <button id="btn-light" class="on" onclick="setTheme('light')">柔粉</button>
+    <button id="btn-dark" onclick="setTheme('dark')">深色</button>
+  </div>
+
+  <div class="stage">
+    <!-- 01 完整模式 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>01 · 完整面板（模式一）</b><span>现有主窗口：侧栏 + 工作台 + 知识库/应用/工作流/会话管理全在</span><span class="exclusive">组件窗口此时隐藏</span></div>
+      <div class="board">
+        <div class="app-win">
+          <div class="app-nav">
+            <div class="app-logo"><i>钰</i><span>钰见我</span></div>
+            <div class="app-item on"><i></i>工作台</div>
+            <div class="app-item"><i></i>会话</div>
+            <div class="app-item"><i></i>知识库</div>
+            <div class="app-item"><i></i>应用</div>
+            <div class="app-item"><i></i>工作流</div>
+            <div class="app-foot">
+              <div class="mode-switch">
+                <span class="ms-ic">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 15h6"/></svg>
+                </span>
+                <span class="ms-main"><span class="ms-title">切换到组件</span><span class="ms-sub">只留悬浮胶囊，主窗口隐藏</span></span>
+                <span class="ms-go">切换 →</span>
+              </div>
+            </div>
+          </div>
+          <div class="app-main">
+            <div class="app-title">下午好，NILL</div>
+            <div class="app-sub">完整面板：知识库 / 应用 / 工作流 / 会话管理都在这里。</div>
+            <div class="app-grid">
+              <div class="app-tile tall"></div><div class="app-tile"></div>
+              <div class="app-tile"></div><div class="app-tile"></div><div class="app-tile"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 02 组件·收起 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>02 · 组件（模式二 · 收起）</b><span>无边框置顶悬浮胶囊；点击展开，⌘⇧空格 唤起</span><span class="exclusive">完整面板主窗口此时隐藏</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 60px; top: 120px; width: 620px; height: 520px;">
+          <div class="bar"><i></i><i></i><i></i><span style="margin-left:8px;">季度报表.xlsx — Excel</span></div>
+          <div class="body">
+            <div class="line w50"></div><div class="block"></div>
+            <div class="line w70"></div><div class="block" style="height:120px;"></div>
+          </div>
+        </div>
+        <div class="desk-win" style="right: 60px; top: 220px; width: 560px; height: 420px;">
+          <div class="bar"><i></i><i></i><i></i><span style="margin-left:8px;">项目文档 — 浏览器</span></div>
+          <div class="body">
+            <div class="line w70"></div><div class="line"></div><div class="line w50"></div>
+            <div class="block" style="height:160px;"></div>
+          </div>
+        </div>
+
+        <div class="widget-win">
+          <span class="dotmark">钰</span>
+          <span class="ph">对小钰说…「总结今天的会话」</span>
+          <span class="mic-mini">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+            </svg>
+          </span>
+          <span class="bell"></span>
+          <span class="avatar-mini">N</span>
+          <span class="expand">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+          </span>
+        </div>
+
+        <div class="callout" style="right: 40px; bottom: 34px;">组件模式下主窗口不可见 · 托盘/胶囊可切回</div>
+      </div>
+    </div>
+
+    <!-- 03 组件·展开 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>03 · 组件（展开）</b><span>同一窗口向下展开：输入 / 最近会话 / 快捷；底部「展开完整面板」= 切模式</span><span class="exclusive">完整面板主窗口仍隐藏</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 80px; top: 180px; width: 600px; height: 520px;">
+          <div class="bar"><i></i><i></i><i></i><span style="margin-left:8px;">季度报表.xlsx — Excel</span></div>
+          <div class="body"><div class="line w50"></div><div class="block"></div><div class="block" style="height:120px;"></div></div>
+        </div>
+
+        <div class="widget-win">
+          <span class="dotmark">钰</span>
+          <span class="ph">直接说，我来办</span>
+          <span class="mic-mini">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+            </svg>
+          </span>
+          <span class="bell"></span>
+          <span class="avatar-mini">N</span>
+          <span class="expand">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6" /></svg>
+          </span>
+        </div>
+
+        <div class="widget-panel">
+          <div class="wp-head">
+            <div class="big-input">
+              <span class="ph">说点什么，或按住右边说话…</span>
+              <span class="mic">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+                </svg>
+              </span>
+            </div>
+            <div class="panel-meta"><span class="chip brand">云端</span><span class="chip">小钰</span><span class="chip">Enter 发送</span></div>
+          </div>
+          <div class="panel-sec">
+            <div class="sec-title">最近会话</div>
+            <div class="recent-row">
+              <span class="r-ic"></span>
+              <span class="r-main"><span class="r-name">桌面项目日报整理并发送</span><span class="r-meta">云端 · 2 分钟前</span></span>
+              <span class="badge-run">运行中</span>
+            </div>
+            <div class="recent-row">
+              <span class="r-ic" style="background: rgba(224,138,0,.12);"></span>
+              <span class="r-main"><span class="r-name">秋日穿搭视频导出</span><span class="r-meta">我的电脑 · 离线 · 1 小时前</span></span>
+              <span class="badge-done">已完成</span>
+            </div>
+          </div>
+          <div class="quick"><div class="quick-btn primary">新对话</div><div class="quick-btn">全部会话</div><div class="quick-btn">审批 2</div></div>
+          <div class="panel-foot">
+            <span class="k">Esc</span><span>收起</span>
+            <span class="link">展开完整面板 →</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 04 切换入口 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>04 · 切换入口（三个地方都能切）</b><span>完整面板侧栏底部 / 组件胶囊 / 托盘菜单；切换即隐藏另一个窗口</span></div>
+      <div class="board">
+        <div class="switch-card" style="left: 70px; top: 120px;">
+          <div class="sc-title">① 完整面板 · 侧栏底部</div>
+          <div class="sc-body">
+            <div class="full-switch">
+              <span class="fs-ic">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 15h6"/></svg>
+              </span>
+              <span class="fs-main"><span class="fs-t">切换到组件</span><span class="fs-d">主窗口隐藏，只留悬浮胶囊</span></span>
+              <span class="fs-go">切换 →</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="switch-card" style="left: 510px; top: 120px;">
+          <div class="sc-title">② 组件胶囊 · 右侧上传按钮 = 展开</div>
+          <div class="sc-body">
+            <div class="widget-win" style="position: static; transform: none; width: 100%; height: 50px;">
+              <span class="dotmark">钰</span>
+              <span class="ph">直接说，我来办</span>
+              <span class="mic-mini">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+                </svg>
+              </span>
+              <span class="expand" style="background: linear-gradient(135deg,#e91e63,#ff7eb3);">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+              </span>
+            </div>
+            <div style="margin-top:10px;font-size:11px;color:var(--muted);">展开后底部固定「展开完整面板 →」（切模式，不是新开窗口）</div>
+          </div>
+        </div>
+
+        <div class="switch-card" style="left: 950px; top: 120px;">
+          <div class="sc-title">③ 托盘菜单</div>
+          <div class="sc-body">
+            <div class="tray-menu">
+              <div class="tm-item">显示钰见我（当前模式）</div>
+              <div class="tm-item on">显示完整面板</div>
+              <div class="tm-item">显示组件</div>
+              <div class="tm-sep"></div>
+              <div class="tm-item">本机服务：运行中</div>
+              <div class="tm-sep"></div>
+              <div class="tm-item">退出</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout" style="left: 50%; transform: translateX(-50%); bottom: 60px;">
+          互斥：任何时刻只有一个窗口可见；切换 = 显示 A + 隐藏 B（不新开窗口、不并排）
+        </div>
+      </div>
+    </div>
+
+    <!-- 05 首次启动选择 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>05 · 首次启动</b><span>二选一，默认组件；选择后记住，之后随时可切</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 60px; top: 120px; width: 620px; height: 520px; opacity:.5;">
+          <div class="bar"><i></i><i></i><i></i></div>
+          <div class="body"><div class="line w50"></div><div class="block"></div></div>
+        </div>
+        <div class="first-card">
+          <div class="fc-head">
+            <div class="fc-title">钰见我，怎么出现？</div>
+            <div class="fc-sub">两种形态二选一，只显示一个。之后在托盘菜单或设置里随时切换。</div>
+          </div>
+          <div class="fc-body">
+            <div class="fc-option on">
+              <div class="fo-ic">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="7" rx="3.5"/><path d="M7 18h10"/></svg>
+              </div>
+              <div class="fo-t">组件<span class="fo-tag">推荐</span></div>
+              <div class="fo-d">桌面顶部一个悬浮胶囊：说一句话就办事，不占屏幕。</div>
+            </div>
+            <div class="fc-option">
+              <div class="fo-ic">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+              </div>
+              <div class="fo-t">完整面板</div>
+              <div class="fo-d">完整窗口：知识库、应用、工作流、会话管理都在。</div>
+            </div>
+          </div>
+          <div class="fc-foot">
+            <span class="fc-note">默认组件 · 之后可在托盘菜单或设置里随时切换</span>
+            <span class="fc-btn ghost">以后再说</span>
+            <span class="fc-btn main">就用组件</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  function setTheme(theme) {
+    document.body.dataset.theme = theme
+    document.getElementById('btn-light').classList.toggle('on', theme === 'light')
+    document.getElementById('btn-dark').classList.toggle('on', theme === 'dark')
+  }
+</script>
+</body>
+</html>
