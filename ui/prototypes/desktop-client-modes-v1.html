@@ -226,6 +226,29 @@
   .tray-menu .tm-item.on { background: var(--brand-soft); color: var(--brand-text); font-weight: 700; }
   .tray-menu .tm-sep { height: 1px; background: var(--border); margin: 5px 6px; }
 
+  /* ---------- 新手教程（组件内 coach） ---------- */
+  .coach { position: absolute; inset: 0; background: rgba(10, 15, 22, .58); }
+  .coach .ring {
+    position: absolute; border-radius: 999px; border: 2px solid rgba(255, 255, 255, .92);
+    background: rgba(255, 255, 255, .06);
+    box-shadow: 0 0 0 5px rgba(233, 30, 99, .3), 0 0 34px rgba(233, 30, 99, .5);
+  }
+  .coach-card {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    width: 470px; padding: 18px 20px; border-radius: 16px; background: #fff; color: #310015;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, .35);
+  }
+  .coach-card .cs { font-size: 10.5px; font-weight: 700; color: #c2185b; letter-spacing: .06em; }
+  .coach-card .ct { font-size: 16px; font-weight: 800; margin-top: 6px; }
+  .coach-card .cd { font-size: 12.5px; color: #5a1f3a; line-height: 1.65; margin-top: 6px; }
+  .coach-card .cr { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+  .coach-card .dots { display: flex; gap: 5px; flex: 1; }
+  .coach-card .dots i { width: 6px; height: 6px; border-radius: 50%; background: #f0bcd2; }
+  .coach-card .dots i.on { width: 18px; border-radius: 999px; background: #e91e63; }
+  .coach-card .cb { padding: 9px 18px; border-radius: 999px; font-size: 12.5px; font-weight: 700; }
+  .coach-card .cb.ghost { color: #a64b74; }
+  .coach-card .cb.main { background: #e91e63; color: #fff; }
+
   /* 首次启动二选一 */
   .first-card {
     position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
@@ -334,7 +357,8 @@
           </span>
         </div>
 
-        <div class="callout" style="right: 40px; bottom: 34px;">组件模式下主窗口不可见 · 托盘/胶囊可切回</div>
+        <div class="callout" style="right: 40px; bottom: 34px;">可拖动：按住胶囊任意位置拖走 · 位置自动记住</div>
+        <div class="callout" style="left: 40px; bottom: 34px;">组件模式下主窗口不可见 · 托盘 / 组件按钮可切回</div>
       </div>
     </div>
 
@@ -486,6 +510,140 @@
             <span class="fc-note">默认组件 · 之后可在托盘菜单或设置里随时切换</span>
             <span class="fc-btn ghost">以后再说</span>
             <span class="fc-btn main">就用组件</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 06 教程 2：组件在哪、怎么拖 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>06 · 新手教程 2/4</b><span>组件在哪、怎么拖动；位置自动记住</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 70px; top: 150px; width: 600px; height: 500px; opacity:.45;">
+          <div class="bar"><i></i><i></i><i></i><span style="margin-left:8px;">季度报表.xlsx — Excel</span></div>
+          <div class="body"><div class="line w50"></div><div class="block"></div></div>
+        </div>
+        <div class="widget-win">
+          <span class="dotmark">钰</span>
+          <span class="ph">按住这里可以拖动我</span>
+          <span class="mic-mini">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+            </svg>
+          </span>
+          <span class="bell"></span>
+          <span class="avatar-mini">N</span>
+          <span class="expand">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+          </span>
+        </div>
+        <div class="coach">
+          <span class="ring" style="top: 14px; left: 50%; transform: translateX(-50%); width: 486px; height: 70px;"></span>
+          <div class="coach-card" style="top: 460px;">
+            <div class="cs">第 2 步 / 共 4 步</div>
+            <div class="ct">它就挂在屏幕顶部</div>
+            <div class="cd">按住胶囊任意位置就能拖到顺手的地方（比如屏幕角落），位置会记住；点右侧箭头展开或收起。</div>
+            <div class="cr"><div class="dots"><i></i><i class="on"></i><i></i><i></i></div><div class="cb ghost">跳过</div><div class="cb main">下一步</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 07 教程 3：怎么说话 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>07 · 新手教程 3/4</b><span>按住说话或直接打字；说「上次那个…」自动续接</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 70px; top: 150px; width: 600px; height: 520px; opacity:.45;">
+          <div class="bar"><i></i><i></i><i></i></div>
+          <div class="body"><div class="line w50"></div><div class="block"></div></div>
+        </div>
+        <div class="widget-win">
+          <span class="dotmark">钰</span>
+          <span class="ph">直接说，我来办</span>
+          <span class="mic-mini">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+            </svg>
+          </span>
+          <span class="bell"></span>
+          <span class="avatar-mini">N</span>
+          <span class="expand">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+          </span>
+        </div>
+        <div class="widget-panel">
+          <div class="wp-head">
+            <div class="big-input">
+              <span class="ph">说点什么，或按住右边说话…</span>
+              <span class="mic">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+                </svg>
+              </span>
+            </div>
+            <div class="panel-meta"><span class="chip brand">云端</span><span class="chip">小钰</span><span class="chip">Enter 发送</span></div>
+          </div>
+          <div class="panel-sec">
+            <div class="sec-title">最近会话</div>
+            <div class="recent-row">
+              <span class="r-ic"></span>
+              <span class="r-main"><span class="r-name">桌面项目日报整理并发送</span><span class="r-meta">云端 · 2 分钟前</span></span>
+              <span class="badge-run">运行中</span>
+            </div>
+          </div>
+          <div class="quick"><div class="quick-btn primary">新对话</div><div class="quick-btn">全部会话</div><div class="quick-btn">审批 2</div></div>
+          <div class="panel-foot"><span class="k">Esc</span><span>收起</span><span class="link">展开完整面板 →</span></div>
+        </div>
+        <div class="coach">
+          <span class="ring" style="top: 100px; left: 50%; transform: translateX(-50%); width: 500px; height: 76px; border-radius: 20px;"></span>
+          <div class="coach-card" style="top: 520px;">
+            <div class="cs">第 3 步 / 共 4 步</div>
+            <div class="ct">开口就行，不用找按钮</div>
+            <div class="cd">按住麦克风说话，或直接打字。想接着上次的活，说「上次那个视频好了吗」——会自动接到那条会话。</div>
+            <div class="cr"><div class="dots"><i></i><i></i><i class="on"></i><i></i></div><div class="cb ghost">跳过</div><div class="cb main">下一步</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 08 教程 4：完整面板与切回 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>08 · 新手教程 4/4</b><span>重活回完整面板：托盘右键或组件底部一键切，互斥不会并排</span></div>
+      <div class="board">
+        <div class="app-win">
+          <div class="app-nav">
+            <div class="app-logo"><i>钰</i><span>钰见我</span></div>
+            <div class="app-item on"><i></i>工作台</div>
+            <div class="app-item"><i></i>会话</div>
+            <div class="app-item"><i></i>知识库</div>
+            <div class="app-item"><i></i>应用</div>
+            <div class="app-item"><i></i>工作流</div>
+            <div class="app-foot">
+              <div class="mode-switch">
+                <span class="ms-ic">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 15h6"/></svg>
+                </span>
+                <span class="ms-main"><span class="ms-title">切换到组件</span><span class="ms-sub">只留悬浮胶囊，主窗口隐藏</span></span>
+                <span class="ms-go">切换 →</span>
+              </div>
+            </div>
+          </div>
+          <div class="app-main">
+            <div class="app-title">下午好，NILL</div>
+            <div class="app-sub">完整面板：知识库 / 应用 / 工作流 / 会话管理都在这里。</div>
+            <div class="app-grid">
+              <div class="app-tile tall"></div><div class="app-tile"></div>
+              <div class="app-tile"></div><div class="app-tile"></div><div class="app-tile"></div>
+            </div>
+          </div>
+        </div>
+        <div class="coach">
+          <span class="ring" style="left: 22px; bottom: 108px; width: 240px; height: 78px; border-radius: 14px;"></span>
+          <div class="coach-card" style="top: 620px;">
+            <div class="cs">第 4 步 / 共 4 步</div>
+            <div class="ct">重活回完整面板</div>
+            <div class="cd">知识库、应用、工作流、会话管理都在完整面板；托盘右键或组件底部都能切回来。两者互斥，不会同时出现。</div>
+            <div class="cr"><div class="dots"><i></i><i></i><i></i><i class="on"></i></div><div class="cb ghost">跳过</div><div class="cb main">开始使用</div></div>
           </div>
         </div>
       </div>
