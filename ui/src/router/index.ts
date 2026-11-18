@@ -160,7 +160,9 @@ const router = createRouter({
       path: '/widget',
       name: 'desktop-widget',
       component: () => import('@/widget/WidgetShell.vue'),
-      meta: { requiresAuth: true },
+      // 刻意不要求登录：未登录时全局守卫会把整页登录界面塞进 54px 高的组件窗口
+      // （2026-11-18 实测：切组件只显示一条登录页）。登录态由组件页自行提示并
+      // 引导到完整面板登录（openInFullPanel('/auth/login')）。
       beforeEnter: () => (isDesktopAppModeAvailable() ? true : { path: '/home' }),
     },
     {
@@ -750,6 +752,9 @@ const PUBLIC_ROUTE_NAMES = new Set([
   'auth-login',
   'auth-authorize',
   'auth-forgot-password',
+  // PC 客户端组件页：未登录时必须能渲染「请先登录」而不是被塞进 54px 窗口的登录页。
+  // 该路由有 Electron 守卫（Web 访问直接回 /home），不暴露任何未鉴权数据。
+  'desktop-widget',
   'errors-not-found',
   'errors-forbidden',
   'store-public-apps-list',

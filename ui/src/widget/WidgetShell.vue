@@ -79,6 +79,12 @@
 
     <!-- 面板：输入 / 最近会话 / 快捷 -->
     <div v-if="expanded" class="wv-panel">
+      <div v-if="!loggedIn" class="wv-login">
+        <p class="wv-login-title">{{ t('widget.needLogin') }}</p>
+        <p class="wv-login-desc">{{ t('widget.needLoginDesc') }}</p>
+        <button type="button" class="wv-btn main" @click="goLogin">{{ t('widget.goLogin') }}</button>
+      </div>
+      <template v-else>
       <div class="wv-section">
         <div class="wv-section-title">{{ t('widget.recent') }}</div>
         <button
@@ -107,6 +113,7 @@
         </button>
       </div>
 
+      </template>
       <div class="wv-foot">
         <span class="wv-hint">{{ t('widget.hint') }}</span>
         <button type="button" class="wv-full-link" @click="switchToFull">
@@ -197,6 +204,7 @@ import { useAudioToText } from '@/shared/hooks/use-audio'
 import storage from '@/shared/utils/storage'
 import { useAccountStore } from '@/shared/stores/account'
 import { getDesktopAppModeBridge, isDesktopAppModeAvailable } from '@/shared/utils/desktop-app-mode'
+import { getStoredCredential } from '@/shared/utils/auth'
 import { DEFAULT_CONVERSATION_NAME, displayConversationName } from '@/shared/utils/conversation-display'
 
 type SessionItem = RecentConversation & { is_running?: boolean }
@@ -229,6 +237,11 @@ let offReplay: (() => void) | null = null
 let offMode: (() => void) | null = null
 
 const initial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
+/**
+ * 登录态：未登录时组件不能渲染完整页面（否则全局守卫把登录页塞进 54px 窗口）。
+ * 这里只做入口判断，接口 401 由各服务自行失败（静默）。
+ */
+const loggedIn = ref(Boolean(getStoredCredential()))
 
 const tutorialTitle = computed(() => {
   const map = [
@@ -286,6 +299,10 @@ const openInFull = (target: { path: string; query?: Record<string, string> } | s
 }
 
 const send = async () => {
+  if (!loggedIn.value) {
+    goLogin()
+    return
+  }
   const text = draft.value.trim()
   if (!text) return
   draft.value = ''
@@ -316,7 +333,19 @@ const openAllSessions = () => openInFull('/search')
 
 const openApprovals = () => openInFull('/approvals')
 
-const openAccount = () => openInFull({ path: '/home', query: { settings: 'account' } })
+const openAccount = () => {
+  if (!loggedIn.value) {
+    goLogin()
+    return
+  }
+  openInFull({ path: '/home', query: { settings: 'account' } })
+}
+
+const goLogin = () => {
+  expanded.value = false
+  void bridge?.setWidgetExpanded?.(false)
+  void bridge?.openInFullPanel?.('/auth/login')
+}
 
 const switchToFull = () => {
   void bridge?.switchAppMode?.('full')
@@ -391,6 +420,10 @@ const cancelRecord = async () => {
 }
 
 const loadRecent = async () => {
+  if (!loggedIn.value) {
+    recent.value = []
+    return
+  }
   try {
     const response = await getRecentConversations(5)
     recent.value = (response.data || []) as SessionItem[]
@@ -400,6 +433,10 @@ const loadRecent = async () => {
 }
 
 const loadPending = async () => {
+  if (!loggedIn.value) {
+    pendingCount.value = 0
+    return
+  }
   try {
     const response = await getToolConfirmations({ status: 'pending', page_size: 1 })
     pendingCount.value = Number((response.data as { total?: number } | undefined)?.total || 0)
@@ -622,6 +659,29 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+.wv-login {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 20px;
+  text-align: center;
+}
+.wv-login-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--aicss-text);
+}
+.wv-login-desc {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--aicss-muted);
 }
 .wv-section {
   padding: 12px 12px 4px;

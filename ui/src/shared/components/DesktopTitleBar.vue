@@ -42,7 +42,17 @@ const updateOverlayWidth = () => {
     }
     if (nav.windowControlsOverlay) {
       const rect = nav.windowControlsOverlay.getTitlebarAreaRect()
-      overlayWidth.value = rect.width || 0
+      const rectWidth = rect.width || 0
+      const winWidth = window.innerWidth || 0
+      // Windows WCO：`getTitlebarAreaRect()` 返回**可用标题栏区**（窗口宽 - 系统按钮区），
+      // 不是按钮区本身。历史实现直接拿 rect.width 当占位宽 → placeholder 占满整条
+      // 标题栏，`flex-1` 的拖拽区被挤到只剩品牌文字那 138px，用户点标题栏其它位置
+      // 拖不动窗口（2026-11-18 实测）。这里按「是否大于窗口一半」判别语义：
+      // 大于 → 可用区，按钮区 = 窗口宽 - 可用区；小于 → 直接视为按钮区。
+      const looksLikeAvailableArea = winWidth > 0 && rectWidth > winWidth * 0.5
+      overlayWidth.value = looksLikeAvailableArea
+        ? Math.max(0, winWidth - rectWidth)
+        : rectWidth
       overlayEnabled.value = nav.windowControlsOverlay.visible !== false
     }
   } catch {
