@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>钰见我 · 极简组件完全体 UI 原型（不混用完整面板）</title>
+<style>
+  /* ============================================================
+     极简组件「完全体」原型：组件内独立完成对话/会话/审批/我的
+     - 不再一交互就切完整面板；只在知识库/应用/工作流等重管理时提供入口
+     - 组件窗口：胶囊 470×54 ↔ 面板 560×780（可拉宽至 760）
+     ============================================================ */
+  :root {
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --st-run: #2d6bff; --st-wait: #e08a00; --st-done: #0e9f6e;
+  }
+  [data-theme="light"] {
+    --surface: #fffafc; --surface2: #fff0f6; --brand: #e91e63; --brand-soft: #fce4ec;
+    --brand-text: #c2185b; --border: #f8d8e6; --border-strong: #f0bcd2;
+    --text: #310015; --text2: #5a1f3a; --muted: #a64b74; --subtle: #c988a6;
+    --island: #1a1116; --island-text: #f8e9f0;
+    --shadow-pop: 0 12px 30px rgba(0,0,0,.22), 0 40px 90px rgba(0,0,0,.30);
+    --desk: #dfe6ef; --desk-card: #ffffff; --desk-line: #e6ebf3;
+    --desk-text: #0f172a; --desk-muted: #8a97a8;
+  }
+  [data-theme="dark"] {
+    --surface: #24101b; --surface2: #2e1622; --brand: #ff4d8d; --brand-soft: rgba(255,77,141,.16);
+    --brand-text: #ff8fb6; --border: #3a1b2a; --border-strong: #4d2538;
+    --text: #ffe8f1; --text2: #f2c9da; --muted: #c07d9b; --subtle: #8f5c74;
+    --island: #0b0b0e; --island-text: #f3e6ec;
+    --shadow-pop: 0 16px 40px rgba(0,0,0,.55), 0 50px 110px rgba(0,0,0,.65);
+    --desk: #0d1117; --desk-card: #171e28; --desk-line: #232c39;
+    --desk-text: #e2e8f0; --desk-muted: #7b8798;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { font-family: var(--font); background: #0f1218; -webkit-font-smoothing: antialiased; }
+
+  .proto-bar {
+    position: sticky; top: 0; z-index: 60; display: flex; align-items: center; gap: 14px;
+    padding: 12px 24px; background: #111827; color: #e5e7eb; font-size: 13px;
+  }
+  .proto-bar strong { color: #fff; }
+  .proto-bar .sep { width: 1px; height: 18px; background: #374151; }
+  .proto-bar .warn { color: #fbbf24; }
+  .proto-bar button { font: inherit; cursor: pointer; border: 1px solid #374151; background: #1f2937; color: #d1d5db; padding: 5px 12px; border-radius: 999px; }
+  .proto-bar button.on { background: #fff; color: #111827; border-color: #fff; }
+
+  .stage { padding: 26px 24px 70px; display: flex; flex-direction: column; align-items: center; gap: 26px; }
+  .board-wrap { width: 1440px; max-width: 100%; }
+  .board-cap { display: flex; align-items: baseline; gap: 10px; margin: 0 2px 10px; font-size: 13px; color: #94a3b8; }
+  .board-cap b { color: #f1f5f9; font-size: 14px; }
+
+  .board { position: relative; width: 1440px; height: 900px; overflow: hidden; border-radius: 18px; box-shadow: 0 30px 80px rgba(0,0,0,.45); background: var(--desk); color: var(--text); }
+  .desk-win { position: absolute; background: var(--desk-card); border: 1px solid var(--desk-line); border-radius: 12px; box-shadow: 0 18px 50px rgba(0,0,0,.16); overflow: hidden; }
+  .desk-win .bar { height: 32px; display: flex; align-items: center; gap: 7px; padding: 0 12px; border-bottom: 1px solid var(--desk-line); font-size: 11px; color: var(--desk-muted); }
+  .desk-win .bar i { width: 7px; height: 7px; border-radius: 50%; background: var(--desk-line); }
+  .desk-win .body { padding: 14px; display: flex; flex-direction: column; gap: 9px; }
+  .desk-win .line { height: 9px; border-radius: 5px; background: var(--desk-line); }
+  .desk-win .line.w60 { width: 60%; }
+  .desk-win .block { height: 110px; border-radius: 8px; background: var(--desk-line); opacity: .5; }
+
+  /* ================= 组件窗口 ================= */
+  .widget {
+    position: absolute; right: 90px; top: 52px; width: 560px; height: 780px;
+    border-radius: 24px; background: var(--surface); border: 1px solid var(--border);
+    box-shadow: var(--shadow-pop); overflow: hidden; display: flex; flex-direction: column;
+  }
+  .widget.wide { width: 760px; }
+
+  /* 胶囊（收起态） */
+  .pill {
+    position: absolute; right: 90px; top: 52px; width: 470px; height: 54px;
+    border-radius: 999px; background: var(--island); color: var(--island-text);
+    box-shadow: 0 14px 34px rgba(0,0,0,.32); display: flex; align-items: center; gap: 9px;
+    padding: 0 9px 0 13px;
+  }
+  .pill .dot { width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 55%, #fff)); color: #fff; font-size: 10.5px; font-weight: 800; }
+  .pill .ph { flex: 1; font-size: 12.5px; color: rgba(255,255,255,.6); }
+  .pill .mini { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.1); color: #fff; font-size: 11px; font-weight: 700; position: relative; }
+  .pill .mini.bell::after { content: "2"; position: absolute; top: -2px; right: -4px; min-width: 15px; height: 15px; border-radius: 999px; background: var(--st-wait); color: #fff; font-size: 9px; font-weight: 800; display: grid; place-items: center; border: 1.5px solid var(--island); }
+
+  /* 顶部 */
+  .w-head { flex: 0 0 auto; padding: 12px 14px 0; }
+  .w-head-row { display: flex; align-items: center; gap: 8px; }
+  .w-brand { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 55%, #fff)); color: #fff; font-size: 11px; font-weight: 800; }
+  .w-title { font-size: 13.5px; font-weight: 800; color: var(--text); }
+  .w-sub { font-size: 10.5px; color: var(--st-done); margin-top: 1px; }
+  .w-head-actions { margin-left: auto; display: flex; gap: 6px; }
+  .w-icobtn { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--text2); display: grid; place-items: center; }
+  .w-icobtn svg { width: 15px; height: 15px; }
+
+  /* 视图 tabs */
+  .w-tabs { display: flex; gap: 6px; margin-top: 12px; padding: 4px; border-radius: 999px; background: var(--surface2); }
+  .w-tab { flex: 1; height: 34px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 5px; position: relative; }
+  .w-tab svg { width: 14px; height: 14px; }
+  .w-tab.on { background: var(--surface); color: var(--brand-text); box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+  .w-tab .badge { min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; background: var(--st-wait); color: #fff; font-size: 9px; font-weight: 800; display: grid; place-items: center; }
+
+  /* 主体 */
+  .w-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .w-scroll { flex: 1; min-height: 0; overflow: hidden; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+
+  /* 对话 */
+  .msg { display: flex; gap: 8px; }
+  .msg.me { justify-content: flex-end; }
+  .m-ava { width: 26px; height: 26px; border-radius: 8px; background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 55%, #fff)); color: #fff; font-size: 10px; font-weight: 800; display: grid; place-items: center; flex: 0 0 auto; }
+  .bubble { max-width: 400px; padding: 11px 13px; border-radius: 15px; font-size: 12.8px; line-height: 1.65; }
+  .bubble.ai { background: var(--surface2); color: var(--text); border-top-left-radius: 5px; }
+  .bubble.me { background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 68%, #ff7eb3)); color: #fff; border-top-right-radius: 5px; }
+  .bubble .meta { display: block; margin-top: 6px; font-size: 10px; opacity: .6; }
+  .tool-card { margin-top: 8px; border: 1px dashed var(--border-strong); border-radius: 10px; padding: 8px 10px; background: var(--surface); }
+  .tool-line { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--brand-text); }
+  .tool-line .spinner { width: 8px; height: 8px; border-radius: 50%; background: var(--st-run); }
+  .tool-line .done { width: 8px; height: 8px; border-radius: 50%; background: var(--st-done); }
+  .tool-names { margin-top: 4px; font-size: 10.5px; color: var(--subtle); }
+  .typing::after { content: "▍"; color: var(--brand); animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: .2; } }
+
+  /* 输入区 */
+  .w-composer { flex: 0 0 auto; padding: 10px 14px 14px; border-top: 1px solid var(--border); }
+  .comp-row { display: flex; align-items: center; gap: 9px; }
+  .comp-mic { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 68%, #ff7eb3)); color: #fff; box-shadow: 0 8px 20px rgba(233,30,99,.3); flex: 0 0 auto; }
+  .comp-mic svg { width: 19px; height: 19px; }
+  .comp-input { flex: 1; height: 42px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface2); display: flex; align-items: center; padding: 0 14px; font-size: 12.5px; color: var(--subtle); }
+  .comp-send { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--brand); color: #fff; flex: 0 0 auto; }
+  .comp-send svg { width: 16px; height: 16px; }
+  .comp-meta { display: flex; align-items: center; gap: 6px; margin-top: 9px; }
+  .chip { font-size: 10px; padding: 3px 9px; border-radius: 999px; color: var(--text2); background: var(--surface2); border: 1px solid var(--border); }
+  .chip.brand { color: var(--brand-text); background: var(--brand-soft); border-color: transparent; }
+  .comp-hint { margin-left: auto; font-size: 10px; color: var(--subtle); }
+
+  /* 会话列表 */
+  .search { height: 38px; border-radius: 11px; border: 1px solid var(--border); background: var(--surface2); display: flex; align-items: center; gap: 8px; padding: 0 12px; color: var(--subtle); font-size: 12px; margin-bottom: 4px; }
+  .group-title { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; color: var(--subtle); text-transform: uppercase; margin: 8px 2px 2px; }
+  .conv { display: flex; align-items: center; gap: 9px; padding: 10px 8px; border-radius: 11px; }
+  .conv.on { background: var(--brand-soft); }
+  .conv .c-ic { width: 28px; height: 28px; border-radius: 9px; background: var(--brand-soft); flex: 0 0 auto; }
+  .conv .c-ic.dev { background: color-mix(in srgb, var(--st-wait) 16%, transparent); }
+  .conv .c-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .conv .c-name { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .conv .c-meta { font-size: 10.5px; color: var(--subtle); margin-top: 1px; }
+  .badge-run { font-size: 9px; font-weight: 700; color: var(--st-run); background: rgba(45,107,255,.1); padding: 2px 7px; border-radius: 999px; }
+  .badge-done { font-size: 9px; font-weight: 700; color: var(--st-done); background: rgba(14,159,110,.12); padding: 2px 7px; border-radius: 999px; }
+  .badge-wait { font-size: 9px; font-weight: 700; color: var(--st-wait); background: rgba(224,138,0,.12); padding: 2px 7px; border-radius: 999px; }
+  .newrow { display: flex; align-items: center; gap: 9px; padding: 11px 10px; border-radius: 12px; border: 1px dashed var(--border-strong); color: var(--brand-text); font-size: 12px; font-weight: 700; }
+
+  /* 审批 */
+  .seg { display: flex; gap: 6px; padding: 4px; border-radius: 999px; background: var(--surface2); margin-bottom: 6px; }
+  .seg-item { flex: 1; height: 32px; border-radius: 999px; display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+  .seg-item.on { background: var(--surface); color: var(--brand-text); box-shadow: 0 2px 8px rgba(0,0,0,.07); }
+  .approve { border: 1px solid var(--border-strong); border-radius: 14px; padding: 12px; background: var(--surface); }
+  .approve .a-title { font-size: 12.5px; font-weight: 800; color: var(--text); }
+  .approve .a-desc { margin: 5px 0 9px; font-size: 11px; line-height: 1.6; color: var(--muted); }
+  .approve .a-risk { font-size: 10px; color: var(--st-wait); }
+  .approve .a-actions { display: flex; gap: 8px; margin-top: 10px; }
+  .a-btn { flex: 1; height: 34px; border-radius: 9px; display: grid; place-items: center; font-size: 11.5px; font-weight: 700; }
+  .a-btn.ghost { border: 1px solid var(--border-strong); color: var(--text2); }
+  .a-btn.main { background: var(--brand); color: #fff; }
+
+  /* 我的 */
+  .me-card { display: flex; align-items: center; gap: 11px; padding: 12px; border-radius: 14px; background: var(--brand-soft); border: 1px solid var(--border); }
+  .me-ava { width: 44px; height: 44px; border-radius: 13px; background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 55%, #fff)); color: #fff; font-size: 17px; font-weight: 800; display: grid; place-items: center; }
+  .me-name { font-size: 14px; font-weight: 800; color: var(--text); }
+  .me-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .me-list { margin-top: 10px; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--surface); }
+  .me-row { display: flex; align-items: center; gap: 10px; padding: 12px 13px; border-bottom: 1px solid var(--border); font-size: 12.5px; color: var(--text); }
+  .me-row .r-ic { font-size: 14px; display: grid; place-items: center; }
+  .me-row:last-child { border-bottom: 0; }
+  .me-row .r-ic { width: 18px; height: 18px; color: var(--muted); }
+  .me-row .r-val { margin-left: auto; font-size: 11px; color: var(--subtle); }
+  .me-row .chev { width: 12px; height: 12px; color: var(--subtle); margin-left: auto; }
+  .full-entry { margin-top: 10px; display: flex; align-items: center; gap: 9px; padding: 11px 12px; border-radius: 12px; background: var(--surface2); font-size: 11.5px; color: var(--text2); }
+
+  /* 语音输入态 */
+  .rec { display: flex; flex-direction: column; align-items: center; gap: 11px; padding: 12px 0 2px; }
+  .cancel-pill { display: inline-flex; align-items: center; gap: 7px; padding: 7px 15px 7px 9px; border-radius: 999px; border: 1px dashed rgba(233,30,99,.55); background: rgba(233,30,99,.08); color: var(--brand); font-size: 12px; font-weight: 700; }
+  .cancel-pill i { width: 19px; height: 19px; border-radius: 50%; display: grid; place-items: center; background: rgba(233,30,99,.16); font-style: normal; font-size: 10px; }
+  .wave { display: flex; align-items: center; gap: 4px; height: 40px; }
+  .wave i { width: 4px; border-radius: 2px; background: linear-gradient(180deg, var(--brand), color-mix(in srgb, var(--brand) 55%, #fff)); }
+  .rec-text { font-size: 11.5px; color: var(--text2); }
+  .sides { display: flex; gap: 10px; }
+  .side { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text2); font-size: 11.5px; font-weight: 700; }
+  .side.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+
+  /* 位置选择 sheet */
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; padding: 16px 16px 20px; background: var(--surface); border-top: 1px solid var(--border); border-radius: 20px 20px 0 0; box-shadow: 0 -18px 40px rgba(0,0,0,.2); }
+  .sheet-title { font-size: 12.5px; font-weight: 800; color: var(--text); margin-bottom: 10px; }
+  .place { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 12px; border: 1px solid var(--border); margin-bottom: 8px; }
+  .place .p-ic { width: 30px; height: 30px; border-radius: 9px; background: var(--brand-soft); }
+  .place .p-name { font-size: 12.5px; font-weight: 700; color: var(--text); }
+  .place .p-sub { font-size: 10.5px; color: var(--subtle); margin-top: 1px; }
+  .place.off { opacity: .55; }
+
+  .legend { position: absolute; left: 26px; bottom: 24px; display: flex; gap: 14px; font-size: 11px; color: var(--desk-muted); }
+  .legend b { color: var(--desk-text); }
+</style>
+</head>
+<body data-theme="light">
+  <div class="proto-bar">
+    <strong>极简组件 · 完全体 UI 原型</strong>
+    <span class="sep"></span>
+    <span>组件内完成 对话 / 会话 / 审批 / 我的；只有知识库·应用·工作流等重管理才去完整面板</span>
+    <span class="sep"></span>
+    <span>主题</span>
+    <button id="btn-light" class="on" onclick="setTheme('light')">柔粉</button>
+    <button id="btn-dark" onclick="setTheme('dark')">深色</button>
+  </div>
+
+  <div class="stage">
+    <!-- 01 收起胶囊 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>01 · 收起</b><span>灵动岛胶囊：拖动换位置（记住），点击展开</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 70px; top: 140px; width: 620px; height: 520px;">
+          <div class="bar"><i></i><i></i><i></i><span style="margin-left:6px;">季度报表.xlsx</span></div>
+          <div class="body"><div class="line w60"></div><div class="block"></div><div class="line"></div></div>
+        </div>
+        <div class="pill">
+          <span class="dot">钰</span>
+          <span class="ph">直接说，我来办</span>
+          <span class="mini">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>
+          </span>
+          <span class="mini bell"></span>
+          <span class="mini" style="background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 55%, #fff));">N</span>
+          <span class="mini">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 02 对话 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>02 · 对话（主视图）</b><span>完整对话流：流式回答、工具调用卡、停止/重试；不再跳完整面板</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 60px; top: 160px; width: 560px; height: 500px; opacity:.5;">
+          <div class="bar"><i></i><i></i><i></i></div>
+          <div class="body"><div class="block"></div></div>
+        </div>
+        <div class="widget">
+          <div class="w-head">
+            <div class="w-head-row">
+              <span class="w-brand">钰</span>
+              <div><div class="w-title">小钰</div><div class="w-sub">在线 · 随时可以安排</div></div>
+              <div class="w-head-actions">
+                <span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21"/></svg></span>
+                <span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 15l-6-6-6 6"/></svg></span>
+              </div>
+            </div>
+            <div class="w-tabs">
+              <button class="w-tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 8.9 8.9 0 0 1-3.8-.8L3 21l1.9-4.6a8.2 8.2 0 0 1-1-3.9A8.4 8.4 0 0 1 12.4 3 8.4 8.4 0 0 1 21 11.5Z"/></svg>对话</button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>会话</button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 5-2 6.5-2 6.5h16S18 13 18 8Z"/><path d="M10.3 18a2 2 0 0 0 3.4 0"/></svg>审批<span class="badge">2</span></button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>我的</button>
+            </div>
+          </div>
+          <div class="w-body">
+            <div class="w-scroll">
+              <div class="msg"><span class="m-ava">钰</span><div class="bubble ai">下午好，NILL。直接说想做什么，我来办。<span class="meta">刚刚</span></div></div>
+              <div class="msg me"><div class="bubble me">把桌面上的项目日报整理成一页 PDF 发我邮箱<span class="meta">14:02</span></div></div>
+              <div class="msg">
+                <span class="m-ava">钰</span>
+                <div class="bubble ai">
+                  已整理并发出：8 个模块、3 个风险项，PDF 12 页。
+                  <div class="tool-card">
+                    <div class="tool-line"><span class="done"></span>read_file · write_file · send_email</div>
+                    <div class="tool-names">3 个工具 · 共用时 46 秒</div>
+                  </div>
+                  <span class="meta">14:03</span>
+                </div>
+              </div>
+              <div class="msg me"><div class="bubble me">再把这周同类日报都按这个格式归档<span class="meta">14:04</span></div></div>
+              <div class="msg">
+                <span class="m-ava">钰</span>
+                <div class="bubble ai typing">好的，正在扫描本周日报并统一格式…</div>
+              </div>
+            </div>
+            <div class="w-composer">
+              <div class="comp-row">
+                <span class="comp-mic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></span>
+                <span class="comp-input">说点什么，或按住左边说话…</span>
+                <span class="comp-send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span>
+              </div>
+              <div class="comp-meta"><span class="chip brand">云端</span><span class="chip">小钰</span><span class="chip">Enter 发送</span><span class="comp-hint">Esc 收起</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="legend"><span><b>组件内完成</b>：流式回答 / 工具卡 / 停止 / 重试</span><span>不再跳完整面板</span></div>
+      </div>
+    </div>
+
+    <!-- 03 会话 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>03 · 会话</b><span>按位置分组 + 时间；点开即切到该会话继续聊，管理入口也在组件内</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 60px; top: 160px; width: 560px; height: 500px; opacity:.5;"><div class="bar"><i></i><i></i><i></i></div><div class="body"><div class="block"></div></div></div>
+        <div class="widget">
+          <div class="w-head">
+            <div class="w-head-row"><span class="w-brand">钰</span><div><div class="w-title">小钰</div><div class="w-sub">在线 · 随时可以安排</div></div><div class="w-head-actions"><span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21"/></svg></span><span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 15l-6-6-6 6"/></svg></span></div></div>
+            <div class="w-tabs">
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 8.9 8.9 0 0 1-3.8-.8L3 21l1.9-4.6a8.2 8.2 0 0 1-1-3.9A8.4 8.4 0 0 1 12.4 3 8.4 8.4 0 0 1 21 11.5Z"/></svg>对话</button>
+              <button class="w-tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>会话</button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 5-2 6.5-2 6.5h16S18 13 18 8Z"/><path d="M10.3 18a2 2 0 0 0 3.4 0"/></svg>审批<span class="badge">2</span></button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>我的</button>
+            </div>
+          </div>
+          <div class="w-body">
+            <div class="w-scroll">
+              <div class="search">🔍 搜索会话…</div>
+              <div class="newrow">＋ 新对话（云端 / 选择设备）</div>
+              <div class="group-title">云端 · 12</div>
+              <div class="conv on"><span class="c-ic"></span><span class="c-main"><span class="c-name">桌面项目日报整理并发送</span><span class="c-meta">2 分钟前 · 运行中</span></span><span class="badge-run">运行中</span></div>
+              <div class="conv"><span class="c-ic"></span><span class="c-main"><span class="c-name">核报销单</span><span class="c-meta">昨天</span></span><span class="badge-done">已完成</span></div>
+              <div class="group-title">我的电脑 · 离线</div>
+              <div class="conv"><span class="c-ic dev"></span><span class="c-main"><span class="c-name">秋日穿搭视频导出</span><span class="c-meta">1 小时前 · 设备离线，历史可看</span></span><span class="badge-done">已完成</span></div>
+              <div class="conv"><span class="c-ic dev"></span><span class="c-main"><span class="c-name">口播视频 10 秒样片</span><span class="c-meta">3 天前</span></span><span class="badge-done">已完成</span></div>
+            </div>
+            <div class="w-composer">
+              <div class="comp-meta" style="margin-top:0;"><span class="chip brand">云端</span><span class="chip">22 个会话</span><span class="comp-hint">右键会话可重命名 / 删除</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 04 审批 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>04 · 审批</b><span>待处理与动态都在组件内确认；不再为了点「同意」跳完整面板</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 60px; top: 160px; width: 560px; height: 500px; opacity:.5;"><div class="bar"><i></i><i></i><i></i></div><div class="body"><div class="block"></div></div></div>
+        <div class="widget">
+          <div class="w-head">
+            <div class="w-head-row"><span class="w-brand">钰</span><div><div class="w-title">小钰</div><div class="w-sub">2 件需要你决定</div></div><div class="w-head-actions"><span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21"/></svg></span><span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 15l-6-6-6 6"/></svg></span></div></div>
+            <div class="w-tabs">
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 8.9 8.9 0 0 1-3.8-.8L3 21l1.9-4.6a8.2 8.2 0 0 1-1-3.9A8.4 8.4 0 0 1 12.4 3 8.4 8.4 0 0 1 21 11.5Z"/></svg>对话</button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>会话</button>
+              <button class="w-tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 5-2 6.5-2 6.5h16S18 13 18 8Z"/><path d="M10.3 18a2 2 0 0 0 3.4 0"/></svg>审批<span class="badge">2</span></button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>我的</button>
+            </div>
+          </div>
+          <div class="w-body">
+            <div class="w-scroll">
+              <div class="seg"><div class="seg-item on">待处理 2</div><div class="seg-item">小钰动态</div></div>
+              <div class="approve">
+                <div class="a-title">发送邮件给财务组</div>
+                <div class="a-desc">把「10 月报销汇总.pdf」发送到 finance@company.com（含 8 个附件）。</div>
+                <div class="a-risk">● 中等风险 · 可撤回</div>
+                <div class="a-actions"><div class="a-btn ghost">取消</div><div class="a-btn main">确认执行</div></div>
+              </div>
+              <div class="approve">
+                <div class="a-title">小钰建议：每周一 9:00 生成周报</div>
+                <div class="a-desc">把你上周的会话与文档整理成一页周报，推送到微信。</div>
+                <div class="a-risk" style="color: var(--brand-text);">● 建议代劳 · 可随时停</div>
+                <div class="a-actions"><div class="a-btn ghost">先不了</div><div class="a-btn main">就这么办</div></div>
+              </div>
+            </div>
+            <div class="w-composer"><div class="comp-meta" style="margin-top:0;"><span class="comp-hint" style="margin:0;">也可以直接说「第一个同意」「都先放着」</span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 05 我的 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>05 · 我的</b><span>会员/算力、设备、外观、教程都在组件内；只有「更多功能」去完整面板</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 60px; top: 160px; width: 560px; height: 500px; opacity:.5;"><div class="bar"><i></i><i></i><i></i></div><div class="body"><div class="block"></div></div></div>
+        <div class="widget">
+          <div class="w-head">
+            <div class="w-head-row"><span class="w-brand">钰</span><div><div class="w-title">小钰</div><div class="w-sub">在线 · 随时可以安排</div></div><div class="w-head-actions"><span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21"/></svg></span><span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 15l-6-6-6 6"/></svg></span></div></div>
+            <div class="w-tabs">
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 8.9 8.9 0 0 1-3.8-.8L3 21l1.9-4.6a8.2 8.2 0 0 1-1-3.9A8.4 8.4 0 0 1 12.4 3 8.4 8.4 0 0 1 21 11.5Z"/></svg>对话</button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>会话</button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 5-2 6.5-2 6.5h16S18 13 18 8Z"/><path d="M10.3 18a2 2 0 0 0 3.4 0"/></svg>审批<span class="badge">2</span></button>
+              <button class="w-tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>我的</button>
+            </div>
+          </div>
+          <div class="w-body">
+            <div class="w-scroll">
+              <div class="me-card">
+                <span class="me-ava">N</span>
+                <div><div class="me-name">NILL</div><div class="me-meta">高级会员（单月版）· 131,948 算力</div></div>
+              </div>
+              <div class="me-list">
+                <div class="me-row"><span class="r-ic">💻</span>设备管理<span class="r-val">1 台 · 1 在线</span><span class="chev">›</span></div>
+                <div class="me-row"><span class="r-ic">🎨</span>外观<span class="r-val">柔粉 · 浅色</span><span class="chev">›</span></div>
+                <div class="me-row"><span class="r-ic">❓</span>重新播放教程<span class="chev">›</span></div>
+              </div>
+              <div class="full-entry">知识库 / 应用 / 工作流 / 会话批量管理 → <b style="color: var(--brand-text);">在完整面板打开</b></div>
+            </div>
+            <div class="w-composer"><div class="comp-meta" style="margin-top:0;"><span class="chip">退出登录</span><span class="comp-hint">组件与完整面板互斥显示</span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 06 语音输入 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>06 · 按住说话</b><span>组件内语音三态：上滑碰 ✕ 取消、左滑实时、右滑锁定（与移动端同语义）</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 60px; top: 160px; width: 560px; height: 500px; opacity:.5;"><div class="bar"><i></i><i></i><i></i></div><div class="body"><div class="block"></div></div></div>
+        <div class="widget">
+          <div class="w-head">
+            <div class="w-head-row"><span class="w-brand">钰</span><div><div class="w-title">小钰</div><div class="w-sub">正在听…</div></div><div class="w-head-actions"><span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 15l-6-6-6 6"/></svg></span></div></div>
+            <div class="w-tabs">
+              <button class="w-tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 8.9 8.9 0 0 1-3.8-.8L3 21l1.9-4.6a8.2 8.2 0 0 1-1-3.9A8.4 8.4 0 0 1 12.4 3 8.4 8.4 0 0 1 21 11.5Z"/></svg>对话</button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>会话</button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 5-2 6.5-2 6.5h16S18 13 18 8Z"/><path d="M10.3 18a2 2 0 0 0 3.4 0"/></svg>审批<span class="badge">2</span></button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>我的</button>
+            </div>
+          </div>
+          <div class="w-body">
+            <div class="w-scroll" style="justify-content:center;">
+              <div class="rec">
+                <div class="cancel-pill"><i>✕</i>上滑到这里取消</div>
+                <div class="wave"><i style="height:14px"></i><i style="height:26px"></i><i style="height:38px"></i><i style="height:22px"></i><i style="height:32px"></i><i style="height:40px"></i><i style="height:18px"></i><i style="height:28px"></i></div>
+                <div class="rec-text">我在听…</div>
+                <div class="sides"><span class="side">← 实时对话</span><span class="side on">锁定 →</span></div>
+              </div>
+            </div>
+            <div class="w-composer"><div class="comp-meta" style="margin-top:0;justify-content:center;"><span class="comp-hint" style="margin:0;">松手发送 · 按住期间可随时改主意</span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 07 新对话位置 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>07 · 新对话选位置</b><span>组件内选云端/设备；离线设备明确置灰，不用去完整面板</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 60px; top: 160px; width: 560px; height: 500px; opacity:.5;"><div class="bar"><i></i><i></i><i></i></div><div class="body"><div class="block"></div></div></div>
+        <div class="widget">
+          <div class="w-head">
+            <div class="w-head-row"><span class="w-brand">钰</span><div><div class="w-title">新对话</div><div class="w-sub">选择这次在哪做</div></div><div class="w-head-actions"><span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span></div></div>
+          </div>
+          <div class="w-body" style="position:relative;">
+            <div class="sheet">
+              <div class="sheet-title">在哪做？</div>
+              <div class="place"><span class="p-ic"></span><div><div class="p-name">云端</div><div class="p-sub">不占本机，随时可用（推荐）</div></div></div>
+              <div class="place"><span class="p-ic" style="background: color-mix(in srgb, var(--st-wait) 16%, transparent);"></span><div><div class="p-name">我的电脑</div><div class="p-sub">在线 · 可操作本机文件/浏览器</div></div></div>
+              <div class="place off"><span class="p-ic" style="background: var(--surface2);"></span><div><div class="p-name">办公室电脑</div><div class="p-sub">离线 · 需在设备上打开桌面端</div></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 08 大窗 -->
+    <div class="board-wrap">
+      <div class="board-cap"><b>08 · 大窗（可选）</b><span>组件可拉宽到 760：长回答、表格、图片更舒服；仍是同一个组件</span></div>
+      <div class="board">
+        <div class="desk-win" style="left: 40px; top: 160px; width: 520px; height: 520px; opacity:.45;"><div class="bar"><i></i><i></i><i></i></div><div class="body"><div class="block"></div></div></div>
+        <div class="widget wide" style="right: 60px;">
+          <div class="w-head">
+            <div class="w-head-row"><span class="w-brand">钰</span><div><div class="w-title">小钰</div><div class="w-sub">在线 · 随时可以安排</div></div><div class="w-head-actions"><span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21"/></svg></span><span class="w-icobtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 15l-6-6-6 6"/></svg></span></div></div>
+            <div class="w-tabs">
+              <button class="w-tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 8.9 8.9 0 0 1-3.8-.8L3 21l1.9-4.6a8.2 8.2 0 0 1-1-3.9A8.4 8.4 0 0 1 12.4 3 8.4 8.4 0 0 1 21 11.5Z"/></svg>对话</button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>会话</button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 5-2 6.5-2 6.5h16S18 13 18 8Z"/><path d="M10.3 18a2 2 0 0 0 3.4 0"/></svg>审批<span class="badge">2</span></button>
+              <button class="w-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>我的</button>
+            </div>
+          </div>
+          <div class="w-body">
+            <div class="w-scroll">
+              <div class="msg me"><div class="bubble me" style="max-width:520px;">把这周所有会话整理成一张周报表格，并标出风险项<span class="meta">15:20</span></div></div>
+              <div class="msg">
+                <span class="m-ava">钰</span>
+                <div class="bubble ai" style="max-width:600px;">
+                  整理好了：本周 37 个会话、12 个任务，3 个风险项（2 个权限、1 个超时）。<br/>
+                  表格已生成，可点开预览或直接发到邮箱。
+                  <div class="tool-card">
+                    <div class="tool-line"><span class="done"></span>conversations.summary · table.render</div>
+                    <div class="tool-names">2 个工具 · 6.4 秒</div>
+                  </div>
+                  <span class="meta">15:21</span>
+                </div>
+              </div>
+            </div>
+            <div class="w-composer">
+              <div class="comp-row">
+                <span class="comp-mic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></span>
+                <span class="comp-input">说点什么，或按住左边说话…</span>
+                <span class="comp-send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span>
+              </div>
+              <div class="comp-meta"><span class="chip brand">云端</span><span class="chip">小钰</span><span class="comp-hint">拖动右下角可调宽</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  function setTheme(theme) {
+    document.body.dataset.theme = theme
+    document.getElementById('btn-light').classList.toggle('on', theme === 'light')
+    document.getElementById('btn-dark').classList.toggle('on', theme === 'dark')
+  }
+</script>
+</body>
+</html>
