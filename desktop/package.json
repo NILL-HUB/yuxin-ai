@@ -89,6 +89,7 @@
     },
     "releaseInfo": {
       "releaseNotesFile": "release-notes.md"
-    }
+    },
+    "electronDist": "node_modules/electron/dist"
   }
 }

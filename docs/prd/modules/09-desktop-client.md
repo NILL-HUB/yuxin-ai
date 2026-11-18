@@ -260,6 +260,13 @@ Electron 主进程（desktop/main.js，唯一入口）
 | 首次引导 | 二选一卡片（组件推荐/完整面板）+ 4 步教程（入口/拖动/开口含指代续接/完整面板切回）；教程时胶囊高亮；托盘可重播 |
 | 开发模式 UI | 修复 `resolveUiIndex`：优先 `ui/dist-desktop`（base `./`）；`ui/dist` 是 Web 构建（base `/`），在 `file://` 下资源全部 404 白屏 |
 
+**修复记录（2026-11-18 用户实测反馈）**：
+
+- **切组件偶发显示一条登录页**：`/widget` 原先在 requiresAuth 下被全局白名单守卫重定向到 `/auth/login`，整页登录被塞进 470×54 窗口。现 `/widget` 加入 `PUBLIC_ROUTE_NAMES`（仍保留 Electron 可达守卫），组件页自行判断登录态：未登录显示「先登录才能用小钰 / 去登录」，点击切完整面板 `/auth/login`；头像、发送、最近会话/待办在未登录时统一走登录引导。
+- **点组件头像弹出未登录完整面板**：同因（原直接打开 `/home?settings=account`）。现未登录时头像 = 去登录；已登录才打开账号设置。
+- **完整面板上栏无法拖动**：`DesktopTitleBar` 误把 `windowControlsOverlay.getTitlebarAreaRect().width` 当系统按钮区宽度（Windows 下该 rect 是「可用标题栏区」= 窗口宽 - 按钮区），占位元素占满整条标题栏，`flex-1` 拖拽区只剩品牌文字约 138px。现按「是否大于窗口一半」判别语义取真正按钮区宽度（实测拖拽区 137.6px → 1081.4px）。
+- **打包稳定性**：electron-builder 在 packaging 阶段偶发重新下载 Electron（GitHub release 超时导致 `npm run dist` 失败）；`build.electronDist` 指向本地 `node_modules/electron/dist` 复用已安装运行时。
+
 **验证（2026-11-18 真机）**：首次启动显示选择卡 → 选组件走完 4 步教程 → 自动收起为胶囊（470×54）→ 展开面板正常 → 点「展开完整面板」后**窗口枚举仅剩完整面板 1376×1025**（组件已隐藏）→ 反向切回组件**仅剩 470×640**；`app-mode.json` 记录 mode/位置；桌面测试 150 项（含 app-mode 单测 6 + 接线守卫 6）通过。
 
 ## 验证
