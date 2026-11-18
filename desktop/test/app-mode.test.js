@@ -49,7 +49,13 @@ test('sanitizeWidgetPosition：跨屏（第二块屏）仍算可见', () => {
 test('loadAppMode：缺失/损坏文件按默认（widget、未选择、未完成教程）', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-mode-'))
   const missing = loadAppMode(path.join(dir, 'missing.json'))
-  assert.deepEqual(missing, { mode: 'widget', chosen: false, tutorialDone: false, widgetPosition: null })
+  assert.deepEqual(missing, {
+    mode: 'widget',
+    chosen: false,
+    tutorialDone: false,
+    widgetPosition: null,
+    widgetSize: { width: 560, height: 780 },
+  })
 
   const brokenPath = path.join(dir, 'broken.json')
   fs.writeFileSync(brokenPath, '{oops', 'utf-8')
@@ -73,5 +79,23 @@ test('saveAppMode / loadAppMode：往返一致且规范化坐标', () => {
     chosen: true,
     tutorialDone: true,
     widgetPosition: { x: 13, y: -3 },
+    widgetSize: { width: 560, height: 780 },
   })
+})
+
+test('sanitizeWidgetSize：记忆尺寸并夹在允许范围内', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-mode-'))
+  const filePath = path.join(dir, 'app-mode.json')
+  saveAppMode(filePath, {
+    mode: 'widget',
+    chosen: true,
+    tutorialDone: true,
+    widgetPosition: { x: 100, y: 100 },
+    widgetSize: { width: 720, height: 860 },
+  })
+  assert.deepEqual(loadAppMode(filePath).widgetSize, { width: 720, height: 860 })
+
+  const clampedPath = path.join(dir, 'clamped.json')
+  saveAppMode(clampedPath, { widgetSize: { width: 9999, height: 100 } })
+  assert.deepEqual(loadAppMode(clampedPath).widgetSize, { width: 900, height: 540 })
 })

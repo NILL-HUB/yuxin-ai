@@ -10,8 +10,27 @@ const path = require('node:path')
 const MODES = ['widget', 'full']
 const DEFAULT_MODE = 'widget'
 
-/** 组件窗口尺寸：收起为胶囊条，展开为面板。 */
-const WIDGET = { width: 470, collapsedHeight: 54, expandedHeight: 640 }
+/** 组件窗口尺寸：收起为胶囊条，展开为面板（可拉宽拉高，界限如下）。 */
+const WIDGET = {
+  width: 560,
+  collapsedWidth: 470,
+  minWidth: 470,
+  maxWidth: 900,
+  collapsedHeight: 54,
+  expandedHeight: 780,
+  minHeight: 540,
+  maxHeight: 920,
+}
+
+/** 展开尺寸的合法范围（用户拉宽/拉高后记忆）。 */
+function sanitizeWidgetSize(raw) {
+  const width = raw && Number.isFinite(raw.width) ? Math.round(raw.width) : WIDGET.width
+  const height = raw && Number.isFinite(raw.height) ? Math.round(raw.height) : WIDGET.expandedHeight
+  return {
+    width: Math.min(WIDGET.maxWidth, Math.max(WIDGET.minWidth, width)),
+    height: Math.min(WIDGET.maxHeight, Math.max(WIDGET.minHeight, height)),
+  }
+}
 
 /** 至少保留这么多像素可见，避免显示器拔出后组件拖不回来。 */
 const MIN_VISIBLE = 48
@@ -42,7 +61,8 @@ function sanitizeWidgetPosition(raw, displays) {
   if (!raw || !linear(raw.x) || !linear(raw.y)) return fallback
   const visible = list.some(({ workArea: area } = {}) => {
     if (!area) return false
-    const overlapX = Math.min(raw.x + WIDGET.width, area.x + area.width) - Math.max(raw.x, area.x)
+    const overlapX =
+      Math.min(raw.x + WIDGET.collapsedWidth, area.x + area.width) - Math.max(raw.x, area.x)
     const overlapY =
       Math.min(raw.y + WIDGET.collapsedHeight, area.y + area.height) - Math.max(raw.y, area.y)
     return overlapX >= MIN_VISIBLE && overlapY >= MIN_VISIBLE
@@ -68,6 +88,7 @@ function loadAppMode(filePath) {
       position && linear(position.x) && linear(position.y)
         ? { x: Math.round(position.x), y: Math.round(position.y) }
         : null,
+    widgetSize: sanitizeWidgetSize(state.widgetSize),
   }
 }
 
@@ -90,5 +111,6 @@ module.exports = {
   loadAppMode,
   normalizeMode,
   sanitizeWidgetPosition,
+  sanitizeWidgetSize,
   saveAppMode,
 }

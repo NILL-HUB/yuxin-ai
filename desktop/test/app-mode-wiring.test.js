@@ -34,15 +34,19 @@ test('形态切换只有一个实现（switchAppMode）：切组件隐藏主窗�
   assert.ok(body.includes('broadcastAppMode()'), '切换后必须广播给渲染进程同步 UI')
 })
 
-test('组件窗口参数：无边框 / 透明 / 置顶 / 不占任务栏 / 不可缩放', () => {
+test('组件窗口参数：无边框 / 透明 / 置顶 / 不占任务栏 / 展开可调尺寸', () => {
   const start = mainSrc.indexOf('function createWidgetWindow(')
   assert.ok(start !== -1, 'main.js 缺少 createWidgetWindow')
-  const body = mainSrc.slice(start, start + 2400)
-  for (const token of ['frame: false', 'transparent: true', 'alwaysOnTop: true', 'skipTaskbar: true', 'resizable: false']) {
+  const body = mainSrc.slice(start, start + 3200)
+  for (const token of ['frame: false', 'transparent: true', 'alwaysOnTop: true', 'skipTaskbar: true']) {
     assert.ok(body.includes(token), `组件窗口缺少 ${token}`)
   }
+  // 尺寸可调：展开态允许拉宽/拉高并记忆；收起态锁定为胶囊
+  assert.ok(body.includes('resizable: widgetExpanded'), '组件窗口应仅在展开态允许调整尺寸')
+  assert.ok(mainSrc.includes('widgetWindow.setResizable(widgetExpanded)'), '展开/收起必须切换可调状态')
   assert.ok(body.includes("#/widget"), '组件窗口必须加载 /widget 页面')
   assert.ok(body.includes("widgetWindow.on('move'"), '组件窗口必须监听 move 以记住位置')
+  assert.ok(body.includes("widgetWindow.on('resize'"), '组件窗口必须监听 resize 以记住尺寸')
   assert.ok(body.includes('sanitizeWidgetPosition'), '组件位置必须走 sanitizeWidgetPosition（越界回落）')
 })
 

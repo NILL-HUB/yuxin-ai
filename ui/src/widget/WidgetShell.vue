@@ -1,126 +1,109 @@
 <template>
   <div class="wv-root" :class="{ 'is-expanded': expanded }">
-    <!-- 胶囊：整条可拖动（按钮区 no-drag）；点击空白处展开 -->
-    <div class="wv-pill" :class="{ 'is-coaching': tutorialStep > 0 }" style="-webkit-app-region: drag">
-      <span class="wv-dot">钰</span>
-      <button
-        v-if="!expanded"
-        type="button"
-        class="wv-ph"
-        style="-webkit-app-region: no-drag"
-        @click="toggleExpanded(true)"
-      >
-        {{ draft || t('widget.placeholder') }}
-      </button>
-      <input
-        v-else
-        ref="inputEl"
-        v-model="draft"
-        class="wv-input"
-        style="-webkit-app-region: no-drag"
-        :placeholder="t('widget.inputPlaceholder')"
-        @keyup.enter="send"
-      />
-
-      <button
-        type="button"
-        class="wv-mic"
-        :class="{ 'is-rec': recording }"
-        style="-webkit-app-region: no-drag"
-        :title="t('widget.inputPlaceholder')"
-        @pointerdown.prevent="startRecord"
-        @pointerup.prevent="stopRecord"
-        @pointercancel.prevent="cancelRecord"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="9" y="3" width="6" height="11" rx="3" />
-          <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
-        </svg>
-      </button>
-
-      <button
-        type="button"
-        class="wv-bell"
-        :class="{ 'has-badge': pendingCount > 0 }"
-        style="-webkit-app-region: no-drag"
-        :title="t('widget.approvals')"
-        @click="openApprovals"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M18 8a6 6 0 1 0-12 0c0 5-2 6.5-2 6.5h16S18 13 18 8Z" />
-          <path d="M10.3 18a2 2 0 0 0 3.4 0" />
-        </svg>
-        <span v-if="pendingCount > 0" class="wv-badge">{{ pendingCount > 99 ? '99+' : pendingCount }}</span>
-      </button>
-
-      <button
-        type="button"
-        class="wv-avatar"
-        style="-webkit-app-region: no-drag"
-        :title="t('widget.switchToWidget')"
-        @click="openAccount"
-      >
-        {{ initial }}
-      </button>
-
-      <button
-        type="button"
-        class="wv-chev"
-        :class="{ 'is-up': expanded }"
-        style="-webkit-app-region: no-drag"
-        :title="expanded ? t('widget.collapse') : t('widget.expand')"
-        @click="toggleExpanded(!expanded)"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M6 9l6 6 6-6" />
-        </svg>
-      </button>
+    <!-- 头部：收起=胶囊，展开=面板顶栏（同一块，主题色，切换零跳变） -->
+    <div class="wv-head" style="-webkit-app-region: drag">
+      <span class="wv-brand">钰</span>
+      <div class="wv-who">
+        <span class="wv-title">小钰</span>
+        <span class="wv-sub">{{ statusText }}</span>
+      </div>
+      <div class="wv-actions" style="-webkit-app-region: no-drag">
+        <button
+          v-if="expanded && loggedIn"
+          type="button"
+          class="wv-icon"
+          :title="t('widget.chat.newChat')"
+          @click="startNewChat"
+        >
+          ＋
+        </button>
+        <button
+          v-if="expanded && loggedIn"
+          type="button"
+          class="wv-icon wv-bell"
+          :class="{ 'has-badge': pendingCount > 0 }"
+          :title="t('widget.approvals.pending')"
+          @click="switchTab('approvals')"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 8a6 6 0 1 0-12 0c0 5-2 6.5-2 6.5h16S18 13 18 8Z" />
+            <path d="M10.3 18a2 2 0 0 0 3.4 0" />
+          </svg>
+          <span v-if="pendingCount > 0" class="wv-badge">{{ pendingCount > 99 ? '99+' : pendingCount }}</span>
+        </button>
+        <button
+          type="button"
+          class="wv-icon wv-collapse"
+          :class="{ 'is-up': expanded }"
+          :title="expanded ? t('widget.collapse') : t('widget.expand')"
+          @click="toggleExpanded(!expanded)"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 9l6 6 6-6" />
+          </svg>
+        </button>
+      </div>
     </div>
 
-    <!-- 面板：输入 / 最近会话 / 快捷 -->
-    <div v-if="expanded" class="wv-panel">
+    <template v-if="expanded">
+      <!-- 未登录：只给登录引导，不渲染任何业务视图 -->
       <div v-if="!loggedIn" class="wv-login">
         <p class="wv-login-title">{{ t('widget.needLogin') }}</p>
         <p class="wv-login-desc">{{ t('widget.needLoginDesc') }}</p>
         <button type="button" class="wv-btn main" @click="goLogin">{{ t('widget.goLogin') }}</button>
       </div>
+
       <template v-else>
-      <div class="wv-section">
-        <div class="wv-section-title">{{ t('widget.recent') }}</div>
-        <button
-          v-for="item in recent"
-          :key="item.id"
-          type="button"
-          class="wv-row"
-          @click="openRecent(item)"
-        >
-          <span class="wv-row-ic" :class="{ 'is-device': Boolean(item.desktop_device_id) }" />
-          <span class="wv-row-main">
-            <span class="wv-row-name">{{ displayName(item) }}</span>
-            <span class="wv-row-meta">{{ placeLabel(item) }} · {{ relativeTime(item.latest_message_at) }}</span>
-          </span>
-          <span v-if="item.is_running" class="wv-badge-run">运行中</span>
-          <span v-else class="wv-badge-done">已完成</span>
-        </button>
-        <p v-if="!recent.length" class="wv-empty">{{ t('widget.emptyRecent') }}</p>
-      </div>
+        <!-- 视图切换 -->
+        <div class="wv-tabs">
+          <button
+            v-for="tab in tabs"
+            :key="tab.key"
+            type="button"
+            class="wv-tab"
+            :class="{ on: activeTab === tab.key }"
+            @click="switchTab(tab.key)"
+          >
+            <span class="wv-tab-label">{{ t(tab.labelKey) }}</span>
+            <span v-if="tab.key === 'approvals' && pendingCount > 0" class="wv-tab-badge">{{ pendingCount }}</span>
+          </button>
+        </div>
 
-      <div class="wv-quick">
-        <button type="button" class="wv-qbtn primary" @click="openHome">{{ t('widget.newChat') }}</button>
-        <button type="button" class="wv-qbtn" @click="openAllSessions">{{ t('widget.allSessions') }}</button>
-        <button type="button" class="wv-qbtn" @click="openApprovals">
-          {{ t('widget.approvals') }}<template v-if="pendingCount > 0"> {{ pendingCount }}</template>
-        </button>
-      </div>
-
+        <div class="wv-body">
+          <WidgetChatView
+            v-show="activeTab === 'chat'"
+            ref="chatView"
+            :device-id="''"
+            @sent="onChatSent"
+          />
+          <WidgetSessionsView
+            v-if="visited.sessions"
+            v-show="activeTab === 'sessions'"
+            :active-id="currentConversationId"
+            :visible="activeTab === 'sessions'"
+            @open="openConversation"
+            @new="startNewChat"
+            @full-panel="openFull"
+            @renamed="refreshPending"
+          />
+          <WidgetApprovalsView
+            v-if="visited.approvals"
+            v-show="activeTab === 'approvals'"
+            :visible="activeTab === 'approvals'"
+            @resolved="refreshPending"
+          />
+          <WidgetMineView
+            v-if="visited.mine"
+            v-show="activeTab === 'mine'"
+            :visible="activeTab === 'mine'"
+            @replay="startTutorial"
+            @full-panel="openFull"
+            @devices="openDevices"
+            @logged-out="onLoggedOut"
+          />
+        </div>
       </template>
-      <div class="wv-foot">
-        <span class="wv-hint">{{ t('widget.hint') }}</span>
-        <button type="button" class="wv-full-link" @click="switchToFull">
-          {{ t('widget.expandPanel') }} →
-        </button>
-      </div>
-    </div>
+    </template>
 
     <!-- 首次启动：二选一 -->
     <div v-if="choosing" class="wv-overlay">
@@ -163,7 +146,7 @@
 
     <!-- 新手教程（4 步） -->
     <div v-else-if="tutorialStep" class="wv-overlay">
-      <div class="wv-coach" :class="`step-${tutorialStep}`">
+      <div class="wv-coach">
         <div class="wv-coach-step">{{ t('widget.stepOf', { n: tutorialStep, total: 4 }) }}</div>
         <div class="wv-coach-title">{{ tutorialTitle }}</div>
         <div class="wv-coach-desc">{{ tutorialDesc }}</div>
@@ -183,65 +166,62 @@
 
 <script setup lang="ts">
 /**
- * PC 客户端组件（`/widget`，Electron 无边框置顶窗口）。
+ * PC 客户端组件（`/widget`，Electron 无边框置顶窗口）· 完全体。
  *
- * 与完整面板**互斥**：本页面只负责轻入口（输入/语音/最近会话/待办），
- * 任何需要长对话或管理的动作都通过 `openInFullPanel` 切回完整面板并导航，
- * 不在组件内维护第二套对话页。
+ * 组件内闭环：对话 / 会话 / 审批 / 我的 都在本窗口完成，不回落完整面板；
+ * 只有「更多功能（知识库/应用/工作流/会话批量管理）」与「去登录」会切完整面板。
  *
- * Web 构建不会进入本页（路由守卫按 isDesktopAppModeAvailable 拦截）。
+ * 头部与展开面板共用同一块主题底色（accent 10% + surface），收起/展开零跳变；
+ * 窗口展开时可拖动边缘调整尺寸（主进程记忆），收起锁定为胶囊。
  */
-import { computed, onMounted, onUnmounted, ref, nextTick } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Message } from '@arco-design/web-vue'
-import AudioRecorder from 'js-audio-recorder'
 
-import { homeRoute } from '@/shared/services/assistant-agent'
-import { getRecentConversations } from '@/shared/services/conversation'
 import { getToolConfirmations } from '@/shared/services/tool-confirmation'
-import type { RecentConversation } from '@/shared/models/conversation'
-import { useAudioToText } from '@/shared/hooks/use-audio'
-import storage from '@/shared/utils/storage'
-import { useAccountStore } from '@/shared/stores/account'
-import { getDesktopAppModeBridge, isDesktopAppModeAvailable } from '@/shared/utils/desktop-app-mode'
 import { getStoredCredential } from '@/shared/utils/auth'
-import { DEFAULT_CONVERSATION_NAME, displayConversationName } from '@/shared/utils/conversation-display'
+import { getDesktopAppModeBridge, isDesktopAppModeAvailable } from '@/shared/utils/desktop-app-mode'
+import WidgetChatView from './views/WidgetChatView.vue'
+import WidgetSessionsView from './views/WidgetSessionsView.vue'
+import WidgetApprovalsView from './views/WidgetApprovalsView.vue'
+import WidgetMineView from './views/WidgetMineView.vue'
 
-type SessionItem = RecentConversation & { is_running?: boolean }
-type RecorderLike = {
-  start: () => Promise<unknown> | unknown
-  stop: () => Promise<unknown> | unknown
-  getWAVBlob: () => Blob
-}
-
-const HOME_DRAFT_KEY = 'draft:home:query'
+type TabKey = 'chat' | 'sessions' | 'approvals' | 'mine'
 
 const { t } = useI18n()
-const accountStore = useAccountStore()
-const { text: audioText, handleAudioToText } = useAudioToText()
 const bridge = getDesktopAppModeBridge()
 
 const expanded = ref(false)
-const draft = ref('')
-const inputEl = ref<HTMLInputElement | null>(null)
-const recent = ref<SessionItem[]>([])
-const pendingCount = ref(0)
-const recording = ref(false)
+const loggedIn = ref(Boolean(getStoredCredential()))
+const activeTab = ref<TabKey>('chat')
+const visited = ref<Record<TabKey, boolean>>({
+  chat: true,
+  sessions: false,
+  approvals: false,
+  mine: false,
+})
 
 const choosing = ref(false)
 const tutorialStep = ref(0)
+const pendingCount = ref(0)
+const currentConversationId = ref('')
+const chatView = ref<InstanceType<typeof WidgetChatView> | null>(null)
 
-let recorder: RecorderLike | null = null
 let pollTimer: number | null = null
 let offReplay: (() => void) | null = null
 let offMode: (() => void) | null = null
+let offNavigate: (() => void) | null = null
 
-const initial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
-/**
- * 登录态：未登录时组件不能渲染完整页面（否则全局守卫把登录页塞进 54px 窗口）。
- * 这里只做入口判断，接口 401 由各服务自行失败（静默）。
- */
-const loggedIn = ref(Boolean(getStoredCredential()))
+const tabs: Array<{ key: TabKey; labelKey: string }> = [
+  { key: 'chat', labelKey: 'widget.tabs.chat' },
+  { key: 'sessions', labelKey: 'widget.tabs.sessions' },
+  { key: 'approvals', labelKey: 'widget.tabs.approvals' },
+  { key: 'mine', labelKey: 'widget.tabs.mine' },
+]
+
+const statusText = computed(() => {
+  if (!loggedIn.value) return t('widget.needLogin')
+  return tutorialStep.value ? t('widget.stepOf', { n: tutorialStep.value, total: 4 }) : t('widget.online')
+})
 
 const tutorialTitle = computed(() => {
   const map = [
@@ -263,101 +243,66 @@ const tutorialDesc = computed(() => {
   return t(map[Math.min(tutorialStep.value, 4) - 1] || map[0])
 })
 
-const displayName = (item: SessionItem) => {
-  const name = item.name === DEFAULT_CONVERSATION_NAME ? '' : item.name
-  return name || item.human_message || displayConversationName(item.name, t)
-}
-
-const placeLabel = (item: SessionItem) =>
-  item.desktop_device_id ? t('mobile.place.unknownDevice') : t('mobile.place.cloud')
-
-const relativeTime = (ts?: number | null) => {
-  if (!ts) return ''
-  const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts)
-  if (diff < 60) return `${diff} 秒前`
-  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`
-  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`
-  return `${Math.floor(diff / 86400)} 天前`
-}
-
 const toggleExpanded = (next: boolean) => {
   expanded.value = next
   void bridge?.setWidgetExpanded?.(next)
-  if (next) {
-    void nextTick(() => inputEl.value?.focus())
-  }
 }
 
-const seedDraft = (text: string) => {
-  const value = text.trim()
-  if (!value) return
-  storage.set(HOME_DRAFT_KEY, value)
+const switchTab = (key: TabKey) => {
+  activeTab.value = key
+  visited.value[key] = true
 }
 
-const openInFull = (target: { path: string; query?: Record<string, string> } | string) => {
+const onChatSent = (conversationId: string) => {
+  currentConversationId.value = conversationId
+}
+
+const openConversation = async (item: { id: string }) => {
+  await chatView.value?.openConversation(item.id)
+  currentConversationId.value = item.id
+  switchTab('chat')
+}
+
+const startNewChat = () => {
+  chatView.value?.startNew()
+  currentConversationId.value = ''
+  switchTab('chat')
+}
+
+const openFull = () => openInFull('/home')
+
+const openDevices = () =>
+  openInFull({ path: '/home', query: { settings: 'account', tab: 'myDevices' } })
+
+const goLogin = () => openInFull('/auth/login')
+
+const onLoggedOut = () => {
+  loggedIn.value = false
+  activeTab.value = 'chat'
+  goLogin()
+}
+
+const openInFull = (target: string | { path: string; query?: Record<string, string> }) => {
   void bridge?.openInFullPanel?.(target)
 }
 
-const send = async () => {
+const refreshPending = async () => {
   if (!loggedIn.value) {
-    goLogin()
+    pendingCount.value = 0
     return
   }
-  const text = draft.value.trim()
-  if (!text) return
-  draft.value = ''
   try {
-    const response = await homeRoute(text)
-    const data = response.data
-    if (data.decision === 'resume' && data.conversation_id) {
-      seedDraft(text)
-      openInFull({ path: '/home', query: { conversation_id: data.conversation_id } })
-      return
-    }
-    seedDraft(text)
-    openInFull('/home')
+    const resp = await getToolConfirmations({ status: 'pending', page_size: 1 })
+    pendingCount.value = Number((resp as { total?: number }).total || 0)
   } catch {
-    seedDraft(text)
-    Message.error(t('widget.routeFailed'))
-    openInFull('/home')
+    pendingCount.value = 0
   }
-}
-
-const openRecent = (item: SessionItem) => {
-  openInFull({ path: '/home', query: { conversation_id: item.id } })
-}
-
-const openHome = () => openInFull('/home')
-
-const openAllSessions = () => openInFull('/search')
-
-const openApprovals = () => openInFull('/approvals')
-
-const openAccount = () => {
-  if (!loggedIn.value) {
-    goLogin()
-    return
-  }
-  openInFull({ path: '/home', query: { settings: 'account' } })
-}
-
-const goLogin = () => {
-  expanded.value = false
-  void bridge?.setWidgetExpanded?.(false)
-  void bridge?.openInFullPanel?.('/auth/login')
-}
-
-const switchToFull = () => {
-  void bridge?.switchAppMode?.('full')
 }
 
 const chooseWidget = (skipTutorial = false) => {
   choosing.value = false
-  void bridge?.completeAppOnboarding?.({
-    mode: 'widget',
-    tutorialDone: skipTutorial,
-  })
-  tutorialStep.value = skipTutorial ? 0 : 1
+  void bridge?.completeAppOnboarding?.({ mode: 'widget', tutorialDone: skipTutorial })
+  if (!skipTutorial) tutorialStep.value = 1
 }
 
 const chooseFull = () => {
@@ -379,70 +324,11 @@ const finishTutorial = () => {
   void bridge?.completeAppOnboarding?.({ mode: 'widget', tutorialDone: true })
 }
 
-const startRecord = async () => {
-  if (recording.value) return
-  recorder = new AudioRecorder() as unknown as RecorderLike
-  try {
-    recording.value = true
-    await recorder.start()
-  } catch {
-    recording.value = false
-    recorder = null
-  }
-}
-
-const stopRecord = async () => {
-  if (!recorder) return
-  try {
-    await recorder.stop()
-    const blob = recorder.getWAVBlob()
-    await handleAudioToText(blob)
-    draft.value = audioText.value || draft.value
-    if (!expanded.value) toggleExpanded(true)
-  } catch {
-    Message.error(t('widget.routeFailed'))
-  } finally {
-    recording.value = false
-    recorder = null
-  }
-}
-
-const cancelRecord = async () => {
-  if (!recorder) return
-  try {
-    await recorder.stop()
-  } catch {
-    /* 丢弃 */
-  } finally {
-    recording.value = false
-    recorder = null
-  }
-}
-
-const loadRecent = async () => {
-  if (!loggedIn.value) {
-    recent.value = []
-    return
-  }
-  try {
-    const response = await getRecentConversations(5)
-    recent.value = (response.data || []) as SessionItem[]
-  } catch {
-    recent.value = []
-  }
-}
-
-const loadPending = async () => {
-  if (!loggedIn.value) {
-    pendingCount.value = 0
-    return
-  }
-  try {
-    const response = await getToolConfirmations({ status: 'pending', page_size: 1 })
-    pendingCount.value = Number((response.data as { total?: number } | undefined)?.total || 0)
-  } catch {
-    pendingCount.value = 0
-  }
+const startTutorial = () => {
+  choosing.value = false
+  tutorialStep.value = 1
+  switchTab('chat')
+  toggleExpanded(true)
 }
 
 const bootstrap = async () => {
@@ -460,18 +346,21 @@ onMounted(() => {
   document.documentElement.classList.add('widget-mode')
   document.body.classList.add('widget-mode')
   void bootstrap()
-  void loadRecent()
-  void loadPending()
-  pollTimer = window.setInterval(loadPending, 30_000)
+  void refreshPending()
+  pollTimer = window.setInterval(refreshPending, 30_000)
   offMode = bridge?.onAppModeChanged?.((payload) => {
     if (payload.mode === 'widget') {
-      void loadRecent()
-      void loadPending()
+      void refreshPending()
+      if (!expanded.value) {
+        // 从完整面板切回：默认仍是收起胶囊
+        expanded.value = false
+      }
     }
   }) || null
-  offReplay = bridge?.onReplayTutorial?.(() => {
-    choosing.value = false
-    tutorialStep.value = 1
+  offReplay = bridge?.onReplayTutorial?.(() => startTutorial()) || null
+  offNavigate = bridge?.onNavigate?.(() => {
+    // 主窗口才会消费导航；组件窗口仅保持数据新鲜
+    void refreshPending()
   }) || null
 })
 
@@ -481,19 +370,12 @@ onUnmounted(() => {
   if (pollTimer) window.clearInterval(pollTimer)
   offReplay?.()
   offMode?.()
-  if (recorder) {
-    try {
-      void recorder.stop()
-    } catch {
-      /* 忽略 */
-    }
-    recorder = null
-  }
+  offNavigate?.()
 })
 </script>
 
 <style scoped>
-/* 组件窗口透明：只让胶囊与面板自身有背景 */
+/* 组件窗口透明：只有头部与面板有底色 */
 :global(html.widget-mode),
 :global(html.widget-mode body),
 :global(html.widget-mode #app) {
@@ -505,33 +387,31 @@ onUnmounted(() => {
   height: 100vh;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
   color: var(--aicss-text);
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif);
+  border-radius: 24px;
+  overflow: hidden;
+  background: var(--aicss-surface);
+  border: 1px solid var(--aicss-border);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28);
 }
 
-/* ---------- 胶囊 ---------- */
-.wv-pill {
+/* 头部：主题色（accent 10% + surface）；收起与展开共用，切换零跳变 */
+.wv-head {
   flex: 0 0 auto;
   height: 54px;
-  margin: 0 4px;
   padding: 0 8px 0 12px;
-  border-radius: 999px;
-  background: #1a1116;
-  color: #f8e9f0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
+  gap: 9px;
+  background: color-mix(in srgb, var(--aicss-accent) 10%, var(--aicss-surface));
+  border-bottom: 1px solid transparent;
   user-select: none;
 }
-.wv-pill.is-coaching {
-  box-shadow:
-    0 0 0 2px var(--aicss-accent),
-    0 0 28px color-mix(in srgb, var(--aicss-accent) 55%, transparent),
-    0 12px 30px rgba(0, 0, 0, 0.3);
+.is-expanded .wv-head {
+  border-bottom-color: var(--aicss-border);
 }
-.wv-dot {
+.wv-brand {
   width: 24px;
   height: 24px;
   border-radius: 8px;
@@ -543,85 +423,58 @@ onUnmounted(() => {
   font-weight: 800;
   flex: 0 0 auto;
 }
-.wv-ph {
+.wv-who {
   flex: 1;
   min-width: 0;
-  text-align: left;
-  border: 0;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.62);
-  font: inherit;
-  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.wv-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--aicss-text);
+  line-height: 1.2;
+}
+.wv-sub {
+  font-size: 10px;
+  color: var(--aicss-accent-text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  cursor: text;
 }
-.wv-input {
-  flex: 1;
-  min-width: 0;
-  height: 34px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
-  padding: 0 12px;
-  font: inherit;
-  font-size: 12.5px;
-  outline: none;
+.wv-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
 }
-.wv-input::placeholder {
-  color: rgba(255, 255, 255, 0.45);
-}
-.wv-mic,
-.wv-chev {
+.wv-icon {
   width: 30px;
   height: 30px;
   border-radius: 50%;
   border: 0;
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  flex: 0 0 auto;
-}
-.wv-mic svg,
-.wv-chev svg {
-  width: 15px;
-  height: 15px;
-}
-.wv-mic.is-rec {
-  background: var(--aicss-danger);
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--aicss-danger) 30%, transparent);
-}
-.wv-chev svg {
-  transition: transform 0.18s ease;
-}
-.wv-chev.is-up svg {
-  transform: rotate(180deg);
-}
-.wv-bell {
-  position: relative;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  border: 0;
   background: transparent;
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--aicss-text-2);
   display: grid;
   place-items: center;
   cursor: pointer;
-  flex: 0 0 auto;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  position: relative;
 }
-.wv-bell svg {
+.wv-icon:hover {
+  background: color-mix(in srgb, var(--aicss-accent) 12%, transparent);
+}
+.wv-icon svg {
   width: 16px;
   height: 16px;
 }
 .wv-badge {
   position: absolute;
-  top: -2px;
-  right: -4px;
+  top: -1px;
+  right: -2px;
   min-width: 15px;
   height: 15px;
   padding: 0 4px;
@@ -633,33 +486,66 @@ onUnmounted(() => {
   display: grid;
   place-items: center;
 }
-.wv-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  border: 0;
-  background: linear-gradient(135deg, var(--aicss-accent), color-mix(in srgb, var(--aicss-accent) 55%, var(--color-white)));
-  color: #fff;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  flex: 0 0 auto;
+.wv-collapse svg {
+  transition: transform 0.18s ease;
+}
+.wv-collapse.is-up svg {
+  transform: rotate(180deg);
 }
 
-/* ---------- 面板 ---------- */
-.wv-panel {
+/* 视图 tabs */
+.wv-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 6px;
+  margin: 10px 12px 0;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--aicss-surface-2);
+}
+.wv-tab {
+  flex: 1;
+  height: 32px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--aicss-muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.wv-tab.on {
+  background: var(--aicss-surface);
+  color: var(--aicss-accent-text);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.07);
+}
+.wv-tab-badge {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--aicss-warning);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+}
+
+.wv-body {
   flex: 1;
   min-height: 0;
-  margin: 8px 4px 0;
-  border-radius: 20px;
-  background: var(--aicss-surface);
-  border: 1px solid var(--aicss-border);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28);
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
+
+/* 未登录 */
 .wv-login {
   flex: 1;
   min-height: 0;
@@ -673,7 +559,7 @@ onUnmounted(() => {
 }
 .wv-login-title {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--aicss-text);
 }
@@ -683,136 +569,8 @@ onUnmounted(() => {
   line-height: 1.6;
   color: var(--aicss-muted);
 }
-.wv-section {
-  padding: 12px 12px 4px;
-  overflow-y: auto;
-  flex: 1;
-  min-height: 0;
-}
-.wv-section-title {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--aicss-subtle);
-  text-transform: uppercase;
-  margin: 2px 2px 6px;
-}
-.wv-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 9px 8px;
-  border: 0;
-  border-radius: 12px;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-.wv-row:hover {
-  background: var(--aicss-surface-2);
-}
-.wv-row-ic {
-  width: 26px;
-  height: 26px;
-  border-radius: 9px;
-  background: var(--aicss-accent-soft);
-  flex: 0 0 auto;
-}
-.wv-row-ic.is-device {
-  background: color-mix(in srgb, var(--aicss-warning) 16%, transparent);
-}
-.wv-row-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.wv-row-name {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--aicss-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.wv-row-meta {
-  font-size: 10.5px;
-  color: var(--aicss-subtle);
-}
-.wv-badge-run {
-  font-size: 9.5px;
-  font-weight: 700;
-  color: #2d6bff;
-  background: rgba(45, 107, 255, 0.1);
-  padding: 2px 7px;
-  border-radius: 999px;
-}
-.wv-badge-done {
-  font-size: 9.5px;
-  font-weight: 700;
-  color: #0e9f6e;
-  background: rgba(14, 159, 110, 0.12);
-  padding: 2px 7px;
-  border-radius: 999px;
-}
-.wv-empty {
-  margin: 12px 0;
-  text-align: center;
-  font-size: 11.5px;
-  color: var(--aicss-muted);
-}
-.wv-quick {
-  display: flex;
-  gap: 8px;
-  padding: 0 12px 10px;
-}
-.wv-qbtn {
-  flex: 1;
-  height: 38px;
-  border-radius: 11px;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
-  color: var(--aicss-text-2);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.wv-qbtn.primary {
-  background: var(--aicss-accent);
-  border-color: var(--aicss-accent);
-  color: var(--color-white);
-}
-.wv-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
-  border-top: 1px solid var(--aicss-border);
-  font-size: 10.5px;
-  color: var(--aicss-subtle);
-}
-.wv-hint {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.wv-full-link {
-  border: 0;
-  background: transparent;
-  color: var(--aicss-accent-text);
-  font: inherit;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  flex: 0 0 auto;
-}
 
-/* ---------- 首次选择 / 教程 ---------- */
+/* 首次选择 / 教程 */
 .wv-overlay {
   position: fixed;
   inset: 0;
@@ -913,10 +671,6 @@ onUnmounted(() => {
   border: 1px solid var(--aicss-border);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.4);
   padding: 16px 18px;
-}
-.wv-coach.step-1,
-.wv-coach.step-2 {
-  margin-top: 420px;
 }
 .wv-coach-step {
   font-size: 10px;

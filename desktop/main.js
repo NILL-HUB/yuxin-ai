@@ -30,6 +30,7 @@ const {
   loadAppMode,
   normalizeMode,
   sanitizeWidgetPosition,
+  sanitizeWidgetSize,
   saveAppMode,
 } = require('./app-mode')
 const { createDeviceGateway } = require('./device-gateway')
@@ -73,7 +74,13 @@ let serverConfigRefreshing = false
 let windowStateFilePath = null
 let appModeFilePath = null
 /** PC 客户端形态：widget（组件，默认）| full（完整面板）；两者互斥显示。 */
-let appModeState = { mode: 'widget', chosen: false, tutorialDone: false, widgetPosition: null }
+let appModeState = {
+  mode: 'widget',
+  chosen: false,
+  tutorialDone: false,
+  widgetPosition: null,
+  widgetSize: { width: 560, height: 780 },
+}
 let widgetWindow = null
 let widgetExpanded = false
 let widgetMoveTimer = null
@@ -186,15 +193,19 @@ function createWidgetWindow() {
   // 54px 的胶囊会把它们裁到窗口外（用户看到"空白窗口"）。
   const needsOnboarding = !appModeState.chosen || !appModeState.tutorialDone
   if (needsOnboarding) widgetExpanded = true
+  const size = sanitizeWidgetSize(appModeState.widgetSize)
   widgetWindow = new BrowserWindow({
     x: position.x,
     y: position.y,
-    width: WIDGET.width,
-    height: widgetExpanded ? WIDGET.expandedHeight : WIDGET.collapsedHeight,
+    width: widgetExpanded ? size.width : WIDGET.collapsedWidth,
+    height: widgetExpanded ? size.height : WIDGET.collapsedHeight,
+    minWidth: WIDGET.minWidth,
+    minHeight: WIDGET.collapsedHeight,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
-    resizable: false,
+    // 展开态允许用户拉宽/拉高（记忆）；收起态锁定为胶囊
+    resizable: widgetExpanded,
     movable: true,
     minimizable: false,
     maximizable: false,
@@ -215,16 +226,24 @@ function createWidgetWindow() {
   // floating 层级：普通置顶之上但不抢全屏演示/游戏
   widgetWindow.setAlwaysOnTop(true, 'floating')
 
-  widgetWindow.on('move', () => {
+  const persistWidgetBounds = () => {
+    if (!widgetWindow || widgetWindow.isDestroyed()) return
+    const { x, y } = widgetWindow.getBounds()
+    appModeState.widgetPosition = { x, y }
+    if (widgetExpanded) {
+      appModeState.widgetSize = sanitizeWidgetSize(widgetWindow.getBounds())
+    }
+    persistAppMode()
+  }
+  const schedulePersistBounds = () => {
     if (widgetMoveTimer) clearTimeout(widgetMoveTimer)
     widgetMoveTimer = setTimeout(() => {
       widgetMoveTimer = null
-      if (!widgetWindow || widgetWindow.isDestroyed()) return
-      const { x, y } = widgetWindow.getBounds()
-      appModeState.widgetPosition = { x, y }
-      persistAppMode()
+      persistWidgetBounds()
     }, 300)
-  })
+  }
+  widgetWindow.on('move', schedulePersistBounds)
+  widgetWindow.on('resize', schedulePersistBounds)
   widgetWindow.on('closed', () => {
     widgetWindow = null
   })
@@ -262,15 +281,22 @@ function setWidgetExpanded(expanded) {
   widgetExpanded = expanded === true
   if (!widgetWindow || widgetWindow.isDestroyed()) return widgetExpanded
   const current = widgetWindow.getBounds()
-  const height = widgetExpanded ? WIDGET.expandedHeight : WIDGET.collapsedHeight
+  const size = widgetExpanded
+    ? sanitizeWidgetSize(appModeState.widgetSize)
+    : { width: WIDGET.collapsedWidth, height: WIDGET.collapsedHeight }
   const displays = screen.getAllDisplays()
   // 展开后可能超出屏幕底部：按所在显示器的 workArea 上移，避免面板跑到屏幕外
   const display =
-    screen.getDisplayMatching({ x: current.x, y: current.y, width: current.width, height }) ||
-    screen.getPrimaryDisplay()
+    screen.getDisplayMatching({
+      x: current.x,
+      y: current.y,
+      width: size.width,
+      height: size.height,
+    }) || screen.getPrimaryDisplay()
   const area = display.workArea
-  const y = Math.max(area.y, Math.min(current.y, area.y + area.height - height))
-  widgetWindow.setBounds({ x: current.x, y, width: WIDGET.width, height })
+  const y = Math.max(area.y, Math.min(current.y, area.y + area.height - size.height))
+  widgetWindow.setResizable(widgetExpanded)
+  widgetWindow.setBounds({ x: current.x, y, width: size.width, height: size.height })
   return widgetExpanded
 }
 
