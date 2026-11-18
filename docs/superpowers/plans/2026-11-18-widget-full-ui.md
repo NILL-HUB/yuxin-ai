@@ -1,6 +1,6 @@
 # 极简组件「完全体」UI（组件内闭环，不回落完整面板）
 
-> 状态：**原型评审中（未实现）**　｜　原型：[widget-full-v1.html](../../../ui/prototypes/widget-full-v1.html)
+> 状态：**已落地（2026-11-18，P0–P2 核心；P3 部分）**　｜　原型：[widget-full-v1.html](../../../ui/prototypes/widget-full-v1.html)
 > 日期：2026-11-18　｜　前置：[2026-11-18-desktop-client-modes.md](./2026-11-18-desktop-client-modes.md)（完整↔组件互斥已落地）
 
 ## 1. 目标与边界
@@ -77,3 +77,11 @@
 1. 展开默认尺寸 560×780 是否合适？（可调范围 560–900 宽）
 2. 4 个 tab 的命名/顺序（对话 / 会话 / 审批 / 我的）是否 OK？
 3. 「我的」里"知识库/应用/工作流"入口是否保留（唯一跳完整面板处）？
+
+## 7. 落地记录（2026-11-18）
+
+- 主题化：胶囊与面板共用头部底色（`accent 10% + surface`），收起/展开零跳变，四套皮肤自动适配。
+- 四视图：`ui/src/widget/views/WidgetChatView.vue`（流式/停止/语音/工具卡）、`WidgetSessionsView.vue`（分组/搜索/行内重命名/删除）、`WidgetApprovalsView.vue`（确认/取消/知道了）、`WidgetMineView.vue`（主题/会员/设备/教程/退出）。
+- 对话：`useAssistantAgentChat` + `applyChatStreamEvent` + `useGetConversationMessagesWithPage`；首轮自动建会话并续接；未接队列打断/断点续传（组件为前台短窗）。
+- 窗口：展开 560×780，可调 560–900 × 540–920 并记忆（`app-mode.json` 的 `widgetSize`）。
+- **P3 偏差**：语音已接（ChatComposer + 按住录音转写）；图片上传在组件内禁用（点击提示登录/走完整面板）；产物预览沿用 AiMessage 内建能力，未单独做组件内弹层。
