@@ -10,6 +10,8 @@ export type DesktopAppModeState = {
   mode: DesktopAppMode
   chosen: boolean
   tutorialDone: boolean
+  /** 组件窗口是否展开（主进程唯一权威；切回组件时默认收起） */
+  expanded?: boolean
 }
 
 export type DesktopNavigateTarget = {

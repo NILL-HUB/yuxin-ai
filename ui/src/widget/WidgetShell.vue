@@ -351,10 +351,8 @@ onMounted(() => {
   offMode = bridge?.onAppModeChanged?.((payload) => {
     if (payload.mode === 'widget') {
       void refreshPending()
-      if (!expanded.value) {
-        // 从完整面板切回：默认仍是收起胶囊
-        expanded.value = false
-      }
+      // 展开态以主进程为唯一权威（切回组件默认收起；手动展开/收起也会广播）
+      expanded.value = Boolean((payload as { expanded?: boolean }).expanded)
     }
   }) || null
   offReplay = bridge?.onReplayTutorial?.(() => startTutorial()) || null

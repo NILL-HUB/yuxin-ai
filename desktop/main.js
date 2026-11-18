@@ -174,6 +174,9 @@ function appModePayload() {
     mode: appModeState.mode,
     chosen: appModeState.chosen,
     tutorialDone: appModeState.tutorialDone,
+    // 组件展开态：渲染层据此同步（从完整面板切回时默认收起，
+    // 若渲染层自认为仍是展开会显示一条被压扁的面板）
+    expanded: appModeState.mode === 'widget' && widgetExpanded,
   }
 }
 
@@ -297,6 +300,7 @@ function setWidgetExpanded(expanded) {
   const y = Math.max(area.y, Math.min(current.y, area.y + area.height - size.height))
   widgetWindow.setResizable(widgetExpanded)
   widgetWindow.setBounds({ x: current.x, y, width: size.width, height: size.height })
+  broadcastAppMode()
   return widgetExpanded
 }
 
