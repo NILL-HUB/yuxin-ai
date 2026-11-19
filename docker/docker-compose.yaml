@@ -318,7 +318,12 @@ services:
     # 因此显式加载 rejson + redisearch 两个模块（进程级 checkpoint 的前提）。
     command: ["sh", "-c", "redis-server --requirepass \"$$REDIS_PASSWORD\" --loadmodule /usr/local/lib/redis/modules/rejson.so --loadmodule /usr/local/lib/redis/modules/redisearch.so"]
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --raw ping | grep -q PONG"]
+      # 无密码环境（默认本地）不能带 -a，否则 AUTH 报错会让容器长期 unhealthy
+      test:
+        [
+          "CMD-SHELL",
+          "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" --raw ping; else redis-cli --raw ping; fi | grep -q PONG",
+        ]
       interval: 5s
       timeout: 3s
       retries: 5

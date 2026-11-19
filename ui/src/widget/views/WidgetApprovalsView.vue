@@ -117,7 +117,14 @@ const describeInput = (item: ToolConfirmation) => {
   return text && text !== '{}' ? text.slice(0, 160) : ''
 }
 
-const load = async () => {
+// 快速切换 tab 会反复触发 load（每次 2-3 个接口）：8s 内复用上次结果，
+// 操作后的显式刷新用 force: true，避免切页瞬间形成请求风暴。
+const LOAD_THROTTLE_MS = 8000
+let lastLoadedAt = 0
+const load = async (options: { force?: boolean } = {}) => {
+  const now = Date.now()
+  if (!options.force && now - lastLoadedAt < LOAD_THROTTLE_MS) return
+  lastLoadedAt = now
   loading.value = true
   try {
     const [confirmations, feedResp] = await Promise.all([
@@ -139,7 +146,7 @@ const confirm = async (item: ToolConfirmation) => {
   busyId.value = item.id
   try {
     await postToolConfirmationConfirm(item.id)
-    await load()
+    await load({ force: true })
     emit('resolved')
   } catch {
     Message.error(t('widget.chat.failed'))
@@ -152,7 +159,7 @@ const cancel = async (item: ToolConfirmation) => {
   busyId.value = item.id
   try {
     await postToolConfirmationCancel(item.id)
-    await load()
+    await load({ force: true })
     emit('resolved')
   } catch {
     Message.error(t('widget.chat.failed'))
@@ -177,7 +184,7 @@ watch(
   },
 )
 
-onMounted(load)
+onMounted(() => void load({ force: true }))
 </script>
 
 <style scoped>

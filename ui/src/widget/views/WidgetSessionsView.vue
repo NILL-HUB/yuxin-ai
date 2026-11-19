@@ -163,7 +163,14 @@ const groups = computed(() => {
   return result.filter((group) => group.items.length)
 })
 
-const load = async () => {
+// 快速切换 tab 会反复触发 load（每次 2-3 个接口）：8s 内复用上次结果，
+// 操作后的显式刷新用 force: true，避免切页瞬间形成请求风暴。
+const LOAD_THROTTLE_MS = 8000
+let lastLoadedAt = 0
+const load = async (options: { force?: boolean } = {}) => {
+  const now = Date.now()
+  if (!options.force && now - lastLoadedAt < LOAD_THROTTLE_MS) return
+  lastLoadedAt = now
   loading.value = true
   try {
     const [recent, placement, devices] = await Promise.all([
@@ -200,7 +207,7 @@ const confirmRename = async (item: SessionItem) => {
   try {
     await updateConversationName(item.id, next)
     cancelRename()
-    await load()
+    await load({ force: true })
     emit('renamed')
   } catch {
     Message.error(t('widget.chat.failed'))
@@ -217,7 +224,7 @@ const remove = (item: SessionItem) => {
     onOk: async () => {
       try {
         await deleteConversation(item.id)
-        await load()
+        await load({ force: true })
         emit('renamed')
       } catch {
         Message.error(t('widget.chat.failed'))
@@ -233,7 +240,7 @@ watch(
   },
 )
 
-onMounted(load)
+onMounted(() => void load({ force: true }))
 </script>
 
 <style scoped>

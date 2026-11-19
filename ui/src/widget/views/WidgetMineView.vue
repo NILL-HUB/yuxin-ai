@@ -122,7 +122,14 @@ const pickDark = (dark: boolean) => {
   if (option) setTheme(option.id)
 }
 
-const load = async () => {
+// 快速切换 tab 会反复触发 load（每次 2-3 个接口）：8s 内复用上次结果，
+// 操作后的显式刷新用 force: true，避免切页瞬间形成请求风暴。
+const LOAD_THROTTLE_MS = 8000
+let lastLoadedAt = 0
+const load = async (options: { force?: boolean } = {}) => {
+  const now = Date.now()
+  if (!options.force && now - lastLoadedAt < LOAD_THROTTLE_MS) return
+  lastLoadedAt = now
   if (!accountStore.account.name) {
     try {
       const resp = await getCurrentUser()
@@ -186,7 +193,7 @@ watch(
   },
 )
 
-onMounted(load)
+onMounted(() => void load({ force: true }))
 </script>
 
 <style scoped>

@@ -382,7 +382,10 @@ let capsuleRecorder: AudioRecorderLike | null = null
 // 任务状态栏：收起态每 5s 拉**账号级**运行任务（跨会话），单会话显示任务、
 // 多会话显示数量；悬停临时加高窗口展示各会话列表。展开后由面板内任务卡接管，
 // 停止轮询。轮询失败保留上次结果。
-const RUNNING_TASK_POLL_MS = 5000
+// 收起态状态栏要 5s 级新鲜度；展开态只为头部状态点服务，15s 足够，
+// 快速切页时不会每个视图都在高频拉 running-tasks。
+const RUNNING_TASK_POLL_COLLAPSED_MS = 5000
+const RUNNING_TASK_POLL_EXPANDED_MS = 15000
 const STATUS_PEEK_MAX_ROWS = 5
 const capsuleSessions = ref<AccountRunningSession[]>([])
 const peekOpen = ref(false)
@@ -637,7 +640,10 @@ const restartTaskPolling = () => {
     taskPollRetryTimer = null
     void pollCapsuleSessions()
   }, 1200)
-  taskPollTimer = window.setInterval(() => void pollCapsuleSessions(), RUNNING_TASK_POLL_MS)
+  const interval = expanded.value
+    ? RUNNING_TASK_POLL_EXPANDED_MS
+    : RUNNING_TASK_POLL_COLLAPSED_MS
+  taskPollTimer = window.setInterval(() => void pollCapsuleSessions(), interval)
 }
 
 watch([() => expanded.value, loggedIn], restartTaskPolling)
