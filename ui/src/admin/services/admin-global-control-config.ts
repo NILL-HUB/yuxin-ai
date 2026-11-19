@@ -71,8 +71,28 @@ export interface ContextBudgetConfig {
   compact_buffer_tokens: number
   microcompact_keep_recent_groups: number
   checkpoint_ttl_minutes: number
+  /** 会话分段关闭：消息数 / token / 存活时长三条件任一命中 */
+  segment_close_max_messages: number
+  segment_close_max_tokens: number
+  segment_close_max_age_hours: number
+  /** 历史分段语义召回扫描条数 */
+  segment_recall_scan: number
+  /** 摘要最大字符数 */
+  summary_max_chars: number
+  /** 单会话自动轮换（交接） */
+  rotation_enabled: boolean
+  rotation_max_turns: number
+  rotation_idle_hours: number
   agent_thought_prompt_days: number
   agent_thought_days: number
+}
+
+/** 首页会话路由（位置聚合 / 指代续接） */
+export interface HomeRoutingConfig {
+  enabled: boolean
+  confidence_threshold: number
+  llm_timeout_ms: number
+  max_candidates: number
 }
 
 /** 工具选择器配置（向量召回：走 LLM 前按语义相似度缩窄候选集） */
@@ -91,8 +111,12 @@ export interface RuntimeLimitsConfig {
   agent_max_iterations: number
   /** 管理员允许配置的单轮步数上限 */
   agent_max_iterations_limit: number
-  /** 单轮 Agent 最长墙钟时间（秒），超时强制停止 */
-  agent_max_runtime_seconds: number
+  /** 单轮 Agent 最长墙钟时间（秒），0 = 不设硬上限 */
+  agent_hard_runtime_seconds: number
+  /** 无进展提醒阈值（秒）：只提醒、不终止 */
+  agent_stall_warning_seconds: number
+  /** 进程重启后是否自动恢复无主子任务 */
+  auto_resume_lost_subtasks: boolean
   /** 高风险工具审批等待窗口（秒），同时作为纠正消息 TTL */
   tool_confirmation_wait_seconds: number
   /** 按执行 request_id 暂存的纠正消息 TTL（秒） */
@@ -173,6 +197,7 @@ export interface GlobalControlConfigs {
   routing_confidence: RoutingConfidenceConfig
   context_compression: ContextCompressionConfig
   context_budget: ContextBudgetConfig
+  home_routing: HomeRoutingConfig
   tool_selector: ToolSelectorConfig
   runtime_limits: RuntimeLimitsConfig
   model_routing: ModelRoutingConfig

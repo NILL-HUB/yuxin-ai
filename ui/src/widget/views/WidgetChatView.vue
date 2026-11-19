@@ -135,7 +135,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const accountStore = useAccountStore()
-const { text: audioText, handleAudioToText } = useAudioToText()
+const { loading: audioToTextLoading, text: audioText, handleAudioToText } = useAudioToText()
 
 // 桌面客户端默认在本机执行（与完整面板同一权威来源）；Web 构建为空 → 云端。
 const localDeviceId = getDesktopDeviceId() || undefined

@@ -106,7 +106,7 @@ const items = ref<SessionItem[]>([])
 const placements = ref<ConversationPlacement[]>([])
 const onlineDevices = ref<Set<string>>(new Set())
 
-const deviceName = (id: string | null) => {
+const deviceName = (id: string | null | undefined) => {
   if (!id) return t('widget.sessions.cloud')
   const placement = placements.value.find((p) => p.device_id === id)
   return placement?.name || t('mobile.place.unknownDevice')

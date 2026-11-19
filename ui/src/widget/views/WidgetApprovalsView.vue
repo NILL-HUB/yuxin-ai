@@ -37,8 +37,8 @@
         <div v-for="item in feed" :key="item.id" class="wa-card">
           <div class="wa-title">{{ item.title || item.kind }}</div>
           <MarkdownContent
-            v-if="item.summary || item.content"
-            :content="item.summary || item.content || ''"
+            v-if="item.summary"
+            :content="item.summary"
             variant="compact"
             class="wa-md"
           />

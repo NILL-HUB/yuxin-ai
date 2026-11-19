@@ -206,3 +206,29 @@ export type MemoryHealth = {
   redis: string
   uptime_seconds: number
 }
+
+// 记忆时间线（按天聚合日记；用户侧「最近我做了什么」的回看入口）
+export interface MemoryTimelineItem {
+  memory_id: string
+  content: string
+  created_at: string | null
+  digest_kind: string
+  period_start?: string | null
+  period_end?: string | null
+}
+
+export interface MemoryTimelineDay {
+  date: string
+  /** 当天的 daily 摘要；没有摘要时只列 raw 流水 */
+  summary: MemoryTimelineItem | null
+  /** 当天 raw 流水 */
+  items: MemoryTimelineItem[]
+  total: number
+}
+
+export interface MemoryTimelineResp {
+  days: MemoryTimelineDay[]
+  /** weekly / monthly 摘要（跨天，单独一节「阶段回顾」） */
+  periods: MemoryTimelineItem[]
+  total: number
+}
