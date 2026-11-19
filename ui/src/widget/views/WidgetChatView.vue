@@ -35,6 +35,26 @@
         />
       </div>
 
+      <div v-if="candidates.length" class="wc-clarify">
+        <p class="wc-clarify-title">{{ t('mobile.home.clarifyTitle') }}</p>
+        <button
+          v-for="item in candidates"
+          :key="item.conversation_id"
+          type="button"
+          class="wc-cand"
+          @click="pickCandidate(item)"
+        >
+          <span class="wc-cand-main">
+            <span class="wc-cand-title">{{ item.title || t('widget.noSession') }}</span>
+            <span class="wc-cand-sub">{{ item.summary }}</span>
+          </span>
+          <span class="wc-cand-chev">›</span>
+        </button>
+        <button type="button" class="wc-clarify-none" @click="startNewFromClarify">
+          {{ t('mobile.home.noneOfThem') }}
+        </button>
+      </div>
+
       <div v-if="!displayMessages.length && !historyLoading" class="wc-empty">
         <p class="wc-empty-title">{{ t('widget.chat.emptyTitle') }}</p>
         <p class="wc-empty-hint">{{ t('widget.chat.emptyHint') }}</p>
@@ -45,7 +65,7 @@
       <ChatComposer
         v-model="query"
         :placeholder="t('widget.chat.placeholder')"
-        :streaming="streaming || chatLoading"
+        :streaming="streaming || chatLoading || routing"
         :show-clear-button="false"
         :image-urls="[]"
         :show-image-previews="false"
@@ -86,6 +106,8 @@ import { ASSISTANT_APP } from '@/shared/config/brand'
 import { useAccountStore } from '@/shared/stores/account'
 import { useAudioToText } from '@/shared/hooks/use-audio'
 import { useWidgetChat } from '../use-widget-chat'
+import { homeRoute } from '@/shared/services/assistant-agent'
+import type { HomeRouteCandidate } from '@/shared/services/assistant-agent'
 
 type RecorderLike = {
   start: () => Promise<unknown> | unknown
@@ -117,6 +139,9 @@ const {
 
 const query = ref('')
 const isRecording = ref(false)
+const routing = ref(false)
+const candidates = ref<HomeRouteCandidate[]>([])
+const pendingText = ref('')
 const streamEl = ref<HTMLElement | null>(null)
 let recorder: RecorderLike | null = null
 
@@ -130,10 +155,35 @@ const scrollToBottom = async () => {
 }
 
 const submit = async () => {
-  const text = query.value
-  if (!text.trim() || streaming.value) return
+  const text = query.value.trim()
+  if (!text || streaming.value || routing.value) return
   query.value = ''
   await scrollToBottom()
+
+  // 新会话才做指代路由（与移动端首页同一套 homeRoute）：说「上次那个…」自动续接
+  if (!conversationId.value) {
+    routing.value = true
+    try {
+      const resp = await homeRoute(text)
+      const data = resp.data
+      if (data.decision === 'resume' && data.conversation_id) {
+        await loadHistory(data.conversation_id)
+        await send(text, props.deviceId)
+        emit('sent', conversationId.value)
+        return
+      }
+      if (data.decision === 'clarify' && data.candidates?.length) {
+        pendingText.value = text
+        candidates.value = data.candidates
+        return
+      }
+    } catch {
+      /* 路由失败按新会话继续 */
+    } finally {
+      routing.value = false
+    }
+  }
+
   try {
     await send(text, props.deviceId)
     emit('sent', conversationId.value)
@@ -142,6 +192,25 @@ const submit = async () => {
   } finally {
     await scrollToBottom()
   }
+}
+
+const pickCandidate = async (item: HomeRouteCandidate) => {
+  const text = pendingText.value
+  candidates.value = []
+  pendingText.value = ''
+  await loadHistory(item.conversation_id)
+  if (!text) return
+  await send(text, props.deviceId)
+  emit('sent', conversationId.value)
+}
+
+const startNewFromClarify = async () => {
+  const text = pendingText.value
+  candidates.value = []
+  pendingText.value = ''
+  if (!text) return
+  await send(text, props.deviceId)
+  emit('sent', conversationId.value)
 }
 
 const startRecord = async () => {
@@ -171,6 +240,8 @@ const stopRecord = async () => {
 }
 
 const openConversation = async (id: string) => {
+  candidates.value = []
+  pendingText.value = ''
   await loadHistory(id)
   await scrollToBottom()
 }
@@ -178,6 +249,8 @@ const openConversation = async (id: string) => {
 const startNew = () => {
   reset()
   query.value = ''
+  candidates.value = []
+  pendingText.value = ''
 }
 
 defineExpose({ openConversation, startNew, conversationId })
@@ -226,6 +299,73 @@ onUnmounted(() => {
   text-align: center;
   font-size: 11.5px;
   color: var(--aicss-muted);
+}
+.wc-clarify {
+  margin-top: 4px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wc-clarify-title {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--aicss-text-2);
+}
+.wc-cand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface-2);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.wc-cand:hover {
+  border-color: var(--aicss-accent);
+}
+.wc-cand-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wc-cand-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--aicss-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wc-cand-sub {
+  font-size: 10.5px;
+  color: var(--aicss-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wc-cand-chev {
+  color: var(--aicss-subtle);
+}
+.wc-clarify-none {
+  align-self: center;
+  border: 0;
+  background: transparent;
+  color: var(--aicss-accent-text);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
 }
 .wc-empty {
   margin: auto;
