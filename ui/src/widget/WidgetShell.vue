@@ -1,5 +1,11 @@
 <template>
-  <div class="wv-root" :class="{ 'is-expanded': expanded, 'is-peek': !expanded && (peekOpen || profilePeekOpen) }">
+  <div
+    class="wv-root"
+    :class="{
+      'is-expanded': expanded,
+      'is-peek': !expanded && (peekOpen || profilePeekOpen || voiceMenuOpen),
+    }"
+  >
     <!-- 头部：收起=胶囊（任务状态栏 + 语音），展开=面板顶栏（主题色，切换零跳变） -->
     <div class="wv-head" style="-webkit-app-region: drag">
       <!-- 账号头像：收起态悬停浮出账号卡（窗口由主进程临时加高，鼠标事件必须出 drag 区） -->
@@ -46,30 +52,11 @@
         class="wv-capsule"
         style="-webkit-app-region: no-drag"
         @mouseenter="openStatusPeek"
-        @mouseleave="closeStatusPeek"
+        @mouseleave="onCapsuleLeave"
       >
         <Transition name="wv-swap" mode="out-in">
-          <div v-if="voiceMenuOpen" key="menu" class="wv-voice-picker">
-            <button type="button" class="wv-voice-opt" @click="startCapsuleRecord">
-              <span class="wv-voice-opt-title">{{ t('widget.capsule.transcribe') }}</span>
-              <span class="wv-voice-opt-hint">{{ t('widget.capsule.transcribeHint') }}</span>
-            </button>
-            <button type="button" class="wv-voice-opt" @click="startLiveVoice">
-              <span class="wv-voice-opt-title">{{ t('widget.capsule.live') }}</span>
-              <span class="wv-voice-opt-hint">{{ t('widget.capsule.liveHint') }}</span>
-            </button>
-            <button
-              type="button"
-              class="wv-capsule-cancel"
-              :aria-label="t('widget.capsule.cancel')"
-              @click="voiceMenuOpen = false"
-            >
-              ×
-            </button>
-          </div>
-
           <div
-            v-else-if="capsuleRecording"
+            v-if="capsuleRecording"
             key="recording"
             class="wv-capsule-recording"
             @click="stopCapsuleRecord()"
@@ -95,24 +82,39 @@
           >
             <span
               class="wv-status-dot"
-              :class="runningConversationCount ? 'is-busy' : 'is-idle'"
+              :class="liveActive ? 'is-live' : runningConversationCount ? 'is-busy' : 'is-idle'"
             />
             <span class="wv-status-text">{{ capsuleStatusText }}</span>
           </button>
         </Transition>
 
         <button
-          v-if="!voiceMenuOpen && !capsuleRecording && !capsuleTranscribing"
+          v-if="!capsuleRecording && !capsuleTranscribing"
           type="button"
           class="wv-icon"
+          :class="{ 'is-on': voiceMenuOpen }"
           :title="t('widget.capsule.voice')"
-          @click.stop="voiceMenuOpen = true"
+          @click.stop="toggleVoiceMenu"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="9" y="3" width="6" height="11" rx="3" />
             <path d="M6 10.5v1a6 6 0 0 0 12 0v-1M12 17.5V21M8.5 21h7" />
           </svg>
         </button>
+
+        <!-- 语音模式：从麦克风向下方左右弹出两个胶囊，不占用状态栏 -->
+        <Transition name="wv-peek">
+          <div v-if="voiceMenuOpen" class="wv-voice-pop" role="menu">
+            <button type="button" class="wv-voice-pill" role="menuitem" @click="startCapsuleRecord">
+              <span class="wv-voice-pill-icon">✎</span>
+              <span class="wv-voice-pill-text">{{ t('widget.capsule.transcribe') }}</span>
+            </button>
+            <button type="button" class="wv-voice-pill" role="menuitem" @click="startLiveVoice">
+              <span class="wv-voice-pill-icon">≈</span>
+              <span class="wv-voice-pill-text">{{ t('widget.capsule.live') }}</span>
+            </button>
+          </div>
+        </Transition>
 
         <!-- 悬停展开：各会话当前在跑什么（窗口由主进程临时加高，见 setWidgetStatusPeek）。
              放在胶囊（no-drag）内：drag 区会吞掉鼠标事件，悬停必须绑在可交互容器上。 -->
@@ -184,6 +186,18 @@
       </div>
     </div>
 
+    <!-- 实时语音：v-if 控制连接生命周期（结束即销毁断开），v-show 让收起态保持采集；
+         胶囊在收起态显示「实时对话中」，点胶囊可展开结束。 -->
+    <div v-if="liveActive" v-show="expanded" class="wv-live">
+      <div class="wv-live-head">
+        <span class="wv-live-title">{{ t('widget.capsule.liveTitle') }}</span>
+        <button type="button" class="wv-live-close" @click="closeLive">
+          {{ t('widget.capsule.liveClose') }}
+        </button>
+      </div>
+      <RealtimeVoiceDock :active="liveActive" @update:active="closeLive" @error="onLiveError" />
+    </div>
+
     <template v-if="expanded">
       <!-- 未登录：组件内登录（账号密码 + 新环境验证码），成功后留在组件态 -->
       <WidgetLoginView
@@ -206,17 +220,6 @@
             <span class="wv-tab-label">{{ t(tab.labelKey) }}</span>
             <span v-if="tab.key === 'approvals' && pendingCount > 0" class="wv-tab-badge">{{ pendingCount }}</span>
           </button>
-        </div>
-
-        <!-- 实时语音交互（组件内闭环）：胶囊选「实时对话」后展开到此面板 -->
-        <div v-if="liveActive" class="wv-live">
-          <div class="wv-live-head">
-            <span class="wv-live-title">{{ t('widget.capsule.liveTitle') }}</span>
-            <button type="button" class="wv-live-close" @click="closeLive">
-              {{ t('widget.capsule.liveClose') }}
-            </button>
-          </div>
-          <RealtimeVoiceDock active @update:active="closeLive" @error="onLiveError" />
         </div>
 
         <div class="wv-body">
@@ -449,13 +452,13 @@ const tutorialDesc = computed(() => {
 
 const toggleExpanded = (next: boolean) => {
   expanded.value = next
-  voiceMenuOpen.value = false
+  closeVoiceMenu()
   closeStatusPeek()
   closeProfilePeek()
   if (!next) {
-    // 收起 = 用户不看了：结束录音与实时语音，避免后台继续采集音频。
+    // 收起只取消未完成的录音；实时语音是用户主动开启的模式，
+    // 保留连接并在胶囊上显示状态（点胶囊可展开结束）。
     void cancelCapsuleRecord()
-    closeLive()
   }
   void bridge?.setWidgetExpanded?.(next)
 }
@@ -484,6 +487,7 @@ const RUNNING_STATUS_CLASS: Record<string, string> = {
 const runningConversationCount = computed(() => capsuleSessions.value.length)
 const capsuleStatusText = computed(() => {
   if (!loggedIn.value) return t('widget.needLogin')
+  if (liveActive.value) return t('widget.capsule.liveRunning')
   if (!capsuleSessions.value.length) return t('widget.capsule.idle')
   if (capsuleSessions.value.length === 1) {
     const session = capsuleSessions.value[0]
@@ -493,6 +497,7 @@ const capsuleStatusText = computed(() => {
 })
 const capsuleStatusTitle = computed(() => {
   if (!loggedIn.value) return t('widget.needLogin')
+  if (liveActive.value) return t('widget.capsule.liveRunningHint')
   if (!capsuleSessions.value.length) return t('widget.capsule.idleHint')
   if (capsuleSessions.value.length === 1) {
     const session = capsuleSessions.value[0]
@@ -501,8 +506,10 @@ const capsuleStatusTitle = computed(() => {
   return t('widget.capsule.peekHint')
 })
 
+const VOICE_POP_HEIGHT = 70
 const peekHeight = computed(() => {
   if (profilePeekOpen.value) return PROFILE_PEEK_HEIGHT
+  if (voiceMenuOpen.value) return VOICE_POP_HEIGHT
   if (!peekOpen.value || !capsuleSessions.value.length) return 0
   return Math.min(capsuleSessions.value.length, STATUS_PEEK_MAX_ROWS) * STATUS_PEEK_ROW_HEIGHT + 14
 })
@@ -514,7 +521,7 @@ const syncStatusPeek = async () => {
 }
 
 const openStatusPeek = () => {
-  if (expanded.value || !capsuleSessions.value.length) return
+  if (expanded.value || voiceMenuOpen.value || !capsuleSessions.value.length) return
   peekOpen.value = true
   void syncStatusPeek()
 }
@@ -523,6 +530,30 @@ const closeStatusPeek = () => {
   if (!peekOpen.value) return
   peekOpen.value = false
   void syncStatusPeek()
+}
+
+const openVoiceMenu = () => {
+  if (expanded.value) return
+  peekOpen.value = false
+  voiceMenuOpen.value = true
+  void syncStatusPeek()
+}
+
+const closeVoiceMenu = () => {
+  if (!voiceMenuOpen.value) return
+  voiceMenuOpen.value = false
+  void syncStatusPeek()
+}
+
+const toggleVoiceMenu = () => {
+  if (voiceMenuOpen.value) closeVoiceMenu()
+  else openVoiceMenu()
+}
+
+/** 鼠标离开胶囊（含下方弹层）：收起任务列表与语音菜单。 */
+const onCapsuleLeave = () => {
+  closeStatusPeek()
+  closeVoiceMenu()
 }
 
 const openProfilePeek = () => {
@@ -603,7 +634,7 @@ const startCapsuleRecord = async () => {
     toggleExpanded(true)
     return
   }
-  voiceMenuOpen.value = false
+  closeVoiceMenu()
   const recorder = createAudioRecorder()
   try {
     await recorder.start()
@@ -654,9 +685,9 @@ const startLiveVoice = () => {
     toggleExpanded(true)
     return
   }
-  voiceMenuOpen.value = false
+  closeVoiceMenu()
   liveActive.value = true
-  if (!expanded.value) toggleExpanded(true)
+  // 不强制展开：收起态也运行实时语音，胶囊显示「实时对话中」，点一下再展开看详情。
 }
 
 const closeLive = () => {
@@ -929,60 +960,6 @@ onUnmounted(() => {
   font-size: 11.5px;
   color: var(--aicss-text-2);
 }
-.wv-voice-picker {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.wv-voice-opt {
-  flex: 1;
-  min-width: 0;
-  height: 38px;
-  padding: 0 10px;
-  border-radius: 12px;
-  border: 1px solid var(--aicss-border-strong);
-  background: var(--aicss-surface);
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 1px;
-  cursor: pointer;
-  font: inherit;
-  text-align: left;
-}
-.wv-voice-opt:hover {
-  border-color: var(--aicss-accent);
-  background: var(--aicss-accent-soft);
-}
-.wv-voice-opt-title {
-  font-size: 11px;
-  font-weight: 800;
-  color: var(--aicss-text);
-}
-.wv-voice-opt-hint {
-  font-size: 9px;
-  color: var(--aicss-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.wv-capsule-cancel {
-  flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 0;
-  background: transparent;
-  color: var(--aicss-muted);
-  font: inherit;
-  font-size: 15px;
-  cursor: pointer;
-}
-.wv-capsule-cancel:hover {
-  background: color-mix(in srgb, var(--aicss-accent) 12%, transparent);
-}
 .wv-capsule-recording {
   flex: 1;
   min-width: 0;
@@ -1041,6 +1018,60 @@ onUnmounted(() => {
   opacity: 0;
   transform: translateY(-6px) scale(0.98);
 }
+/* 语音模式弹层：从麦克风向下方左右弹出两个胶囊（不占用状态栏） */
+.wv-voice-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 10px;
+  right: 10px;
+  z-index: 31;
+  display: flex;
+  gap: 10px;
+  padding: 6px;
+  border-radius: 16px;
+  border: 1px solid var(--aicss-border-strong);
+  background: var(--aicss-surface);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.18);
+}
+.wv-voice-pill {
+  flex: 1;
+  min-width: 0;
+  height: 46px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  font: inherit;
+}
+.wv-voice-pill:hover {
+  border-color: var(--aicss-accent);
+  background: var(--aicss-accent-soft);
+}
+.wv-voice-pill-icon {
+  font-size: 13px;
+  color: var(--aicss-accent-text);
+}
+.wv-voice-pill-text {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--aicss-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wv-icon.is-on {
+  background: var(--aicss-accent-soft);
+  color: var(--aicss-accent-text);
+}
+.wv-status-dot.is-live {
+  background: var(--aicss-success);
+  animation: wv-pulse 1.2s ease-in-out infinite;
+}
+
 /* 悬停任务列表：窗口被主进程临时加高；头部保持胶囊观感，列表是独立卡片 */
 .wv-root.is-peek {
   background: transparent;
