@@ -40,7 +40,7 @@
 | 3 | **定时任务** | 清垃圾/日总结/排日程/总结微信群消息 | ✅ 已实现（cron/间隔/单次三种触发；单次任务执行后自动归档回收站。OS 定时任务 + 微信场景待接） | `schedule_task_service.py`、`03-orchestration-infra.md` §13.3.2 |
 | 4 | **知识库** | 存所有文件含**视频素材**；做视频时讨论细节→自翻素材→出片预览→改 | ✅ 文本/图片/音视频 RAG 已实现（含视频 ASR 转写、关键帧留存 + 视觉向量、L2 按需解析）；✅ 视频轻量剪辑（`video_trim/concat/subtitle/reassemble`）与对话内成片预览已落地；⚠️ 场景切分未实现（`02-knowledge-base.md`） | `retrieval_service.py`、`visual_embedding_service.py`、`video_edit_service.py` |
 | 5 | **内容生成** | 做 PPT/文档/表格、改图片、自动做短视频、**小红书图文** | ⚠️ **自动做短视频已打通**（AI 生成经百炼/通义万相 `bailian_video_generate`、脚本渲染成片 `render_video`、素材剪辑 `video_trim/concat/subtitle`，2026-10-06 端到端实测出片入库）；⚠️ PPT/文档/表格**生成**受限（沙箱未开通，仅产出文字）；改图片可用；❌ 小红书图文未实现 | `bailian_video_tools/`、`video_render_tools/`、`video_edit_tools/`；⚠️ `atlascloud_*` 为上游遗留第三方接入，本环境未配置凭证 |
-| 6 | **双交互方式** | ① 纯语音入口（像打电话，全自动，成本偏高）② 传统页面交互（半自动） | ✅ 语音(实时/ASR/TTS) 与页面交互均已实现 | `realtime_voice_service.py`、`audio_service.py` |
+| 6 | **双交互方式** | ① 纯语音入口（像打电话，全自动，成本偏高）② 传统页面交互（半自动） | ✅ 语音与页面交互均已实现；语音为**双链路**：豆包端到端实时语音（全双工、可打断、任务转交 Agent）+ 串联管线（VAD/ASR/TTS 兜底），见 5.8；音色设计待语音控制台资源包 | `realtime_voice_service.py`、`doubao_realtime_client.py`、`doubao_realtime_protocol.py`、`voice_intent_router.py`、`audio_service.py` |
 | 7 | **合伙人分身** | 能力打包上架、他人按需调用、**后台上传审核**、**自定使用价**、**版本更新** | 部分：商店/上传/调用(A2A) 已实现；❌ 审核、自定价、版本分发未实现 | 见 `04-social-creator.md` 状态表 |
 | 8 | **分销体系** | 会员才有资格；注册绑上级；**一级分销**（A→B，B→C 与 A 无关）；B 消费 A 拿 20%；满 5 人升 30%（含前 5 人）；佣金可提现或消费 | ✅ 完全实现，且**确认为一级分销**（非缺口） | `distribution_service.py`、`commerce-distribution-api.md` |
 | 9 | **手机端** | 逐步推出；电脑不关机即可随时随地干活看结果 | ⚠️ 部分可用（Capacitor/H5 壳 + 会话/设备远程执行 + 审批与主动动态 + 定时任务会话）；原生推送/iOS 出包/设备网关长连接未做 | `mobile/`、`11-mobile-client.md` |
@@ -540,6 +540,27 @@ checkpoint 有 TTL（默认 3 天）+ 单线程保留最近 50 个，会话彻�
 | 注意力 | `proactive_feed.requires_action` / `attention_rank` | 列表按注意力等级排序；`/proactive-feed/attention-count`；审批页「工作项」页签提供恢复/取消/时间线 |
 
 接线：`GET/POST /work-items*`；`internal.task.work_item_tasks.reconcile_work_items` / `cleanup_work_items`；`internal.task.proactive_assessment_tasks.assess_proactive_feed`。当前生产路径只产生 `queued/running/waiting_person/failed/done/cancelled`；`idle/review/blocked` 为状态机预留，暂无生产者。明确边界：`task_session` 只记录不自动重跑；`autonomous` 的 `execute` 仍降级为 `confirm`（无通用执行器）；Effect 未接 `reply` / `relay`。
+
+### 5.8 实时语音双链路与任务转交（2026-11-20）
+
+语音不再只有「VAD→ASR→Agent→TTS」一条串联管线，新增豆包端到端实时语音（S2S）作为默认交互链路，两条链路共用同一套前端事件契约。
+
+| 层 | 单一权威 | 说明 |
+|---|---|---|
+| 链路模式 | `GlobalControlConfigService.get_config("realtime_voice")` | `provider=pipeline/doubao_s2s`；API Key 以 Fernet 密文入库（`api_key_encrypted`），admin 只回显 `***`；运行时 `RealtimeVoiceService.load_realtime_voice_config()` 15s 缓存，更新即时失效 |
+| 协议编解码 | `doubao_realtime_protocol.py` | 4 字节头 + event/session_id/payload；`StartConnection` 帧与官方示例逐字节一致；错误帧单独解析 |
+| 连接与会话 | `doubao_realtime_client.py` | `wss://openspeech.bytedance.com/api/v3/realtime/dialogue`；`X-Api-Key + X-Api-Resource-Id=volc.speech.dialog`（新版语音控制台鉴权，**不带旧版 `X-Api-App-Key`**，带上反而 403）；上行 16k PCM、下行 24k PCM；`input_mod=keep_alive` 抗空闲超时；库层 WS ping 关闭（网关不回 pong） |
+| 事件映射 | `RealtimeVoiceService._handle_s2s_frame` | 451→`rt.transcript`、450→`rt.barge-in`、550→`rt.agent(source=s2s)`、352→`rt.pcm`(base64)、359→`rt.turn-complete`；空闲/缺数据错误静默重连（1s 退避），鉴权类错误才提示 |
+| 意图分流 | `voice_intent_router.VoiceIntentRouter` | 唯一判定入口：`chat` 交给 S2S 自答，`task` 打断 S2S → Agent 执行 → `ChatTTSText` 交回 S2S 播报；以 `ASREnded(459)` 为「用户说完」的权威信号，不依赖 `is_interim` |
+| 任务执行 | `RealtimeVoiceService._collect_agent_answer` | Agent 同步流收集完整答案与 `conversation_id`（跨轮复用），余额不足等错误话术同样播报，避免用户只听到沉默 |
+| 前端播放 | `RealtimeVoiceDock.vue` | `rt.pcm` 用 AudioContext 顺序排队无缝播放；`rt.barge-in` 立即清空队列；`pipeline` 的 MP3 `rt.audio` 路径保留 |
+
+边界与已知限制：
+
+- 豆包端到端 S2S **不支持原生工具调用**（官方协议无 function-calling 事件），因此任务能力只能经 `VoiceIntentRouter` 转交 Agent；闲聊/情绪表达由 S2S 负责。
+- 音色：S2S 默认音色可用 `saturn_*`（SC2.0 角色音色）与 `ICL_*`/`zh_female_*_uranus_bigtts`（实测均可用）；**音色设计**（`/api/v3/tts/voice_design`）需要语音控制台购买「音色设计」资源并分配 `S_` speaker_id，未购买时返回 `resource ID is mismatched`，接入点已在 admin 音色字段预留。
+- 语音 API Key 与方舟 API Key（`VolcanoArk` provider）是两套凭证：S2S 用语音控制台 Key；`doubao-seed-voice-design` 等方舟模型用方舟 Key。
+- `S2S` 的 `UsageResponse(154)` 目前只记日志，未接入统一计费（`billing_unit` 尚无语音单位）。
 
 ## 6. 设计原则
 
