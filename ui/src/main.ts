@@ -33,6 +33,9 @@ installArco(app)
 // 并按 realm 分流（管理端回 /admin/login，用户端回 /auth/login）。
 if (typeof window !== 'undefined') {
   window.addEventListener(AUTH_REQUIRED_EVENT, (event) => {
+    // PC 客户端组件窗口：不跳整页登录（会把登录页塞进 470×54 的组件窗），
+    // 由 WidgetShell 监听同一事件、清登录态并就地显示组件内登录框。
+    if (window.location.hash.startsWith('#/widget')) return
     const detail = (event as CustomEvent<{ redirect?: string; realm?: 'admin' | 'user' }>)
       .detail
     redirectToLogin(detail?.redirect, detail?.realm)

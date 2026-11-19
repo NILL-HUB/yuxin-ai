@@ -188,6 +188,8 @@ onMounted(() => {
   ).yujianwoDesktop
   offDesktopNavigate =
     desktopBridge?.onNavigate?.((payload) => {
+      // 只有完整面板窗口消费导航；组件窗口收到时忽略，避免被主窗的动作带走
+      if (isWidgetRoute.value) return
       const path = String(payload?.path || '/home')
       void router.push({ path, query: payload?.query || {} })
     }) || null

@@ -46,12 +46,12 @@
     </div>
 
     <template v-if="expanded">
-      <!-- 未登录：只给登录引导，不渲染任何业务视图 -->
-      <div v-if="!loggedIn" class="wv-login">
-        <p class="wv-login-title">{{ t('widget.needLogin') }}</p>
-        <p class="wv-login-desc">{{ t('widget.needLoginDesc') }}</p>
-        <button type="button" class="wv-btn main" @click="goLogin">{{ t('widget.goLogin') }}</button>
-      </div>
+      <!-- 未登录：组件内登录（账号密码 + 新环境验证码），成功后留在组件态 -->
+      <WidgetLoginView
+        v-if="!loggedIn"
+        @logged-in="onLoggedIn"
+        @full-login="goLogin"
+      />
 
       <template v-else>
         <!-- 视图切换 -->
@@ -178,12 +178,14 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { getToolConfirmations } from '@/shared/services/tool-confirmation'
+import { AUTH_REQUIRED_EVENT } from '@/shared/utils/request'
 import { getStoredCredential } from '@/shared/utils/auth'
 import { getDesktopAppModeBridge, isDesktopAppModeAvailable } from '@/shared/utils/desktop-app-mode'
 import WidgetChatView from './views/WidgetChatView.vue'
 import WidgetSessionsView from './views/WidgetSessionsView.vue'
 import WidgetApprovalsView from './views/WidgetApprovalsView.vue'
 import WidgetMineView from './views/WidgetMineView.vue'
+import WidgetLoginView from './views/WidgetLoginView.vue'
 
 type TabKey = 'chat' | 'sessions' | 'approvals' | 'mine'
 
@@ -276,10 +278,18 @@ const openDevices = () =>
 
 const goLogin = () => openInFull('/auth/login')
 
+/** 组件内登录成功：留在组件态并刷新数据，不切完整面板。 */
+const onLoggedIn = () => {
+  loggedIn.value = true
+  activeTab.value = 'chat'
+  visited.value.chat = true
+  void refreshPending()
+}
+
+/** 退出登录：留在组件并显示登录框（不跳完整面板）。 */
 const onLoggedOut = () => {
   loggedIn.value = false
   activeTab.value = 'chat'
-  goLogin()
 }
 
 const openInFull = (target: string | { path: string; query?: Record<string, string> }) => {
@@ -342,10 +352,24 @@ const bootstrap = async () => {
   if (!state.tutorialDone) tutorialStep.value = 1
 }
 
+/** 凭证过期（任一请求 401）：清登录态并就地显示登录框，不跳整页登录。 */
+const onAuthRequired = () => {
+  loggedIn.value = false
+  activeTab.value = 'chat'
+  expanded.value = true
+  void bridge?.setWidgetExpanded?.(true)
+}
+
 onMounted(() => {
   document.documentElement.classList.add('widget-mode')
   document.body.classList.add('widget-mode')
+  window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired)
   void bootstrap()
+  // 未登录时直接展开到登录框（收起态只有头部，用户看不到登录入口）
+  if (!loggedIn.value) {
+    expanded.value = true
+    void bridge?.setWidgetExpanded?.(true)
+  }
   void refreshPending()
   pollTimer = window.setInterval(refreshPending, 30_000)
   offMode = bridge?.onAppModeChanged?.((payload) => {
@@ -363,6 +387,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired)
   document.documentElement.classList.remove('widget-mode')
   document.body.classList.remove('widget-mode')
   if (pollTimer) window.clearInterval(pollTimer)
@@ -541,31 +566,6 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-/* 未登录 */
-.wv-login {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 24px 20px;
-  text-align: center;
-}
-.wv-login-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 800;
-  color: var(--aicss-text);
-}
-.wv-login-desc {
-  margin: 0 0 6px;
-  font-size: 11.5px;
-  line-height: 1.6;
-  color: var(--aicss-muted);
 }
 
 /* 首次选择 / 教程 */

@@ -775,7 +775,14 @@ export const getAuthGuardRedirect = ({
 }) => {
   if (isLoggedIn) return null
   if (isAdminPath(path)) return null
-  if (PUBLIC_ROUTE_NAMES.has(routeName) || ANONYMOUS_PROMPT_ROUTE_NAMES.has(routeName)) {
+  // PC 客户端组件页按**路径**也放行：组件窗口 reload 时 routeName 偶发为空，
+  // 只按 name 判断会把组件窗口重定向成整页登录页（登录卡被顶掉）。
+  if (
+    path === '/widget' ||
+    path.startsWith('/widget?') ||
+    PUBLIC_ROUTE_NAMES.has(routeName) ||
+    ANONYMOUS_PROMPT_ROUTE_NAMES.has(routeName)
+  ) {
     return null
   }
 
