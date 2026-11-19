@@ -96,20 +96,6 @@
           </svg>
         </button>
 
-        <!-- 语音模式：从麦克风向下方左右弹出两个胶囊，不占用状态栏 -->
-        <Transition name="wv-peek">
-          <div v-if="voiceMenuOpen" class="wv-voice-pop" role="menu">
-            <button type="button" class="wv-voice-pill" role="menuitem" @click="startCapsuleRecord">
-              <span class="wv-voice-pill-icon">✎</span>
-              <span class="wv-voice-pill-text">{{ t('widget.capsule.transcribe') }}</span>
-            </button>
-            <button type="button" class="wv-voice-pill" role="menuitem" @click="startLiveVoice">
-              <span class="wv-voice-pill-icon">≈</span>
-              <span class="wv-voice-pill-text">{{ t('widget.capsule.live') }}</span>
-            </button>
-          </div>
-        </Transition>
-
         <!-- 悬停展开：各会话当前在跑什么（窗口由主进程临时加高，见 setWidgetStatusPeek）。
              放在胶囊（no-drag）内：drag 区会吞掉鼠标事件，悬停必须绑在可交互容器上。 -->
         <Transition name="wv-peek">
@@ -181,6 +167,25 @@
           </svg>
         </button>
       </div>
+
+      <!-- 语音模式：从麦克风向下方左右弹出两个胶囊（相对 head 定位，不覆盖状态栏） -->
+      <Transition name="wv-peek">
+        <div
+          v-if="voiceMenuOpen && !expanded"
+          class="wv-voice-pop"
+          style="-webkit-app-region: no-drag"
+          role="menu"
+        >
+          <button type="button" class="wv-voice-pill" role="menuitem" @click="startCapsuleRecord">
+            <span class="wv-voice-pill-icon">✎</span>
+            <span class="wv-voice-pill-text">{{ t('widget.capsule.transcribe') }}</span>
+          </button>
+          <button type="button" class="wv-voice-pill" role="menuitem" @click="startLiveVoice">
+            <span class="wv-voice-pill-icon">≈</span>
+            <span class="wv-voice-pill-text">{{ t('widget.capsule.live') }}</span>
+          </button>
+        </div>
+      </Transition>
     </div>
 
     <!-- 实时语音：v-if 控制连接生命周期（结束即销毁断开），v-show 让收起态保持采集；
@@ -549,7 +554,7 @@ const closeStatusPeek = () => {
 
 const handleVoiceOutside = (event: Event) => {
   const target = event.target as HTMLElement | null
-  if (target?.closest('.wv-capsule')) return
+  if (target?.closest('.wv-capsule, .wv-voice-pop')) return
   closeVoiceMenu()
 }
 
@@ -1106,7 +1111,7 @@ onUnmounted(() => {
 /* 两个独立小卡片从麦克风下方左右分开弹出：容器本身透明，不形成整块面板 */
 .wv-voice-pop {
   position: absolute;
-  top: calc(100% + 8px);
+  top: calc(100% + 10px);
   right: 6px;
   z-index: 31;
   display: flex;
@@ -1132,16 +1137,6 @@ onUnmounted(() => {
   cursor: pointer;
   font: inherit;
   white-space: nowrap;
-}
-/* 胶囊与卡片之间的 8px 间隙也要算作悬停范围：否则鼠标穿过去就触发
-   capsule 的 mouseleave，菜单在选中前消失（profile 卡已有同类桥接） */
-.wv-voice-pop::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: -10px;
-  height: 10px;
 }
 .wv-voice-pill:nth-child(1) {
   animation: wv-voice-in-left 0.16s ease-out both;
