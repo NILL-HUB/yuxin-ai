@@ -23,7 +23,7 @@ const WIDGET = {
 }
 
 /** 收起态状态栏悬停展开的最大额外高度（任务列表 peek）。 */
-const WIDGET_STATUS_PEEK_MAX = 240
+const WIDGET_STATUS_PEEK_MAX = 280
 
 /** 悬停展开高度：非法/负值按 0（收起），上限 WIDGET_STATUS_PEEK_MAX。 */
 function sanitizeStatusPeek(raw) {

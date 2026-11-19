@@ -1,11 +1,5 @@
 <template>
-  <div
-    class="wv-root"
-    :class="{
-      'is-expanded': expanded,
-      'is-peek': !expanded && (peekOpen || profilePeekOpen || voiceMenuOpen),
-    }"
-  >
+  <div class="wv-root" :class="{ 'is-expanded': expanded }">
     <!-- 头部：收起=胶囊（任务状态栏 + 语音），展开=面板顶栏（主题色，切换零跳变） -->
     <div class="wv-head" style="-webkit-app-region: drag">
       <!-- 账号头像：收起态悬停浮出账号卡（窗口由主进程临时加高，鼠标事件必须出 drag 区） -->
@@ -380,9 +374,7 @@ let capsuleRecorder: AudioRecorderLike | null = null
 // 多会话显示数量；悬停临时加高窗口展示各会话列表。展开后由面板内任务卡接管，
 // 停止轮询。轮询失败保留上次结果。
 const RUNNING_TASK_POLL_MS = 5000
-const STATUS_PEEK_ROW_HEIGHT = 44
 const STATUS_PEEK_MAX_ROWS = 5
-const PROFILE_PEEK_HEIGHT = 118
 const capsuleSessions = ref<AccountRunningSession[]>([])
 const peekOpen = ref(false)
 
@@ -506,17 +498,26 @@ const capsuleStatusTitle = computed(() => {
   return t('widget.capsule.peekHint')
 })
 
-const VOICE_POP_HEIGHT = 58
-const peekHeight = computed(() => {
-  if (profilePeekOpen.value) return PROFILE_PEEK_HEIGHT
-  if (voiceMenuOpen.value) return VOICE_POP_HEIGHT
-  if (!peekOpen.value || !capsuleSessions.value.length) return 0
-  return Math.min(capsuleSessions.value.length, STATUS_PEEK_MAX_ROWS) * STATUS_PEEK_ROW_HEIGHT + 14
-})
+const peekHeight = ref(0)
+
+/** 按浮层实际布局测量加高量：资料卡/任务列表/语音卡片内容不同，常量必然裁切。 */
+const measurePeekHeight = () => {
+  const nodes = Array.from(
+    document.querySelectorAll<HTMLElement>('.wv-peek, .wv-voice-pop, .wv-profile'),
+  )
+  let bottom = 0
+  for (const node of nodes) {
+    if (!node.offsetParent) continue
+    const rect = node.getBoundingClientRect()
+    if (rect.height > 0) bottom = Math.max(bottom, rect.bottom)
+  }
+  return bottom > 54 ? Math.ceil(bottom - 54 + 10) : 0
+}
 
 /** 悬停浮层高度同步给主进程：窗口在收起态临时加高，收起后恢复胶囊高度。 */
 const syncStatusPeek = async () => {
   await nextTick()
+  peekHeight.value = measurePeekHeight()
   void bridge?.setWidgetStatusPeek?.(peekHeight.value)
 }
 
@@ -903,6 +904,33 @@ onUnmounted(() => {
     inset 0 -12px 20px -14px rgba(0, 0, 0, 0.28),
     inset 0 0 0 1px color-mix(in srgb, var(--color-white) 16%, transparent);
 }
+.wv-root:not(.is-expanded) {
+  height: 54px;
+  overflow: visible;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* 收起态胶囊：自带玻璃底 + 主题薄纱 + 柔和投影（窗口加高时也不会变成整块黑边） */
+.wv-root:not(.is-expanded) .wv-head {
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 72%, transparent);
+  background:
+    color-mix(in srgb, var(--aicss-accent) 12%, transparent),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--aicss-surface) 84%, transparent),
+      color-mix(in srgb, var(--aicss-surface) 64%, transparent)
+    );
+  backdrop-filter: blur(22px) saturate(1.6);
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 color-mix(in srgb, var(--color-white) 55%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--color-white) 12%, transparent);
+}
 .wv-root.is-expanded {
   border-radius: 32px;
   /* 展开态是内容面板：玻璃降到 94% 不透明，保证正文可读 */
@@ -1112,30 +1140,9 @@ onUnmounted(() => {
   animation: wv-pulse 1.2s ease-in-out infinite;
 }
 
-/* 悬停任务列表：窗口被主进程临时加高；头部保持胶囊观感，列表是独立卡片 */
-.wv-root.is-peek {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-.wv-root.is-peek .wv-head {
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 72%, transparent);
-  background: color-mix(
-    in srgb,
-    var(--aicss-accent) 10%,
-    color-mix(in srgb, var(--aicss-surface) 88%, transparent)
-  );
-  backdrop-filter: blur(22px) saturate(1.6);
-  -webkit-backdrop-filter: blur(22px) saturate(1.6);
-  /* 悬停时窗口有留白，外投影真实可见：近距 + 远距双层加深立体感 */
-  box-shadow:
-    0 20px 46px rgba(0, 0, 0, 0.32),
-    0 6px 16px rgba(0, 0, 0, 0.18),
-    inset 0 1px 0 color-mix(in srgb, var(--color-white) 55%, transparent);
-}
+/* 浮层（任务列表 / 资料卡 / 语音卡片）与胶囊完全分离：
+   - 收起态容器固定 54px、透明、不画投影，胶囊始终由 .wv-head 单独绘制；
+   - 浮层 absolute 溢出容器显示在窗口下方透明区域，尺寸/阴影互不影响。 */
 .wv-peek {
   position: absolute;
   top: calc(100% + 8px);
@@ -1281,7 +1288,8 @@ onUnmounted(() => {
 }
 .wv-profile {
   position: absolute;
-  top: calc(100% + 8px);
+  /* 卡片顶在胶囊下沿之外并留 8px 间距（头像容器比胶囊矮，需补偿） */
+  top: calc(100% + 21px);
   left: -6px;
   z-index: 40;
   width: 216px;
