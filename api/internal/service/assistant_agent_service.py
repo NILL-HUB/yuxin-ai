@@ -3288,6 +3288,14 @@ class AssistantAgentService(BaseService):
         # 4.新建一条消息记录
         import time as _time
         _chat_started_at = _time.perf_counter()
+        # 首条消息落库前先写结构化标题（不依赖模型）：任何入口/任何中断路径
+        # 都不会在列表与指代路由里留下英文哨兵；流收尾的 LLM 命名再增强。
+        try:
+            self.conversation_service.ensure_structured_conversation_title(
+                conversation, req.query.data
+            )
+        except Exception:
+            logger.debug("结构化会话标题写入失败（不阻断对话）", exc_info=True)
         message = self.create(
             Message,
             app_id=assistant_agent_id,

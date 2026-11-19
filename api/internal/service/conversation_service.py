@@ -139,6 +139,30 @@ def _business_date_key(moment, tz) -> str:
     return moment.astimezone(tz).strftime("%Y-%m-%d")
 
 
+# 会话标题哨兵值：后端创建时写入的默认名（英文）与模型失败兜底（中文）。
+CONVERSATION_NAME_SENTINELS = frozenset({"", "New Conversation", "新的会话"})
+
+
+def build_structured_conversation_title(query: str, limit: int = 48) -> str:
+    """结构化会话标题：用户首条消息清洗后的短标题（不依赖模型）。
+
+    标题是用户口头指代的「索引」，必须在**消息落库的第一时间**就可读、可检索：
+    - 去掉代码块 / HTML 标签 / 多余空白与首尾符号；
+    - 截断到 ``limit`` 字（超长省略号），保留用户原语言；
+    - 清洗后为空返回空串（调用方保留哨兵，不写空标题）。
+    """
+    text = str(query or "")
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"<[^>]{1,200}>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    text = text.strip(" \t\r\n\"'“”‘’`#*-_>·.,，。!！?？;；:：")
+    if not text:
+        return ""
+    if len(text) > limit:
+        return text[:limit].rstrip() + "…"
+    return text
+
+
 def build_conversation_name_input(query: str, answer_preview: str = "") -> str:
     """会话命名输入：首条 query + 首轮回答摘要（有界）。
 
@@ -364,9 +388,11 @@ class ConversationService(BaseService):
         #    answer_preview 同样脱敏：模型可能复述用户提供的手机号/邮箱。
         from internal.security.text_redaction import redact_sensitive_text
 
+        original_query = str(query or "")
         query = redact_sensitive_text(cls._normalize_conversation_name_query(query))
         answer_preview = redact_sensitive_text(str(answer_preview or "").strip())
         naming_input = build_conversation_name_input(query, answer_preview)
+        structured_fallback = build_structured_conversation_title(original_query) or "新的会话"
 
         # 5.调用链并获取会话信息，同时捕获 token 用量用于计费
         invoke_input = {"query": naming_input}
@@ -380,8 +406,8 @@ class ConversationService(BaseService):
                 conversation_info = chain.invoke(invoke_input, config={"callbacks": [handler]})
                 token_count = handler.total_tokens
         except Exception:
-            logging.warning("生成会话名称失败，使用默认会话名", exc_info=True)
-            return "新的会话"
+            logging.warning("生成会话名称失败，使用首条消息结构化标题", exc_info=True)
+            return structured_fallback
 
         # 6.计费（失败不影响主流程）
         if account_id is not None:
@@ -394,7 +420,7 @@ class ConversationService(BaseService):
                 name = conversation_info.subject
         except Exception as e:
             logging.exception(f"提取会话名称出错, conversation_info: {conversation_info}, 错误信息: {str(e)}")
-        name = redact_sensitive_text(str(name or "")).strip() or "新的会话"
+        name = redact_sensitive_text(str(name or "")).strip() or structured_fallback
         if len(name) > 120:
             name = name[:120] + "..."
 
@@ -730,6 +756,26 @@ class ConversationService(BaseService):
         except Exception:
             logger.debug("更新 message_seq 失败（读取侧回退 COUNT）", exc_info=True)
 
+    def ensure_structured_conversation_title(
+        self, conversation: Conversation | None, query: str
+    ) -> str:
+        """首条消息落库前写入结构化标题（哨兵才写，幂等，不调模型）。
+
+        与 ``_generate_conversation_name_and_update``（流收尾的 LLM 语义标题）
+        构成两级：结构化标题保证「任何入口、任何失败路径都有可读标题」，
+        LLM 成功后再覆盖为更易指代的语义标题。
+        """
+        if conversation is None:
+            return ""
+        current = str(getattr(conversation, "name", "") or "").strip()
+        if current not in CONVERSATION_NAME_SENTINELS:
+            return current
+        title = build_structured_conversation_title(query)
+        if not title or title == current:
+            return current
+        self.update(conversation, name=title)
+        return title
+
     def _generate_conversation_name_and_update(
             self,
             conversation_id: UUID,
@@ -739,8 +785,10 @@ class ConversationService(BaseService):
             answer_preview: str = "",
     ) -> None:
         """生成会话名字并更新（首轮回答要点参与命名，见 generate_conversation_name）"""
-        # 1.根据会话id获取会话
+        # 1.根据会话id获取会话；先把首条消息结构化标题落库（LLM 失败/超时也有可读标题）
         conversation = self.get(Conversation, conversation_id)
+        if conversation is not None:
+            self.ensure_structured_conversation_title(conversation, query)
         normalized_query = self._normalize_conversation_name_query(query)
 
         # 2.命中同query缓存时直接复用主题，避免重复调用模型
