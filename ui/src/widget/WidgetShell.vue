@@ -912,11 +912,12 @@ onUnmounted(() => {
   border-radius: 50%;
 }
 .wv-status-dot.is-idle {
-  background: var(--aicss-muted);
-  opacity: 0.55;
+  /* 空闲 = 绿色：一眼可办事 */
+  background: var(--aicss-success);
 }
 .wv-status-dot.is-busy {
-  background: var(--aicss-accent);
+  /* 执行中 = 红色 + 脉冲：与空闲绿形成明确对照 */
+  background: var(--aicss-danger);
   animation: wv-pulse 1.2s ease-in-out infinite;
 }
 .wv-status-text {
