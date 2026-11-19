@@ -2928,37 +2928,59 @@ class FunctionCallAgent(BaseAgent):
         只能靠文字元素树推断；自绘界面/图标按钮因此只能"猜坐标"。
         提升为 image block 后，模型可以直接看图选号（配合 annotate 的元素编号）。
 
-        安全边界：只接受 http(s)；每轮预算 2 张；模型不支持 IMAGE_INPUT 时原样返回。
+        安全边界：只接受 http(s)；每轮预算 2 张；模型不支持 IMAGE_INPUT 时只做 URL 脱敏。
         """
-        if not isinstance(content, str) or int(budget.get("remaining") or 0) <= 0:
+        if not isinstance(content, str):
             return content
         features = getattr(getattr(self, "llm", None), "features", None) or []
-        if ModelFeature.IMAGE_INPUT.value not in features:
-            return content
+        supports_image = ModelFeature.IMAGE_INPUT.value in features
+        budget_remaining = int(budget.get("remaining") or 0)
         try:
             from internal.core.language_model.entities.model_entity import (
                 _normalize_image_url_for_llm,
             )
             from internal.lib.tool_result_images import extract_tool_result_image_urls
-
-            urls = extract_tool_result_image_urls(
-                content, limit=int(budget["remaining"])
-            )
+        except Exception:
+            logger.debug("工具结果图片提取失败，按纯文本处理", exc_info=True)
+            return content
+        if not supports_image or budget_remaining <= 0:
+            # 不支持图片/预算耗尽：文本里的裸媒体 URL 会被上游网关预取，
+            # 私有或过期签名 URL 预取失败会造成整轮 400，因此统一脱敏为占位
+            try:
+                urls = extract_tool_result_image_urls(content, limit=8)
+            except Exception:  # noqa: BLE001
+                return content
+            text_only = content
+            for url in urls:
+                text_only = text_only.replace(url, "[图片]")
+            return text_only
+        try:
+            urls = extract_tool_result_image_urls(content, limit=budget_remaining)
         except Exception:
             logger.debug("工具结果图片提取失败，按纯文本处理", exc_info=True)
             return content
         if not urls:
             return content
         budget["remaining"] = int(budget["remaining"]) - len(urls)
+        image_blocks: list[dict[str, Any]] = []
+        text = content
+        for url in urls:
+            try:
+                normalized = _normalize_image_url_for_llm(url)
+            except Exception:  # noqa: BLE001 - 单张图异常不影响整轮
+                normalized = ""
+            if normalized.startswith("data:"):
+                image_blocks.append({"type": "image_url", "image_url": {"url": normalized}})
+                # 内联后从文本里移除裸 URL：部分网关会预取文本中的所有媒体 URL，
+                # 预取失败（私有/过期签名 URL）会让整轮请求 400（media_fetch_failed）
+                text = text.replace(url, "[图片]")
+            else:
+                text = text.replace(url, "[图片暂不可用]")
+        if not image_blocks:
+            return text
         return [
-            {"type": "text", "text": content},
-            *[
-                {
-                    "type": "image_url",
-                    "image_url": {"url": _normalize_image_url_for_llm(url)},
-                }
-                for url in urls
-            ],
+            {"type": "text", "text": text},
+            *image_blocks,
         ]
 
     @staticmethod

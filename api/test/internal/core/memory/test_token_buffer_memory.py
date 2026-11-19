@@ -245,12 +245,23 @@ class TestPruneMessageImages:
         content += [{"type": "image_url", "image_url": {"url": url}} for url in images]
         return HumanMessage(content=content)
 
-    def test_only_recent_messages_keep_images(self):
+    @staticmethod
+    def _stub_image_download(monkeypatch):
+        """历史图片裁剪会校验可达性并内联；这里直接桩掉内联函数（下载行为在专测中覆盖）。"""
+        from internal.core.language_model.entities import model_entity
+
+        model_entity._INLINE_IMAGE_CACHE.clear()
+        monkeypatch.setattr(
+            model_entity, "_inline_image_url", lambda url: "data:image/png;base64,AAAA"
+        )
+
+    def test_only_recent_messages_keep_images(self, monkeypatch):
         from internal.core.language_model.entities.model_entity import (
             MAX_IMAGE_HISTORY_MESSAGES,
             prune_message_images,
         )
 
+        self._stub_image_download(monkeypatch)
         messages = [self._human(f"第{i}轮", [f"https://img/{i}.png"]) for i in range(5)]
         pruned = prune_message_images(messages)
 
@@ -266,13 +277,40 @@ class TestPruneMessageImages:
         )
         # 原始消息不被修改（state 仍保留原始消息）
         assert len([b for b in messages[0].content if b.get("type") == "image_url"]) == 1
+        # 保留下来的图片已内联为 data URI（过期签名 URL 不再直传上游）
+        kept_urls = [
+            b["image_url"]["url"]
+            for m in pruned
+            for b in m.content
+            if isinstance(b, dict) and b.get("type") == "image_url"
+        ]
+        assert kept_urls and all(url.startswith("data:image/") for url in kept_urls)
 
-    def test_total_images_capped_across_kept_messages(self):
+    def test_unreachable_history_images_are_dropped(self, monkeypatch):
+        from internal.core.language_model.entities import model_entity
+        from internal.core.language_model.entities.model_entity import prune_message_images
+
+        model_entity._INLINE_IMAGE_CACHE.clear()
+        monkeypatch.setattr(model_entity, "_inline_image_url", lambda url: "")
+        messages = [self._human("看图", ["https://img/expired.png?"])]
+        pruned = prune_message_images(messages)
+        # 不可达的历史图片被丢弃（否则上游会因媒体抓取失败整轮 400）
+        assert all(
+            b.get("type") != "image_url"
+            for b in pruned[0].content
+            if isinstance(b, dict)
+        )
+        assert any(
+            b.get("text") == "[图片]" for b in pruned[0].content if isinstance(b, dict)
+        )
+
+    def test_total_images_capped_across_kept_messages(self, monkeypatch):
         from internal.core.language_model.entities.model_entity import (
             MAX_IMAGES_PER_REQUEST,
             prune_message_images,
         )
 
+        self._stub_image_download(monkeypatch)
         messages = [self._human(f"第{i}轮", [f"https://img/{i}-{n}.png" for n in range(10)]) for i in range(3)]
         pruned = prune_message_images(messages)
         total = sum(

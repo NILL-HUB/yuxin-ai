@@ -2,7 +2,9 @@ from urllib.parse import urlparse
 from abc import ABC
 from enum import Enum
 from typing import Any, Optional
+import base64
 import logging
+import mimetypes
 
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, Field
@@ -11,6 +13,13 @@ from langchain_core.language_models import BaseLanguageModel as LCBaseLanguageMo
 from internal.exception import FailException
 
 logger = logging.getLogger(__name__)
+
+# 图片内联（data URI）上限与缓存：模型网关对“私有 COS 签名 URL / 跨境网络”经常下载失败
+# （实测 opencode 400 media_fetch_failed），把可达图片内联成 data URI 是唯一可靠方式；
+# 超过上限的图片仍回退原 URL，避免把请求体撑爆。
+_MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024
+_INLINE_IMAGE_CACHE: dict[str, str] = {}
+_INLINE_IMAGE_CACHE_MAX = 32
 
 # 单请求图片总量上限：上游网关对图片数有硬限制（实测 opencode 400 "Too many images > 64"），
 # 取 16 留足余量（本轮用户图片 + 历史回放 + 系统注入），避免一次上传过多图片让整轮失败。
@@ -55,21 +64,39 @@ def prune_message_images(
         if not image_blocks:
             continue
         if index >= keep_from and remaining > 0:
-            kept = image_blocks[:remaining]
+            kept: list[dict] = []
+            for block in image_blocks[:remaining]:
+                if not isinstance(block, dict):
+                    continue
+                image_url = ""
+                url_payload = block.get("image_url")
+                if isinstance(url_payload, dict):
+                    image_url = str(url_payload.get("url") or "")
+                else:
+                    image_url = str(url_payload or "")
+                try:
+                    normalized = _normalize_image_url_for_llm(image_url)
+                except Exception:  # noqa: BLE001 - 单张图异常不影响整轮
+                    normalized = ""
+                # 历史图片的签名 URL 会过期：下载失败就丢弃该图片块，
+                # 否则上游网关会因「图片不可达」把整轮请求 400（media_fetch_failed）
+                if not normalized or (not normalized.startswith("data:") and normalized == image_url):
+                    continue
+                kept.append({"type": "image_url", "image_url": {"url": normalized}})
             remaining -= len(kept)
             dropped = len(image_blocks) - len(kept)
-            if dropped <= 0:
-                continue
             new_content = [
                 block for block in content
                 if not (isinstance(block, dict) and block.get("type") == "image_url")
             ] + kept
+            if dropped > 0:
+                new_content.append({"type": "text", "text": _IMAGE_OMITTED_PLACEHOLDER})
         else:
             new_content = [
                 block for block in content
                 if not (isinstance(block, dict) and block.get("type") == "image_url")
             ]
-        new_content.append({"type": "text", "text": _IMAGE_OMITTED_PLACEHOLDER})
+            new_content.append({"type": "text", "text": _IMAGE_OMITTED_PLACEHOLDER})
         try:
             result[index] = message.model_copy(update={"content": new_content})
         except Exception:  # pragma: no cover - 非 pydantic 消息对象时退化为原对象
@@ -198,8 +225,39 @@ class BaseLanguageModel(LCBaseLanguageModel, ABC):
         ])
 
 
+def _inline_image_url(image_url: str) -> str:
+    """把可下载的 http(s) 图片内联为 data URI（失败返回空串，调用方回退原 URL）。
+
+    为什么需要：模型服务在下载外部图片时并不总能成功——私有 COS 签名 URL 一旦过期、
+    或模型服务在境外访问国内对象存储，都会让**整轮请求** 400（media_fetch_failed）。
+    内联后图片随请求体一起送达，不依赖第三方网络。
+    """
+    cached = _INLINE_IMAGE_CACHE.get(image_url)
+    if cached:
+        return cached
+    try:
+        import requests
+
+        response = requests.get(image_url, timeout=15)
+        response.raise_for_status()
+        content = response.content
+        if not content or len(content) > _MAX_INLINE_IMAGE_BYTES:
+            return ""
+        mime_type = str(response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if not mime_type.startswith("image/"):
+            mime_type = mimetypes.guess_type(urlparse(image_url).path)[0] or "image/png"
+        data_uri = f"data:{mime_type};base64," + base64.b64encode(content).decode("ascii")
+    except Exception:  # noqa: BLE001 - 下载失败一律回退原 URL，不阻塞对话
+        logger.debug("图片内联失败，回退 URL：%s", image_url, exc_info=True)
+        return ""
+    if len(_INLINE_IMAGE_CACHE) >= _INLINE_IMAGE_CACHE_MAX:
+        _INLINE_IMAGE_CACHE.clear()
+    _INLINE_IMAGE_CACHE[image_url] = data_uri
+    return data_uri
+
+
 def _normalize_image_url_for_llm(image_url: str) -> str:
-    """规范化图片 URL；本地兜底路径已禁用。"""
+    """规范化图片 URL：本地兜底路径已禁用；公网可达图片尽量内联为 data URI。"""
     normalized_url = str(image_url or "").strip()
     if not normalized_url or normalized_url.startswith("data:"):
         return normalized_url
@@ -207,5 +265,8 @@ def _normalize_image_url_for_llm(image_url: str) -> str:
     parsed = urlparse(normalized_url)
     if parsed.path.startswith("/upload-files/local/"):
         raise FailException("本地图片存储已禁用，请重新上传图片后重试")
-
+    if parsed.scheme in ("http", "https"):
+        inlined = _inline_image_url(normalized_url)
+        if inlined:
+            return inlined
     return normalized_url
