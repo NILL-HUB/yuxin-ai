@@ -554,6 +554,7 @@ checkpoint 有 TTL（默认 3 天）+ 单线程保留最近 50 个，会话彻�
 | 意图分流 | `voice_intent_router.VoiceIntentRouter` | 唯一判定入口：`chat` 交给 S2S 自答，`task` 打断 S2S → Agent 执行 → `ChatTTSText` 交回 S2S 播报；以 `ASREnded(459)` 为「用户说完」的权威信号，不依赖 `is_interim` |
 | 任务执行 | `RealtimeVoiceService._collect_agent_answer` | Agent 同步流收集完整答案与 `conversation_id`（跨轮复用），余额不足等错误话术同样播报，避免用户只听到沉默 |
 | 前端播放 | `RealtimeVoiceDock.vue` | `rt.pcm` 用 AudioContext 顺序排队无缝播放；`rt.barge-in` 立即清空队列；`pipeline` 的 MP3 `rt.audio` 路径保留 |
+| 上下文延续 | `RealtimeVoiceService._load/_save_voice_dialog_id` | 豆包按 `dialog_id` 服务端保留最近 20 轮；建连时从 Redis（2h TTL）带上次 `dialog_id`，实现断线重连/重新打开语音坞后接着聊（实测跨连接记住「我叫林小雨」） |
 
 边界与已知限制：
 
