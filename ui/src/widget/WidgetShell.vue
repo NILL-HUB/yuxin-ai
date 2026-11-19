@@ -547,14 +547,28 @@ const closeStatusPeek = () => {
   void syncStatusPeek()
 }
 
+const handleVoiceOutside = (event: Event) => {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('.wv-capsule')) return
+  closeVoiceMenu()
+}
+
+const handleVoiceEscape = (event: KeyboardEvent) => {
+  if (event.key === 'Escape') closeVoiceMenu()
+}
+
 const openVoiceMenu = () => {
   if (expanded.value) return
   peekOpen.value = false
   voiceMenuOpen.value = true
   void syncStatusPeek()
+  document.addEventListener('pointerdown', handleVoiceOutside, true)
+  document.addEventListener('keydown', handleVoiceEscape)
 }
 
 const closeVoiceMenu = () => {
+  document.removeEventListener('pointerdown', handleVoiceOutside, true)
+  document.removeEventListener('keydown', handleVoiceEscape)
   if (!voiceMenuOpen.value) return
   voiceMenuOpen.value = false
   void syncStatusPeek()
@@ -567,8 +581,9 @@ const toggleVoiceMenu = () => {
 
 /** 鼠标离开胶囊（含下方弹层）：收起任务列表与语音菜单。 */
 const onCapsuleLeave = () => {
+  // 任务列表是 hover 交互，离开即收；语音菜单是 click 交互，只在
+  // 选中/点击外部/Esc 时关闭（hover 生命周期会被间隙、窗口加高抖动打断）。
   closeStatusPeek()
-  closeVoiceMenu()
 }
 
 const openProfilePeek = () => {
@@ -876,6 +891,7 @@ onUnmounted(() => {
   if (pollTimer) window.clearInterval(pollTimer)
   if (taskPollTimer !== null) window.clearInterval(taskPollTimer)
   if (taskPollRetryTimer !== null) window.clearTimeout(taskPollRetryTimer)
+  closeVoiceMenu()
   void cancelCapsuleRecord()
   offReplay?.()
   offMode?.()
@@ -1443,6 +1459,8 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
   flex: 0 0 auto;
+  /* wv-who 绝对居中后不再占位，主动把操作区推到最右（收起态无影响） */
+  margin-left: auto;
 }
 .wv-icon {
   width: 30px;
