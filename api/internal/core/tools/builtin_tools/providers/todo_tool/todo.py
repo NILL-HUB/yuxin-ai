@@ -1,9 +1,9 @@
 """任务清单工具（对齐 Hermes `todo_tool` 的 todos 数组 + merge 语义）。
 
 Hermes 的 todo 是“每会话一个 TodoStore”，一次给 todos 数组、可选 merge，
-每次都返回完整清单 + 状态计数。本平台为多租户 Web 形态，用 board_id 隔离
-（等同“每会话一份状态”），并保留 create/list/update/complete/delete 的
-action 协议以兼容既有调用方。
+每次都返回完整清单 + 状态计数。本平台为多租户 Web 形态：隔离键由**运行时
+account_id 权威决定**（``_resolve_board``），模型传入的 ``board_id`` 只作为
+同一账号下的可选清单名（购物/工作…）。
 
 存储：优先 Redis（TTL 一天），Redis 不可用时进程内兜底。
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import uuid
 from typing import Any
@@ -149,12 +150,29 @@ def _summary(items: list[dict]) -> dict[str, int]:
     }
 
 
+def _resolve_board(account_id: str, board_id: str) -> str:
+    """把「账号 + 可选清单名」归一成最终存储键（租户隔离的单一权威）。
+
+    禁止让模型决定隔离键：模型每次会话填不同 board_id 会导致「刚写入就查不到」；
+    填相同值又会跨用户串数据。``board_id`` 只保留为同一账号下的清单名。
+    """
+    suffix = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "-", str(board_id or "").strip())[:32].strip("-_")
+    normalized_account = str(account_id or "").strip()
+    if normalized_account:
+        return f"account:{normalized_account}" + (f":{suffix}" if suffix else "")
+    # 无账号上下文（后台脚本/测试）退化为共享清单，保证功能不丢
+    return "shared" + (f":{suffix}" if suffix else "")
+
+
 class TodoInput(BaseModel):
     action: str = Field(
         "list",
         description="create/list/update/complete/delete；提供 todos 批量参数时忽略本字段",
     )
-    board_id: str = Field(..., description="任务清单标识，建议使用当前会话/任务 ID")
+    board_id: str = Field(
+        "",
+        description="可选清单名（如 购物/工作）。同一账号下同名清单跨会话共享；留空即默认清单。",
+    )
     task: str = Field("", description="任务描述；create/update 时必填")
     task_id: str = Field("", description="任务 ID；update/complete/delete 时必填")
     status: str = Field("pending", description="状态：pending/in_progress/completed/cancelled")
@@ -174,9 +192,11 @@ class TodoTool(BaseTool):
     description: str = (
         "维护多步任务的待办清单。批量写法：todos=[{id, content, status}]（merge=false 替换全表，"
         "merge=true 按 id 更新+追加），不带 todos 时用 action（create/list/update/complete/delete）"
-        "逐项操作。用同一 board_id 在多次调用间共享状态。"
+        "逐项操作。清单按当前账号隔离，跨会话共享；board_id 只用于区分同一账号下的不同清单。"
     )
     args_schema: type[BaseModel] = TodoInput
+    # 由运行时挂载点注入（_build_tool_context.account_id）；模型不可见
+    account_id: str = ""
 
     def _run(
         self,
@@ -189,9 +209,7 @@ class TodoTool(BaseTool):
         merge: bool = False,
         **kwargs: Any,
     ) -> str:
-        normalized_board = str(board_id or "").strip()
-        if not normalized_board:
-            return json.dumps({"ok": False, "error": "board_id 不能为空"}, ensure_ascii=False)
+        normalized_board = _resolve_board(self.account_id or str(kwargs.get("account_id") or ""), board_id)
 
         # 批量路径（Hermes 语义）：提供 todos 数组时优先于 action
         if todos is not None:

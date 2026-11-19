@@ -62,7 +62,7 @@ from internal.lib.runtime_context import session_scope, to_thread_in_app_context
 logger = logging.getLogger(__name__)
 
 
-def _build_todo_tool_if_missing(tools: list[Any]) -> Any | None:
+def _build_todo_tool_if_missing(tools: list[Any], account_id: str = "") -> Any | None:
     """深度模式统一提供平台待办工具（提示词承诺了 todo，运行时必须给）。
 
     应用链的工具列表来自应用配置（默认不含 todo），而 ``deep_thinking_system_prompt``
@@ -85,7 +85,8 @@ def _build_todo_tool_if_missing(tools: list[Any]) -> Any | None:
     if factory is None:
         return None
     try:
-        return factory()
+        # 账号隔离由运行时注入（与助手链 _build_tool_context 同一权威），模型不决定隔离键
+        return factory(account_id=str(account_id or ""))
     except Exception:
         logger.warning("实例化 todo 工具失败，深度模式将缺少待办能力", exc_info=True)
         return None
@@ -2004,7 +2005,9 @@ class DeepThinkingAgent(FunctionCallAgent):
         # 待办单一权威：排除库内置 write_todos（详见函数 docstring）
         _exclude_deepagents_todo_middleware(deepagent_model)
         deep_tools = list(self.agent_config.tools)
-        todo_tool = _build_todo_tool_if_missing(deep_tools)
+        todo_tool = _build_todo_tool_if_missing(
+            deep_tools, account_id=str(getattr(self.agent_config, "user_id", "") or "")
+        )
         if todo_tool is not None:
             deep_tools.append(todo_tool)
         deep_agent = create_deep_agent(
