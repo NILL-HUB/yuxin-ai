@@ -48,6 +48,8 @@ _PAUSE_WORDS = ("暂停", "pause")
 S2S_OUTPUT_SAMPLE_RATE = 24000
 S2S_OUTPUT_FORMAT = "pcm_s16le"
 S2S_INPUT_SAMPLE_RATE = 16000
+# 豆包 dialog_id 的留存时长：2 小时内重新打开语音可延续上下文（服务端保留最近 20 轮）
+_VOICE_DIALOG_TTL_SECONDS = 7200
 
 
 def _rms_int16(pcm: bytes) -> float:
@@ -390,6 +392,40 @@ class RealtimeVoiceService:
         session.mode = "doubao_s2s" if use_s2s else "pipeline"
         return session.mode
 
+    @classmethod
+    def _load_voice_dialog_id(cls, account_id) -> str:
+        """读取账号上次的豆包 dialog_id（跨连接延续上下文）。"""
+        client = cls._voice_redis()
+        if client is None or not account_id:
+            return ""
+        try:
+            value = client.get(f"voice:dialog:{account_id}")
+            return value.decode("utf-8") if isinstance(value, bytes) else str(value or "")
+        except Exception:  # noqa: BLE001 - Redis 不可用时不阻塞建连
+            logger.debug("[rt-voice] load dialog_id failed", exc_info=True)
+            return ""
+
+    @classmethod
+    @classmethod
+    def _save_voice_dialog_id(cls, account_id, dialog_id: str) -> None:
+        client = cls._voice_redis()
+        if client is None or not account_id or not dialog_id:
+            return
+        try:
+            client.setex(f"voice:dialog:{account_id}", _VOICE_DIALOG_TTL_SECONDS, str(dialog_id))
+        except Exception:  # noqa: BLE001
+            logger.debug("[rt-voice] save dialog_id failed", exc_info=True)
+
+    @staticmethod
+    def _voice_redis():
+        try:
+            from app.http.module import injector
+            from redis import Redis
+
+            return injector.get(Redis)
+        except Exception:  # noqa: BLE001
+            return None
+
     async def _ensure_s2s(self, session: RealtimeVoiceSession) -> bool:
         """惰性建立豆包连接与会话（失败后 5s 内不重试，避免逐帧重连风暴）。"""
         if session.s2s_ready and session.s2s_client is not None:
@@ -418,7 +454,16 @@ class RealtimeVoiceService:
         )
         try:
             await client.connect()
-            await client.start_session()
+            # 跨连接延续：豆包按 dialog_id 保留最近 20 轮上下文；断线重连/重新打开语音坞
+            # 时带上上次的 dialog_id，小钰能接着刚才的话题聊（Redis 2 小时过期）。
+            cached_dialog_id = await asyncio.to_thread(
+                self._load_voice_dialog_id, session.account_id
+            )
+            dialog_id = await client.start_session(dialog_id=cached_dialog_id)
+            if dialog_id:
+                await asyncio.to_thread(
+                    self._save_voice_dialog_id, session.account_id, dialog_id
+                )
         except Exception as error:  # noqa: BLE001
             logger.warning("[rt-voice] s2s connect failed: %s", error)
             session.s2s_retry_at = time.monotonic() + 5.0
