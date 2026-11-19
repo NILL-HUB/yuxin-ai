@@ -642,6 +642,24 @@ def register_routes(quart_app):
         )
         return _ok_msg("停止辅助智能体会话成功")
 
+    @quart_app.get("/assistant-agent/running-tasks")
+    async def async_list_account_running_tasks() -> Response:
+        """账号级运行任务汇总（桌面组件收起态状态栏 / 悬停列表）。
+
+        与会话级 `/conversations/<id>/running-tasks` 同源（活动 run + 子任务），
+        跨会话按最新任务聚合；只读，不写状态。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.running_task_service import RunningTaskService
+
+        result = await _to_thread(
+            _get_service(RunningTaskService).list_for_account, account
+        )
+        return _ok(result)
+
     @quart_app.get("/assistant-agent/conversations/<uuid:conversation_id>/running-tasks")
     async def async_list_running_tasks(conversation_id) -> Response:
         """会话内运行任务聚合：主任务 / 子代理 / 待审批（终端由前端合并进度）。"""

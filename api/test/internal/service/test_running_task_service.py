@@ -143,3 +143,84 @@ def test_suspend_subtask_without_active_run_converges_instead_of_fake_pause():
     assert "已结束" in result["error"]
     assert task_sessions.failed
     assert task_sessions.failed[0][2] == "t1"
+
+
+def _account():
+    return type("Account", (), {"id": "44444444-4444-4444-4444-444444444444"})()
+
+
+def _run_status(
+    conversation_id: str,
+    *,
+    status: str = "running",
+    preview: str = "主任务",
+    started_at: str = "2026-11-19T10:00:00+00:00",
+):
+    return {
+        "conversation_id": conversation_id,
+        "status": status,
+        "message_id": "55555555-5555-5555-5555-555555555555",
+        "answer_preview": preview,
+        "started_at": started_at,
+        "created_at": started_at,
+    }
+
+
+def test_list_for_account_groups_running_tasks_by_conversation():
+    """跨会话聚合：每个会话一条「当前在跑什么」，按开始时间倒序。"""
+    conversation_a = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    conversation_b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    runs = {
+        "run-a": _run_status(conversation_a, preview="写一篇散文"),
+        "run-b": _run_status(
+            conversation_b,
+            preview="整理报销单",
+            started_at="2026-11-19T10:05:00+00:00",
+        ),
+    }
+    service, _ = _build_service([], runs=runs, run_ids=["run-a", "run-b"])
+
+    result = service.list_for_account(_account())
+
+    assert result["running_conversation_count"] == 2
+    assert result["running_task_count"] == 2
+    assert [item["task"] for item in result["sessions"]] == ["整理报销单", "写一篇散文"]
+    assert [item["conversation_id"] for item in result["sessions"]] == [
+        conversation_b,
+        conversation_a,
+    ]
+    assert all(item["title"] == "" for item in result["sessions"])
+
+
+def test_list_for_account_counts_multiple_runs_in_same_conversation():
+    conversation_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    runs = {
+        "run-1": _run_status(conversation_id, preview="旧任务"),
+        "run-2": _run_status(
+            conversation_id,
+            preview="新任务",
+            started_at="2026-11-19T10:09:00+00:00",
+        ),
+    }
+    service, _ = _build_service([], runs=runs, run_ids=["run-1", "run-2"])
+
+    result = service.list_for_account(_account())
+
+    assert result["running_conversation_count"] == 1
+    assert result["running_task_count"] == 2
+    assert result["sessions"][0]["task"] == "新任务"
+
+
+def test_list_for_account_ignores_terminal_runs():
+    conversation_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    runs = {
+        "run-done": _run_status(conversation_id, status="completed"),
+        "run-gone": _run_status(conversation_id, status="cancelled"),
+    }
+    service, _ = _build_service([], runs=runs, run_ids=["run-done", "run-gone"])
+
+    result = service.list_for_account(_account())
+
+    assert result["running_conversation_count"] == 0
+    assert result["running_task_count"] == 0
+    assert result["sessions"] == []

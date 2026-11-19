@@ -135,6 +135,10 @@ class RunningTaskService(BaseService):
         return {"items": items}
 
     def _chat_runs(self, account, conversation_id: str) -> list[dict]:
+        return self._active_runs(account, conversation_id=conversation_id)
+
+    def _active_runs(self, account, *, conversation_id: str | None = None) -> list[dict]:
+        """账号的活跃 run；传 conversation_id 时只取该会话（跨会话聚合共用）。"""
         try:
             raw_ids = self.redis_client.zrange(ACTIVE_RUNS_KEY, 0, -1) or []
         except Exception:
@@ -149,7 +153,8 @@ class RunningTaskService(BaseService):
             status = self.chat_run_service.get_for_account(run_id, account.id)
             if not status:
                 continue
-            if str(status.get("conversation_id") or "") != conversation_id:
+            run_conversation_id = str(status.get("conversation_id") or "")
+            if conversation_id is not None and run_conversation_id != conversation_id:
                 continue
             run_status = str(status.get("status") or "")
             if run_status in TERMINAL_STATUSES:
@@ -170,7 +175,7 @@ class RunningTaskService(BaseService):
                     ),
                     "started_at": _timestamp(status.get("started_at"))
                     or _timestamp(status.get("created_at")),
-                    "conversation_id": conversation_id,
+                    "conversation_id": run_conversation_id,
                     "message_id": message_id,
                     "parent_id": "",
                     "suspendable": bool(message_id) and not paused,
@@ -183,6 +188,71 @@ class RunningTaskService(BaseService):
                 }
             )
         return items
+
+    def list_for_account(self, account) -> dict:
+        """账号级运行任务聚合（桌面组件收起态状态栏 / 悬停列表）。
+
+        与 `list_for_conversation` 同一数据源（活动 run + 子任务），但**跨会话**
+        汇总：每个会话取最新一条任务作为「当前在跑什么」，并带上会话名与任务数。
+        只读，不写任何状态；终端/待审批不参与（它们不是「会话在跑的任务」）。
+        """
+        runs = self._active_runs(account)
+        by_conversation: dict[str, list[dict]] = {}
+        for item in runs:
+            conversation_id = str(item.get("conversation_id") or "")
+            if not conversation_id:
+                continue
+            by_conversation.setdefault(conversation_id, []).append(item)
+
+        titles: dict[str, str] = {}
+        if by_conversation:
+            try:
+                from internal.model import Conversation
+
+                # 脏 conversation_id（非 UUID）不应打挂整个状态栏：跳过即可。
+                conversation_uuids = []
+                for conversation_id in by_conversation:
+                    try:
+                        conversation_uuids.append(UUID(conversation_id))
+                    except (TypeError, ValueError):
+                        continue
+                rows = (
+                    self.db.session.query(Conversation.id, Conversation.name)
+                    .filter(Conversation.id.in_(conversation_uuids))
+                    .all()
+                )
+                titles = {str(row.id): str(row.name or "") for row in rows}
+            except Exception:
+                # 标题只是展示增强，读不到就让前端兜底「未命名会话」，不影响任务聚合。
+                logger.debug("读取运行任务会话标题失败", exc_info=True)
+
+        sessions: list[dict] = []
+        for conversation_id, items in by_conversation.items():
+            items.sort(key=lambda item: item.get("started_at") or 0, reverse=True)
+            latest = items[0]
+            subtasks = [
+                task
+                for task in self._subtasks(conversation_id)
+                if str(task.get("status") or "") in ("pending", "running")
+            ]
+            task_count = len(items) + len(subtasks)
+            sessions.append(
+                {
+                    "conversation_id": conversation_id,
+                    "title": titles.get(conversation_id, ""),
+                    "task": str(latest.get("title") or "").strip() or "主任务",
+                    "status": str(latest.get("status") or "running"),
+                    "started_at": int(latest.get("started_at") or 0),
+                    "task_count": task_count,
+                }
+            )
+
+        sessions.sort(key=lambda item: item["started_at"], reverse=True)
+        return {
+            "sessions": sessions,
+            "running_conversation_count": len(sessions),
+            "running_task_count": sum(int(item["task_count"]) for item in sessions),
+        }
 
     def _subtasks(self, conversation_id: str) -> list[dict]:
         try:
