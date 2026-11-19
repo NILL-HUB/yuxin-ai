@@ -74,6 +74,13 @@ class DesktopDeviceService(BaseService):
             .one_or_none()
         )
         if existing is None:
+            # 新设备接管默认：同账号旧设备一并取消默认。否则重装/换机后会出现
+            # 多台「默认设备」（2026-11-19 实测同账号两条 is_default=true），
+            # resolve_bridge 的优先级语义与「使用此设备」都会含糊。
+            self.db.session.query(DesktopDevice).filter(
+                DesktopDevice.account_id == account_id,
+                DesktopDevice.is_default.is_(True),
+            ).update({DesktopDevice.is_default: False}, synchronize_session=False)
             device = DesktopDevice(
                 account_id=account_id,
                 device_id=device_id,

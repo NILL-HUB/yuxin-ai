@@ -30,6 +30,7 @@ class _QueryStub:
         self._one_or_none_result = one_or_none_result
         self._first_result = first_result
         self._all_result = all_result
+        self.update_calls = []
 
     def filter(self, *_args, **_kwargs):
         return self
@@ -45,6 +46,10 @@ class _QueryStub:
 
     def all(self):
         return self._all_result or []
+
+    def update(self, values=None, **kwargs):
+        self.update_calls.append((values, kwargs))
+        return 0
 
 
 class _SessionStub:
@@ -99,6 +104,32 @@ def test_register_creates_device_when_absent():
     created = session.added[0]
     assert isinstance(created, DesktopDevice)
     assert created.account_id == account_id
+
+
+def test_register_new_device_clears_other_defaults():
+    """新设备接管默认：同账号旧设备必须一并取消默认。
+
+    历史缺陷：注册新设备直接 is_default=True 且不清旧值，重装/换机后
+    同账号出现多条「默认设备」（2026-11-19 实测两条 is_default=true）。
+    """
+    lookup = _QueryStub(one_or_none_result=None)
+    reset_query = _QueryStub()
+    session = _SessionStub([lookup, reset_query])
+
+    _service(session).register(
+        account_id=uuid4(),
+        device_id="dev-new",
+        bridge_origin="http://host.docker.internal:9876",
+        bridge_token="secret-token",
+        name="新电脑",
+        platform="win32",
+    )
+
+    assert len(reset_query.update_calls) == 1
+    values, kwargs = reset_query.update_calls[0]
+    assert values == {DesktopDevice.is_default: False}
+    assert kwargs == {"synchronize_session": False}
+    assert session.added[0].is_default is True
 
 
 def test_register_updates_existing_device_idempotently():
