@@ -42,6 +42,23 @@ def resolve_cors_settings(config: Mapping[str, Any]) -> tuple[list[str], bool]:
     return cors_allow_origins, cors_supports_credentials
 
 
+def resolve_socketio_origins(config: Mapping[str, Any]) -> tuple[list[str], bool]:
+    """Socket.IO 允许来源：HTTP CORS 白名单 + Electron 的本地 Origin。
+
+    桌面客户端打包后渲染进程是 `file://` 页面，WebSocket 握手 Origin 为
+    `"null"`（新版 Chromium）或 `"file://"`（部分版本），都不在 HTTP 白名单里
+    → 实时语音/主动提醒等 Socket.IO 全部握手失败（2026-11-19 实测：
+    `ws://127.0.0.1/api/socket.io` 直接断开）。
+    只对 Socket.IO 放行这两个本地 Origin（HTTP CORS 不变），且连接仍需
+    auth token 认证。
+    """
+    origins, credentials = resolve_cors_settings(config)
+    for local_origin in ("null", "file://"):
+        if local_origin not in origins:
+            origins = [*origins, local_origin]
+    return origins, credentials
+
+
 def get_redis_manager() -> RedisManager:
     """获取跨进程 Redis 广播管理器（任意进程可用，emit 为同步调用）。"""
     global _redis_manager
@@ -81,7 +98,7 @@ def init_socketio_asgi(quart_app: Any, flask_config: Mapping[str, Any]) -> Any:
         register_device_gateway_handlers,
     )
 
-    cors_origins, cors_credentials = resolve_cors_settings(flask_config)
+    cors_origins, cors_credentials = resolve_socketio_origins(flask_config)
     redis_url = flask_config.get("REDIS_URL")
 
     # python-socketio 的 AsyncServer 没有 message_queue 参数（那是 Flask-SocketIO 的写法），
