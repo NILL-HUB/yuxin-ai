@@ -35,6 +35,23 @@ DEFAULT_CONFIGS: dict[str, dict] = {
     "approval_suspend_resume": {"enabled": False},
     "skill_catalog_sync": {"enabled": False},
     "image_request_policy": {"policy": "strict"},
+    # 实时语音链路：pipeline（VAD+ASR+Agent+TTS 串联）或 doubao_s2s（豆包端到端实时语音）。
+    # api_key_encrypted 为语音控制台 API Key 的 Fernet 密文，admin 页面只显示「已配置」。
+    "realtime_voice": {
+        "enabled": False,
+        "provider": "pipeline",
+        "api_key_encrypted": "",
+        "resource_id": "volc.speech.dialog",
+        "speaker": "saturn_zh_female_keainvsheng_tob",
+        "model_version": "2.2.0.0",
+        "bot_name": "小钰",
+        "system_role": (
+            "你是小钰，一位温柔、聪慧、有主见的年轻女生。你善于倾听，也会坦诚表达自己的看法；"
+            "回答问题简洁自然，像朋友聊天一样，不说书面腔。"
+        ),
+        "speaking_style": "语气亲和、自然，语速适中，偶尔带一点俏皮。",
+        "strict_audit": True,
+    },
     "vision_fallback": {"provider": "", "model": ""},
     "model_key_pool": {"failure_threshold": 3, "cooldown_seconds": 300},
     # 运行时限额与调度：Agent 事件监听 / 审批等待 / 纠偏时效 / 僵尸任务判定 / 调度时区。
@@ -194,6 +211,18 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
     "approval_suspend_resume": {"enabled": bool},
     "skill_catalog_sync": {"enabled": bool},
     "image_request_policy": {"policy": str},
+    "realtime_voice": {
+        "enabled": bool,
+        "provider": str,
+        "api_key_encrypted": str,
+        "resource_id": str,
+        "speaker": str,
+        "model_version": str,
+        "bot_name": str,
+        "system_role": str,
+        "speaking_style": str,
+        "strict_audit": bool,
+    },
     "vision_fallback": {"provider": str, "model": str},
     "model_key_pool": {"failure_threshold": int, "cooldown_seconds": int},
     "runtime_limits": {
@@ -553,7 +582,14 @@ class GlobalControlConfigService:
 
     def get_all_configs(self) -> dict:
         """读取全部 section 配置，供 admin 页面展示。"""
-        return {section: self.get_config(section) for section in SUPPORTED_SECTIONS}
+        configs = {section: self.get_config(section) for section in SUPPORTED_SECTIONS}
+        voice = configs.get("realtime_voice")
+        if isinstance(voice, dict):
+            voice = dict(voice)
+            # 密钥只暴露「是否已配置」，绝不返回密文或明文
+            voice["api_key_encrypted"] = "***" if voice.get("api_key_encrypted") else ""
+            configs["realtime_voice"] = voice
+        return configs
 
     # ------------------------------------------------------------------
     # 写入
@@ -568,8 +604,20 @@ class GlobalControlConfigService:
         types = _SECTION_FIELD_TYPES.get(section, {})
 
         cfg = self.get_config(section)
+        if section == "realtime_voice":
+            # 明文 api_key 只进不出：写入时加密为 api_key_encrypted，读取侧只返回掩码。
+            plain_key = patch.get("api_key")
+            if isinstance(plain_key, str) and plain_key.strip():
+                from internal.service.tool_credential_encryptor import encrypt_value
+
+                cfg["api_key_encrypted"] = encrypt_value(plain_key.strip())
+            if patch.get("clear_api_key") is True:
+                cfg["api_key_encrypted"] = ""
         for key, value in patch.items():
             if key not in defaults:
+                continue
+            if section == "realtime_voice" and key == "api_key_encrypted" and value == "***":
+                # admin 页面回传的掩码占位，不代表真实密钥变更
                 continue
             expected = types.get(key)
             if expected is bool:
@@ -617,6 +665,14 @@ class GlobalControlConfigService:
         ):
             raise ValueError("下架天数必须大于告警天数，否则工具刚告警就被下架")
 
+        if section == "realtime_voice":
+            if cfg["provider"] not in ("pipeline", "doubao_s2s"):
+                raise ValueError("语音链路仅支持 pipeline / doubao_s2s")
+            if cfg["model_version"] not in ("1.2.1.1", "2.2.0.0"):
+                raise ValueError("豆包实时语音模型版本仅支持 1.2.1.1(O2.0) / 2.2.0.0(SC2.0)")
+            if cfg["enabled"] and cfg["provider"] == "doubao_s2s" and not cfg["api_key_encrypted"]:
+                raise ValueError("启用豆包端到端实时语音前，请先填写语音控制台 API Key")
+
         row = self._row()
         all_configs = dict(row.configs or {})
         all_configs[section] = cfg
@@ -643,6 +699,13 @@ class GlobalControlConfigService:
             self._invalidate_tool_lifecycle_cache()
         if section == "tool_catalog":
             self._invalidate_tool_catalog_cache()
+        if section == "realtime_voice":
+            try:
+                from internal.service.realtime_voice_service import RealtimeVoiceService
+
+                RealtimeVoiceService.invalidate_config_cache()
+            except Exception:  # noqa: BLE001 - 缓存失效失败不影响配置落库
+                logger.warning("invalidate realtime voice cache failed", exc_info=True)
         logger.info("global control config updated section=%s keys=%s", section, list(cfg.keys()))
         return cfg
 

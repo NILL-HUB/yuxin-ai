@@ -92,6 +92,8 @@ def test_vad_does_not_finalize_pure_silence() -> None:
 async def test_handle_audio_starts_turn_and_restarts_after_end(monkeypatch) -> None:
     service = RealtimeVoiceService()
     session = service.create_session("sid", account_id=0)
+    # 显式锁定串联管线：本用例验证 VAD 行为，不应受系统当前 realtime_voice 配置影响
+    session.mode = "pipeline"
 
     processed = {}
 

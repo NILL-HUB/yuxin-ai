@@ -44,6 +44,11 @@ _MAX_UTTERANCE_SECONDS = 30.0
 _STOP_WORDS = ("停止", "停一下", "停下", "stop", "quit", "cancel")
 _PAUSE_WORDS = ("暂停", "pause")
 
+# 端到端实时语音（豆包 S2S）下行音频参数：与豆包会话请求里的 tts.audio_config 保持一致
+S2S_OUTPUT_SAMPLE_RATE = 24000
+S2S_OUTPUT_FORMAT = "pcm_s16le"
+S2S_INPUT_SAMPLE_RATE = 16000
+
 
 def _rms_int16(pcm: bytes) -> float:
     if not pcm:
@@ -123,6 +128,21 @@ class RealtimeVoiceSession:
     current_message_id: str = ""
     paused: bool = False
     cancelled: bool = False
+    # 端到端实时语音（豆包 S2S）会话：惰性建立；pipeline 模式保持为 None
+    s2s_client: Any = None
+    s2s_task: asyncio.Task | None = None
+    s2s_ready: bool = False
+    s2s_speaking: bool = False
+    # 建连/重连退避时间点（time.monotonic）：失败后 5s 内不再尝试，避免每帧都重连
+    s2s_retry_at: float = 0.0
+    # S2S 模式下任务型请求转交 Agent：执行中标志 + 任务句柄 + 复用的会话 ID
+    agent_busy: bool = False
+    agent_task: asyncio.Task | None = None
+    agent_conversation_id: str = ""
+    # 最近一次 ASR 文本：以 ASREnded(459) 为「用户说完」的权威信号触发意图判定
+    s2s_last_asr_text: str = ""
+    # 语音链路模式："" 未解析 / "pipeline" / "doubao_s2s"
+    mode: str = ""
     _speech_active: bool = False
     _speech_seen: bool = False
     _last_voice_at: float = 0.0
@@ -217,11 +237,77 @@ class RealtimeVoiceSession:
 
 
 class RealtimeVoiceService:
-    """管理实时语音会话，并把音频转写/Agent 流/TTS 编排成 Socket 事件。"""
+    """管理实时语音会话，并把音频转写/Agent 流/TTS 编排成 Socket 事件。
+
+    两条链路：
+    - ``pipeline``（默认）：能量 VAD → ASR → Agent → 逐句 TTS（SiliconFlow）。
+    - ``doubao_s2s``：豆包端到端实时语音（全双工），音频直通、模型自动 VAD/打断，
+      由 admin「全局控制配置 → realtime_voice」开启并配置音色/人设。
+    """
+
+    # 语音链路配置的进程内短缓存（每个音频帧读 DB 不现实；admin 更新 15s 内生效）
+    _VOICE_CONFIG_TTL = 15.0
+    _voice_config_cache: dict[str, Any] = {"value": None, "at": 0.0}
 
     def __init__(self) -> None:
         self._sessions: dict[str, RealtimeVoiceSession] = {}
         self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------
+    # 配置
+    # ------------------------------------------------------------------
+    @classmethod
+    def load_realtime_voice_config(cls) -> dict[str, Any]:
+        """读取 admin 配置并解密语音 API Key（带短缓存）。"""
+        now = time.monotonic()
+        cached = cls._voice_config_cache.get("value")
+        cached_at = float(cls._voice_config_cache.get("at") or 0.0)
+        if cached is not None and (now - cached_at) < cls._VOICE_CONFIG_TTL:
+            return cached
+
+        config: dict[str, Any] = {
+            "enabled": False,
+            "provider": "pipeline",
+            "api_key": "",
+            "resource_id": "volc.speech.dialog",
+            "speaker": "saturn_zh_female_keainvsheng_tob",
+            "model_version": "2.2.0.0",
+            "bot_name": "小钰",
+            "system_role": "",
+            "speaking_style": "",
+            "strict_audit": True,
+        }
+        try:
+            from internal.service.global_control_config_service import GlobalControlConfigService
+
+            raw = GlobalControlConfigService().get_config("realtime_voice")
+            config.update({
+                "enabled": bool(raw.get("enabled")),
+                "provider": str(raw.get("provider") or "pipeline"),
+                "resource_id": str(raw.get("resource_id") or "volc.speech.dialog"),
+                "speaker": str(raw.get("speaker") or config["speaker"]),
+                "model_version": str(raw.get("model_version") or config["model_version"]),
+                "bot_name": str(raw.get("bot_name") or "小钰"),
+                "system_role": str(raw.get("system_role") or ""),
+                "speaking_style": str(raw.get("speaking_style") or ""),
+                "strict_audit": bool(raw.get("strict_audit")),
+            })
+            encrypted = str(raw.get("api_key_encrypted") or "")
+            if encrypted:
+                from internal.service.tool_credential_encryptor import decrypt_value
+
+                config["api_key"] = decrypt_value(encrypted)
+        except Exception:  # noqa: BLE001 - 配置缺失时回退 pipeline，不影响语音坞可用
+            logger.warning("[rt-voice] load realtime_voice config failed", exc_info=True)
+
+        cls._voice_config_cache["value"] = config
+        cls._voice_config_cache["at"] = now
+        return config
+
+    @classmethod
+    def invalidate_config_cache(cls) -> None:
+        cls._voice_config_cache["value"] = None
+        cls._voice_config_cache["at"] = 0.0
 
     def create_session(self, sid: str, account_id: UUID) -> RealtimeVoiceSession:
         session = RealtimeVoiceSession(sid=sid, account_id=account_id)
@@ -230,6 +316,19 @@ class RealtimeVoiceService:
             if existing:
                 existing.cancel()
                 existing.turn_task = None
+                client = existing.s2s_client
+                existing.s2s_client = None
+                existing.s2s_ready = False
+                if existing.s2s_task is not None:
+                    existing.s2s_task.cancel()
+                    existing.s2s_task = None
+                if client is not None:
+                    try:
+                        loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        loop = None
+                    if loop is not None:
+                        loop.create_task(client.close())
             self._sessions[sid] = session
         return session
 
@@ -243,11 +342,29 @@ class RealtimeVoiceService:
             session = self._sessions.pop(sid, None)
         if session:
             session.cancel()
+            client = session.s2s_client
+            session.s2s_client = None
+            session.s2s_ready = False
+            task = session.s2s_task
+            session.s2s_task = None
+            if task is not None:
+                task.cancel()
+            if client is not None:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    loop = None
+                if loop is not None:
+                    loop.create_task(client.close())
 
     async def handle_audio(self, sid: str, chunk: bytes) -> None:
         """处理客户端上传的音频帧；语音段结束后启动转写任务。"""
         session = self.get_session(sid)
         if not session or not chunk:
+            return
+        mode = await self._resolve_mode(session)
+        if mode == "doubao_s2s":
+            await self._handle_audio_s2s(session, chunk)
             return
         turn_ready, utterance = session.append_audio(chunk)
         if turn_ready and utterance:
@@ -256,6 +373,300 @@ class RealtimeVoiceService:
             else:
                 # 上一轮仍在处理：挂起本轮，结束后再启动
                 session.pending_turn = utterance
+
+    # ------------------------------------------------------------------
+    # 端到端实时语音（豆包 S2S）
+    # ------------------------------------------------------------------
+    async def _resolve_mode(self, session: RealtimeVoiceSession) -> str:
+        """解析会话使用的语音链路（每会话只解析一次）。"""
+        if session.mode:
+            return session.mode
+        config = await asyncio.to_thread(self.load_realtime_voice_config)
+        use_s2s = (
+            bool(config.get("enabled"))
+            and str(config.get("provider") or "") == "doubao_s2s"
+            and bool(config.get("api_key"))
+        )
+        session.mode = "doubao_s2s" if use_s2s else "pipeline"
+        return session.mode
+
+    async def _ensure_s2s(self, session: RealtimeVoiceSession) -> bool:
+        """惰性建立豆包连接与会话（失败后 5s 内不重试，避免逐帧重连风暴）。"""
+        if session.s2s_ready and session.s2s_client is not None:
+            return True
+        now = time.monotonic()
+        if now < float(session.s2s_retry_at or 0.0):
+            return False
+        config = await asyncio.to_thread(self.load_realtime_voice_config)
+        if not (config.get("enabled") and config.get("api_key")):
+            return False
+        from internal.service.doubao_realtime_client import DoubaoRealtimeClient
+
+        client = DoubaoRealtimeClient(
+            config["api_key"],
+            resource_id=str(config.get("resource_id") or "volc.speech.dialog"),
+            speaker=str(config.get("speaker") or "saturn_zh_female_keainvsheng_tob"),
+            model_version=str(config.get("model_version") or "2.2.0.0"),
+            bot_name=str(config.get("bot_name") or "小钰"),
+            system_role=str(config.get("system_role") or ""),
+            speaking_style=str(config.get("speaking_style") or ""),
+            strict_audit=bool(config.get("strict_audit", True)),
+            input_mod="keep_alive",
+            sample_rate_in=S2S_INPUT_SAMPLE_RATE,
+            sample_rate_out=S2S_OUTPUT_SAMPLE_RATE,
+            audio_format_out=S2S_OUTPUT_FORMAT,
+        )
+        try:
+            await client.connect()
+            await client.start_session()
+        except Exception as error:  # noqa: BLE001
+            logger.warning("[rt-voice] s2s connect failed: %s", error)
+            session.s2s_retry_at = time.monotonic() + 5.0
+            await client.close()
+            await self._emit(session, "rt.error", {"message": f"实时语音连接失败：{error}"})
+            return False
+        session.s2s_client = client
+        session.s2s_ready = True
+        session.s2s_task = asyncio.create_task(self._s2s_recv_loop(session, client))
+        logger.info("[rt-voice] s2s session started sid=%s dialog=%s", session.sid, client.dialog_id)
+        return True
+
+    async def _handle_audio_s2s(self, session: RealtimeVoiceSession, chunk: bytes) -> None:
+        if session.paused or session.cancelled:
+            return
+        if not await self._ensure_s2s(session):
+            return
+        from internal.service.doubao_realtime_client import resample_pcm16
+
+        pcm = chunk
+        if int(session.sample_rate or 0) != S2S_INPUT_SAMPLE_RATE:
+            pcm = resample_pcm16(chunk, int(session.sample_rate), S2S_INPUT_SAMPLE_RATE)
+        try:
+            await session.s2s_client.send_audio(pcm)
+        except Exception as error:  # noqa: BLE001
+            logger.warning("[rt-voice] s2s send audio failed: %s", error)
+            await self._close_s2s(session)
+
+    async def _s2s_recv_loop(self, session: RealtimeVoiceSession, client) -> None:
+        try:
+            while session.s2s_client is client and not session.cancelled:
+                frame = await client.recv(timeout=90.0)
+                if frame is None:
+                    continue
+                if frame.get("type") == "closed":
+                    break
+                await self._handle_s2s_frame(session, frame)
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001
+            logger.warning("[rt-voice] s2s recv loop error sid=%s", session.sid, exc_info=True)
+        finally:
+            if session.s2s_client is client:
+                session.s2s_ready = False
+                session.s2s_speaking = False
+
+    async def _handle_s2s_frame(self, session: RealtimeVoiceSession, frame: dict[str, Any]) -> None:
+        from internal.service import doubao_realtime_protocol as protocol
+
+        if frame.get("type") == protocol.MSG_ERROR:
+            await self._handle_s2s_error(
+                session,
+                str(frame.get("error_message") or ""),
+                frame.get("error_code"),
+            )
+            return
+        event = frame.get("event")
+        payload = frame.get("payload") or {}
+        if not isinstance(payload, dict):
+            payload = {}
+
+        if event == protocol.EVENT_ASR_INFO:
+            # 用户开口：立即让前端停止播报（全双工打断）
+            session.s2s_speaking = False
+            await self._emit(session, "rt.barge-in", {})
+            await self._emit(session, "rt.state", {"state": "listening"})
+        elif event == protocol.EVENT_ASR_RESPONSE:
+            text, final = protocol.extract_asr_text(frame)
+            if text:
+                session.s2s_last_asr_text = text
+                await self._emit(session, "rt.transcript", {"text": text, "final": final})
+        elif event == protocol.EVENT_ASR_ENDED:
+            # 459 表示「模型认为用户说完」：此时用累积的 ASR 文本做意图判定，
+            # 而不是依赖 451 的 is_interim（服务端可能整段都标为中间结果）。
+            await self._emit(session, "rt.state", {"state": "thinking"})
+            transcript = str(session.s2s_last_asr_text or "").strip()
+            session.s2s_last_asr_text = ""
+            if transcript:
+                await self._maybe_handoff_to_agent(session, transcript)
+        elif event == protocol.EVENT_CHAT_RESPONSE:
+            delta = str(payload.get("content") or "")
+            if delta:
+                await self._emit(session, "rt.agent", {"delta": delta, "source": "s2s"})
+        elif event == protocol.EVENT_TTS_SENTENCE_START:
+            session.s2s_speaking = True
+            await self._emit(session, "rt.state", {"state": "speaking"})
+        elif event == protocol.EVENT_TTS_RESPONSE:
+            audio = frame.get("payload") or b""
+            if isinstance(audio, (bytes, bytearray)) and audio:
+                await self._emit(session, "rt.pcm", {
+                    "audio": base64.b64encode(bytes(audio)).decode("ascii"),
+                    "sample_rate": S2S_OUTPUT_SAMPLE_RATE,
+                    "format": S2S_OUTPUT_FORMAT,
+                })
+        elif event == protocol.EVENT_TTS_ENDED:
+            session.s2s_speaking = False
+            exit_intent = str(payload.get("status_code") or "") == protocol.STATUS_USER_EXIT
+            await self._emit(session, "rt.state", {"state": "listening"})
+            await self._emit(session, "rt.turn-complete", {"user_exit": exit_intent})
+        elif event == protocol.EVENT_USAGE_RESPONSE:
+            logger.info("[rt-voice] s2s usage sid=%s %s", session.sid, json.dumps(payload, ensure_ascii=False))
+        elif event in (
+            protocol.EVENT_SESSION_FAILED,
+            protocol.EVENT_DIALOG_COMMON_ERROR,
+        ):
+            await self._handle_s2s_error(
+                session,
+                str(payload.get("message") or payload.get("error") or "语音服务异常"),
+                payload.get("status_code"),
+            )
+
+    # 可静默重连的错误特征：音频空闲超时 / 客户端数据不足 —— 由下一帧音频触发重连，
+    # 不弹错（前端只会看到回到 listening）。真正的鉴权/参数错误才提示用户。
+    _S2S_RECONNECT_HINTS = ("IdleTimeout", "LackData", "idle", "timeout", "Timeout")
+
+    async def _maybe_handoff_to_agent(self, session: RealtimeVoiceSession, text: str) -> None:
+        """S2S 不具备工具能力：任务型请求转交 Agent，结果交回 S2S 播报。"""
+        if session.agent_busy or session.s2s_client is None:
+            return
+        from internal.service.voice_intent_router import INTENT_TASK, VoiceIntentRouter
+
+        if VoiceIntentRouter.classify(text) != INTENT_TASK:
+            return
+        session.agent_busy = True
+        # 先让前端停止正在播放的闲聊音频，并打断模型即将输出的闲聊回复
+        await self._emit(session, "rt.barge-in", {})
+        try:
+            await session.s2s_client.interrupt()
+        except Exception:  # noqa: BLE001
+            logger.warning("[rt-voice] s2s interrupt on handoff failed", exc_info=True)
+        await self._emit(session, "rt.state", {"state": "thinking", "text": text})
+        logger.info("[rt-voice] handoff to agent sid=%s query=%s", session.sid, text[:60])
+        session.agent_task = asyncio.create_task(self._run_agent_for_voice(session, text))
+
+    async def _run_agent_for_voice(self, session: RealtimeVoiceSession, transcript: str) -> None:
+        """在线程里跑 Agent（同步生成器），完成后用 ChatTTSText 让豆包播报。"""
+        try:
+            _, assistant_service = await asyncio.to_thread(_resolve_session_services)
+            answer, conversation_id = await asyncio.to_thread(
+                self._collect_agent_answer,
+                assistant_service,
+                session,
+                transcript,
+            )
+            if conversation_id:
+                session.agent_conversation_id = conversation_id
+            if not answer:
+                await self._emit(session, "rt.state", {"state": "listening"})
+                return
+            client = session.s2s_client
+            if client is None:
+                return
+            await client.speak_text(answer)
+        except asyncio.CancelledError:
+            pass
+        except Exception as error:  # noqa: BLE001
+            logger.exception("[rt-voice] agent handoff failed: %s", error)
+            await self._emit(session, "rt.error", {"message": "语音任务执行失败，请稍后再试"})
+        finally:
+            session.agent_busy = False
+
+    @staticmethod
+    def _collect_agent_answer(assistant_service, session: RealtimeVoiceSession, transcript: str) -> tuple[str, str]:
+        """同步执行 Agent 流并收集完整答案（不在此处做 TTS）。"""
+        from internal.lib.runtime_context import app_session_scope
+        from internal.model import Account
+
+        with app_session_scope():
+            try:
+                account = assistant_service.db.session.query(Account).filter_by(id=session.account_id).first()
+            except Exception:
+                account = None
+            if account is None:
+                return "", ""
+            req = SimpleNamespace(
+                query=SimpleNamespace(data=transcript),
+                conversation_id=SimpleNamespace(data=session.agent_conversation_id or ""),
+                image_urls=SimpleNamespace(data=[]),
+                reasoning_effort=SimpleNamespace(data=""),
+            )
+            parts: list[str] = []
+            conversation_id = ""
+            try:
+                generator = assistant_service.chat(req, account)
+                for frame in generator:
+                    if session.cancelled:
+                        break
+                    event, data = _parse_sse_frame(frame)
+                    if event == QueueEvent.AGENT_MESSAGE.value:
+                        chunk = str(data.get("answer") or "")
+                        if chunk:
+                            parts.append(chunk)
+                            session.queue.put_nowait({
+                                "event": "rt.agent",
+                                "data": {"delta": chunk, "source": "agent"},
+                            })
+                    elif event == QueueEvent.AGENT_END.value:
+                        conversation_id = str(data.get("conversation_id") or "")
+                        break
+                    elif event == "error":
+                        # 余额不足/任务失败等：把错误话术也交给语音播报，避免用户只听到沉默
+                        message = str(data.get("message") or data.get("error") or "")
+                        if message and not parts:
+                            parts.append(message)
+                        break
+            except Exception:
+                logger.exception("[rt-voice] agent stream failed during voice handoff")
+            return "".join(parts).strip(), conversation_id
+
+    async def _handle_s2s_error(
+        self,
+        session: RealtimeVoiceSession,
+        message: str,
+        code: Any = None,
+    ) -> None:
+        if any(hint in message for hint in self._S2S_RECONNECT_HINTS):
+            logger.info("[rt-voice] s2s session recycled (%s): %s", code, message)
+            await self._close_s2s(session)
+            session.s2s_retry_at = time.monotonic() + 1.0
+            await self._emit(session, "rt.state", {"state": "listening"})
+            return
+        await self._emit(session, "rt.error", {
+            "message": f"语音服务错误 {code or ''}: {message}".strip(),
+        })
+
+    async def _close_s2s(self, session: RealtimeVoiceSession) -> None:
+        client = session.s2s_client
+        session.s2s_client = None
+        session.s2s_ready = False
+        session.s2s_speaking = False
+        task = session.s2s_task
+        session.s2s_task = None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+        self._cancel_agent_task(session)
+        if client is not None:
+            try:
+                await client.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    @staticmethod
+    def _cancel_agent_task(session: RealtimeVoiceSession) -> None:
+        task = session.agent_task
+        session.agent_task = None
+        session.agent_busy = False
+        if task is not None and not task.done():
+            task.cancel()
 
     async def _start_turn(self, session: RealtimeVoiceSession, utterance: bytes | None = None) -> None:
         if utterance is None:
@@ -524,6 +935,13 @@ class RealtimeVoiceService:
         session = self.get_session(sid)
         if not session:
             return
+        if session.s2s_client is not None:
+            # 全双工链路：模型自身会判停；本地只需打断兜底 + 回到聆听态
+            await session.s2s_client.interrupt()
+            self._cancel_agent_task(session)
+            session.s2s_speaking = False
+            await self._emit(session, "rt.state", {"turn_id": session.current_turn_id, "state": "listening"})
+            return
         session.cancel()
         if session.turn_task is not None:
             session.turn_task.cancel()
@@ -538,6 +956,11 @@ class RealtimeVoiceService:
         session = self.get_session(sid)
         if not session:
             return
+        if session.s2s_client is not None:
+            await session.s2s_client.interrupt()
+            session.paused = True
+            await self._emit(session, "rt.state", {"turn_id": session.current_turn_id, "state": "paused"})
+            return
         session.cancel()
         if session.turn_task is not None:
             session.turn_task.cancel()
@@ -549,6 +972,16 @@ class RealtimeVoiceService:
         """完全停止当前任务并暂停会话，等待用户再次恢复。"""
         session = self.get_session(sid)
         if not session:
+            return
+        if session.s2s_client is not None:
+            try:
+                await session.s2s_client.interrupt()
+                await session.s2s_client.finish_session()
+            except Exception:  # noqa: BLE001
+                logger.warning("[rt-voice] s2s stop failed", exc_info=True)
+            self._cancel_agent_task(session)
+            session.paused = True
+            await self._emit(session, "rt.state", {"turn_id": session.current_turn_id, "state": "paused"})
             return
         session.cancel()
         if session.turn_task is not None:
