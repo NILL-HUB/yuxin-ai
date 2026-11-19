@@ -886,15 +886,30 @@ onUnmounted(() => {
      展开态面板再用 32px 圆角。 */
   border-radius: 999px;
   overflow: hidden;
-  background: var(--aicss-surface);
-  border: 1px solid var(--aicss-border);
-  /* 不画投影：窗口与元素同尺寸，阴影只会落在边界取整/系统圆角处露出暗边 */
+  /* 毛玻璃：半透明主题底色 + backdrop 模糊，颜色仍完全由 --aicss-* 决定 */
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--aicss-surface) 84%, transparent),
+      color-mix(in srgb, var(--aicss-surface) 64%, transparent)
+    );
+  backdrop-filter: blur(22px) saturate(1.6);
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 72%, transparent);
+  /* 玻璃厚度：顶部高光 + 底部内暗影 + 1px 内亮边。
+     外投影会被同尺寸窗口裁掉，立体感只能靠内影与高光（有留白时见 .is-peek）。 */
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--color-white) 58%, transparent),
+    inset 0 -12px 20px -14px rgba(0, 0, 0, 0.28),
+    inset 0 0 0 1px color-mix(in srgb, var(--color-white) 16%, transparent);
 }
 .wv-root.is-expanded {
   border-radius: 32px;
+  /* 展开态是内容面板：玻璃降到 94% 不透明，保证正文可读 */
+  background: color-mix(in srgb, var(--aicss-surface) 94%, transparent);
 }
 
-/* 头部：主题色（accent 10% + surface）；收起与展开共用，切换零跳变 */
+/* 头部：主题色薄纱叠在玻璃底上（accent 12%），颜色随主题；收起/展开共用，切换零跳变 */
 .wv-head {
   position: relative;
   flex: 0 0 auto;
@@ -903,7 +918,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 9px;
-  background: color-mix(in srgb, var(--aicss-accent) 10%, var(--aicss-surface));
+  background: color-mix(in srgb, var(--aicss-accent) 12%, transparent);
   border-bottom: 1px solid transparent;
   user-select: none;
 }
@@ -1077,11 +1092,24 @@ onUnmounted(() => {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .wv-root.is-peek .wv-head {
   border-radius: 999px;
-  border: 1px solid var(--aicss-border);
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.22);
+  border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 72%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--aicss-accent) 10%,
+    color-mix(in srgb, var(--aicss-surface) 88%, transparent)
+  );
+  backdrop-filter: blur(22px) saturate(1.6);
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  /* 悬停时窗口有留白，外投影真实可见：近距 + 远距双层加深立体感 */
+  box-shadow:
+    0 20px 46px rgba(0, 0, 0, 0.32),
+    0 6px 16px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 color-mix(in srgb, var(--color-white) 55%, transparent);
 }
 .wv-peek {
   position: absolute;
@@ -1096,9 +1124,13 @@ onUnmounted(() => {
   max-height: 234px;
   overflow-y: auto;
   border-radius: 16px;
-  border: 1px solid var(--aicss-border-strong);
-  background: var(--aicss-surface);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.18);
+  border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 80%, transparent);
+  background: color-mix(in srgb, var(--aicss-surface) 94%, transparent);
+  backdrop-filter: blur(18px) saturate(1.5);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  box-shadow:
+    0 18px 40px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 color-mix(in srgb, var(--color-white) 45%, transparent);
 }
 .wv-peek-row {
   display: flex;
@@ -1230,9 +1262,13 @@ onUnmounted(() => {
   width: 216px;
   padding: 10px;
   border-radius: 14px;
-  border: 1px solid var(--aicss-border-strong);
-  background: var(--aicss-surface);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.18);
+  border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 80%, transparent);
+  background: color-mix(in srgb, var(--aicss-surface) 94%, transparent);
+  backdrop-filter: blur(18px) saturate(1.5);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  box-shadow:
+    0 16px 36px rgba(0, 0, 0, 0.26),
+    inset 0 1px 0 color-mix(in srgb, var(--color-white) 48%, transparent);
 }
 /* 桥接头像与卡片之间的 8px 间隙：鼠标穿过去不算离开，避免卡片闪退 */
 .wv-profile::before {
