@@ -89,6 +89,11 @@ export default {
       description:
         'Sources synced hourly. The official Registry explicitly allows downstream aggregation; Smithery terms are unconfirmed and its entries are reference-only, so it is disabled by default.',
     },
+    realtimeVoice: {
+      title: 'Realtime Voice',
+      description:
+        'Voice conversation path: the pipeline (VAD → ASR → Agent → TTS) or Doubao end-to-end realtime voice (full-duplex with barge-in). The API key is write-only; after saving only "configured" is shown.',
+    },
     desktopClient: {
       title: 'Desktop Client',
       description:
@@ -226,5 +231,24 @@ export default {
     updateNotesEmpty: 'This version has no release notes.',
     updateNoVersion: 'No version found upstream',
     updateCheckFailed: 'Check failed. Verify the update package address is reachable.',
+    voiceEnabled: 'Enable realtime voice',
+    voiceProvider: 'Voice path',
+    voiceProviderPipeline: 'Pipeline (VAD + ASR + Agent + TTS)',
+    voiceProviderDoubao: 'Doubao end-to-end realtime voice (full-duplex)',
+    voiceApiKey: 'Speech console API key',
+    voiceApiKeyConfigured: 'Configured (leave empty to keep)',
+    voiceApiKeyPlaceholder: 'Paste the speech console API key',
+    voiceApiKeyClear: 'Clear the saved API key',
+    voiceSpeaker: 'Speaker ID',
+    voiceModelVersion: 'Doubao realtime model version',
+    voiceModelScV2: 'SC2.0 · role-play (recommended, supports character voices)',
+    voiceModelOV2: 'O2.0 · general (premium voices)',
+    voiceBotName: 'Assistant name',
+    voiceSystemRole: 'Persona (system prompt)',
+    voiceSpeakingStyle: 'Speaking style',
+    voiceStrictAudit: 'Strict content moderation',
+    voiceHint:
+      'Speaker examples: saturn_zh_female_keainvseng_tob (young girl), ICL_zh_female_wenrouwenya_tob (gentle and refined). Audio is 16 kHz uplink and 24 kHz PCM downlink played in the browser; a dropped connection reconnects on the next audio frame.',
+    voiceSave: 'Save voice settings',
   },
 }

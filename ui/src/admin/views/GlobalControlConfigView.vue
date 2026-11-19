@@ -134,6 +134,18 @@ const form = reactive({
     smithery_enabled: false,
     sync_page_limit: 200,
   },
+  realtime_voice: {
+    enabled: false,
+    provider: 'pipeline' as 'pipeline' | 'doubao_s2s',
+    speaker: 'saturn_zh_female_keainvsheng_tob',
+    model_version: '2.2.0.0' as '1.2.1.1' | '2.2.0.0',
+    bot_name: '小钰',
+    system_role: '',
+    speaking_style: '',
+    strict_audit: true,
+    // 只表示「后端已有密钥」，明文永远不回传
+    api_key_configured: false,
+  },
 })
 
 const apiOrigin = ref('')
@@ -144,6 +156,10 @@ const updateCheckResult = ref<DesktopUpdateCheckResult | null>(null)
 
 const loading = ref(false)
 const saving = ref(false)
+// 实时语音：API Key 只进不出（已配置时输入框留空，输入新值才覆盖）
+const voiceApiKey = ref('')
+const voiceApiKeyClear = ref(false)
+const savingVoice = ref(false)
 
 const loadConfig = async () => {
   loading.value = true
@@ -252,6 +268,20 @@ const loadConfig = async () => {
     )
     Object.assign(form.tool_lifecycle, configs.tool_lifecycle || {})
     Object.assign(form.tool_catalog, configs.tool_catalog || {})
+    const voice = configs.realtime_voice
+    if (voice) {
+      form.realtime_voice.enabled = Boolean(voice.enabled)
+      form.realtime_voice.provider = voice.provider === 'doubao_s2s' ? 'doubao_s2s' : 'pipeline'
+      form.realtime_voice.speaker = voice.speaker || 'saturn_zh_female_keainvsheng_tob'
+      form.realtime_voice.model_version = voice.model_version === '1.2.1.1' ? '1.2.1.1' : '2.2.0.0'
+      form.realtime_voice.bot_name = voice.bot_name || '小钰'
+      form.realtime_voice.system_role = voice.system_role || ''
+      form.realtime_voice.speaking_style = voice.speaking_style || ''
+      form.realtime_voice.strict_audit = voice.strict_audit ?? true
+      form.realtime_voice.api_key_configured = Boolean(voice.api_key_encrypted)
+    }
+    voiceApiKey.value = ''
+    voiceApiKeyClear.value = false
     apiOrigin.value = desktop.api_origin || ''
     updateFeedUrl.value = desktop.update_feed_url || ''
     updateEnabled.value = Boolean(desktop.update_enabled)
@@ -540,6 +570,34 @@ const handleSave = async () => {
     Message.error(getErrorMessage(error, t('admin.globalControlConfig.saveFailed')))
   } finally {
     saving.value = false
+  }
+}
+
+const saveRealtimeVoice = async () => {
+  if (savingVoice.value) return
+  savingVoice.value = true
+  try {
+    const patch: Record<string, unknown> = {
+      enabled: form.realtime_voice.enabled,
+      provider: form.realtime_voice.provider,
+      speaker: form.realtime_voice.speaker.trim(),
+      model_version: form.realtime_voice.model_version,
+      bot_name: form.realtime_voice.bot_name.trim() || '小钰',
+      system_role: form.realtime_voice.system_role.trim(),
+      speaking_style: form.realtime_voice.speaking_style.trim(),
+      strict_audit: form.realtime_voice.strict_audit,
+    }
+    if (voiceApiKeyClear.value) patch.clear_api_key = true
+    else if (voiceApiKey.value.trim()) patch.api_key = voiceApiKey.value.trim()
+    await saveGlobalControlSection('realtime_voice', patch)
+    voiceApiKey.value = ''
+    voiceApiKeyClear.value = false
+    Message.success(t('admin.globalControlConfig.saved'))
+    await loadConfig()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.globalControlConfig.saveFailed')))
+  } finally {
+    savingVoice.value = false
   }
 }
 
@@ -1409,6 +1467,92 @@ onMounted(() => {
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.toolCatalogHint') }}</p>
+        </section>
+
+        <!-- 实时语音：串联管线（pipeline）或豆包端到端实时语音（doubao_s2s） -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.realtimeVoice.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.realtimeVoice.description') }}</p>
+          </div>
+          <a-form :model="form.realtime_voice" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.voiceEnabled')" field="enabled">
+              <a-switch v-model="form.realtime_voice.enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.voiceProvider')" field="provider">
+              <a-radio-group v-model="form.realtime_voice.provider">
+                <a-radio value="pipeline">
+                  {{ t('admin.globalControlConfig.fields.voiceProviderPipeline') }}
+                </a-radio>
+                <a-radio value="doubao_s2s">
+                  {{ t('admin.globalControlConfig.fields.voiceProviderDoubao') }}
+                </a-radio>
+              </a-radio-group>
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.voiceApiKey')" field="api_key">
+              <a-input-password
+                v-model="voiceApiKey"
+                :placeholder="
+                  form.realtime_voice.api_key_configured
+                    ? t('admin.globalControlConfig.fields.voiceApiKeyConfigured')
+                    : t('admin.globalControlConfig.fields.voiceApiKeyPlaceholder')
+                "
+                allow-clear
+              />
+            </a-form-item>
+            <a-checkbox v-model="voiceApiKeyClear">
+              {{ t('admin.globalControlConfig.fields.voiceApiKeyClear') }}
+            </a-checkbox>
+            <a-form-item :label="t('admin.globalControlConfig.fields.voiceSpeaker')" field="speaker">
+              <a-input v-model="form.realtime_voice.speaker" allow-clear />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.voiceModelVersion')"
+              field="model_version"
+            >
+              <a-select v-model="form.realtime_voice.model_version">
+                <a-option value="2.2.0.0">
+                  {{ t('admin.globalControlConfig.fields.voiceModelScV2') }}
+                </a-option>
+                <a-option value="1.2.1.1">
+                  {{ t('admin.globalControlConfig.fields.voiceModelOV2') }}
+                </a-option>
+              </a-select>
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.voiceBotName')" field="bot_name">
+              <a-input v-model="form.realtime_voice.bot_name" allow-clear />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.voiceSystemRole')"
+              field="system_role"
+            >
+              <a-textarea
+                v-model="form.realtime_voice.system_role"
+                :auto-size="{ minRows: 3, maxRows: 6 }"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.voiceSpeakingStyle')"
+              field="speaking_style"
+            >
+              <a-textarea
+                v-model="form.realtime_voice.speaking_style"
+                :auto-size="{ minRows: 2, maxRows: 4 }"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.voiceStrictAudit')"
+              field="strict_audit"
+            >
+              <a-switch v-model="form.realtime_voice.strict_audit" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.voiceHint') }}</p>
+          <div class="mt-2">
+            <a-button type="primary" size="small" :loading="savingVoice" @click="saveRealtimeVoice">
+              {{ t('admin.globalControlConfig.fields.voiceSave') }}
+            </a-button>
+          </div>
         </section>
 
         <!-- 桌面客户端：连接地址 + 更新推送 -->

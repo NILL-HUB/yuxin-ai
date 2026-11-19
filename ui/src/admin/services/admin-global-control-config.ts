@@ -146,6 +146,21 @@ export interface ToolCatalogConfig {
   sync_page_limit: number
 }
 
+/** 实时语音链路（pipeline=串联管线；doubao_s2s=豆包端到端实时语音） */
+export interface RealtimeVoiceConfig {
+  enabled: boolean
+  provider: 'pipeline' | 'doubao_s2s'
+  /** 语音控制台 API Key 存储位：admin 只看到「***」（已配置）或空字符串 */
+  api_key_encrypted: string
+  resource_id: string
+  speaker: string
+  model_version: '1.2.1.1' | '2.2.0.0'
+  bot_name: string
+  system_role: string
+  speaking_style: string
+  strict_audit: boolean
+}
+
 export interface GlobalControlConfigs {
   runtime_fallback: RuntimeFallbackConfig
   media_fetch: MediaFetchConfig
@@ -164,6 +179,7 @@ export interface GlobalControlConfigs {
   recycle_bin: RecycleBinConfig
   tool_lifecycle: ToolLifecycleConfig
   tool_catalog: ToolCatalogConfig
+  realtime_voice: RealtimeVoiceConfig
 }
 
 export const getGlobalControlConfigs = async (): Promise<GlobalControlConfigs> => {

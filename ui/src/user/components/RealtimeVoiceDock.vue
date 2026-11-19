@@ -22,6 +22,8 @@ type VoiceServerEvent =
   | { event: 'rt.agent'; data: Record<string, unknown> }
   | { event: 'rt.stream'; data: Record<string, unknown> }
   | { event: 'rt.audio'; data: Record<string, unknown> }
+  | { event: 'rt.pcm'; data: Record<string, unknown> }
+  | { event: 'rt.barge-in'; data: Record<string, unknown> }
   | { event: 'rt.control'; data: Record<string, unknown> }
   | { event: 'rt.error'; data: Record<string, unknown> }
   | { event: 'rt.turn-complete'; data: Record<string, unknown> }
@@ -64,6 +66,11 @@ let lastVoiceAt = 0
 let destroyed = false
 let playbackQueue: { blob: Blob; sentence: string }[] = []
 let playing = false
+// 端到端实时语音（豆包 S2S）直出的 PCM16 流：按到达顺序用 AudioContext 无缝排队播放
+let pcmChunks: { samples: Float32Array; rate: number }[] = []
+let pcmSources: AudioBufferSourceNode[] = []
+let pcmNextAt = 0
+let pcmPumping = false
 
 const statusKey = computed(() => {
   const key = `home.messages.voiceDock${state.value[0].toUpperCase()}${state.value.slice(1)}`
@@ -89,6 +96,92 @@ const stopPlayback = () => {
   }
   playbackQueue = []
   playing = false
+  stopPcmPlayback()
+}
+
+const stopPcmPlayback = () => {
+  pcmChunks = []
+  pcmSources.forEach((source) => {
+    try {
+      source.stop()
+    } catch {
+      // source 可能已经结束，忽略
+    }
+  })
+  pcmSources = []
+  pcmNextAt = 0
+  pcmPumping = false
+}
+
+const isAudioPlaying = () => playing || pcmSources.length > 0 || pcmChunks.length > 0
+
+const base64ToBytes = (value: string): Uint8Array => {
+  const binary = atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return bytes
+}
+
+const enqueuePcm = (audioBase64: string, sampleRate: number) => {
+  if (!audioBase64 || destroyed) return
+  try {
+    const bytes = base64ToBytes(audioBase64)
+    if (bytes.length < 2) return
+    const sampleCount = Math.floor(bytes.length / 2)
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const samples = new Float32Array(sampleCount)
+    for (let i = 0; i < sampleCount; i += 1) {
+      samples[i] = view.getInt16(i * 2, true) / 32768
+    }
+    pcmChunks.push({ samples, rate: sampleRate > 0 ? sampleRate : 24000 })
+    void pumpPcm()
+  } catch {
+    // 忽略损坏的音频块
+  }
+}
+
+const pumpPcm = async () => {
+  if (pcmPumping || destroyed) return
+  const AudioContextClass =
+    window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+  if (!audioContext) audioContext = new AudioContextClass()
+  if (audioContext.state === 'suspended') {
+    try {
+      await audioContext.resume()
+    } catch {
+      return
+    }
+  }
+  pcmPumping = true
+  const playNext = () => {
+    if (destroyed || !audioContext) {
+      pcmPumping = false
+      return
+    }
+    const item = pcmChunks.shift()
+    if (!item) {
+      pcmPumping = false
+      pcmNextAt = 0
+      return
+    }
+    const buffer = audioContext.createBuffer(1, item.samples.length, item.rate)
+    buffer.copyToChannel(item.samples as unknown as Float32Array<ArrayBuffer>, 0)
+    const source = audioContext.createBufferSource()
+    source.buffer = buffer
+    source.connect(audioContext.destination)
+    const now = audioContext.currentTime
+    const startAt = Math.max(now, pcmNextAt || now)
+    source.start(startAt)
+    pcmNextAt = startAt + buffer.duration
+    pcmSources.push(source)
+    source.onended = () => {
+      pcmSources = pcmSources.filter((entry) => entry !== source)
+      playNext()
+    }
+  }
+  playNext()
 }
 
 const playSentence = (audioBase64: string, sentence: string) => {
@@ -174,6 +267,13 @@ const handleServerEvent = (payload: VoiceServerEvent) => {
   } else if (event === 'rt.audio') {
     setState('speaking')
     playSentence(String(data.audio || ''), String(data.sentence || ''))
+  } else if (event === 'rt.pcm') {
+    setState('speaking')
+    enqueuePcm(String(data.audio || ''), Number(data.sample_rate || 24000))
+  } else if (event === 'rt.barge-in') {
+    // 全双工链路里模型检测到用户开口：立即停止本地播报，避免抢话
+    stopPlayback()
+    setState('listening')
   } else if (event === 'rt.control') {
     stopPlayback()
     setState('listening')
@@ -207,6 +307,8 @@ const connectSocket = () => {
   socket.on('rt.transcript', (data) => handleServerEvent({ event: 'rt.transcript', data }))
   socket.on('rt.stream', (data) => handleServerEvent({ event: 'rt.stream', data }))
   socket.on('rt.audio', (data) => handleServerEvent({ event: 'rt.audio', data }))
+  socket.on('rt.pcm', (data) => handleServerEvent({ event: 'rt.pcm', data }))
+  socket.on('rt.barge-in', (data) => handleServerEvent({ event: 'rt.barge-in', data }))
   socket.on('rt.control', (data) => handleServerEvent({ event: 'rt.control', data }))
   socket.on('rt.error', (data) => handleServerEvent({ event: 'rt.error', data }))
   socket.on('disconnect', () => {
@@ -274,7 +376,7 @@ const startCapture = async () => {
 
     const now = Date.now()
     if (rms >= 900) {
-      if (playing) emitBarge()
+      if (isAudioPlaying()) emitBarge()
       speechActive = true
       lastVoiceAt = now
     } else if (speechActive && now - lastVoiceAt > 4000) {

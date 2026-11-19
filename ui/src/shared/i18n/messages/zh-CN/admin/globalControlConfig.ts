@@ -89,6 +89,11 @@ export default {
       description:
         '每小时同步的工具目录来源。官方 Registry 明确允许下游聚合；Smithery 条款未确认且只提供参考信息，默认关闭。',
     },
+    realtimeVoice: {
+      title: '实时语音',
+      description:
+        '语音对话链路：串联管线（VAD→识别→Agent→合成）或豆包端到端实时语音（全双工、可打断）。密钥只进不出，保存后仅显示「已配置」。',
+    },
     desktopClient: {
       title: '桌面客户端',
       description: '配置桌面客户端的 API 服务器地址与更新推送（更新包地址、是否推送）。',
@@ -225,5 +230,24 @@ export default {
     updateNotesEmpty: '该版本未填写更新说明',
     updateNoVersion: '上游未发现可用版本',
     updateCheckFailed: '检查更新失败，请确认更新包地址可访问',
+    voiceEnabled: '启用实时语音',
+    voiceProvider: '语音链路',
+    voiceProviderPipeline: '串联管线（VAD + 识别 + Agent + 合成）',
+    voiceProviderDoubao: '豆包端到端实时语音（全双工）',
+    voiceApiKey: '语音控制台 API Key',
+    voiceApiKeyConfigured: '已配置（留空保持不变）',
+    voiceApiKeyPlaceholder: '粘贴语音控制台 API Key',
+    voiceApiKeyClear: '清除已保存的 API Key',
+    voiceSpeaker: '音色 ID',
+    voiceModelVersion: '豆包实时语音版本',
+    voiceModelScV2: 'SC2.0 · 角色扮演（推荐，支持角色音色）',
+    voiceModelOV2: 'O2.0 · 通用（精品音色）',
+    voiceBotName: '语音助手名称',
+    voiceSystemRole: '人设设定（System Prompt）',
+    voiceSpeakingStyle: '说话风格',
+    voiceStrictAudit: '严格内容审核',
+    voiceHint:
+      '音色 ID 示例：saturn_zh_female_keainvsheng_tob（年轻少女）、ICL_zh_female_wenrouwenya_tob（温柔文雅）。音频全程 16kHz 上行、24kHz PCM 下行（浏览器内实时播放），断线会在下一帧自动重连。',
+    voiceSave: '保存语音配置',
   },
 }
