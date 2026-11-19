@@ -1,6 +1,9 @@
 export default {
   brand: '钰见我',
-  online: '在线 · 随时可以安排',
+  status: {
+    idle: '空闲中',
+    busy: '忙碌 · 正在工作中',
+  },
   placeholder: '直接说，我来办',
   inputPlaceholder: '说点什么，或按住右边说话…',
   recent: '最近会话',

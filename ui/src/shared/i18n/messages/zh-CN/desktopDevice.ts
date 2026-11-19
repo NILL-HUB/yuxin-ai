@@ -18,7 +18,7 @@ export default  {
     updateNotesTitle: '更新内容',
     updateNotesEmpty: '本次更新暂无说明',
     updateDownloadingDesc: '正在后台自动下载，完成后将在你下次启动应用时自动安装，无需任何操作。',
-    updateReadyDesc: '安装包已下载完成，将在你下次启动应用时自动安装，无需任何操作。',
+    updateReadyDesc: '新版本已下载完成，重启客户端即可完成更新。',
     updateRestartNow: '立即重启并安装',
     updateLater: '稍后',
     wakeOn: '唤醒词已开启',

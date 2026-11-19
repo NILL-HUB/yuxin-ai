@@ -19,8 +19,7 @@ export default  {
     updateNotesEmpty: 'No release notes for this update.',
     updateDownloadingDesc:
       'Downloading in the background. It installs automatically the next time you start the app — no action needed.',
-    updateReadyDesc:
-      'The update is downloaded and installs automatically the next time you start the app — no action needed.',
+    updateReadyDesc: 'The new version is ready. Restart the client to finish updating.',
     updateRestartNow: 'Restart and install now',
     updateLater: 'Later',
     wakeOn: 'Wake word on',

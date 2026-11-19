@@ -33,8 +33,9 @@ const handleStatus = (payload: UpdatePayload) => {
   status.value = payload.status
   if (payload.version) version.value = payload.version
   if (typeof payload.releaseNotes === 'string') releaseNotes.value = payload.releaseNotes
-  // 仅在「发现新版本」时弹出；下载完成只更新弹窗内状态，避免二次打扰
-  if (payload.status === 'available') visible.value = true
+  // 发现新版本、以及下载完成（提示「重启并更新」）都主动弹出：
+  // 只提示 available 时用户永远等不到一个明确的「重启更新」入口。
+  if (payload.status === 'available' || payload.status === 'downloaded') visible.value = true
 }
 
 const restartNow = async () => {

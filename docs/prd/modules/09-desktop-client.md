@@ -206,7 +206,9 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 **下载与安装**：`autoDownload = true`、`autoInstallOnAppQuit = true`（`updater.js`）。发现新版本即后台下载，完成后托盘通知，退出应用时安装——**全程无需用户操作**。
 
-**更新弹窗与更新历程（2026-09-30 补全）**：发现新版本时渲染进程弹出 `ui/src/shared/components/DesktopUpdateModal.vue`（挂载于 `App.vue`，仅桌面环境），展示目标版本号与更新内容；下载完成后弹窗内状态切为「更新已就绪」，并提供可选的「立即重启并安装」（加速入口，不做也不影响下次启动自动安装）。数据链路为**单向透传**：
+**更新弹窗与更新历程（2026-09-30 补全；2026-11-20 调整为主动提示）**：发现新版本时渲染进程弹出 `ui/src/shared/components/DesktopUpdateModal.vue`（挂载于 `App.vue`，仅桌面环境），展示目标版本号与更新内容；**下载完成后再次弹出**并明确提示「新版本已就绪，重启客户端即可完成更新」，提供「立即重启并安装」；用户不动它也会在下次启动时自动安装。
+
+**覆盖安装守卫（2026-11-20）**：`desktop/build/installer.nsh` 的 `customInit` 在安装前用 `taskkill /T` 结束 `钰见我.exe` / `yujianwo-worker.exe` / `cua-driver*.exe` 进程树并等待文件释放。历史事故：旧客户端运行中安装，NSIS 返回成功却没替换文件，留下旧 exe + 半更新资源，双击无反应、启动崩溃（`0x80000003`）。数据链路为**单向透传**：
 
 1. 发布端 `build.releaseInfo.releaseNotesFile = release-notes.md`（`desktop/package.json`）→ `electron-builder` 把 `desktop/release-notes.md` 内容写入 `latest.yml` 的 `releaseNotes` 字段；
 2. 客户端 `updater.js` 的 `pickUpdateInfo` / `normalizeReleaseNotes` 把 `UpdateInfo` 归一为 `{ version, releaseNotes }`（`releaseNotes` 兼容 string / `Array<{version,note}>` / null）；
@@ -256,6 +258,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 | 互斥切换 | `main.js` 的 `switchAppMode(mode)` 是**唯一实现**：切组件隐藏主窗、切完整隐藏组件；切回组件默认收起为胶囊（教程未完成时保持展开）；`showActiveWindow()` 供托盘点击/二次启动 |
 | 组件窗口 | `widgetWindow`：`frame:false`、透明、`alwaysOnTop('floating')`、`skipTaskbar`；收起 470×54，展开 560×780（可拖动边缘调宽/高 560–900 × 540–920 并记忆）；`move`/`resize` 防抖写 `widgetPosition`/`widgetSize`；加载 `index.html#/widget`（仅 Electron 可达） |
 | 托盘 | 右键菜单：显示钰见我（当前形态）/ 显示完整面板 / 显示组件（radio 勾选）/ 重新播放新手教程；右键前重建菜单保证勾选最新 |
+| 组件头部（2026-11-20） | 展开态：「小钰」与状态文案**相对整个头部绝对居中**（左右按钮宽度不等，flex 居中会偏）；状态行前有状态点——**空闲 = 绿点 +「空闲中」，忙碌 = 红点脉冲 +「忙碌 · 正在工作中」**（忙碌 = 有运行中任务或实时语音；账号级任务轮询在展开态也运行，供状态点使用）。收起态状态栏复用同一套点色（空闲绿 / 工作红 / 实时语音红）。 |
 | 组件页（完全体，2026-11-18） | `ui/src/widget/WidgetShell.vue` + `views/` 四视图：**对话**（流式/工具卡/停止/语音/图片附件/回车发送，首轮自动建会话续接，默认本机执行）、**会话**（按位置分组/搜索/行内重命名/删除/离线标注）、**审批**（待处理确认取消 + 动态正文 Markdown 渲染 + 「知道了」）、**我的**（会员/算力、色系+明暗、设备管理子视图、教程、退出）。**组件内闭环，不再跳完整面板**；跳完整面板仅剩三处**明确标注**的入口：「在完整面板管理会话」「在完整面板打开（知识库/应用/工作流）」「在完整面板登录/注册」。收起态胶囊另含任务状态栏/语音模式选择/通知角标（见下方「收起态胶囊」） |
 | 首次引导 | 二选一卡片（组件推荐/完整面板）+ 4 步教程（入口/拖动/开口含指代续接/完整面板切回）；教程时胶囊高亮；托盘可重播 |
 | 开发模式 UI | 修复 `resolveUiIndex`：优先 `ui/dist-desktop`（base `./`）；`ui/dist` 是 Web 构建（base `/`），在 `file://` 下资源全部 404 白屏 |
@@ -273,7 +276,7 @@ Electron 主进程（desktop/main.js，唯一入口）
     - **悬停展开列表**：每行「会话名 — 当前任务 — 状态」，点击某行展开并切到该会话。收起态窗口只有 54px，列表由主进程 `setWidgetStatusPeek` **临时加高**（上限 280px、收起后回到悬停前位置；不写入展开尺寸记忆）；加高量由渲染层**按浮层实际布局测量**（`.wv-peek/.wv-voice-pop/.wv-profile` 的最大 bottom，不再用常量，避免资料卡/长列表被裁切）；
     - 仅收起态每 5s 轮询、展开即停、失败保留上次结果；
   - **容器与浮层分离（2026-11-19 修）**：收起态 `.wv-root` 固定 54px、透明、不画投影，胶囊由 `.wv-head` 单独绘制（自带玻璃底 + 柔和投影）；浮层 absolute 溢出容器显示在窗口下方的透明区域。胶囊尺寸/阴影永不随浮层变化（历史问题：整窗玻璃 + 浮层叠加重阴影，加高后看起来「状态栏被拉大 + 大黑边」）。
-  - 麦克风按钮 → **状态栏不变化**，向下方左右弹出两个胶囊：**语音转写**（点一下开始、再点一下结束，状态栏显示「正在听…」、转写完成自动发送）与 **实时对话**（不强制展开：收起态继续采集，状态栏显示「实时对话中 · 点一下展开」，点状态栏展开到 `RealtimeVoiceDock` 面板，面板「结束」销毁连接；语音弹层/任务列表/资料卡共用 `setWidgetStatusPeek` 按实测高度加高窗口）；
+  - 麦克风按钮 → **状态栏不变化**，向下方左右弹出两个胶囊（外观**跟随主题**：accent 10% + surface，不用纯白）：**语音转写**（点一下开始、再点一下结束，状态栏显示「正在听…」、转写完成自动发送）与 **实时对话**（不强制展开：收起态继续采集，状态栏显示「实时对话中 · 点一下展开」，点状态栏展开到 `RealtimeVoiceDock` 面板，面板「结束」销毁连接；语音弹层/任务列表/资料卡共用 `setWidgetStatusPeek` 按实测高度加高窗口）。弹层与胶囊之间的 8px 间隙由 `.wv-capsule::after` 计入悬停范围，鼠标移向卡片途中不会触发 `mouseleave`（历史问题：菜单刚弹出就消失、无法选中）；
   - 实时语音链路：`RealtimeVoiceDock` → Socket.IO `/rt-voice`。桌面端页面是 `file://`，握手 Origin 为 `null` / `file://`，服务端 `resolve_socketio_origins()`（`api/internal/extension/socketio_extension.py`）**只对 Socket.IO** 放行这两个本地 Origin；HTTP CORS 白名单不变，连接仍需 JWT 认证。此前未放行 → 实时语音一打开就断开（2026-11-19 实测并修复）。
   - 通知铃铛在两种形态都常显并带未读角标，点击展开直达审批页；
   - 拖动手柄保留在品牌图标与头部留白上，输入区与按钮为 `no-drag`，不影响拖动记忆位置。

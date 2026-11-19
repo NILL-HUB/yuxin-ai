@@ -1,6 +1,9 @@
 export default {
   brand: 'Yujianwo',
-  online: 'Online · ready when you are',
+  status: {
+    idle: 'Idle',
+    busy: 'Busy · working',
+  },
   placeholder: 'Just say it',
   inputPlaceholder: 'Type, or hold the mic to talk…',
   recent: 'Recent chats',

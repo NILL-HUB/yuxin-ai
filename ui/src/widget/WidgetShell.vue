@@ -139,7 +139,10 @@
       <!-- 展开态：标题 + 状态 -->
       <div v-else class="wv-who">
         <span class="wv-title">小钰</span>
-        <span class="wv-sub">{{ statusText }}</span>
+        <span class="wv-sub-line">
+          <span class="wv-status-dot" :class="statusDotClass" />
+          <span class="wv-sub">{{ statusText }}</span>
+        </span>
       </div>
 
       <div class="wv-actions" style="-webkit-app-region: no-drag">
@@ -418,9 +421,13 @@ const tabs: Array<{ key: TabKey; labelKey: string }> = [
   { key: 'mine', labelKey: 'widget.tabs.mine' },
 ]
 
+/** 忙碌 = 有运行中任务或实时语音（与状态点颜色同源）。 */
+const isBusy = computed(() => liveActive.value || capsuleSessions.value.length > 0)
+const statusDotClass = computed(() => (isBusy.value ? 'is-busy' : 'is-idle'))
 const statusText = computed(() => {
   if (!loggedIn.value) return t('widget.needLogin')
-  return tutorialStep.value ? t('widget.stepOf', { n: tutorialStep.value, total: 4 }) : t('widget.online')
+  if (tutorialStep.value) return t('widget.stepOf', { n: tutorialStep.value, total: 4 })
+  return isBusy.value ? t('widget.status.busy') : t('widget.status.idle')
 })
 
 const tutorialTitle = computed(() => {
@@ -579,7 +586,8 @@ const closeProfilePeek = () => {
 
 
 const pollCapsuleSessions = async () => {
-  if (!loggedIn.value || expanded.value) {
+  // 展开态也需要（头部状态点/忙碌文案），只按登录态启停
+  if (!loggedIn.value) {
     capsuleSessions.value = []
     return
   }
@@ -597,7 +605,7 @@ const restartTaskPolling = () => {
     window.clearInterval(taskPollTimer)
     taskPollTimer = null
   }
-  if (expanded.value || !loggedIn.value) {
+  if (!loggedIn.value) {
     capsuleSessions.value = []
     closeStatusPeek()
     return
@@ -961,11 +969,22 @@ onUnmounted(() => {
 }
 /* 收起态胶囊：输入条与语音模式选择（就地切换，不溢出 54px 窗口） */
 .wv-capsule {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 4px;
+}
+/* 胶囊与浮层之间的 8px 间隙计入悬停范围：否则鼠标穿过去就触发 mouseleave，
+   菜单/列表在选中前消失（语音弹层与任务列表都受影响）。 */
+.wv-capsule::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 10px;
 }
 .wv-capsule-status {
   flex: 1;
@@ -1084,8 +1103,9 @@ onUnmounted(() => {
   height: 40px;
   padding: 0 12px;
   border-radius: 14px;
-  border: 1px solid var(--aicss-border-strong);
-  background: var(--aicss-surface);
+  border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 80%, transparent);
+  /* 跟随主题：与胶囊同一层主题薄纱 + 表面色，不再用纯白 */
+  background: color-mix(in srgb, var(--aicss-accent) 10%, var(--aicss-surface));
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--color-white) 55%, transparent),
     inset 0 -8px 14px -12px rgba(0, 0, 0, 0.18);
@@ -1096,6 +1116,16 @@ onUnmounted(() => {
   cursor: pointer;
   font: inherit;
   white-space: nowrap;
+}
+/* 胶囊与卡片之间的 8px 间隙也要算作悬停范围：否则鼠标穿过去就触发
+   capsule 的 mouseleave，菜单在选中前消失（profile 卡已有同类桥接） */
+.wv-voice-pop::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -10px;
+  height: 10px;
 }
 .wv-voice-pill:nth-child(1) {
   animation: wv-voice-in-left 0.16s ease-out both;
@@ -1125,7 +1155,8 @@ onUnmounted(() => {
 }
 .wv-voice-pill:hover {
   border-color: var(--aicss-accent);
-  background: var(--aicss-accent-soft);
+  /* 温和的主题高亮：accent-soft 在部分主题里接近实心蓝，文字对比不足 */
+  background: color-mix(in srgb, var(--aicss-accent) 16%, var(--aicss-surface));
 }
 .wv-voice-pill-icon {
   font-size: 13px;
@@ -1144,7 +1175,7 @@ onUnmounted(() => {
   color: var(--aicss-accent-text);
 }
 .wv-status-dot.is-live {
-  background: var(--aicss-success);
+  background: var(--aicss-danger);
   animation: wv-pulse 1.2s ease-in-out infinite;
 }
 
@@ -1377,11 +1408,22 @@ onUnmounted(() => {
   color: var(--aicss-text);
 }
 .wv-who {
-  flex: 1;
-  min-width: 0;
+  /* 相对整个头部视觉居中：左右按钮宽度不等，flex 居中会偏移 */
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  align-items: center;
+  text-align: center;
+  pointer-events: none;
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+.wv-sub-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .wv-title {
   font-size: 13px;

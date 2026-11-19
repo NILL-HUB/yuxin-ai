@@ -137,3 +137,8 @@ api/scripts/_tmp_*.py
 _nill_memory_backup_*.json
 # 设计交付预览/成片（生成产物；源 SVG 在 desktop/assets/brand 与 ui/src/assets）
 deliverables/
+
+# electron-builder 的 NSIS 自定义脚本是**源文件**（不是构建产物）：
+# desktop/build/installer.nsh 负责覆盖安装前退出后台进程，必须入库。
+!desktop/build/
+!desktop/build/installer.nsh
