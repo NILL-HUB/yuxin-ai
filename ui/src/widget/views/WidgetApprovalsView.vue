@@ -36,7 +36,12 @@
       <template v-else>
         <div v-for="item in feed" :key="item.id" class="wa-card">
           <div class="wa-title">{{ item.title || item.kind }}</div>
-          <div class="wa-desc">{{ item.summary || item.content || '' }}</div>
+          <MarkdownContent
+            v-if="item.summary || item.content"
+            :content="item.summary || item.content || ''"
+            variant="compact"
+            class="wa-md"
+          />
           <div class="wa-actions">
             <button type="button" class="wa-btn ghost" @click="know(item)">
               {{ t('widget.approvals.know') }}
@@ -64,6 +69,7 @@ import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import {
   getToolConfirmations,
   postToolConfirmationCancel,
@@ -246,6 +252,51 @@ onMounted(load)
   line-height: 1.6;
   color: var(--aicss-muted);
   word-break: break-all;
+}
+/* 动态正文是 markdown：复用统一渲染器，字号收进组件尺寸（标题/列表/代码块不撑破卡片）。 */
+.wa-md {
+  margin: 5px 0 9px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--aicss-muted);
+  overflow-wrap: anywhere;
+}
+.wa-md :deep(.markdown-body) {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+.wa-md :deep(.markdown-body > :first-child) {
+  margin-top: 0;
+}
+.wa-md :deep(.markdown-body > :last-child) {
+  margin-bottom: 0;
+}
+.wa-md :deep(.markdown-body h1),
+.wa-md :deep(.markdown-body h2),
+.wa-md :deep(.markdown-body h3),
+.wa-md :deep(.markdown-body h4) {
+  margin: 8px 0 4px;
+  padding: 0;
+  border: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.wa-md :deep(.markdown-body p) {
+  margin: 4px 0;
+}
+.wa-md :deep(.markdown-body ul),
+.wa-md :deep(.markdown-body ol) {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.wa-md :deep(.markdown-body pre) {
+  margin: 6px 0;
+  overflow-x: auto;
+}
+.wa-md :deep(.markdown-body code) {
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
 }
 .wa-risk {
   font-size: 10px;

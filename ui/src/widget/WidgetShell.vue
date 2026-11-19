@@ -94,12 +94,19 @@
           />
           <WidgetMineView
             v-if="visited.mine"
-            v-show="activeTab === 'mine'"
-            :visible="activeTab === 'mine'"
+            v-show="activeTab === 'mine' && mineView === 'root'"
+            :visible="activeTab === 'mine' && mineView === 'root'"
             @replay="startTutorial"
             @full-panel="openFull"
             @devices="openDevices"
             @logged-out="onLoggedOut"
+          />
+          <!-- 设备管理在组件内闭环：不回落完整面板 -->
+          <WidgetDevicesView
+            v-if="mineView === 'devices'"
+            v-show="activeTab === 'mine'"
+            :visible="activeTab === 'mine' && mineView === 'devices'"
+            @back="backToMine"
           />
         </div>
       </template>
@@ -185,6 +192,7 @@ import WidgetChatView from './views/WidgetChatView.vue'
 import WidgetSessionsView from './views/WidgetSessionsView.vue'
 import WidgetApprovalsView from './views/WidgetApprovalsView.vue'
 import WidgetMineView from './views/WidgetMineView.vue'
+import WidgetDevicesView from './views/WidgetDevicesView.vue'
 import WidgetLoginView from './views/WidgetLoginView.vue'
 
 type TabKey = 'chat' | 'sessions' | 'approvals' | 'mine'
@@ -195,6 +203,7 @@ const bridge = getDesktopAppModeBridge()
 const expanded = ref(false)
 const loggedIn = ref(Boolean(getStoredCredential()))
 const activeTab = ref<TabKey>('chat')
+const mineView = ref<'root' | 'devices'>('root')
 const visited = ref<Record<TabKey, boolean>>({
   chat: true,
   sessions: false,
@@ -253,6 +262,8 @@ const toggleExpanded = (next: boolean) => {
 const switchTab = (key: TabKey) => {
   activeTab.value = key
   visited.value[key] = true
+  // 切回「我的」时回到根视图，不停在上次的设备子页。
+  mineView.value = 'root'
 }
 
 const onChatSent = (conversationId: string) => {
@@ -273,8 +284,14 @@ const startNewChat = () => {
 
 const openFull = () => openInFull('/home')
 
-const openDevices = () =>
-  openInFull({ path: '/home', query: { settings: 'account', tab: 'myDevices' } })
+/** 设备管理：在组件内打开子视图（不回落完整面板）。 */
+const openDevices = () => {
+  mineView.value = 'devices'
+}
+
+const backToMine = () => {
+  mineView.value = 'root'
+}
 
 const goLogin = () => openInFull('/auth/login')
 
