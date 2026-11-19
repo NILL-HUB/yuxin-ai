@@ -70,12 +70,7 @@
         </div>
 
         <div class="wv-body">
-          <WidgetChatView
-            v-show="activeTab === 'chat'"
-            ref="chatView"
-            :device-id="''"
-            @sent="onChatSent"
-          />
+          <WidgetChatView v-show="activeTab === 'chat'" ref="chatView" @sent="onChatSent" />
           <WidgetSessionsView
             v-if="visited.sessions"
             v-show="activeTab === 'sessions'"

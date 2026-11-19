@@ -81,9 +81,10 @@ export const useWidgetChat = () => {
     error.value = ''
   }
 
-  const send = async (text: string, deviceId?: string) => {
+  const send = async (text: string, deviceId?: string, imageUrls: string[] = []) => {
     const query = text.trim()
-    if (!query || streaming.value) return
+    if ((!query && !imageUrls.length) || streaming.value) return
+    const isNewConversation = !conversationId.value
     error.value = ''
     streaming.value = true
     taskId = ''
@@ -92,7 +93,7 @@ export const useWidgetChat = () => {
       id: '',
       conversation_id: conversationId.value,
       query,
-      image_urls: [],
+      image_urls: [...imageUrls],
       answer: '',
       answer_parts: [],
       artifacts: [],
@@ -117,7 +118,7 @@ export const useWidgetChat = () => {
     try {
       await handleAssistantAgentChat(
         query,
-        [],
+        imageUrls,
         conversationId.value,
         (event) => {
           const result = applyChatStreamEvent(item as never, event as never, state)
@@ -134,9 +135,10 @@ export const useWidgetChat = () => {
           }
         },
         controller.signal,
-        // 组件内新会话默认云端（显式空串=不绑设备），用户可在新对话里选设备
-        deviceId ?? '',
-        !conversationId.value,
+        // 只有新会话携带本机默认；已有会话不传（缺省=保持服务端绑定），
+        // 避免续聊云端会话时被静默改绑到设备。
+        isNewConversation ? deviceId : undefined,
+        isNewConversation,
       )
     } catch (err) {
       item.loading = false

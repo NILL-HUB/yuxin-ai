@@ -9,8 +9,8 @@
         class="wc-turn"
       >
         <human-message
-          v-if="item.query"
-          :query="item.query"
+          v-if="item.query || (item.image_urls && item.image_urls.length)"
+          :query="item.query || ''"
           :image_urls="item.image_urls || []"
           :account="accountStore.account"
           :invoke_from="item.invoke_from"
@@ -69,22 +69,26 @@
         :placeholder="t('widget.chat.placeholder')"
         :streaming="streaming || chatLoading || routing"
         :show-clear-button="false"
-        :image-urls="[]"
-        :show-image-previews="false"
-        :upload-loading="false"
-        :upload-disabled="true"
-        :upload-disabled-title="t('widget.chat.loginFirst')"
+        :image-urls="imageUrls"
+        :show-image-previews="true"
+        :upload-loading="uploadFileLoading"
         :audio-to-text-loading="audioToTextLoading"
         :is-recording="isRecording"
         :allow-submit-while-streaming="false"
         size="default"
         @submit="submit"
         @stop="stop"
+        @upload="triggerFileInput"
+        @file-change="onFileChange"
+        @remove-image="removeImage"
         @start-record="startRecord"
         @stop-record="stopRecord"
       />
+      <input ref="fileInput" type="file" accept="image/*" class="wc-file" @change="onFileChange" />
       <div class="wc-meta">
-        <span class="wc-chip brand">{{ t('widget.sessions.cloud') }}</span>
+        <span class="wc-chip brand">
+          {{ localDeviceId ? t('widget.sessions.device') : t('widget.sessions.cloud') }}
+        </span>
         <span class="wc-chip">小钰</span>
         <span class="wc-meta-hint">{{ chatHint }}</span>
       </div>
@@ -105,11 +109,15 @@ import AiMessage from '@/shared/components/AiMessage.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
 import { ASSISTANT_APP } from '@/shared/config/brand'
+import { getDesktopDeviceId } from '@/shared/config'
 import { useAccountStore } from '@/shared/stores/account'
 import { useAudioToText } from '@/shared/hooks/use-audio'
+import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
+import { uploadImage } from '@/shared/services/upload-file'
 import { useWidgetChat } from '../use-widget-chat'
 import { homeRoute } from '@/shared/services/assistant-agent'
 import type { HomeRouteCandidate } from '@/shared/services/assistant-agent'
+import { Message } from '@arco-design/web-vue'
 
 type RecorderLike = {
   start: () => Promise<unknown> | unknown
@@ -117,15 +125,37 @@ type RecorderLike = {
   getWAVBlob: () => Blob
 }
 
-const props = withDefaults(defineProps<{ initialConversationId?: string; deviceId?: string }>(), {
+const props = withDefaults(defineProps<{ initialConversationId?: string }>(), {
   initialConversationId: '',
-  deviceId: '',
 })
 const emit = defineEmits<{ (event: 'sent', conversationId: string): void }>()
 
 const { t } = useI18n()
 const accountStore = useAccountStore()
 const { text: audioText, handleAudioToText } = useAudioToText()
+
+// 桌面客户端默认在本机执行（与完整面板同一权威来源）；Web 构建为空 → 云端。
+const localDeviceId = getDesktopDeviceId() || undefined
+
+const imageUrls = ref<string[]>([])
+const uploadFileLoading = ref(false)
+const fileInput = ref<HTMLInputElement | null>(null)
+const { triggerFileInput, handleFileChange } = useChatImageUpload({
+  imageUrls,
+  uploadFileLoading,
+  fileInput,
+  uploadImage,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
+
+const onFileChange = (event: Event) => {
+  void handleFileChange(event)
+}
+
+const removeImage = (index: number) => {
+  imageUrls.value.splice(index, 1)
+}
 
 const {
   conversationId,
@@ -158,19 +188,22 @@ const scrollToBottom = async () => {
 
 const submit = async () => {
   const text = query.value.trim()
-  if (!text || streaming.value || routing.value) return
+  const images = [...imageUrls.value]
+  if ((!text && !images.length) || streaming.value || routing.value) return
   query.value = ''
+  imageUrls.value = []
   await scrollToBottom()
 
-  // 新会话才做指代路由（与移动端首页同一套 homeRoute）：说「上次那个…」自动续接
-  if (!conversationId.value) {
+  // 指代路由只对「纯文本」生效（带图是新内容，直接按新会话发送）：
+  // 新会话说「上次那个…」自动续接旧会话。
+  if (!conversationId.value && text && !images.length) {
     routing.value = true
     try {
       const resp = await homeRoute(text)
       const data = resp.data
       if (data.decision === 'resume' && data.conversation_id) {
         await loadHistory(data.conversation_id)
-        await send(text, props.deviceId)
+        await send(text, localDeviceId, images)
         emit('sent', conversationId.value)
         return
       }
@@ -187,7 +220,7 @@ const submit = async () => {
   }
 
   try {
-    await send(text, props.deviceId)
+    await send(text, localDeviceId, images)
     emit('sent', conversationId.value)
   } catch {
     /* 错误已在 hook 内标记 */
@@ -202,7 +235,7 @@ const pickCandidate = async (item: HomeRouteCandidate) => {
   pendingText.value = ''
   await loadHistory(item.conversation_id)
   if (!text) return
-  await send(text, props.deviceId)
+  await send(text, localDeviceId)
   emit('sent', conversationId.value)
 }
 
@@ -211,7 +244,7 @@ const startNewFromClarify = async () => {
   candidates.value = []
   pendingText.value = ''
   if (!text) return
-  await send(text, props.deviceId)
+  await send(text, localDeviceId)
   emit('sent', conversationId.value)
 }
 
@@ -244,6 +277,7 @@ const stopRecord = async () => {
 const openConversation = async (id: string) => {
   candidates.value = []
   pendingText.value = ''
+  imageUrls.value = []
   await loadHistory(id)
   await scrollToBottom()
 }
@@ -251,6 +285,7 @@ const openConversation = async (id: string) => {
 const startNew = () => {
   reset()
   query.value = ''
+  imageUrls.value = []
   candidates.value = []
   pendingText.value = ''
 }
@@ -281,6 +316,10 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+/* 系统文件选择框由 ChatComposer 上传按钮触发，input 只做载体 */
+.wc-file {
+  display: none;
 }
 .wc-stream {
   flex: 1;

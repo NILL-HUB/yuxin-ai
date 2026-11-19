@@ -57,7 +57,6 @@ export default {
     stopped: '已停止',
     failed: '发送失败，请重试',
     historyFailed: '加载会话失败',
-    loginFirst: '先登录才能对话',
   },
   sessions: {
     search: '搜索会话…',

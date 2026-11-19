@@ -59,7 +59,6 @@ export default {
     stopped: 'Stopped',
     failed: 'Failed to send, please retry',
     historyFailed: 'Failed to load chat',
-    loginFirst: 'Sign in to chat',
   },
   sessions: {
     search: 'Search chats…',
