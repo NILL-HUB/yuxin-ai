@@ -222,6 +222,10 @@ function createWidgetWindow() {
     // 透明窗口的系统阴影在 Windows 上按**矩形**绘制，会在圆角外露出四角黑边；
     // 阴影改由页面 CSS 提供（窗口内留白不足以承载时宁可不要阴影）。
     hasShadow: false,
+    // Windows 11 默认给无边框窗口画**系统圆角**（约 8px），与本窗口页面的胶囊圆角
+    // （≈半圆）弧度不一致：透明窗口里系统圆角/边框会在胶囊弧线外的四角露出直角暗边。
+    // 关掉系统圆角，窗口形状完全交给页面 CSS（收起态胶囊、展开态圆角面板）。
+    roundedCorners: false,
     show: false,
     title: '钰见我组件',
     icon: resolveAppIconPath(__dirname),
