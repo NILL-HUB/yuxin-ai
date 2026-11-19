@@ -506,7 +506,7 @@ const capsuleStatusTitle = computed(() => {
   return t('widget.capsule.peekHint')
 })
 
-const VOICE_POP_HEIGHT = 70
+const VOICE_POP_HEIGHT = 58
 const peekHeight = computed(() => {
   if (profilePeekOpen.value) return PROFILE_PEEK_HEIGHT
   if (voiceMenuOpen.value) return VOICE_POP_HEIGHT
@@ -1034,33 +1034,58 @@ onUnmounted(() => {
   transform: translateY(-6px) scale(0.98);
 }
 /* 语音模式弹层：从麦克风向下方左右弹出两个胶囊（不占用状态栏） */
+/* 两个独立小卡片从麦克风下方左右分开弹出：容器本身透明，不形成整块面板 */
 .wv-voice-pop {
   position: absolute;
   top: calc(100% + 8px);
-  left: 10px;
-  right: 10px;
+  right: 6px;
   z-index: 31;
   display: flex;
+  align-items: flex-start;
   gap: 10px;
-  padding: 6px;
-  border-radius: 16px;
-  border: 1px solid var(--aicss-border-strong);
-  background: var(--aicss-surface);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.18);
+  transform-origin: 82% 0;
 }
 .wv-voice-pill {
-  flex: 1;
-  min-width: 0;
-  height: 46px;
-  border-radius: 999px;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface-2);
+  flex: 0 0 auto;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 14px;
+  border: 1px solid var(--aicss-border-strong);
+  background: var(--aicss-surface);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.16);
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 7px;
   cursor: pointer;
   font: inherit;
+  white-space: nowrap;
+}
+.wv-voice-pill:nth-child(1) {
+  animation: wv-voice-in-left 0.16s ease-out both;
+}
+.wv-voice-pill:nth-child(2) {
+  animation: wv-voice-in-right 0.16s ease-out both;
+}
+@keyframes wv-voice-in-left {
+  from {
+    opacity: 0;
+    transform: translate(14px, -6px) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+}
+@keyframes wv-voice-in-right {
+  from {
+    opacity: 0;
+    transform: translate(-14px, -6px) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
 }
 .wv-voice-pill:hover {
   border-color: var(--aicss-accent);
