@@ -390,6 +390,68 @@ def _is_model_unavailable_error(exc: Exception) -> bool:
     return any(marker in text for marker in _MODEL_UNAVAILABLE_MARKERS)
 
 
+def _is_media_fetch_error(exc: Exception) -> bool:
+    """上游因「远程媒体 URL 不可下载」拒绝整轮请求（media_fetch_failed）。
+
+    常见来源：工具产物的私有/过期签名 URL、模型服务无法跨网访问的对象存储。
+    这类错误重试同一个模型/Key 不会恢复，剥离媒体后重试才能拿到文本回答。
+    """
+    text = str(exc).lower()
+    return "media_fetch_failed" in text or "could not be downloaded" in text
+
+
+def _sanitize_media_messages(args: tuple, kwargs: dict):
+    """把 messages 中的远程媒体块替换为文本占位。
+
+    返回 ``(new_args, new_kwargs)``；没有可清洗内容时返回 ``None``。
+    """
+    messages = None
+    if args:
+        messages = args[0]
+        target_key = None
+    elif "input" in kwargs:
+        messages = kwargs.get("input")
+        target_key = "input"
+    else:
+        return None
+    if not isinstance(messages, list):
+        return None
+
+    changed = False
+    sanitized: list = []
+    for message in messages:
+        content = getattr(message, "content", None)
+        if not isinstance(content, list):
+            sanitized.append(message)
+            continue
+        blocks: list = []
+        message_changed = False
+        for block in content:
+            if isinstance(block, dict) and block.get("type") in (
+                "image_url",
+                "video_url",
+                "input_audio",
+            ):
+                blocks.append({"type": "text", "text": "[媒体已省略]"})
+                message_changed = True
+            else:
+                blocks.append(block)
+        if message_changed:
+            changed = True
+            try:
+                message = message.model_copy(update={"content": blocks})
+            except Exception:  # noqa: BLE001 - 非 pydantic 消息保持原样
+                pass
+        sanitized.append(message)
+    if not changed:
+        return None
+    if target_key:
+        new_kwargs = dict(kwargs)
+        new_kwargs[target_key] = sanitized
+        return args, new_kwargs
+    return (sanitized, *args[1:]), kwargs
+
+
 def _is_immediate_failover_error(exc: Exception) -> bool:
     """是否应立即切换 Key/模型，而不是在当前模型上重试。
 
@@ -1315,6 +1377,9 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
         input_value = args[0] if args else kwargs.get("input")
         attempts: list[dict[str, Any]] = []
         started_at = _time.perf_counter()
+        # 媒体不可达（media_fetch_failed）只剥离重试一次：同一请求多轮重试无意义，
+        # 且已产出 chunk 后不能重放（会重复推送）。
+        media_sanitized = False
         # 1) 当前模型/Key 按预算重连（仅在完全未产出 chunk 时切换，避免重复推送）
         for attempt_index in range(self._retry_attempts):
             yielded_any_chunk = False
@@ -1323,6 +1388,26 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
                     yielded_any_chunk = True
                     yield chunk
             except Exception as exc:
+                if (
+                    not media_sanitized
+                    and not yielded_any_chunk
+                    and _is_media_fetch_error(exc)
+                ):
+                    media_sanitized = True
+                    sanitized = _sanitize_media_messages(args, kwargs)
+                    if sanitized is not None:
+                        logger.warning("LLM 输入中的远程媒体不可达，剥离媒体块后重试一次")
+                        retry_args, retry_kwargs = sanitized
+                        try:
+                            async for chunk in object.__getattribute__(
+                                self, "_primary_model"
+                            ).astream(*retry_args, **retry_kwargs):
+                                yielded_any_chunk = True
+                                yield chunk
+                            return
+                        except Exception as retry_exc:  # noqa: BLE001
+                            logger.warning("剥离媒体后重试仍失败: %s", retry_exc)
+                            exc = retry_exc
                 if yielded_any_chunk:
                     self._record_failure(attempts, "primary", self._primary_model, exc)
                     self._report_failover(
