@@ -167,10 +167,7 @@ import type { RecentConversation, ScheduleGroup } from '@/shared/models/conversa
 import MobileTopBar from './components/MobileTopBar.vue'
 import MobilePlacePicker from './MobilePlacePicker.vue'
 import MobileScheduleGroupSheet from './MobileScheduleGroupSheet.vue'
-import {
-  DEFAULT_CONVERSATION_NAME,
-  displayConversationName,
-} from '@/shared/utils/conversation-display'
+import { resolveSessionDisplayName } from '@/shared/utils/conversation-display'
 
 type SessionItem = RecentConversation & { is_running?: boolean }
 
@@ -219,10 +216,7 @@ const placeLabel = computed(() => {
 const placeTag = (deviceId?: string | null) =>
   deviceId ? deviceNames.value[deviceId] || t('mobile.place.unknownDevice') : t('mobile.place.cloud')
 
-const displayName = (item: SessionItem) => {
-  const name = item.name === DEFAULT_CONVERSATION_NAME ? '' : item.name
-  return name || item.human_message || displayConversationName(item.name, t)
-}
+const displayName = (item: SessionItem) => resolveSessionDisplayName(item, t)
 
 /** 当前排序字段对应的时间戳（秒）。 */
 const sortTs = (item: SessionItem) =>

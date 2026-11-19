@@ -1,8 +1,44 @@
 <template>
-  <div class="wv-root" :class="{ 'is-expanded': expanded, 'is-peek': !expanded && peekOpen }">
+  <div class="wv-root" :class="{ 'is-expanded': expanded, 'is-peek': !expanded && (peekOpen || profilePeekOpen) }">
     <!-- 头部：收起=胶囊（任务状态栏 + 语音），展开=面板顶栏（主题色，切换零跳变） -->
     <div class="wv-head" style="-webkit-app-region: drag">
-      <span class="wv-brand">钰</span>
+      <!-- 账号头像：收起态悬停浮出账号卡（窗口由主进程临时加高，鼠标事件必须出 drag 区） -->
+      <div
+        class="wv-avatar"
+        style="-webkit-app-region: no-drag"
+        @mouseenter="openProfilePeek"
+        @mouseleave="closeProfilePeek"
+      >
+        <button
+          type="button"
+          class="wv-brand"
+          :aria-label="displayName"
+          :title="displayName"
+          @click="toggleExpanded(true)"
+        >
+          <img v-if="avatarUrl" :src="avatarUrl" alt="" class="wv-brand-img" />
+          <span v-else>{{ avatarText }}</span>
+        </button>
+
+        <Transition name="wv-peek">
+          <div v-if="profilePeekOpen && !expanded" class="wv-profile" role="status">
+            <div class="wv-profile-head">
+              <span class="wv-profile-ava">
+                <img v-if="avatarUrl" :src="avatarUrl" alt="" />
+                <template v-else>{{ avatarText }}</template>
+              </span>
+              <span class="wv-profile-main">
+                <span class="wv-profile-name">{{ displayName }}</span>
+                <span class="wv-profile-plan">{{ membershipLabel }}</span>
+              </span>
+            </div>
+            <div class="wv-profile-row">
+              <span class="wv-profile-label">{{ t('widget.profile.credits') }}</span>
+              <span class="wv-profile-value">{{ creditsValue }}</span>
+            </div>
+          </div>
+        </Transition>
+      </div>
 
       <!-- 收起态：任务状态 / 语音模式选择 / 录音中 -->
       <div
@@ -231,7 +267,7 @@
       <div class="wv-choose">
         <div class="wv-choose-title">{{ t('widget.chooseTitle') }}</div>
         <div class="wv-choose-sub">{{ t('widget.chooseSub') }}</div>
-        <button type="button" class="wv-option is-on" @click="chooseWidget">
+        <button type="button" class="wv-option is-on" @click="chooseWidget()">
           <span class="wv-option-ic">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="6" width="18" height="7" rx="3.5" />
@@ -310,12 +346,14 @@ import type { AccountRunningSession } from '@/shared/services/running-tasks'
 import { AUTH_REQUIRED_EVENT } from '@/shared/utils/request'
 import { getStoredCredential } from '@/shared/utils/auth'
 import { getDesktopAppModeBridge, isDesktopAppModeAvailable } from '@/shared/utils/desktop-app-mode'
+import { displayConversationName } from '@/shared/utils/conversation-display'
 import WidgetChatView from './views/WidgetChatView.vue'
 import WidgetSessionsView from './views/WidgetSessionsView.vue'
 import WidgetApprovalsView from './views/WidgetApprovalsView.vue'
 import WidgetMineView from './views/WidgetMineView.vue'
 import WidgetDevicesView from './views/WidgetDevicesView.vue'
 import WidgetLoginView from './views/WidgetLoginView.vue'
+import { useWidgetProfile } from './use-widget-profile'
 
 type TabKey = 'chat' | 'sessions' | 'approvals' | 'mine'
 
@@ -341,8 +379,22 @@ let capsuleRecorder: AudioRecorderLike | null = null
 const RUNNING_TASK_POLL_MS = 5000
 const STATUS_PEEK_ROW_HEIGHT = 44
 const STATUS_PEEK_MAX_ROWS = 5
+const PROFILE_PEEK_HEIGHT = 118
 const capsuleSessions = ref<AccountRunningSession[]>([])
 const peekOpen = ref(false)
+
+// 账号卡（悬停头像）：用户名 + 会员 + 算力余额。收起态没有面板可放，
+// 复用状态栏的「临时加高窗口」通道；数据在悬停时刷新（30s 节流）。
+const profilePeekOpen = ref(false)
+const {
+  displayName,
+  avatarUrl,
+  avatarText,
+  membershipLabel,
+  creditsValue,
+  loadProfile,
+  reset: resetProfile,
+} = useWidgetProfile(() => loggedIn.value)
 let taskPollTimer: number | null = null
 let taskPollRetryTimer: number | null = null
 const visited = ref<Record<TabKey, boolean>>({
@@ -399,6 +451,7 @@ const toggleExpanded = (next: boolean) => {
   expanded.value = next
   voiceMenuOpen.value = false
   closeStatusPeek()
+  closeProfilePeek()
   if (!next) {
     // 收起 = 用户不看了：结束录音与实时语音，避免后台继续采集音频。
     void cancelCapsuleRecord()
@@ -419,11 +472,8 @@ const statusLabelOf = (status: string) => {
   return label === key ? t('taskDock.status.running') : label
 }
 
-/** 会话默认名不进 UI：服务端未命名时是 "New Conversation"。 */
-const sessionDisplayTitle = (title: string) => {
-  const value = String(title || '').trim()
-  return !value || value === 'New Conversation' ? t('widget.capsule.untitled') : value
-}
+/** 会话默认名/哨兵统一走全端归一（真实标题 > 首条消息 > 「新对话」）。 */
+const sessionDisplayTitle = (title: string) => displayConversationName(title, t)
 
 const RUNNING_STATUS_CLASS: Record<string, string> = {
   suspended: 'is-warn',
@@ -451,15 +501,16 @@ const capsuleStatusTitle = computed(() => {
   return t('widget.capsule.peekHint')
 })
 
-const peekHeight = computed(
-  () =>
-    Math.min(capsuleSessions.value.length, STATUS_PEEK_MAX_ROWS) * STATUS_PEEK_ROW_HEIGHT + 14,
-)
+const peekHeight = computed(() => {
+  if (profilePeekOpen.value) return PROFILE_PEEK_HEIGHT
+  if (!peekOpen.value || !capsuleSessions.value.length) return 0
+  return Math.min(capsuleSessions.value.length, STATUS_PEEK_MAX_ROWS) * STATUS_PEEK_ROW_HEIGHT + 14
+})
 
-/** 悬停列表高度同步给主进程：窗口在收起态临时加高，收起后恢复胶囊高度。 */
+/** 悬停浮层高度同步给主进程：窗口在收起态临时加高，收起后恢复胶囊高度。 */
 const syncStatusPeek = async () => {
   await nextTick()
-  void bridge?.setWidgetStatusPeek?.(peekOpen.value ? peekHeight.value : 0)
+  void bridge?.setWidgetStatusPeek?.(peekHeight.value)
 }
 
 const openStatusPeek = () => {
@@ -473,6 +524,20 @@ const closeStatusPeek = () => {
   peekOpen.value = false
   void syncStatusPeek()
 }
+
+const openProfilePeek = () => {
+  if (expanded.value || !loggedIn.value) return
+  profilePeekOpen.value = true
+  void loadProfile()
+  void syncStatusPeek()
+}
+
+const closeProfilePeek = () => {
+  if (!profilePeekOpen.value) return
+  profilePeekOpen.value = false
+  void syncStatusPeek()
+}
+
 
 const pollCapsuleSessions = async () => {
   if (!loggedIn.value || expanded.value) {
@@ -646,6 +711,7 @@ const onLoggedIn = () => {
   visited.value.chat = true
   voiceMenuOpen.value = false
   void refreshPending()
+  void loadProfile(true)
 }
 
 /** 退出登录：留在组件并显示登录框（不跳完整面板）。 */
@@ -654,6 +720,9 @@ const onLoggedOut = () => {
   activeTab.value = 'chat'
   voiceMenuOpen.value = false
   liveActive.value = false
+  closeProfilePeek()
+  // 账号卡数据随登录态清空：避免换号后仍显示上一个账号的会员/算力
+  resetProfile()
   void cancelCapsuleRecord()
 }
 
@@ -738,6 +807,7 @@ onMounted(() => {
   void refreshPending()
   pollTimer = window.setInterval(refreshPending, 30_000)
   restartTaskPolling()
+  void loadProfile()
   offMode = bridge?.onAppModeChanged?.((payload) => {
     if (payload.mode === 'widget') {
       void refreshPending()
@@ -781,11 +851,16 @@ onUnmounted(() => {
   flex-direction: column;
   color: var(--aicss-text);
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif);
-  border-radius: 32px;
+  /* 收起态 = 窗口全高的胶囊（半径直接取半高），与窗口形状保持同一条弧线；
+     展开态面板再用 32px 圆角。 */
+  border-radius: 999px;
   overflow: hidden;
   background: var(--aicss-surface);
   border: 1px solid var(--aicss-border);
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.22);
+  /* 不画投影：窗口与元素同尺寸，阴影只会落在边界取整/系统圆角处露出暗边 */
+}
+.wv-root.is-expanded {
+  border-radius: 32px;
 }
 
 /* 头部：主题色（accent 10% + surface）；收起与展开共用，切换零跳变 */
@@ -817,18 +892,18 @@ onUnmounted(() => {
   min-width: 0;
   height: 34px;
   border-radius: 999px;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
+  border: 1px solid transparent;
+  background: transparent;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 12px;
+  padding: 0 10px;
   cursor: pointer;
   font: inherit;
   text-align: left;
 }
 .wv-capsule-status:hover {
-  border-color: var(--aicss-accent);
+  background: color-mix(in srgb, var(--aicss-accent) 8%, transparent);
 }
 .wv-status-dot {
   flex: 0 0 auto;
@@ -972,7 +1047,7 @@ onUnmounted(() => {
   box-shadow: none;
 }
 .wv-root.is-peek .wv-head {
-  border-radius: 32px;
+  border-radius: 999px;
   border: 1px solid var(--aicss-border);
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.22);
 }
@@ -1087,17 +1162,114 @@ onUnmounted(() => {
   font-weight: 700;
   cursor: pointer;
 }
+/* 账号头像：圆形（与胶囊/状态栏同一条弧线），悬停浮出账号卡 */
+.wv-avatar {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+}
 .wv-brand {
-  width: 24px;
-  height: 24px;
-  border-radius: 8px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  overflow: hidden;
   display: grid;
   place-items: center;
   background: linear-gradient(135deg, var(--aicss-accent), color-mix(in srgb, var(--aicss-accent) 55%, var(--color-white)));
   color: var(--color-white);
-  font-size: 11px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.wv-brand-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.wv-profile {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: -6px;
+  z-index: 40;
+  width: 216px;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--aicss-border-strong);
+  background: var(--aicss-surface);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.18);
+}
+/* 桥接头像与卡片之间的 8px 间隙：鼠标穿过去不算离开，避免卡片闪退 */
+.wv-profile::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -9px;
+  height: 9px;
+}
+.wv-profile-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.wv-profile-ava {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--aicss-accent-soft);
+  color: var(--aicss-accent-text);
+  font-size: 12px;
   font-weight: 800;
   flex: 0 0 auto;
+}
+.wv-profile-ava img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.wv-profile-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.wv-profile-name {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--aicss-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wv-profile-plan {
+  font-size: 10.5px;
+  color: var(--aicss-accent-text);
+}
+.wv-profile-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--aicss-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.wv-profile-label {
+  font-size: 10.5px;
+  color: var(--aicss-muted);
+}
+.wv-profile-value {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--aicss-text);
 }
 .wv-who {
   flex: 1;

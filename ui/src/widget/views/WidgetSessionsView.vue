@@ -83,7 +83,7 @@ import {
 import { listDesktopDevices } from '@/shared/services/desktop-device'
 import type { ConversationPlacement } from '@/shared/services/conversation'
 import type { RecentConversation } from '@/shared/models/conversation'
-import { DEFAULT_CONVERSATION_NAME, displayConversationName } from '@/shared/utils/conversation-display'
+import { resolveSessionDisplayName } from '@/shared/utils/conversation-display'
 
 type SessionItem = RecentConversation & { is_running?: boolean }
 
@@ -114,10 +114,7 @@ const deviceName = (id: string | null) => {
 
 const placeLabel = (item: SessionItem) => deviceName(item.desktop_device_id)
 
-const displayName = (item: SessionItem) => {
-  const name = item.name === DEFAULT_CONVERSATION_NAME ? '' : item.name
-  return name || item.human_message || displayConversationName(item.name, t)
-}
+const displayName = (item: SessionItem) => resolveSessionDisplayName(item, t)
 
 const relativeTime = (ts?: number | null) => {
   if (!ts) return ''

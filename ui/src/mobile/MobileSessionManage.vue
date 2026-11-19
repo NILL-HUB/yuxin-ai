@@ -102,10 +102,7 @@ import {
   updateConversationName,
 } from '@/shared/services/conversation'
 import type { RecentConversation } from '@/shared/models/conversation'
-import {
-  DEFAULT_CONVERSATION_NAME,
-  displayConversationName,
-} from '@/shared/utils/conversation-display'
+import { resolveSessionDisplayName } from '@/shared/utils/conversation-display'
 
 type SessionItem = RecentConversation & { is_running?: boolean }
 
@@ -131,10 +128,7 @@ const placeLabel = computed(() => {
   return matched?.name || t('mobile.place.unknownDevice')
 })
 
-const displayName = (item: SessionItem) => {
-  const name = item.name === DEFAULT_CONVERSATION_NAME ? '' : item.name
-  return name || item.human_message || displayConversationName(item.name, t)
-}
+const displayName = (item: SessionItem) => resolveSessionDisplayName(item, t)
 
 const sortTs = (item: SessionItem) => item.latest_message_at || item.created_at || 0
 

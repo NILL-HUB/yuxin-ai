@@ -6,7 +6,6 @@ export default {
   recent: '最近会话',
   newChat: '新对话',
   allSessions: '全部会话',
-  approvals: '审批',
   emptyRecent: '还没有会话',
   expandPanel: '展开完整面板',
   expand: '展开',
@@ -62,7 +61,6 @@ export default {
     idle: '空闲 · 随时可以安排',
     idleHint: '不展开也能看到当前任务进度',
     multiRunning: '{count} 个会话正在执行中',
-    untitled: '未命名会话',
     peekHint: '悬停查看各会话正在执行的任务',
     voice: '语音输入',
     transcribe: '语音转写',
@@ -78,6 +76,11 @@ export default {
     liveTitle: '实时语音对话',
     liveClose: '结束',
     liveFailed: '实时语音连接失败，请重试',
+  },
+  profile: {
+    guest: '未登录',
+    freeUser: '免费用户',
+    credits: '算力剩余',
   },
   sessions: {
     search: '搜索会话…',

@@ -6,7 +6,6 @@ export default {
   recent: 'Recent chats',
   newChat: 'New chat',
   allSessions: 'All chats',
-  approvals: 'Approvals',
   emptyRecent: 'No chats yet',
   expandPanel: 'Open full panel',
   expand: 'Expand',
@@ -64,7 +63,6 @@ export default {
     idle: 'Idle — ready when you are',
     idleHint: 'Task progress shows here without expanding',
     multiRunning: '{count} conversations running',
-    untitled: 'Untitled chat',
     peekHint: 'Hover to see what each conversation is running',
     voice: 'Voice input',
     transcribe: 'Voice to text',
@@ -80,6 +78,11 @@ export default {
     liveTitle: 'Live voice chat',
     liveClose: 'End',
     liveFailed: 'Live voice connection failed. Try again.',
+  },
+  profile: {
+    guest: 'Not signed in',
+    freeUser: 'Free plan',
+    credits: 'Credits left',
   },
   sessions: {
     search: 'Search chats…',
