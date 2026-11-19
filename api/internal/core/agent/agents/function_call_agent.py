@@ -603,7 +603,7 @@ class FunctionCallAgent(BaseAgent):
         # 命中即结束本轮生成（含工具轮），已推送的增量正文保留。
         cancel_token = getattr(self.agent_config, "cancel_token", None)
         if cancel_token is not None and cancel_token.is_cancelled():
-            logger.info(
+            logger.warning(
                 "LLM 节点调用前已收到停止请求，跳过本轮生成: task_id=%s",
                 state["task_id"],
             )
@@ -768,7 +768,7 @@ class FunctionCallAgent(BaseAgent):
             # 用户已点击「停止」：立即结束本节点，不再冲刷尾部/发布收尾卡，
             # 也不进入工具轮；已通过 AGENT_MESSAGE 推送的增量正文保留
             # （与 direct_answer 的停止语义一致）。
-            logger.info(
+            logger.warning(
                 "LLM 节点已按停止请求中断: task_id=%s 已推送片段=%d",
                 state["task_id"],
                 len(buffered_text_chunks),
@@ -797,7 +797,7 @@ class FunctionCallAgent(BaseAgent):
 
         if gathered is None:
             if pending_skill_prompts:
-                logger.info(
+                logger.warning(
                     "技能 prompt 租约已回收: lease_ids=%s",
                     [
                         str(item.get("lease_id") or item.get("skill_id") or item.get("source_key") or "")
@@ -907,7 +907,7 @@ class FunctionCallAgent(BaseAgent):
             # 流式 chunk 已通过上面的循环实时推送，这里只发一条空 answer 的 AGENT_MESSAGE
             # 用于 token 统计和触发 AGENT_END（避免前端重复累加完整 answer）
             if pending_skill_prompts:
-                logger.info(
+                logger.warning(
                     "技能 prompt 租约已回收: lease_ids=%s",
                     [
                         str(item.get("lease_id") or item.get("skill_id") or item.get("source_key") or "")
@@ -2953,6 +2953,11 @@ class FunctionCallAgent(BaseAgent):
             text_only = content
             for url in urls:
                 text_only = text_only.replace(url, "[图片]")
+            logger.debug(
+                "[tool-image] 无视觉/无预算，脱敏 %s 个 URL（残留 http=%s）",
+                len(urls),
+                "http" in text_only,
+            )
             return text_only
         try:
             urls = extract_tool_result_image_urls(content, limit=budget_remaining)
@@ -2977,7 +2982,12 @@ class FunctionCallAgent(BaseAgent):
             else:
                 text = text.replace(url, "[图片暂不可用]")
         if not image_blocks:
+            logger.debug(
+                "[tool-image] 工具结果未产生图片块：文本残留 http=%s",
+                "http" in text,
+            )
             return text
+        logger.debug("[tool-image] 已提升 %s 个图片块", len(image_blocks))
         return [
             {"type": "text", "text": text},
             *image_blocks,

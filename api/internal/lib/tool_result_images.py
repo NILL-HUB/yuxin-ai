@@ -68,7 +68,8 @@ def extract_tool_result_image_urls(content: Any, *, limit: int = 2) -> list[str]
         text = content if isinstance(content, str) else json.dumps(payload, ensure_ascii=False, default=str)
         for pattern in _IMAGE_PATTERNS:
             for match in re.findall(pattern, text or "", flags=re.IGNORECASE | re.DOTALL):
-                _add(str(match or "").strip().rstrip(".,;)]}"))
+                # 裸 URL 正则可能把 JSON 的结束引号/括号吃进来，先去尾再入库
+                _add(str(match or "").strip().rstrip(".,;)]}\"'"))
                 if len(urls) >= limit:
                     break
             if len(urls) >= limit:

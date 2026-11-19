@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 # （实测 opencode 400 media_fetch_failed），把可达图片内联成 data URI 是唯一可靠方式；
 # 超过上限的图片仍回退原 URL，避免把请求体撑爆。
 _MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024
+# 超过该体积先压缩再内联：生成图常是 2~4MB PNG，直接 base64 会让请求体膨胀 5MB+，
+# 反而拖慢/触发上游体积限制；缩到 1280px JPEG 后通常只有 100~300KB。
+_INLINE_COMPRESS_THRESHOLD = 384 * 1024
+_INLINE_MAX_EDGE = 1280
 _INLINE_IMAGE_CACHE: dict[str, str] = {}
 _INLINE_IMAGE_CACHE_MAX = 32
 
@@ -225,6 +229,27 @@ class BaseLanguageModel(LCBaseLanguageModel, ABC):
         ])
 
 
+def _compress_image_for_llm(content: bytes, mime_type: str) -> tuple[bytes, str]:
+    """大图先缩到 1280px JPEG 再内联；失败时原样返回（不阻塞对话）。"""
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+
+        image = Image.open(BytesIO(content))
+        if image.mode not in ("RGB", "L"):
+            image = image.convert("RGB")
+        image.thumbnail((_INLINE_MAX_EDGE, _INLINE_MAX_EDGE))
+        buffer = BytesIO()
+        image.save(buffer, format="JPEG", quality=85, optimize=True)
+        compressed = buffer.getvalue()
+        if compressed and len(compressed) < len(content):
+            return compressed, "image/jpeg"
+    except Exception:  # noqa: BLE001 - 压缩失败用原图
+        logger.debug("图片压缩失败，使用原图内联", exc_info=True)
+    return content, mime_type
+
+
 def _inline_image_url(image_url: str) -> str:
     """把可下载的 http(s) 图片内联为 data URI（失败返回空串，调用方回退原 URL）。
 
@@ -241,11 +266,13 @@ def _inline_image_url(image_url: str) -> str:
         response = requests.get(image_url, timeout=15)
         response.raise_for_status()
         content = response.content
-        if not content or len(content) > _MAX_INLINE_IMAGE_BYTES:
-            return ""
         mime_type = str(response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if not mime_type.startswith("image/"):
             mime_type = mimetypes.guess_type(urlparse(image_url).path)[0] or "image/png"
+        if len(content) > _INLINE_COMPRESS_THRESHOLD:
+            content, mime_type = _compress_image_for_llm(content, mime_type)
+        if not content or len(content) > _MAX_INLINE_IMAGE_BYTES:
+            return ""
         data_uri = f"data:{mime_type};base64," + base64.b64encode(content).decode("ascii")
     except Exception:  # noqa: BLE001 - 下载失败一律回退原 URL，不阻塞对话
         logger.debug("图片内联失败，回退 URL：%s", image_url, exc_info=True)
