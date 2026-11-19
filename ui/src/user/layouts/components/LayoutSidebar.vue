@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import type { RecentConversation, ScheduleGroup } from '@/shared/models/conversation'
-import { useDeleteConversation, useGetRecentConversations } from '@/shared/hooks/use-conversation'
+import {
+  useBatchDeleteConversations,
+  useDeleteConversation,
+  useGetRecentConversations,
+} from '@/shared/hooks/use-conversation'
 import { useCredentialStore } from '@/shared/stores/credential'
 import { isCredentialLoggedIn } from '@/shared/utils/auth'
 import UpdateConversationNameModal from '@/user/layouts/components/UpdateConversationNameModal.vue'
 import UserRecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
-import ScheduleGroupCard from '@/shared/components/chat/ScheduleGroupCard.vue'
+import ScheduleGroupList from '@/shared/components/chat/ScheduleGroupList.vue'
+import AppButton from '@/shared/components/AppButton.vue'
+import AppConfirmModal from '@/shared/components/AppConfirmModal.vue'
 import AppTag from '@/shared/components/AppTag.vue'
 import { getScheduleGroups } from '@/shared/services/conversation'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -16,6 +22,10 @@ import { buildHomeNewConversationQuery } from '@/user/views/pages/home-new-conve
 import { useProactiveFeedWebSocket } from '@/shared/hooks/use-proactive-feed-websocket'
 import { useProactiveUnread } from '@/shared/hooks/use-proactive-unread'
 import { displayConversationName } from '@/shared/utils/conversation-display'
+import {
+  groupConversationsByDate,
+  type ConversationDateGroupKey,
+} from '@/shared/utils/conversation-date-groups'
 
 interface Props {
   collapsed?: boolean
@@ -252,6 +262,155 @@ const loadMoreRecentConversations = async () => {
   }
 }
 
+/** 每个日期分组默认最多展示的会话数；其余通过「展开更多」查看，避免列表无限堆叠 */
+const VISIBLE_CONVERSATIONS_PER_GROUP = 5
+/** 被用户折叠（隐藏条目）的日期分组 */
+const collapsedConversationGroupKeys = ref<Set<ConversationDateGroupKey>>(new Set())
+/** 被用户展开（显示组内全部已加载条目）的日期分组 */
+const expandedConversationGroupKeys = ref<Set<ConversationDateGroupKey>>(new Set())
+
+// 日期分组：组间与组内均按最近活跃倒序（`groupConversationsByDate` 单一权威）
+const conversationGroups = computed(() => {
+  return groupConversationsByDate(recentConversations.value).map((group) => {
+    const collapsed = collapsedConversationGroupKeys.value.has(group.key)
+    const expanded = expandedConversationGroupKeys.value.has(group.key)
+    const visibleCount = expanded ? group.items.length : VISIBLE_CONVERSATIONS_PER_GROUP
+    return {
+      key: group.key,
+      label: t(`layout.sidebar.conversationGroups.${group.key}`),
+      collapsed,
+      total: group.items.length,
+      items: collapsed ? [] : group.items.slice(0, visibleCount),
+      hiddenCount: collapsed ? 0 : Math.max(0, group.items.length - visibleCount),
+      expanded,
+    }
+  })
+})
+
+const toggleConversationGroupCollapsed = (key: ConversationDateGroupKey) => {
+  const next = new Set(collapsedConversationGroupKeys.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  collapsedConversationGroupKeys.value = next
+}
+
+const expandConversationGroupItems = (key: ConversationDateGroupKey) => {
+  const next = new Set(expandedConversationGroupKeys.value)
+  next.add(key)
+  expandedConversationGroupKeys.value = next
+}
+
+const collapseConversationGroupItems = (key: ConversationDateGroupKey) => {
+  const next = new Set(expandedConversationGroupKeys.value)
+  next.delete(key)
+  expandedConversationGroupKeys.value = next
+}
+
+// 批量管理：多选会话后一次删除（软删除 + 入回收站，7 天内可恢复）。
+// 选择范围以**当前渲染出的行**为准（被折叠/「展开更多」隐藏的会话不参与全选），
+// 避免用户删掉自己没看见的会话。
+const batchManageMode = ref(false)
+const selectedConversationIds = ref<Set<string>>(new Set())
+/**
+ * 批量删除的两步确认：0=关闭，1=第一次确认（范围 + 回收站规则），
+ * 2=第二次确认（列出将被删除的具体会话名，避免误删）。
+ */
+const batchDeleteStep = ref<0 | 1 | 2>(0)
+const { loading: batchDeleteLoading, handleBatchDeleteConversations } = useBatchDeleteConversations()
+
+const selectedConversationCount = computed(() => selectedConversationIds.value.size)
+const renderedConversations = computed(() => conversationGroups.value.flatMap((group) => group.items))
+/** 第二步确认里展示的会话名（按列表当前顺序；最多直接列 50 个，更多由容器滚动） */
+const selectedConversationNames = computed(() =>
+  recentConversations.value
+    .filter((conversation) => selectedConversationIds.value.has(conversation.id))
+    .map((conversation) => displayConversationName(conversation.name, t)),
+)
+const allRenderedSelected = computed(
+  () =>
+    renderedConversations.value.length > 0 &&
+    renderedConversations.value.every((conversation) => selectedConversationIds.value.has(conversation.id)),
+)
+
+const enterBatchManage = () => {
+  batchManageMode.value = true
+  selectedConversationIds.value = new Set()
+}
+
+const exitBatchManage = () => {
+  batchManageMode.value = false
+  selectedConversationIds.value = new Set()
+  batchDeleteStep.value = 0
+}
+
+const isConversationSelected = (conversationId: string) =>
+  selectedConversationIds.value.has(conversationId)
+
+const toggleConversationSelected = (conversationId: string) => {
+  if (!conversationId) return
+  const next = new Set(selectedConversationIds.value)
+  if (next.has(conversationId)) next.delete(conversationId)
+  else next.add(conversationId)
+  selectedConversationIds.value = next
+}
+
+const toggleSelectAllRendered = () => {
+  const next = new Set(selectedConversationIds.value)
+  if (allRenderedSelected.value) {
+    renderedConversations.value.forEach((conversation) => next.delete(conversation.id))
+  } else {
+    renderedConversations.value.forEach((conversation) => next.add(conversation.id))
+  }
+  selectedConversationIds.value = next
+}
+
+const openBatchDeleteConfirm = () => {
+  if (!selectedConversationCount.value) return
+  batchDeleteStep.value = 1
+}
+
+/** 第一次确认 → 进入列出具体会话名的最终确认 */
+const goToBatchDeleteFinalConfirm = () => {
+  if (!selectedConversationCount.value) return
+  batchDeleteStep.value = 2
+}
+
+const confirmBatchDelete = async () => {
+  const conversationIds = [...selectedConversationIds.value]
+  if (!conversationIds.length) return
+  // 当前打开的会话也在选中项里时，删除后回到新会话页，避免停在已删除会话
+  const deletingCurrentConversation =
+    !!selectedConversationId.value && conversationIds.includes(selectedConversationId.value)
+  try {
+    const resp = await handleBatchDeleteConversations(conversationIds)
+    const deletedCount = Number(resp?.data?.deleted_count || 0)
+    const failedCount = resp?.data?.failed_ids?.length || 0
+    if (failedCount > 0) {
+      Message.warning(
+        t('layout.sidebar.batchManage.deletePartial', { count: deletedCount, failed: failedCount }),
+      )
+    } else {
+      Message.success(t('layout.sidebar.batchManage.deleteSuccess', { count: deletedCount }))
+    }
+    exitBatchManage()
+    if (deletingCurrentConversation) {
+      await router.replace({ path: '/home' })
+    }
+    await loadRecentConversations()
+  } catch (error) {
+    // 请求错误已由 request 统一提示；保留选择与弹窗，方便用户重试
+    console.error('Failed to batch delete conversations:', error)
+  }
+}
+
+const onConversationRowClick = (conversation: RecentConversation) => {
+  if (batchManageMode.value) {
+    toggleConversationSelected(conversation.id)
+    return
+  }
+  void changeConversation(conversation)
+}
+
 // 3.定义会话点击切换函数
 const changeConversation = async (conversation: RecentConversation) => {
   if (!conversation.id) return
@@ -424,6 +583,12 @@ watch(
       recentConversationsLimit.value = DEFAULT_RECENT_CONVERSATIONS_LIMIT
       hasMoreRecentConversations.value = true
       recentConversationsBottomLocked.value = false
+      // 账号切换/退出后清空会话列表的折叠与展开状态，避免把上一个账号的浏览意图带过来
+      collapsedConversationGroupKeys.value = new Set()
+      expandedConversationGroupKeys.value = new Set()
+      batchManageMode.value = false
+      selectedConversationIds.value = new Set()
+      batchDeleteStep.value = 0
       resetProactiveUnread()
       return
     }
@@ -529,73 +694,170 @@ onUnmounted(() => {
     <div v-if="isLoggedIn" class="flex flex-col">
       <!-- 展开态：标题 + 列表 -->
       <template v-if="!props.collapsed">
+        <!-- 定时任务：按任务聚合为卡片（展开日期 → 点某次执行进会话）。
+             自带可折叠标题与默认限量，三处入口（侧边栏/弹窗/搜索页）共用同一列表组件。 -->
+        <div v-if="scheduleGroups.length" class="mt-4 pt-2 border-t border-border-c">
+          <schedule-group-list
+            :groups="scheduleGroups"
+            dense
+            show-header
+            @open-conversation="openScheduleRun"
+          />
+        </div>
+
         <div class="mt-4 pt-3 flex items-center gap-1.5 px-1 mb-1 shrink-0 border-t border-border-c">
           <icon-history class="w-3.5 h-3.5 text-subtle shrink-0" />
           <div class="text-xs font-semibold tracking-wide text-subtle">
             {{ $t('layout.sidebar.recentConversations') }}
           </div>
           <div class="flex-1 h-px bg-surface-2"></div>
+          <button
+            v-if="recentConversations.length > 0"
+            type="button"
+            data-testid="sidebar-batch-manage-toggle"
+            class="shrink-0 text-[11px] text-subtle transition-colors hover:text-brand-text"
+            @click="batchManageMode ? exitBatchManage() : enterBatchManage()"
+          >
+            {{
+              batchManageMode
+                ? $t('layout.sidebar.batchManage.exit')
+                : $t('layout.sidebar.batchManage.entry')
+            }}
+          </button>
         </div>
 
-        <!-- 定时任务：按任务聚合为卡片（展开日期 → 点某次执行进会话）。
-             与逐条会话列表并列展示，三处入口（侧边栏/弹窗/搜索页）共用同一组件。 -->
-        <div v-if="scheduleGroups.length" class="flex flex-col gap-0.5 pb-1">
-          <schedule-group-card
-            v-for="group in scheduleGroups"
-            :key="group.schedule_task_id"
-            :group="group"
-            dense
-            @open-conversation="openScheduleRun"
-          />
+        <!-- 批量管理操作条：吸顶显示，滚动列表时仍可随时删除/退出 -->
+        <div
+          v-if="batchManageMode"
+          data-testid="sidebar-batch-toolbar"
+          class="sticky top-0 z-10 mb-1 flex items-center gap-2 rounded-[var(--aicss-radius)] border border-border-c bg-surface px-2 py-1"
+        >
+          <a-checkbox
+            data-testid="sidebar-batch-select-all"
+            :model-value="allRenderedSelected"
+            :disabled="renderedConversations.length === 0"
+            @click.stop="toggleSelectAllRendered"
+          >
+            {{ $t('layout.sidebar.batchManage.selectAll') }}
+          </a-checkbox>
+          <span class="text-[11px] text-muted">
+            {{ $t('layout.sidebar.batchManage.selected', { count: selectedConversationCount }) }}
+          </span>
+          <span class="flex-1"></span>
+          <app-button
+            variant="danger"
+            size="mini"
+            :disabled="selectedConversationCount === 0"
+            :loading="batchDeleteLoading"
+            data-testid="sidebar-batch-delete"
+            @click="openBatchDeleteConfirm"
+          >
+            {{ $t('layout.sidebar.batchManage.delete') }}
+          </app-button>
         </div>
 
         <div v-if="recentConversations.length === 0" class="text-xs text-subtle px-2 py-1">
           {{ $t('layout.sidebar.noRecentConversations') }}
         </div>
-        <div v-else class="flex flex-col gap-0.5 pb-2">
+        <!-- 日期分组：每个分组可折叠；组内默认只展示最近 5 条，避免列表无限堆叠 -->
+        <div v-else class="flex flex-col gap-1 pb-2">
           <div
-            v-for="conversation in recentConversations"
-            :key="conversation.id"
-            :class="`group flex items-center gap-1 h-8 leading-8 pl-2 pr-1 text-text-2 rounded-[var(--aicss-radius)] cursor-pointer ${isConversationActive(conversation) ? 'bg-brand-soft !text-brand-text' : ''} hover:bg-brand-soft hover:text-brand-text`"
-            @click="() => changeConversation(conversation)"
+            v-for="group in conversationGroups"
+            :key="group.key"
+            class="flex flex-col"
           >
-            <div class="flex-1 min-w-0 flex items-center gap-1.5">
-              <icon-message
-                v-if="conversation.source_type === 'assistant_agent'"
-                class="text-subtle group-hover:text-current shrink-0"
+            <button
+              type="button"
+              data-testid="sidebar-conversation-group"
+              :data-group-key="group.key"
+              class="flex h-7 items-center gap-1.5 rounded-[var(--aicss-radius)] px-1 text-[11px] font-semibold tracking-wide text-subtle transition-colors hover:bg-surface-2 hover:text-text"
+              :aria-expanded="!group.collapsed"
+              @click="toggleConversationGroupCollapsed(group.key)"
+            >
+              <icon-down
+                class="h-3 w-3 shrink-0 transition-transform duration-200"
+                :class="group.collapsed ? '-rotate-90' : ''"
               />
-              <icon-apps v-else class="text-subtle group-hover:text-current shrink-0" />
-              <div class="flex-1 line-clamp-1 break-all">{{ displayConversationName(conversation.name, t) }}</div>
-            </div>
-            <a-dropdown position="br">
-              <a-button
-                size="mini"
-                type="text"
-                class="!text-inherit !bg-transparent invisible group-hover:visible"
-                @click.stop
+              <span class="truncate">{{ group.label }}</span>
+              <span class="ml-auto shrink-0 font-normal">
+                {{ $t('layout.sidebar.conversationGroups.count', { count: group.total }) }}
+              </span>
+            </button>
+            <div v-if="!group.collapsed" class="flex flex-col gap-0.5">
+              <div
+                v-for="conversation in group.items"
+                :key="conversation.id"
+                data-testid="sidebar-conversation-row"
+                :data-conversation-id="conversation.id"
+                :class="`group flex items-center gap-1 h-8 leading-8 pl-2 pr-1 text-text-2 rounded-[var(--aicss-radius)] cursor-pointer ${isConversationActive(conversation) || (batchManageMode && isConversationSelected(conversation.id)) ? 'bg-brand-soft !text-brand-text' : ''} hover:bg-brand-soft hover:text-brand-text`"
+                @click="() => onConversationRowClick(conversation)"
               >
-                <template #icon>
-                  <icon-more />
-                </template>
-              </a-button>
-              <template #content>
-                <a-doption @click.stop="() => openUpdateNameModal(conversation)">
-                  <template #icon>
-                    <icon-edit />
+                <div class="flex-1 min-w-0 flex items-center gap-1.5">
+                  <span
+                    v-if="batchManageMode"
+                    class="flex shrink-0 items-center"
+                    @click.stop="toggleConversationSelected(conversation.id)"
+                  >
+                    <a-checkbox :model-value="isConversationSelected(conversation.id)" />
+                  </span>
+                  <icon-message
+                    v-else-if="conversation.source_type === 'assistant_agent'"
+                    class="text-subtle group-hover:text-current shrink-0"
+                  />
+                  <icon-apps v-else class="text-subtle group-hover:text-current shrink-0" />
+                  <div class="flex-1 line-clamp-1 break-all">{{ displayConversationName(conversation.name, t) }}</div>
+                </div>
+                <a-dropdown v-if="!batchManageMode" position="br">
+                  <a-button
+                    size="mini"
+                    type="text"
+                    class="!text-inherit !bg-transparent invisible group-hover:visible"
+                    @click.stop
+                  >
+                    <template #icon>
+                      <icon-more />
+                    </template>
+                  </a-button>
+                  <template #content>
+                    <a-doption @click.stop="() => openUpdateNameModal(conversation)">
+                      <template #icon>
+                        <icon-edit />
+                      </template>
+                      {{ $t('common.actions.rename') }}
+                    </a-doption>
+                    <a-doption
+                      class="text-red-700"
+                      @click.stop="() => deleteRecentConversation(conversation)"
+                    >
+                      <template #icon>
+                        <icon-delete />
+                      </template>
+                      {{ $t('common.actions.deleteConversation') }}
+                    </a-doption>
                   </template>
-                  {{ $t('common.actions.rename') }}
-                </a-doption>
-                <a-doption
-                  class="text-red-700"
-                  @click.stop="() => deleteRecentConversation(conversation)"
-                >
-                  <template #icon>
-                    <icon-delete />
-                  </template>
-                  {{ $t('common.actions.deleteConversation') }}
-                </a-doption>
-              </template>
-            </a-dropdown>
+                </a-dropdown>
+              </div>
+              <button
+                v-if="group.hiddenCount > 0"
+                type="button"
+                class="flex h-7 items-center gap-1.5 rounded-[var(--aicss-radius)] px-2 text-xs text-brand-text transition-colors hover:bg-brand-soft"
+                :data-testid="`sidebar-conversation-group-more-${group.key}`"
+                @click="expandConversationGroupItems(group.key)"
+              >
+                <icon-down class="h-3 w-3 shrink-0" />
+                {{ $t('layout.sidebar.conversationGroups.showMore', { count: group.hiddenCount }) }}
+              </button>
+              <button
+                v-else-if="group.expanded && group.total > VISIBLE_CONVERSATIONS_PER_GROUP"
+                type="button"
+                class="flex h-7 items-center gap-1.5 rounded-[var(--aicss-radius)] px-2 text-xs text-subtle transition-colors hover:bg-surface-2 hover:text-text"
+                :data-testid="`sidebar-conversation-group-less-${group.key}`"
+                @click="collapseConversationGroupItems(group.key)"
+              >
+                <icon-up class="h-3 w-3 shrink-0" />
+                {{ $t('layout.sidebar.conversationGroups.showLess') }}
+              </button>
+            </div>
           </div>
         </div>
       </template>
@@ -643,6 +905,36 @@ onUnmounted(() => {
       @update:visible="(v) => !v && (conversationDeleteTarget = null)"
       @confirm="confirmDeleteConversation"
     />
+    <app-confirm-modal
+      :visible="batchDeleteStep === 1"
+      :title="$t('layout.sidebar.batchManage.deleteTitle')"
+      :message="$t('layout.sidebar.batchManage.deleteMessage', { count: selectedConversationCount })"
+      :confirm-text="$t('layout.sidebar.batchManage.next')"
+      data-testid="batch-confirm-first"
+      @update:visible="(v) => !v && (batchDeleteStep = 0)"
+      @confirm="goToBatchDeleteFinalConfirm"
+    />
+    <app-confirm-modal
+      :visible="batchDeleteStep === 2"
+      :title="$t('layout.sidebar.batchManage.finalTitle')"
+      :message="$t('layout.sidebar.batchManage.finalMessage', { count: selectedConversationCount })"
+      :confirm-text="$t('layout.sidebar.batchManage.finalConfirm')"
+      :loading="batchDeleteLoading"
+      data-testid="batch-confirm-final"
+      @update:visible="(v) => !v && (batchDeleteStep = 0)"
+      @confirm="confirmBatchDelete"
+    >
+      <!-- 第二次确认列出具体会话名：让用户在真正删除前看到「删的是哪些」 -->
+      <ul class="mt-2 max-h-40 overflow-y-auto rounded-[var(--aicss-radius)] border border-border-c bg-surface-2 px-2 py-1">
+        <li
+          v-for="(name, index) in selectedConversationNames"
+          :key="`${name}-${index}`"
+          class="truncate text-xs leading-6 text-text-2"
+        >
+          {{ name }}
+        </li>
+      </ul>
+    </app-confirm-modal>
   </div>
 </template>
 

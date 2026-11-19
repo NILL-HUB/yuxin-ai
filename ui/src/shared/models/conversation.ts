@@ -66,6 +66,12 @@ export type RecentConversation = {
 
 export type GetRecentConversationsResponse = BaseResponse<RecentConversation[]>
 
+/** 批量删除会话结果：无权 / 不存在 / 已删除的 id 会出现在 `failed_ids`。 */
+export type BatchDeleteConversationsResponse = BaseResponse<{
+  deleted_count: number
+  failed_ids: string[]
+}>
+
 /**
  * 定时任务会话的**按天**分组（后端 `GET /conversations/schedule-groups`）。
  *

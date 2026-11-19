@@ -19,7 +19,7 @@ import { useI18n } from 'vue-i18n'
 import UpdateConversationNameModal from '@/user/layouts/components/UpdateConversationNameModal.vue'
 import UserRecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import { searchConversations, type SearchConversation } from '@/user/services/conversation-search'
-import ScheduleGroupCard from '@/shared/components/chat/ScheduleGroupCard.vue'
+import ScheduleGroupList from '@/shared/components/chat/ScheduleGroupList.vue'
 import { getScheduleGroups } from '@/shared/services/conversation'
 import type { ScheduleGroup } from '@/shared/models/conversation'
 import { useGetRecentConversations, useDeleteConversation } from '@/shared/hooks/use-conversation'
@@ -417,12 +417,7 @@ onMounted(() => {
               <h2 class="search-subtitle text-lg font-bold">{{ t('chat.schedules.task') }}</h2>
             </div>
             <div class="flex flex-col gap-1">
-              <schedule-group-card
-                v-for="group in scheduleGroups"
-                :key="group.schedule_task_id"
-                :group="group"
-                @open-conversation="openScheduleRun"
-              />
+              <schedule-group-list :groups="scheduleGroups" @open-conversation="openScheduleRun" />
             </div>
           </div>
 

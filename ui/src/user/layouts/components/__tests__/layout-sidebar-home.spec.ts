@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   allRecentConversations: [] as Record<string, unknown>[],
   loadRecentConversations: vi.fn(),
   handleDeleteConversation: vi.fn(),
+  batchDeleteConversations: vi.fn(),
 }))
 
 // 用 importOriginal 保留 vue-router 的真实导出：定时任务聚合卡经
@@ -70,6 +71,10 @@ vi.mock('@/shared/hooks/use-conversation', async () => {
     useDeleteConversation: () => ({
       handleDeleteConversation: mocks.handleDeleteConversation,
     }),
+    useBatchDeleteConversations: () => ({
+      loading: ref(false),
+      handleBatchDeleteConversations: mocks.batchDeleteConversations,
+    }),
   }
 })
 
@@ -92,6 +97,14 @@ const mountSidebar = () => {
         'a-doption': slotStub,
         'a-skeleton': slotStub,
         'a-skeleton-line': true,
+        'a-checkbox': {
+          template: '<label class="checkbox-stub"><slot /></label>',
+        },
+        AppConfirmModal: {
+          props: ['visible'],
+          emits: ['confirm', 'update:visible'],
+          template: `<div :data-visible="String(visible)"><button class="confirm-ok" type="button" @click="$emit('confirm')">ok</button><slot /></div>`,
+        },
         UpdateConversationNameModal: true,
         IconHome: true,
         IconHomeFull: true,
@@ -102,6 +115,8 @@ const mountSidebar = () => {
         IconMore: true,
         IconEdit: true,
         IconDelete: true,
+        IconDown: true,
+        IconUp: true,
       },
     },
   })
@@ -115,6 +130,9 @@ describe('LayoutSidebar home navigation', () => {
     mocks.route.path = '/space/apps'
     mocks.route.query = {}
     mocks.route.params = {}
+    mocks.loadRecentConversations.mockReset()
+    mocks.batchDeleteConversations.mockReset()
+    mocks.batchDeleteConversations.mockResolvedValue({ data: { deleted_count: 0, failed_ids: [] } })
     mocks.recentConversations.splice(0, mocks.recentConversations.length)
     if (mocks.recentConversationsRef) {
       mocks.recentConversationsRef.value = []
@@ -239,6 +257,8 @@ describe('LayoutSidebar home navigation', () => {
       source_type: index % 2 === 0 ? 'assistant_agent' : 'app_debugger',
       app_id: index % 2 === 0 ? '' : `app-${index + 1}`,
       message_id: `message-${index + 1}`,
+      // 全部落在「更早」分组，保证分组口径与运行时刻无关
+      latest_message_at: 1,
     }))
     mocks.loadRecentConversations.mockImplementation(async (limit: number) => {
       const nextList = mocks.allRecentConversations.slice(0, limit)
@@ -269,7 +289,8 @@ describe('LayoutSidebar home navigation', () => {
     await flushPromises()
 
     expect(mocks.loadRecentConversations).toHaveBeenCalledWith(40)
-    expect(wrapper.text()).toContain('Conversation 40')
+    // 分组默认只展示 5 条，但分组计数应反映已加载的全部会话
+    expect(wrapper.text()).toContain('40 条')
 
     await list.trigger('scroll')
     await flushPromises()
@@ -291,7 +312,7 @@ describe('LayoutSidebar home navigation', () => {
     await flushPromises()
 
     expect(mocks.loadRecentConversations).toHaveBeenCalledWith(60)
-    expect(wrapper.text()).toContain('Conversation 60')
+    expect(wrapper.text()).toContain('60 条')
     expect(mocks.loadRecentConversations).toHaveBeenCalledTimes(3)
 
     await list.trigger('scroll')
@@ -299,5 +320,184 @@ describe('LayoutSidebar home navigation', () => {
 
     expect(mocks.loadRecentConversations).toHaveBeenCalledTimes(3)
     expect(mocks.loadRecentConversations).not.toHaveBeenCalledWith(80)
+  })
+
+  describe('recent conversation date groups', () => {
+    const atDay = (daysAgo: number, hour = 10) => {
+      const date = new Date()
+      date.setDate(date.getDate() - daysAgo)
+      date.setHours(hour, 0, 0, 0)
+      return Math.floor(date.getTime() / 1000)
+    }
+    const conversation = (index: number, latest_message_at: number) => ({
+      id: `conversation-${index}`,
+      name: `Conversation ${index}`,
+      source_type: 'assistant_agent',
+      app_id: '',
+      message_id: `message-${index}`,
+      latest_message_at,
+    })
+
+    it('groups by date and puts the most recently active conversation first', async () => {
+      mocks.recentConversationsRef!.value = [
+        conversation(1, atDay(10)),
+        conversation(2, atDay(0, 8)),
+        conversation(3, atDay(1)),
+        conversation(4, atDay(0, 16)),
+      ]
+
+      const wrapper = mountSidebar()
+      await flushPromises()
+
+      const groupKeys = wrapper
+        .findAll('[data-testid="sidebar-conversation-group"]')
+        .map((header) => header.attributes('data-group-key'))
+      expect(groupKeys).toEqual(['today', 'yesterday', 'earlier'])
+
+      const rowIds = wrapper
+        .findAll('[data-testid="sidebar-conversation-row"]')
+        .map((row) => row.attributes('data-conversation-id'))
+      expect(rowIds).toEqual(['conversation-4', 'conversation-2', 'conversation-3', 'conversation-1'])
+    })
+
+    it('collapses and expands a date group by clicking its header', async () => {
+      mocks.recentConversationsRef!.value = [
+        conversation(1, atDay(0, 8)),
+        conversation(2, atDay(1)),
+      ]
+
+      const wrapper = mountSidebar()
+      await flushPromises()
+
+      const todayHeader = wrapper
+        .findAll('[data-testid="sidebar-conversation-group"]')
+        .find((header) => header.attributes('data-group-key') === 'today')!
+      expect(todayHeader.attributes('aria-expanded')).toBe('true')
+
+      await todayHeader.trigger('click')
+      await flushPromises()
+
+      expect(todayHeader.attributes('aria-expanded')).toBe('false')
+      expect(wrapper.findAll('[data-testid="sidebar-conversation-row"]')).toHaveLength(1)
+      expect(wrapper.text()).not.toContain('Conversation 1')
+      expect(wrapper.text()).toContain('Conversation 2')
+
+      await todayHeader.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.findAll('[data-testid="sidebar-conversation-row"]')).toHaveLength(2)
+    })
+
+    it('shows five rows per group by default and expands/collapses the rest', async () => {
+      const startOfToday = new Date()
+      startOfToday.setHours(0, 0, 0, 0)
+      mocks.recentConversationsRef!.value = Array.from({ length: 7 }, (_item, index) =>
+        conversation(index + 1, Math.floor(startOfToday.getTime() / 1000) + index * 60),
+      )
+
+      const wrapper = mountSidebar()
+      await flushPromises()
+
+      expect(wrapper.findAll('[data-testid="sidebar-conversation-row"]')).toHaveLength(5)
+
+      await wrapper.get('[data-testid="sidebar-conversation-group-more-today"]').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.findAll('[data-testid="sidebar-conversation-row"]')).toHaveLength(7)
+
+      await wrapper.get('[data-testid="sidebar-conversation-group-less-today"]').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.findAll('[data-testid="sidebar-conversation-row"]')).toHaveLength(5)
+    })
+  })
+
+  describe('recent conversation batch management', () => {
+    const buildConversations = (count: number) => {
+      const now = Math.floor(Date.now() / 1000)
+      return Array.from({ length: count }, (_item, index) => ({
+        id: `conversation-${index + 1}`,
+        name: `Conversation ${index + 1}`,
+        source_type: 'assistant_agent',
+        app_id: '',
+        message_id: `message-${index + 1}`,
+        latest_message_at: now - index,
+      }))
+    }
+
+    it('selects multiple conversations and deletes them in one batch', async () => {
+      mocks.recentConversationsRef!.value = buildConversations(3)
+      mocks.batchDeleteConversations.mockResolvedValue({
+        data: { deleted_count: 3, failed_ids: [] },
+      })
+
+      const wrapper = mountSidebar()
+      await flushPromises()
+
+      await wrapper.get('[data-testid="sidebar-batch-manage-toggle"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="sidebar-batch-toolbar"]').exists()).toBe(true)
+
+      // 管理模式下点行 = 选中，而不是跳转会话
+      await wrapper.findAll('[data-testid="sidebar-conversation-row"]')[0].trigger('click')
+      await flushPromises()
+      expect(mocks.routerPush).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('已选 1 个')
+
+      await wrapper.get('[data-testid="sidebar-batch-select-all"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('已选 3 个')
+
+      await wrapper.get('[data-testid="sidebar-batch-delete"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="batch-confirm-first"]').attributes('data-visible')).toBe('true')
+      // 第一次确认只进入下一步，不能直接删除
+      expect(mocks.batchDeleteConversations).not.toHaveBeenCalled()
+
+      await wrapper.get('[data-testid="batch-confirm-first"] .confirm-ok').trigger('click')
+      await flushPromises()
+
+      const finalConfirm = wrapper.get('[data-testid="batch-confirm-final"]')
+      expect(finalConfirm.attributes('data-visible')).toBe('true')
+      expect(finalConfirm.text()).toContain('Conversation 1')
+      expect(finalConfirm.text()).toContain('Conversation 3')
+
+      await finalConfirm.get('.confirm-ok').trigger('click')
+      await flushPromises()
+
+      expect(mocks.batchDeleteConversations).toHaveBeenCalledWith([
+        'conversation-1',
+        'conversation-2',
+        'conversation-3',
+      ])
+      // 删除成功后退出管理模式并刷新列表
+      expect(wrapper.find('[data-testid="sidebar-batch-toolbar"]').exists()).toBe(false)
+      expect(mocks.loadRecentConversations).toHaveBeenCalled()
+    })
+
+    it('keeps the delete action disabled when nothing is selected and clears selection on exit', async () => {
+      mocks.recentConversationsRef!.value = buildConversations(2)
+
+      const wrapper = mountSidebar()
+      await flushPromises()
+
+      await wrapper.get('[data-testid="sidebar-batch-manage-toggle"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('已选 0 个')
+
+      await wrapper.findAll('[data-testid="sidebar-conversation-row"]')[0].trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('已选 1 个')
+
+      await wrapper.get('[data-testid="sidebar-batch-manage-toggle"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="sidebar-batch-toolbar"]').exists()).toBe(false)
+
+      // 再次进入时选择已清空
+      await wrapper.get('[data-testid="sidebar-batch-manage-toggle"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('已选 0 个')
+      expect(mocks.batchDeleteConversations).not.toHaveBeenCalled()
+    })
   })
 })

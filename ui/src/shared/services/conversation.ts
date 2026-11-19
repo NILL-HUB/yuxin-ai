@@ -1,5 +1,6 @@
 import { get, patch, post } from '@/shared/utils/request'
 import type {
+  BatchDeleteConversationsResponse,
   ConversationCreditsSummary,
   ConversationExecutionTarget,
   GetConversationMessagesWithPageRequest,
@@ -34,6 +35,16 @@ export const getConversationCredits = (conversation_id: string) => {
       body: retentionDays ? { retention_days: retentionDays } : undefined,
     })
   }
+
+// 批量删除会话（服务端逐个软删除 + 入回收站；无权/已删除的 id 在 failed_ids 返回）
+export const batchDeleteConversations = (conversation_ids: string[], retentionDays?: number) => {
+  return post<BatchDeleteConversationsResponse>('/conversations/batch-delete', {
+    body: {
+      conversation_ids,
+      ...(retentionDays ? { retention_days: retentionDays } : {}),
+    },
+  })
+}
 
 // 删除特定会话下的指定消息
 export const deleteMessage = (conversation_id: string, message_id: string) => {

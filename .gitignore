@@ -142,3 +142,6 @@ deliverables/
 # desktop/build/installer.nsh 负责覆盖安装前退出后台进程，必须入库。
 !desktop/build/
 !desktop/build/installer.nsh
+
+# 个人凭据笔记（含真实 API Key，禁止入库）
+/魔搭.txt

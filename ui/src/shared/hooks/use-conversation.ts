@@ -5,6 +5,7 @@ import type {
 } from '@/shared/models/conversation'
 import { mergeChatHistoryMessages } from '@/shared/views/chat-stream'
 import {
+  batchDeleteConversations,
   deleteConversation,
   deleteMessage,
   getRecentConversations,
@@ -110,8 +111,26 @@ export const useDeleteConversation = () => {
   }
 }
 
-export const useDeleteMessage = () => {
-  // 1.定义hooks所需数据
+/** 批量删除会话（入回收站；返回 deleted_count / failed_ids，由调用方决定提示文案）。 */
+export const useBatchDeleteConversations = () => {
+  const loading = ref(false)
+
+  const handleBatchDeleteConversations = async (
+    conversation_ids: string[],
+    retentionDays?: number,
+  ) => {
+    loading.value = true
+    try {
+      return await batchDeleteConversations(conversation_ids, retentionDays)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  return { loading, handleBatchDeleteConversations }
+}
+
+export const useDeleteMessage = () => {  // 1.定义hooks所需数据
   const loading = ref(false)
 
   // 2.定义删除消息处理器

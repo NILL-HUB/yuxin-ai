@@ -285,6 +285,42 @@ def register_routes(quart_app):
             return _err("conversation_not_found", "该会话不存在或被删除", 404)
         return _ok_msg("删除会话成功")
 
+    @quart_app.post("/conversations/batch-delete")
+    async def async_batch_delete_conversations() -> Response:
+        """批量删除会话（软删除 + 回收站；只删除当前账号自己的会话）。
+
+        body: `{conversation_ids: string[], retention_days?: number}`
+        返回: `{deleted_count, failed_ids}` —— 无权 / 不存在 / 已删除的 id
+        跳过并列入 `failed_ids`，不会因单个失败中断整批。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from uuid import UUID
+
+        from internal.exception import ValidateErrorException
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        raw_ids = payload.get("conversation_ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            return _err("invalid_conversation_ids", "请选择要删除的会话", 400)
+        try:
+            conversation_ids = [UUID(str(item)) for item in raw_ids]
+        except (TypeError, ValueError):
+            return _err("invalid_conversation_ids", "conversation_ids 包含非法会话 id", 400)
+
+        try:
+            data = await _to_thread(
+                _get_conversation_service().batch_delete_conversations,
+                conversation_ids,
+                account,
+                retention_days=payload.get("retention_days"),
+            )
+        except ValidateErrorException as exc:
+            return _err("invalid_batch_delete", str(exc), 400)
+        return _ok(data)
+
     @quart_app.post("/conversations/<uuid:conversation_id>/compact")
     async def async_compact_conversation(conversation_id) -> Response:
         """手动压缩会话上下文：生成一条 manual 分段（摘要 + 事实台账）。"""

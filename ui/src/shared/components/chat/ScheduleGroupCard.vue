@@ -40,6 +40,42 @@ const openDates = ref<Record<string, boolean>>({})
 const runsByDate = ref<Record<string, ScheduleGroupRun[]>>({})
 const loadingDate = ref('')
 
+/**
+ * 卡片内的默认限量：任务运行久了日期会很长，单日高频任务明细也会很长，
+ * 全部铺开同样会「无限堆叠」。默认各展示前 N 条，其余按需展开。
+ */
+const VISIBLE_DATES_PER_CARD = 5
+const VISIBLE_RUNS_PER_DATE = 8
+const datesExpanded = ref(false)
+const expandedRunDates = ref<Set<string>>(new Set())
+
+const visibleDates = computed(() =>
+  datesExpanded.value
+    ? props.group.dates
+    : props.group.dates.slice(0, VISIBLE_DATES_PER_CARD),
+)
+const hiddenDateCount = computed(() =>
+  Math.max(0, props.group.dates.length - visibleDates.value.length),
+)
+const visibleRuns = (date: string) => {
+  const runs = runsByDate.value[date] || []
+  return expandedRunDates.value.has(date) ? runs : runs.slice(0, VISIBLE_RUNS_PER_DATE)
+}
+const hiddenRunCount = (date: string) => {
+  const runs = runsByDate.value[date] || []
+  return Math.max(0, runs.length - visibleRuns(date).length)
+}
+const expandRuns = (date: string) => {
+  const next = new Set(expandedRunDates.value)
+  next.add(date)
+  expandedRunDates.value = next
+}
+const collapseRuns = (date: string) => {
+  const next = new Set(expandedRunDates.value)
+  next.delete(date)
+  expandedRunDates.value = next
+}
+
 /** 频率文案：优先用后端可读化（cron_humanized），缺失时退回触发类型 */
 const scheduleText = computed(() => {
   const humanized = (props.group.cron_humanized || '').trim()
@@ -104,7 +140,7 @@ const openConversation = (conversationId: string) => {
     <!-- 日期列表 -->
     <div v-if="isOpen" class="date-list">
       <p v-if="!group.dates.length" class="empty-hint">{{ t('chat.schedules.noRunsYet') }}</p>
-      <div v-for="item in group.dates" :key="item.date" class="date-block">
+      <div v-for="item in visibleDates" :key="item.date" class="date-block">
         <button type="button" class="date-row" @click="toggleDate(item.date)">
           <icon-calendar class="date-ico" />
           <span class="date-text">{{ shortDate(item.date) }}</span>
@@ -118,7 +154,7 @@ const openConversation = (conversationId: string) => {
               {{ t('chat.schedules.noRunsYet') }}
             </p>
             <button
-              v-for="run in runsByDate[item.date] || []"
+              v-for="run in visibleRuns(item.date)"
               :key="run.conversation_id"
               type="button"
               class="run-row"
@@ -127,9 +163,49 @@ const openConversation = (conversationId: string) => {
               <span class="run-time">{{ timeOf(run.created_at) }}</span>
               <span class="run-text">{{ run.ai_message || run.human_message }}</span>
             </button>
+            <button
+              v-if="hiddenRunCount(item.date) > 0"
+              type="button"
+              class="more-row"
+              data-testid="schedule-card-runs-more"
+              @click="expandRuns(item.date)"
+            >
+              <icon-down class="more-ico" />
+              {{ t('chat.schedules.showMore', { count: hiddenRunCount(item.date) }) }}
+            </button>
+            <button
+              v-else-if="expandedRunDates.has(item.date)"
+              type="button"
+              class="more-row is-muted"
+              data-testid="schedule-card-runs-less"
+              @click="collapseRuns(item.date)"
+            >
+              <icon-up class="more-ico" />
+              {{ t('chat.schedules.showLess') }}
+            </button>
           </template>
         </div>
       </div>
+      <button
+        v-if="hiddenDateCount > 0"
+        type="button"
+        class="more-row"
+        data-testid="schedule-card-dates-more"
+        @click="datesExpanded = true"
+      >
+        <icon-down class="more-ico" />
+        {{ t('chat.schedules.showMore', { count: hiddenDateCount }) }}
+      </button>
+      <button
+        v-else-if="datesExpanded && group.dates.length > VISIBLE_DATES_PER_CARD"
+        type="button"
+        class="more-row is-muted"
+        data-testid="schedule-card-dates-less"
+        @click="datesExpanded = false"
+      >
+        <icon-up class="more-ico" />
+        {{ t('chat.schedules.showLess') }}
+      </button>
     </div>
   </div>
 </template>
@@ -278,6 +354,39 @@ const openConversation = (conversationId: string) => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 「展开更多 / 收起」：列表内的轻量行内按钮，不额外套卡片 */
+.more-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: var(--aicss-radius-sm);
+  background: transparent;
+  color: var(--aicss-accent-text);
+  font-family: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.18s ease;
+}
+.more-row:hover {
+  background: var(--aicss-accent-soft);
+}
+.more-row.is-muted {
+  color: var(--aicss-muted);
+}
+.more-row.is-muted:hover {
+  background: var(--aicss-bg-subtle);
+  color: var(--aicss-text);
+}
+
+.more-ico {
+  flex-shrink: 0;
+  font-size: 11px;
 }
 
 .empty-hint {

@@ -6,7 +6,7 @@ import pytest
 
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
 from internal.entity.conversation_entity import InvokeFrom
-from internal.exception import NotFoundException
+from internal.exception import NotFoundException, ValidateErrorException
 from internal.model import Conversation, Message
 from internal.service.conversation_service import ConversationService
 
@@ -937,6 +937,9 @@ class TestConversationServiceBasics:
                 self.filter_calls = []
                 self.order_by_calls = []
 
+            def join(self, *_args, **_kwargs):
+                return self
+
             def filter(self, *args, **_kwargs):
                 self.filter_calls.append(args)
                 return self
@@ -1016,6 +1019,9 @@ class TestConversationServiceBasics:
                 self._all_result = all_result if all_result is not None else []
                 self.filter_calls = []
 
+            def join(self, *_args, **_kwargs):
+                return self
+
             def filter(self, *args, **_kwargs):
                 self.filter_calls.append(args)
                 return self
@@ -1073,6 +1079,9 @@ class TestConversationServiceBasics:
             def __init__(self, all_result=None):
                 self._all_result = all_result if all_result is not None else []
                 self.filter_calls = []
+
+            def join(self, *_args, **_kwargs):
+                return self
 
             def filter(self, *args, **_kwargs):
                 self.filter_calls.append(args)
@@ -1143,6 +1152,39 @@ class TestConversationServiceBasics:
         assert result is conversation
         assert updates == [(conversation, {"is_deleted": True})]
 
+    def test_batch_delete_conversations_should_delete_each_and_report_failures(self, monkeypatch):
+        service = self._build_service()
+        account = SimpleNamespace(id=uuid4())
+        ids = [uuid4(), uuid4(), uuid4()]
+        calls = []
+
+        def fake_delete(conversation_id, _account, *, retention_days=None):
+            calls.append((conversation_id, retention_days))
+            if conversation_id == ids[1]:
+                raise NotFoundException("该会话不存在或被删除")
+            return SimpleNamespace(id=conversation_id)
+
+        monkeypatch.setattr(service, "delete_conversation", fake_delete)
+
+        result = service.batch_delete_conversations(
+            [ids[0], ids[1], ids[0], ids[2]],
+            account,
+            retention_days=7,
+        )
+
+        assert result == {"deleted_count": 2, "failed_ids": [str(ids[1])]}
+        # 重复 id 只删一次；失败项不中断后续删除
+        assert calls == [(ids[0], 7), (ids[1], 7), (ids[2], 7)]
+
+    def test_batch_delete_conversations_should_reject_empty_and_oversized_batches(self):
+        service = self._build_service()
+        account = SimpleNamespace(id=uuid4())
+
+        with pytest.raises(ValidateErrorException):
+            service.batch_delete_conversations([], account)
+        with pytest.raises(ValidateErrorException):
+            service.batch_delete_conversations([uuid4() for _ in range(201)], account)
+
     def test_get_recent_conversations_should_return_assistant_and_debugger_items(self, app_ctx):
         service = self._build_service()
         account_id = uuid4()
@@ -1203,6 +1245,9 @@ class TestConversationServiceBasics:
             def __init__(self, all_result):
                 self._all_result = all_result
 
+            def join(self, *_args, **_kwargs):
+                return self
+
             def filter(self, *_args, **_kwargs):
                 return self
 
@@ -1247,6 +1292,9 @@ class TestConversationServiceBasics:
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation_id=None)
 
         class _Query:
+            def join(self, *_args, **_kwargs):
+                return self
+
             def filter(self, *_args, **_kwargs):
                 return self
 
@@ -1276,6 +1324,9 @@ class TestConversationServiceBasics:
         class _Query:
             def __init__(self, all_result):
                 self._all_result = all_result
+
+            def join(self, *_args, **_kwargs):
+                return self
 
             def filter(self, *_args, **_kwargs):
                 return self
@@ -1326,6 +1377,9 @@ class TestConversationServiceBasics:
             def __init__(self, all_result):
                 self._all_result = all_result
 
+            def join(self, *_args, **_kwargs):
+                return self
+
             def filter(self, *_args, **_kwargs):
                 return self
 
@@ -1372,6 +1426,9 @@ class TestConversationServiceBasics:
         class _Query:
             def __init__(self, all_result):
                 self._all_result = all_result
+
+            def join(self, *_args, **_kwargs):
+                return self
 
             def filter(self, *_args, **_kwargs):
                 return self
@@ -1515,6 +1572,9 @@ class TestConversationServiceBasics:
         service = self._build_service()
 
         class _Query:
+            def join(self, *_args, **_kwargs):
+                return self
+
             def filter(self, *_args, **_kwargs):
                 return self
 
@@ -1565,6 +1625,9 @@ class TestConversationServiceBasics:
         class _Query:
             def __init__(self, all_result):
                 self._all_result = all_result
+
+            def join(self, *_args, **_kwargs):
+                return self
 
             def filter(self, *_args, **_kwargs):
                 return self
@@ -1629,6 +1692,9 @@ class TestConversationServiceBasics:
         class _Query:
             def __init__(self, all_result):
                 self._all_result = all_result
+
+            def join(self, *_args, **_kwargs):
+                return self
 
             def filter(self, *_args, **_kwargs):
                 return self
@@ -1773,6 +1839,9 @@ class TestConversationServiceBasics:
                 self._limit = None
                 self.filter_calls = []
 
+            def join(self, *_args, **_kwargs):
+                return self
+
             def filter(self, *filter_args):
                 self.filter_calls.append(filter_args)
                 created_by = _created_by_filter_value(filter_args)
@@ -1887,6 +1956,9 @@ class TestConversationServiceBasics:
         class _Query:
             def __init__(self, all_result):
                 self._all_result = all_result
+
+            def join(self, *_args, **_kwargs):
+                return self
 
             def filter(self, *_args, **_kwargs):
                 return self
