@@ -103,7 +103,6 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AudioRecorder from 'js-audio-recorder'
 
 import AiMessage from '@/shared/components/AiMessage.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
@@ -113,17 +112,13 @@ import { getDesktopDeviceId } from '@/shared/config'
 import { useAccountStore } from '@/shared/stores/account'
 import { useAudioToText } from '@/shared/hooks/use-audio'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
+import { createAudioRecorder } from '@/shared/utils/audio-recorder'
+import type { AudioRecorderLike } from '@/shared/utils/audio-recorder'
 import { uploadImage } from '@/shared/services/upload-file'
 import { useWidgetChat } from '../use-widget-chat'
 import { homeRoute } from '@/shared/services/assistant-agent'
 import type { HomeRouteCandidate } from '@/shared/services/assistant-agent'
 import { Message } from '@arco-design/web-vue'
-
-type RecorderLike = {
-  start: () => Promise<unknown> | unknown
-  stop: () => Promise<unknown> | unknown
-  getWAVBlob: () => Blob
-}
 
 const props = withDefaults(defineProps<{ initialConversationId?: string }>(), {
   initialConversationId: '',
@@ -175,7 +170,7 @@ const routing = ref(false)
 const candidates = ref<HomeRouteCandidate[]>([])
 const pendingText = ref('')
 const streamEl = ref<HTMLElement | null>(null)
-let recorder: RecorderLike | null = null
+let recorder: AudioRecorderLike | null = null
 
 const chatHint = computed(() =>
   streaming.value ? t('widget.chat.thinking') : t('widget.hint'),
@@ -250,7 +245,7 @@ const startNewFromClarify = async () => {
 
 const startRecord = async () => {
   if (isRecording.value) return
-  recorder = new AudioRecorder() as unknown as RecorderLike
+  recorder = createAudioRecorder()
   try {
     isRecording.value = true
     await recorder.start()
@@ -290,7 +285,15 @@ const startNew = () => {
   pendingText.value = ''
 }
 
-defineExpose({ openConversation, startNew, conversationId })
+/** 收起态胶囊把文字交给对话：走同一套指代路由与发送流程（面板随后展开）。 */
+const sendText = async (text: string) => {
+  const value = text.trim()
+  if (!value || streaming.value) return
+  query.value = value
+  await submit()
+}
+
+defineExpose({ openConversation, startNew, sendText, conversationId })
 
 onMounted(async () => {
   if (props.initialConversationId) {

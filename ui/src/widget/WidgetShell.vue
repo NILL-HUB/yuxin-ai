@@ -1,12 +1,89 @@
 <template>
   <div class="wv-root" :class="{ 'is-expanded': expanded }">
-    <!-- 头部：收起=胶囊，展开=面板顶栏（同一块，主题色，切换零跳变） -->
+    <!-- 头部：收起=胶囊（可就地打字/语音），展开=面板顶栏（主题色，切换零跳变） -->
     <div class="wv-head" style="-webkit-app-region: drag">
       <span class="wv-brand">钰</span>
-      <div class="wv-who">
+
+      <!-- 收起态：文字输入 / 语音模式选择 / 录音中 -->
+      <div v-if="!expanded" class="wv-capsule" style="-webkit-app-region: no-drag">
+        <Transition name="wv-swap" mode="out-in">
+          <div v-if="voiceMenuOpen" key="menu" class="wv-voice-picker">
+            <button type="button" class="wv-voice-opt" @click="startCapsuleRecord">
+              <span class="wv-voice-opt-title">{{ t('widget.capsule.transcribe') }}</span>
+              <span class="wv-voice-opt-hint">{{ t('widget.capsule.transcribeHint') }}</span>
+            </button>
+            <button type="button" class="wv-voice-opt" @click="startLiveVoice">
+              <span class="wv-voice-opt-title">{{ t('widget.capsule.live') }}</span>
+              <span class="wv-voice-opt-hint">{{ t('widget.capsule.liveHint') }}</span>
+            </button>
+            <button
+              type="button"
+              class="wv-capsule-cancel"
+              :aria-label="t('widget.capsule.cancel')"
+              @click="voiceMenuOpen = false"
+            >
+              ×
+            </button>
+          </div>
+
+          <div
+            v-else-if="capsuleRecording"
+            key="recording"
+            class="wv-capsule-recording"
+            @click="stopCapsuleRecord()"
+          >
+            <span class="wv-rec-dot" />
+            <span class="wv-rec-text">{{ t('widget.capsule.listening') }}</span>
+            <span class="wv-rec-hint">{{ t('widget.capsule.tapToStop') }}</span>
+          </div>
+
+          <div v-else-if="capsuleTranscribing" key="transcribing" class="wv-capsule-recording">
+            <span class="wv-rec-dot is-busy" />
+            <span class="wv-rec-text">{{ t('widget.capsule.transcribing') }}</span>
+          </div>
+
+          <input
+            v-else
+            key="input"
+            v-model="capsuleText"
+            class="wv-capsule-input"
+            :placeholder="loggedIn ? t('widget.capsule.placeholder') : t('widget.needLogin')"
+            :readonly="!loggedIn"
+            @keyup.enter="submitCapsule"
+            @click="onCapsuleFocus"
+            @focus="onCapsuleFocus"
+          />
+        </Transition>
+
+        <button
+          v-if="capsuleText.trim() && !voiceMenuOpen && !capsuleRecording"
+          type="button"
+          class="wv-icon wv-capsule-send"
+          :title="t('widget.chat.send')"
+          @click="submitCapsule"
+        >
+          ↑
+        </button>
+        <button
+          v-if="!voiceMenuOpen && !capsuleRecording && !capsuleTranscribing"
+          type="button"
+          class="wv-icon"
+          :title="t('widget.capsule.voice')"
+          @click.stop="voiceMenuOpen = true"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3" />
+            <path d="M6 10.5v1a6 6 0 0 0 12 0v-1M12 17.5V21M8.5 21h7" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- 展开态：标题 + 状态 -->
+      <div v-else class="wv-who">
         <span class="wv-title">小钰</span>
         <span class="wv-sub">{{ statusText }}</span>
       </div>
+
       <div class="wv-actions" style="-webkit-app-region: no-drag">
         <button
           v-if="expanded && loggedIn"
@@ -18,12 +95,12 @@
           ＋
         </button>
         <button
-          v-if="expanded && loggedIn"
+          v-if="loggedIn"
           type="button"
           class="wv-icon wv-bell"
           :class="{ 'has-badge': pendingCount > 0 }"
           :title="t('widget.approvals.pending')"
-          @click="switchTab('approvals')"
+          @click="openApprovals"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 8a6 6 0 1 0-12 0c0 5-2 6.5-2 6.5h16S18 13 18 8Z" />
@@ -67,6 +144,17 @@
             <span class="wv-tab-label">{{ t(tab.labelKey) }}</span>
             <span v-if="tab.key === 'approvals' && pendingCount > 0" class="wv-tab-badge">{{ pendingCount }}</span>
           </button>
+        </div>
+
+        <!-- 实时语音交互（组件内闭环）：胶囊选「实时对话」后展开到此面板 -->
+        <div v-if="liveActive" class="wv-live">
+          <div class="wv-live-head">
+            <span class="wv-live-title">{{ t('widget.capsule.liveTitle') }}</span>
+            <button type="button" class="wv-live-close" @click="closeLive">
+              {{ t('widget.capsule.liveClose') }}
+            </button>
+          </div>
+          <RealtimeVoiceDock active @update:active="closeLive" @error="onLiveError" />
         </div>
 
         <div class="wv-body">
@@ -176,8 +264,14 @@
  * 头部与展开面板共用同一块主题底色（accent 10% + surface），收起/展开零跳变；
  * 窗口展开时可拖动边缘调整尺寸（主进程记忆），收起锁定为胶囊。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { Message } from '@arco-design/web-vue'
+
+import { useAudioToText } from '@/shared/hooks/use-audio'
+import { createAudioRecorder } from '@/shared/utils/audio-recorder'
+import type { AudioRecorderLike } from '@/shared/utils/audio-recorder'
+import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
 
 import { getToolConfirmations } from '@/shared/services/tool-confirmation'
 import { AUTH_REQUIRED_EVENT } from '@/shared/utils/request'
@@ -199,6 +293,15 @@ const expanded = ref(false)
 const loggedIn = ref(Boolean(getStoredCredential()))
 const activeTab = ref<TabKey>('chat')
 const mineView = ref<'root' | 'devices'>('root')
+
+// 收起态胶囊：就地打字 / 语音模式选择 / 录音转写 / 实时语音入口
+const capsuleText = ref('')
+const voiceMenuOpen = ref(false)
+const capsuleRecording = ref(false)
+const capsuleTranscribing = ref(false)
+const liveActive = ref(false)
+const { text: capsuleAudioText, handleAudioToText } = useAudioToText()
+let capsuleRecorder: AudioRecorderLike | null = null
 const visited = ref<Record<TabKey, boolean>>({
   chat: true,
   sessions: false,
@@ -251,7 +354,108 @@ const tutorialDesc = computed(() => {
 
 const toggleExpanded = (next: boolean) => {
   expanded.value = next
+  voiceMenuOpen.value = false
+  if (!next) {
+    // 收起 = 用户不看了：结束录音与实时语音，避免后台继续采集音频。
+    void cancelCapsuleRecord()
+    closeLive()
+  }
   void bridge?.setWidgetExpanded?.(next)
+}
+
+/** 收起态点铃铛：先展开面板再切审批（角标在任何形态都可见）。 */
+const openApprovals = () => {
+  if (!expanded.value) toggleExpanded(true)
+  switchTab('approvals')
+}
+
+const onCapsuleFocus = () => {
+  if (!loggedIn.value) toggleExpanded(true)
+}
+
+const submitCapsule = async () => {
+  const text = capsuleText.value.trim()
+  if (!text) return
+  if (!loggedIn.value) {
+    toggleExpanded(true)
+    return
+  }
+  capsuleText.value = ''
+  voiceMenuOpen.value = false
+  if (!expanded.value) toggleExpanded(true)
+  await nextTick()
+  await chatView.value?.sendText(text)
+}
+
+const startCapsuleRecord = async () => {
+  if (!loggedIn.value) {
+    toggleExpanded(true)
+    return
+  }
+  voiceMenuOpen.value = false
+  const recorder = createAudioRecorder()
+  try {
+    await recorder.start()
+    capsuleRecorder = recorder
+    capsuleRecording.value = true
+  } catch {
+    Message.error(t('widget.capsule.micFailed'))
+  }
+}
+
+/** 结束录音并转写：成功后直接交给对话发送（与移动端「说完即发」一致）。 */
+const stopCapsuleRecord = async (send = true) => {
+  const recorder = capsuleRecorder
+  if (!recorder) return
+  capsuleRecorder = null
+  capsuleRecording.value = false
+  capsuleTranscribing.value = true
+  try {
+    await recorder.stop()
+    await handleAudioToText(recorder.getWAVBlob())
+    const text = capsuleAudioText.value.trim()
+    if (text && send) {
+      capsuleText.value = text
+      await submitCapsule()
+    }
+  } catch {
+    Message.error(t('widget.capsule.transcribeFailed'))
+  } finally {
+    capsuleTranscribing.value = false
+  }
+}
+
+/** 收起时取消：只停录音，不转写不发送。 */
+const cancelCapsuleRecord = async () => {
+  const recorder = capsuleRecorder
+  capsuleRecorder = null
+  capsuleRecording.value = false
+  capsuleTranscribing.value = false
+  if (!recorder) return
+  try {
+    await recorder.stop()
+  } catch {
+    /* 停止失败忽略：麦克风随窗口释放 */
+  }
+}
+
+const startLiveVoice = () => {
+  if (!loggedIn.value) {
+    toggleExpanded(true)
+    return
+  }
+  voiceMenuOpen.value = false
+  liveActive.value = true
+  if (!expanded.value) toggleExpanded(true)
+}
+
+const closeLive = () => {
+  liveActive.value = false
+}
+
+const onLiveError = () => {
+  // 保留面板：dock 内部显示错误态并允许重试，不把用户直接弹回对话。
+  Message.error(t('widget.capsule.liveFailed'))
 }
 
 const switchTab = (key: TabKey) => {
@@ -295,6 +499,8 @@ const onLoggedIn = () => {
   loggedIn.value = true
   activeTab.value = 'chat'
   visited.value.chat = true
+  capsuleText.value = ''
+  voiceMenuOpen.value = false
   void refreshPending()
 }
 
@@ -302,6 +508,10 @@ const onLoggedIn = () => {
 const onLoggedOut = () => {
   loggedIn.value = false
   activeTab.value = 'chat'
+  capsuleText.value = ''
+  voiceMenuOpen.value = false
+  liveActive.value = false
+  void cancelCapsuleRecord()
 }
 
 const openInFull = (target: string | { path: string; query?: Record<string, string> }) => {
@@ -403,6 +613,7 @@ onUnmounted(() => {
   document.documentElement.classList.remove('widget-mode')
   document.body.classList.remove('widget-mode')
   if (pollTimer) window.clearInterval(pollTimer)
+  void cancelCapsuleRecord()
   offReplay?.()
   offMode?.()
   offNavigate?.()
@@ -445,6 +656,178 @@ onUnmounted(() => {
 }
 .is-expanded .wv-head {
   border-bottom-color: var(--aicss-border);
+}
+/* 收起态胶囊：输入条与语音模式选择（就地切换，不溢出 54px 窗口） */
+.wv-capsule {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.wv-capsule-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+  color: var(--aicss-text);
+  padding: 0 12px;
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+.wv-capsule-input:focus {
+  border-color: var(--aicss-accent);
+}
+.wv-capsule-input::placeholder {
+  color: var(--aicss-subtle);
+}
+.wv-capsule-input[readonly] {
+  cursor: pointer;
+  color: var(--aicss-muted);
+}
+.wv-voice-picker {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wv-voice-opt {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 1px solid var(--aicss-border-strong);
+  background: var(--aicss-surface);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.wv-voice-opt:hover {
+  border-color: var(--aicss-accent);
+  background: var(--aicss-accent-soft);
+}
+.wv-voice-opt-title {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--aicss-text);
+}
+.wv-voice-opt-hint {
+  font-size: 9px;
+  color: var(--aicss-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wv-capsule-cancel {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--aicss-muted);
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+.wv-capsule-cancel:hover {
+  background: color-mix(in srgb, var(--aicss-accent) 12%, transparent);
+}
+.wv-capsule-recording {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-danger);
+  background: color-mix(in srgb, var(--aicss-danger) 10%, var(--aicss-surface));
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  cursor: pointer;
+}
+.wv-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--aicss-danger);
+  animation: wv-pulse 1s ease-in-out infinite;
+}
+.wv-rec-dot.is-busy {
+  background: var(--aicss-warning);
+  animation-duration: 1.3s;
+}
+.wv-rec-text {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--aicss-text);
+}
+.wv-rec-hint {
+  margin-left: auto;
+  font-size: 9.5px;
+  color: var(--aicss-muted);
+}
+@keyframes wv-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+/* 输入 ⇄ 语音菜单 ⇄ 录音 的切换动画 */
+.wv-swap-enter-active,
+.wv-swap-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.wv-swap-enter-from {
+  opacity: 0;
+  transform: translateY(6px) scale(0.98);
+}
+.wv-swap-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.98);
+}
+/* 实时语音面板（展开态顶部） */
+.wv-live {
+  flex: 0 0 auto;
+  margin: 8px 12px 0;
+  padding: 10px 12px 12px;
+  border-radius: 16px;
+  border: 1px solid var(--aicss-border-strong);
+  background: var(--aicss-surface);
+}
+.wv-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.wv-live-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--aicss-text);
+}
+.wv-live-close {
+  border: 0;
+  background: transparent;
+  color: var(--aicss-danger);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
 }
 .wv-brand {
   width: 24px;
