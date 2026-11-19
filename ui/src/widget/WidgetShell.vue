@@ -1,10 +1,10 @@
 <template>
   <div class="wv-root" :class="{ 'is-expanded': expanded }">
-    <!-- 头部：收起=胶囊（可就地打字/语音），展开=面板顶栏（主题色，切换零跳变） -->
+    <!-- 头部：收起=胶囊（任务状态栏 + 语音），展开=面板顶栏（主题色，切换零跳变） -->
     <div class="wv-head" style="-webkit-app-region: drag">
       <span class="wv-brand">钰</span>
 
-      <!-- 收起态：文字输入 / 语音模式选择 / 录音中 -->
+      <!-- 收起态：任务状态 / 语音模式选择 / 录音中 -->
       <div v-if="!expanded" class="wv-capsule" style="-webkit-app-region: no-drag">
         <Transition name="wv-swap" mode="out-in">
           <div v-if="voiceMenuOpen" key="menu" class="wv-voice-picker">
@@ -42,28 +42,21 @@
             <span class="wv-rec-text">{{ t('widget.capsule.transcribing') }}</span>
           </div>
 
-          <input
+          <!-- 任务状态栏：不展开也能看到当前进行中的任务（点击展开详情） -->
+          <button
             v-else
-            key="input"
-            v-model="capsuleText"
-            class="wv-capsule-input"
-            :placeholder="loggedIn ? t('widget.capsule.placeholder') : t('widget.needLogin')"
-            :readonly="!loggedIn"
-            @keyup.enter="submitCapsule"
-            @click="onCapsuleFocus"
-            @focus="onCapsuleFocus"
-          />
+            key="status"
+            type="button"
+            class="wv-capsule-status"
+            :title="capsuleStatusTitle"
+            @click="toggleExpanded(true)"
+          >
+            <span class="wv-status-dot" :class="runningTaskCount ? 'is-busy' : 'is-idle'" />
+            <span class="wv-status-text">{{ capsuleStatusText }}</span>
+            <span v-if="runningTaskExtraCount" class="wv-status-more">+{{ runningTaskExtraCount }}</span>
+          </button>
         </Transition>
 
-        <button
-          v-if="capsuleText.trim() && !voiceMenuOpen && !capsuleRecording"
-          type="button"
-          class="wv-icon wv-capsule-send"
-          :title="t('widget.chat.send')"
-          @click="submitCapsule"
-        >
-          ↑
-        </button>
         <button
           v-if="!voiceMenuOpen && !capsuleRecording && !capsuleTranscribing"
           type="button"
@@ -158,7 +151,12 @@
         </div>
 
         <div class="wv-body">
-          <WidgetChatView v-show="activeTab === 'chat'" ref="chatView" @sent="onChatSent" />
+          <WidgetChatView
+            v-show="activeTab === 'chat'"
+            ref="chatView"
+            @sent="onChatSent"
+            @conversation="onChatSent"
+          />
           <WidgetSessionsView
             v-if="visited.sessions"
             v-show="activeTab === 'sessions'"
@@ -264,7 +262,7 @@
  * 头部与展开面板共用同一块主题底色（accent 10% + surface），收起/展开零跳变；
  * 窗口展开时可拖动边缘调整尺寸（主进程记忆），收起锁定为胶囊。
  */
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 
@@ -274,6 +272,8 @@ import type { AudioRecorderLike } from '@/shared/utils/audio-recorder'
 import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
 
 import { getToolConfirmations } from '@/shared/services/tool-confirmation'
+import { listRunningTasks } from '@/shared/services/running-tasks'
+import type { RunningTaskItem } from '@/shared/services/running-tasks'
 import { AUTH_REQUIRED_EVENT } from '@/shared/utils/request'
 import { getStoredCredential } from '@/shared/utils/auth'
 import { getDesktopAppModeBridge, isDesktopAppModeAvailable } from '@/shared/utils/desktop-app-mode'
@@ -294,14 +294,27 @@ const loggedIn = ref(Boolean(getStoredCredential()))
 const activeTab = ref<TabKey>('chat')
 const mineView = ref<'root' | 'devices'>('root')
 
-// 收起态胶囊：就地打字 / 语音模式选择 / 录音转写 / 实时语音入口
-const capsuleText = ref('')
+// 收起态胶囊：运行任务状态栏 / 语音模式选择 / 录音转写 / 实时语音入口
 const voiceMenuOpen = ref(false)
 const capsuleRecording = ref(false)
 const capsuleTranscribing = ref(false)
 const liveActive = ref(false)
 const { text: capsuleAudioText, handleAudioToText } = useAudioToText()
 let capsuleRecorder: AudioRecorderLike | null = null
+
+// 任务状态栏：收起态每 5s 拉当前会话的运行任务（与任务坞同源），让用户不展开
+// 也能看到进度；展开后由面板内任务卡接管，停止轮询。轮询失败保留上次结果。
+const RUNNING_TASK_POLL_MS = 5000
+const RUNNING_TASK_STATUSES = new Set([
+  'running',
+  'queued',
+  'suspended',
+  'stalled',
+  'waiting_person',
+  'killing',
+])
+const capsuleTasks = ref<RunningTaskItem[]>([])
+let taskPollTimer: number | null = null
 const visited = ref<Record<TabKey, boolean>>({
   chat: true,
   sessions: false,
@@ -369,22 +382,66 @@ const openApprovals = () => {
   switchTab('approvals')
 }
 
-const onCapsuleFocus = () => {
-  if (!loggedIn.value) toggleExpanded(true)
+const statusLabelOf = (status: string) => {
+  const key = `taskDock.status.${status}`
+  const label = t(key)
+  return label === key ? t('taskDock.status.running') : label
 }
 
-const submitCapsule = async () => {
-  const text = capsuleText.value.trim()
-  if (!text) return
+const runningTaskCount = computed(() => capsuleTasks.value.length)
+const runningTaskExtraCount = computed(() => Math.max(0, capsuleTasks.value.length - 1))
+const capsuleStatusText = computed(() => {
+  if (!loggedIn.value) return t('widget.needLogin')
+  const task = capsuleTasks.value[0]
+  return task ? `${task.title} · ${statusLabelOf(task.status)}` : t('widget.capsule.idle')
+})
+const capsuleStatusTitle = computed(() => {
+  if (!loggedIn.value) return t('widget.needLogin')
+  const task = capsuleTasks.value[0]
+  return task ? `${task.title} · ${statusLabelOf(task.status)}` : t('widget.capsule.idleHint')
+})
+
+const pollCapsuleTasks = async () => {
+  if (!loggedIn.value || expanded.value || !currentConversationId.value) {
+    capsuleTasks.value = []
+    return
+  }
+  try {
+    const resp = await listRunningTasks(currentConversationId.value)
+    capsuleTasks.value = (resp.data?.items || []).filter((item) =>
+      RUNNING_TASK_STATUSES.has(String(item.status || '')),
+    )
+  } catch {
+    /* 轮询失败保留上次结果，不打扰用户 */
+  }
+}
+
+const restartTaskPolling = () => {
+  if (taskPollTimer !== null) {
+    window.clearInterval(taskPollTimer)
+    taskPollTimer = null
+  }
+  if (expanded.value || !loggedIn.value) {
+    capsuleTasks.value = []
+    return
+  }
+  void pollCapsuleTasks()
+  taskPollTimer = window.setInterval(() => void pollCapsuleTasks(), RUNNING_TASK_POLL_MS)
+}
+
+watch([() => expanded.value, () => currentConversationId.value, loggedIn], restartTaskPolling)
+
+/** 语音转写结果直接交给对话发送（收起态没有输入框可回填）。 */
+const sendCapsuleText = async (text: string) => {
+  const value = text.trim()
+  if (!value) return
   if (!loggedIn.value) {
     toggleExpanded(true)
     return
   }
-  capsuleText.value = ''
-  voiceMenuOpen.value = false
   if (!expanded.value) toggleExpanded(true)
   await nextTick()
-  await chatView.value?.sendText(text)
+  await chatView.value?.sendText(value)
 }
 
 const startCapsuleRecord = async () => {
@@ -415,8 +472,7 @@ const stopCapsuleRecord = async (send = true) => {
     await handleAudioToText(recorder.getWAVBlob())
     const text = capsuleAudioText.value.trim()
     if (text && send) {
-      capsuleText.value = text
-      await submitCapsule()
+      await sendCapsuleText(text)
     }
   } catch {
     Message.error(t('widget.capsule.transcribeFailed'))
@@ -499,7 +555,6 @@ const onLoggedIn = () => {
   loggedIn.value = true
   activeTab.value = 'chat'
   visited.value.chat = true
-  capsuleText.value = ''
   voiceMenuOpen.value = false
   void refreshPending()
 }
@@ -508,7 +563,6 @@ const onLoggedIn = () => {
 const onLoggedOut = () => {
   loggedIn.value = false
   activeTab.value = 'chat'
-  capsuleText.value = ''
   voiceMenuOpen.value = false
   liveActive.value = false
   void cancelCapsuleRecord()
@@ -594,6 +648,7 @@ onMounted(() => {
   }
   void refreshPending()
   pollTimer = window.setInterval(refreshPending, 30_000)
+  restartTaskPolling()
   offMode = bridge?.onAppModeChanged?.((payload) => {
     if (payload.mode === 'widget') {
       void refreshPending()
@@ -613,6 +668,7 @@ onUnmounted(() => {
   document.documentElement.classList.remove('widget-mode')
   document.body.classList.remove('widget-mode')
   if (pollTimer) window.clearInterval(pollTimer)
+  if (taskPollTimer !== null) window.clearInterval(taskPollTimer)
   void cancelCapsuleRecord()
   offReplay?.()
   offMode?.()
@@ -665,28 +721,55 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
 }
-.wv-capsule-input {
+.wv-capsule-status {
   flex: 1;
   min-width: 0;
   height: 34px;
   border-radius: 999px;
   border: 1px solid var(--aicss-border);
   background: var(--aicss-surface);
-  color: var(--aicss-text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 0 12px;
+  cursor: pointer;
   font: inherit;
-  font-size: 12px;
-  outline: none;
+  text-align: left;
 }
-.wv-capsule-input:focus {
+.wv-capsule-status:hover {
   border-color: var(--aicss-accent);
 }
-.wv-capsule-input::placeholder {
-  color: var(--aicss-subtle);
+.wv-status-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
 }
-.wv-capsule-input[readonly] {
-  cursor: pointer;
-  color: var(--aicss-muted);
+.wv-status-dot.is-idle {
+  background: var(--aicss-muted);
+  opacity: 0.55;
+}
+.wv-status-dot.is-busy {
+  background: var(--aicss-accent);
+  animation: wv-pulse 1.2s ease-in-out infinite;
+}
+.wv-status-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--aicss-text-2);
+}
+.wv-status-more {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--aicss-accent-text);
+  background: var(--aicss-accent-soft);
+  border-radius: 999px;
+  padding: 2px 6px;
 }
 .wv-voice-picker {
   flex: 1;

@@ -78,6 +78,7 @@
         size="default"
         @submit="submit"
         @stop="stop"
+        @keydown="onComposerKeydown"
         @upload="triggerFileInput"
         @file-change="onFileChange"
         @remove-image="removeImage"
@@ -101,7 +102,7 @@
  * 组件 · 对话视图：完整对话（流式/工具卡/停止）+ 语音输入。
  * 消息渲染复用 AiMessage / HumanMessage / ChatComposer（与移动端/桌面同源）。
  */
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import AiMessage from '@/shared/components/AiMessage.vue'
@@ -123,7 +124,10 @@ import { Message } from '@arco-design/web-vue'
 const props = withDefaults(defineProps<{ initialConversationId?: string }>(), {
   initialConversationId: '',
 })
-const emit = defineEmits<{ (event: 'sent', conversationId: string): void }>()
+const emit = defineEmits<{
+  (event: 'sent', conversationId: string): void
+  (event: 'conversation', conversationId: string): void
+}>()
 
 const { t } = useI18n()
 const accountStore = useAccountStore()
@@ -163,6 +167,12 @@ const {
   send,
   stop,
 } = useWidgetChat()
+
+// 首轮会话 id 由服务端建会话后立即下发：收起态状态栏要靠它开始轮询任务进度，
+// 不能等整轮流式结束（`sent` 事件在回答完成后才发）。
+watch(conversationId, (id) => {
+  if (id) emit('conversation', id)
+})
 
 const query = ref('')
 const isRecording = ref(false)
@@ -286,6 +296,22 @@ const startNew = () => {
 }
 
 /** 收起态胶囊把文字交给对话：走同一套指代路由与发送流程（面板随后展开）。 */
+const onComposerKeydown = (event: KeyboardEvent) => {
+  // 与完整面板同语义：Enter 发送，Shift+Enter 换行，输入法合成中不拦截。
+  if (
+    event.key !== 'Enter' ||
+    event.shiftKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.isComposing
+  ) {
+    return
+  }
+  event.preventDefault()
+  void submit()
+}
+
 const sendText = async (text: string) => {
   const value = text.trim()
   if (!value || streaming.value) return

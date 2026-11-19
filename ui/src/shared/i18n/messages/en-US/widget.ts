@@ -61,7 +61,8 @@ export default {
     historyFailed: 'Failed to load chat',
   },
   capsule: {
-    placeholder: 'Say something…',
+    idle: 'Idle — ready when you are',
+    idleHint: 'Task progress shows here without expanding',
     voice: 'Voice input',
     transcribe: 'Voice to text',
     transcribeHint: 'Speak, then send as text',

@@ -59,7 +59,8 @@ export default {
     historyFailed: '加载会话失败',
   },
   capsule: {
-    placeholder: '说点什么…',
+    idle: '空闲 · 随时可以安排',
+    idleHint: '不展开也能看到当前任务进度',
     voice: '语音输入',
     transcribe: '语音转写',
     transcribeHint: '说完转成文字',
