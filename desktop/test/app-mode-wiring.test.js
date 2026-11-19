@@ -87,3 +87,28 @@ test('组件不得自成第三形态：不渲染完整对话页/消息流', () =
   assert.ok(!widgetSrc.includes('ChatComposer'), '组件内不应复用完整对话输入组件（消息流应回完整面板）')
   assert.ok(!widgetSrc.includes('ConversationListView'), '组件内不应内嵌会话列表页')
 })
+
+test('收起态状态栏悬停：IPC + preload + 主进程加高接线完整', () => {
+  // 渲染层要临时加高窗口展示任务列表：桥接缺失会表现为「悬停列表被 54px 窗口裁掉」。
+  assert.ok(
+    preloadSrc.includes("setWidgetStatusPeek: (height) => ipcRenderer.invoke('widget:set-status-peek', height)"),
+    'preload 必须暴露 setWidgetStatusPeek',
+  )
+  assert.ok(
+    mainSrc.includes("ipcMain.handle('widget:set-status-peek'"),
+    'main.js 必须注册 widget:set-status-peek',
+  )
+  const start = mainSrc.indexOf('function setWidgetStatusPeek(')
+  assert.ok(start !== -1, 'main.js 缺少 setWidgetStatusPeek')
+  const body = mainSrc.slice(start, start + 1200)
+  assert.ok(body.includes('WIDGET.collapsedHeight + next'), 'peek 高度必须叠加在胶囊高度上')
+  assert.ok(body.includes('sanitizeStatusPeek'), 'peek 高度必须走 sanitizeStatusPeek（上限/负值归一）')
+  assert.ok(body.includes('widgetStatusPeekAnchorY'), 'peek 收起后必须回到悬停前的 y')
+  // 展开/收起要清空 peek，避免切形态后残留加高
+  assert.ok(
+    mainSrc.includes('widgetStatusPeek = 0\n  widgetStatusPeekAnchorY = null'),
+    'setWidgetExpanded 必须重置 peek 高度',
+  )
+  assert.ok(widgetSrc.includes('setWidgetStatusPeek'), 'WidgetShell 必须调用 setWidgetStatusPeek')
+  assert.ok(widgetSrc.includes('openStatusPeek'), 'WidgetShell 必须绑定状态栏悬停展开')
+})

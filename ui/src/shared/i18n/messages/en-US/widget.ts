@@ -63,6 +63,9 @@ export default {
   capsule: {
     idle: 'Idle — ready when you are',
     idleHint: 'Task progress shows here without expanding',
+    multiRunning: '{count} conversations running',
+    untitled: 'Untitled chat',
+    peekHint: 'Hover to see what each conversation is running',
     voice: 'Voice input',
     transcribe: 'Voice to text',
     transcribeHint: 'Speak, then send as text',

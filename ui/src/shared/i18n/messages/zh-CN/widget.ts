@@ -61,6 +61,9 @@ export default {
   capsule: {
     idle: '空闲 · 随时可以安排',
     idleHint: '不展开也能看到当前任务进度',
+    multiRunning: '{count} 个会话正在执行中',
+    untitled: '未命名会话',
+    peekHint: '悬停查看各会话正在执行的任务',
     voice: '语音输入',
     transcribe: '语音转写',
     transcribeHint: '说完转成文字',

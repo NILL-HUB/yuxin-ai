@@ -22,6 +22,16 @@ const WIDGET = {
   maxHeight: 920,
 }
 
+/** 收起态状态栏悬停展开的最大额外高度（任务列表 peek）。 */
+const WIDGET_STATUS_PEEK_MAX = 240
+
+/** 悬停展开高度：非法/负值按 0（收起），上限 WIDGET_STATUS_PEEK_MAX。 */
+function sanitizeStatusPeek(raw) {
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value <= 0) return 0
+  return Math.min(WIDGET_STATUS_PEEK_MAX, Math.round(value))
+}
+
 /** 展开尺寸的合法范围（用户拉宽/拉高后记忆）。 */
 function sanitizeWidgetSize(raw) {
   const width = raw && Number.isFinite(raw.width) ? Math.round(raw.width) : WIDGET.width
@@ -103,6 +113,8 @@ function saveAppMode(filePath, state) {
 }
 
 module.exports = {
+  WIDGET_STATUS_PEEK_MAX,
+  sanitizeStatusPeek,
   DEFAULT_MODE,
   MIN_VISIBLE,
   MODES,

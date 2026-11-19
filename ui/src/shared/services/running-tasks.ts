@@ -27,6 +27,27 @@ export const listRunningTasks = (conversationId: string) => {
   )
 }
 
+/** 账号级运行任务汇总项：每个会话一条「当前在跑什么」。 */
+export interface AccountRunningSession {
+  conversation_id: string
+  title: string
+  task: string
+  status: string
+  started_at: number
+  task_count: number
+}
+
+export interface AccountRunningTasks {
+  sessions: AccountRunningSession[]
+  running_conversation_count: number
+  running_task_count: number
+}
+
+/** 账号级运行任务汇总（桌面组件收起态状态栏 / 悬停列表）。 */
+export const listAccountRunningTasks = () => {
+  return get<BaseResponse<AccountRunningTasks>>('/assistant-agent/running-tasks')
+}
+
 /** 挂起 / 恢复 / 终止一个运行任务。 */
 export const operateRunningTask = (
   conversationId: string,

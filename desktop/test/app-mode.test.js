@@ -8,8 +8,10 @@ const {
   DEFAULT_MODE,
   WIDGET,
   defaultWidgetPosition,
+  WIDGET_STATUS_PEEK_MAX,
   loadAppMode,
   normalizeMode,
+  sanitizeStatusPeek,
   sanitizeWidgetPosition,
   saveAppMode,
 } = require('../app-mode')
@@ -98,4 +100,13 @@ test('sanitizeWidgetSize：记忆尺寸并夹在允许范围内', () => {
   const clampedPath = path.join(dir, 'clamped.json')
   saveAppMode(clampedPath, { widgetSize: { width: 9999, height: 100 } })
   assert.deepEqual(loadAppMode(clampedPath).widgetSize, { width: 900, height: 540 })
+})
+
+
+test('sanitizeStatusPeek：负值归零、上限夹紧（悬停列表高度）', () => {
+  assert.equal(sanitizeStatusPeek(0), 0)
+  assert.equal(sanitizeStatusPeek(-40), 0)
+  assert.equal(sanitizeStatusPeek('nope'), 0)
+  assert.equal(sanitizeStatusPeek(58.6), 59)
+  assert.equal(sanitizeStatusPeek(9999), WIDGET_STATUS_PEEK_MAX)
 })

@@ -1,11 +1,17 @@
 <template>
-  <div class="wv-root" :class="{ 'is-expanded': expanded }">
+  <div class="wv-root" :class="{ 'is-expanded': expanded, 'is-peek': !expanded && peekOpen }">
     <!-- 头部：收起=胶囊（任务状态栏 + 语音），展开=面板顶栏（主题色，切换零跳变） -->
     <div class="wv-head" style="-webkit-app-region: drag">
       <span class="wv-brand">钰</span>
 
       <!-- 收起态：任务状态 / 语音模式选择 / 录音中 -->
-      <div v-if="!expanded" class="wv-capsule" style="-webkit-app-region: no-drag">
+      <div
+        v-if="!expanded"
+        class="wv-capsule"
+        style="-webkit-app-region: no-drag"
+        @mouseenter="openStatusPeek"
+        @mouseleave="closeStatusPeek"
+      >
         <Transition name="wv-swap" mode="out-in">
           <div v-if="voiceMenuOpen" key="menu" class="wv-voice-picker">
             <button type="button" class="wv-voice-opt" @click="startCapsuleRecord">
@@ -51,9 +57,11 @@
             :title="capsuleStatusTitle"
             @click="toggleExpanded(true)"
           >
-            <span class="wv-status-dot" :class="runningTaskCount ? 'is-busy' : 'is-idle'" />
+            <span
+              class="wv-status-dot"
+              :class="runningConversationCount ? 'is-busy' : 'is-idle'"
+            />
             <span class="wv-status-text">{{ capsuleStatusText }}</span>
-            <span v-if="runningTaskExtraCount" class="wv-status-more">+{{ runningTaskExtraCount }}</span>
           </button>
         </Transition>
 
@@ -69,7 +77,32 @@
             <path d="M6 10.5v1a6 6 0 0 0 12 0v-1M12 17.5V21M8.5 21h7" />
           </svg>
         </button>
+
+        <!-- 悬停展开：各会话当前在跑什么（窗口由主进程临时加高，见 setWidgetStatusPeek）。
+             放在胶囊（no-drag）内：drag 区会吞掉鼠标事件，悬停必须绑在可交互容器上。 -->
+        <Transition name="wv-peek">
+          <div v-if="peekOpen && capsuleSessions.length" class="wv-peek">
+            <button
+              v-for="session in capsuleSessions.slice(0, STATUS_PEEK_MAX_ROWS)"
+              :key="session.conversation_id"
+              type="button"
+              class="wv-peek-row"
+              @click="openSessionFromPeek(session)"
+            >
+              <span
+                class="wv-peek-dot"
+                :class="RUNNING_STATUS_CLASS[session.status] || 'is-busy'"
+              />
+              <span class="wv-peek-main">
+                <span class="wv-peek-title">{{ sessionDisplayTitle(session.title) }}</span>
+                <span class="wv-peek-task">{{ session.task }}</span>
+              </span>
+              <span class="wv-peek-status">{{ statusLabelOf(session.status) }}</span>
+            </button>
+          </div>
+        </Transition>
       </div>
+
 
       <!-- 展开态：标题 + 状态 -->
       <div v-else class="wv-who">
@@ -272,8 +305,8 @@ import type { AudioRecorderLike } from '@/shared/utils/audio-recorder'
 import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
 
 import { getToolConfirmations } from '@/shared/services/tool-confirmation'
-import { listRunningTasks } from '@/shared/services/running-tasks'
-import type { RunningTaskItem } from '@/shared/services/running-tasks'
+import { listAccountRunningTasks } from '@/shared/services/running-tasks'
+import type { AccountRunningSession } from '@/shared/services/running-tasks'
 import { AUTH_REQUIRED_EVENT } from '@/shared/utils/request'
 import { getStoredCredential } from '@/shared/utils/auth'
 import { getDesktopAppModeBridge, isDesktopAppModeAvailable } from '@/shared/utils/desktop-app-mode'
@@ -302,19 +335,16 @@ const liveActive = ref(false)
 const { text: capsuleAudioText, handleAudioToText } = useAudioToText()
 let capsuleRecorder: AudioRecorderLike | null = null
 
-// 任务状态栏：收起态每 5s 拉当前会话的运行任务（与任务坞同源），让用户不展开
-// 也能看到进度；展开后由面板内任务卡接管，停止轮询。轮询失败保留上次结果。
+// 任务状态栏：收起态每 5s 拉**账号级**运行任务（跨会话），单会话显示任务、
+// 多会话显示数量；悬停临时加高窗口展示各会话列表。展开后由面板内任务卡接管，
+// 停止轮询。轮询失败保留上次结果。
 const RUNNING_TASK_POLL_MS = 5000
-const RUNNING_TASK_STATUSES = new Set([
-  'running',
-  'queued',
-  'suspended',
-  'stalled',
-  'waiting_person',
-  'killing',
-])
-const capsuleTasks = ref<RunningTaskItem[]>([])
+const STATUS_PEEK_ROW_HEIGHT = 44
+const STATUS_PEEK_MAX_ROWS = 5
+const capsuleSessions = ref<AccountRunningSession[]>([])
+const peekOpen = ref(false)
 let taskPollTimer: number | null = null
+let taskPollRetryTimer: number | null = null
 const visited = ref<Record<TabKey, boolean>>({
   chat: true,
   sessions: false,
@@ -368,6 +398,7 @@ const tutorialDesc = computed(() => {
 const toggleExpanded = (next: boolean) => {
   expanded.value = next
   voiceMenuOpen.value = false
+  closeStatusPeek()
   if (!next) {
     // 收起 = 用户不看了：结束录音与实时语音，避免后台继续采集音频。
     void cancelCapsuleRecord()
@@ -388,29 +419,70 @@ const statusLabelOf = (status: string) => {
   return label === key ? t('taskDock.status.running') : label
 }
 
-const runningTaskCount = computed(() => capsuleTasks.value.length)
-const runningTaskExtraCount = computed(() => Math.max(0, capsuleTasks.value.length - 1))
+/** 会话默认名不进 UI：服务端未命名时是 "New Conversation"。 */
+const sessionDisplayTitle = (title: string) => {
+  const value = String(title || '').trim()
+  return !value || value === 'New Conversation' ? t('widget.capsule.untitled') : value
+}
+
+const RUNNING_STATUS_CLASS: Record<string, string> = {
+  suspended: 'is-warn',
+  stalled: 'is-warn',
+  waiting_person: 'is-warn',
+}
+
+const runningConversationCount = computed(() => capsuleSessions.value.length)
 const capsuleStatusText = computed(() => {
   if (!loggedIn.value) return t('widget.needLogin')
-  const task = capsuleTasks.value[0]
-  return task ? `${task.title} · ${statusLabelOf(task.status)}` : t('widget.capsule.idle')
+  if (!capsuleSessions.value.length) return t('widget.capsule.idle')
+  if (capsuleSessions.value.length === 1) {
+    const session = capsuleSessions.value[0]
+    return `${session.task} · ${statusLabelOf(session.status)}`
+  }
+  return t('widget.capsule.multiRunning', { count: capsuleSessions.value.length })
 })
 const capsuleStatusTitle = computed(() => {
   if (!loggedIn.value) return t('widget.needLogin')
-  const task = capsuleTasks.value[0]
-  return task ? `${task.title} · ${statusLabelOf(task.status)}` : t('widget.capsule.idleHint')
+  if (!capsuleSessions.value.length) return t('widget.capsule.idleHint')
+  if (capsuleSessions.value.length === 1) {
+    const session = capsuleSessions.value[0]
+    return `${sessionDisplayTitle(session.title)} · ${session.task}`
+  }
+  return t('widget.capsule.peekHint')
 })
 
-const pollCapsuleTasks = async () => {
-  if (!loggedIn.value || expanded.value || !currentConversationId.value) {
-    capsuleTasks.value = []
+const peekHeight = computed(
+  () =>
+    Math.min(capsuleSessions.value.length, STATUS_PEEK_MAX_ROWS) * STATUS_PEEK_ROW_HEIGHT + 14,
+)
+
+/** 悬停列表高度同步给主进程：窗口在收起态临时加高，收起后恢复胶囊高度。 */
+const syncStatusPeek = async () => {
+  await nextTick()
+  void bridge?.setWidgetStatusPeek?.(peekOpen.value ? peekHeight.value : 0)
+}
+
+const openStatusPeek = () => {
+  if (expanded.value || !capsuleSessions.value.length) return
+  peekOpen.value = true
+  void syncStatusPeek()
+}
+
+const closeStatusPeek = () => {
+  if (!peekOpen.value) return
+  peekOpen.value = false
+  void syncStatusPeek()
+}
+
+const pollCapsuleSessions = async () => {
+  if (!loggedIn.value || expanded.value) {
+    capsuleSessions.value = []
     return
   }
   try {
-    const resp = await listRunningTasks(currentConversationId.value)
-    capsuleTasks.value = (resp.data?.items || []).filter((item) =>
-      RUNNING_TASK_STATUSES.has(String(item.status || '')),
-    )
+    const resp = await listAccountRunningTasks()
+    capsuleSessions.value = resp.data?.sessions || []
+    if (peekOpen.value) void syncStatusPeek()
   } catch {
     /* 轮询失败保留上次结果，不打扰用户 */
   }
@@ -422,14 +494,31 @@ const restartTaskPolling = () => {
     taskPollTimer = null
   }
   if (expanded.value || !loggedIn.value) {
-    capsuleTasks.value = []
+    capsuleSessions.value = []
+    closeStatusPeek()
     return
   }
-  void pollCapsuleTasks()
-  taskPollTimer = window.setInterval(() => void pollCapsuleTasks(), RUNNING_TASK_POLL_MS)
+  void pollCapsuleSessions()
+  // run 可能刚创建：收起后补一次，避免状态栏要等下一个 5s tick 才显示任务。
+  if (taskPollRetryTimer !== null) window.clearTimeout(taskPollRetryTimer)
+  taskPollRetryTimer = window.setTimeout(() => {
+    taskPollRetryTimer = null
+    void pollCapsuleSessions()
+  }, 1200)
+  taskPollTimer = window.setInterval(() => void pollCapsuleSessions(), RUNNING_TASK_POLL_MS)
 }
 
-watch([() => expanded.value, () => currentConversationId.value, loggedIn], restartTaskPolling)
+watch([() => expanded.value, loggedIn], restartTaskPolling)
+
+/** 点悬停列表里的会话：展开并切到该会话，继续看进度。 */
+const openSessionFromPeek = async (session: AccountRunningSession) => {
+  closeStatusPeek()
+  toggleExpanded(true)
+  await nextTick()
+  await chatView.value?.openConversation(session.conversation_id)
+  currentConversationId.value = session.conversation_id
+  switchTab('chat')
+}
 
 /** 语音转写结果直接交给对话发送（收起态没有输入框可回填）。 */
 const sendCapsuleText = async (text: string) => {
@@ -669,6 +758,7 @@ onUnmounted(() => {
   document.body.classList.remove('widget-mode')
   if (pollTimer) window.clearInterval(pollTimer)
   if (taskPollTimer !== null) window.clearInterval(taskPollTimer)
+  if (taskPollRetryTimer !== null) window.clearTimeout(taskPollRetryTimer)
   void cancelCapsuleRecord()
   offReplay?.()
   offMode?.()
@@ -700,6 +790,7 @@ onUnmounted(() => {
 
 /* 头部：主题色（accent 10% + surface）；收起与展开共用，切换零跳变 */
 .wv-head {
+  position: relative;
   flex: 0 0 auto;
   height: 54px;
   padding: 0 8px 0 12px;
@@ -761,15 +852,6 @@ onUnmounted(() => {
   white-space: nowrap;
   font-size: 11.5px;
   color: var(--aicss-text-2);
-}
-.wv-status-more {
-  flex: 0 0 auto;
-  font-size: 9.5px;
-  font-weight: 700;
-  color: var(--aicss-accent-text);
-  background: var(--aicss-accent-soft);
-  border-radius: 999px;
-  padding: 2px 6px;
 }
 .wv-voice-picker {
   flex: 1;
@@ -882,6 +964,99 @@ onUnmounted(() => {
 .wv-swap-leave-to {
   opacity: 0;
   transform: translateY(-6px) scale(0.98);
+}
+/* 悬停任务列表：窗口被主进程临时加高；头部保持胶囊观感，列表是独立卡片 */
+.wv-root.is-peek {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.wv-root.is-peek .wv-head {
+  border-radius: 32px;
+  border: 1px solid var(--aicss-border);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.22);
+}
+.wv-peek {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 10px;
+  right: 10px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  max-height: 234px;
+  overflow-y: auto;
+  border-radius: 16px;
+  border: 1px solid var(--aicss-border-strong);
+  background: var(--aicss-surface);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.18);
+}
+.wv-peek-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 42px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.wv-peek-row:hover {
+  background: var(--aicss-accent-soft);
+}
+.wv-peek-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--aicss-accent);
+  animation: wv-pulse 1.2s ease-in-out infinite;
+}
+.wv-peek-dot.is-warn {
+  background: var(--aicss-warning);
+}
+.wv-peek-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.wv-peek-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--aicss-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wv-peek-task {
+  font-size: 10.5px;
+  color: var(--aicss-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wv-peek-status {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--aicss-accent-text);
+}
+.wv-peek-enter-active,
+.wv-peek-leave-active {
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.wv-peek-enter-from,
+.wv-peek-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
 }
 /* 实时语音面板（展开态顶部） */
 .wv-live {

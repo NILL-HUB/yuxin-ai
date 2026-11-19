@@ -268,7 +268,10 @@ Electron 主进程（desktop/main.js，唯一入口）
 - **默认执行位置 = 本机**：组件新会话用 `getDesktopDeviceId()`（`__DESKTOP_CONFIG__.deviceId`）作为 `device_id`，由 `use-assistant-agent` 的单一权威回退逻辑兜底；**已有会话不传 device_id**（保持服务端 `conversation.desktop_device_id` 绑定，避免续聊云端会话被静默改绑）；Web 构建无该配置 → 默认云端。composer 下方标签随位置显示「我的电脑 / 云端」。
 - **附件上传**：组件输入区复用 `useChatImageUpload` + `uploadImage`（最多 5 张，成功后缩略图预览、可移除），支持「纯图片无文字」发送；上传按钮不再禁用。
 - **收起态胶囊（2026-11-19）**：54px 胶囊内就地完成「任务进度 / 语音 / 通知」，不展开也能用：
-  - **任务状态栏**（替代输入框）：显示当前会话进行中的任务文本（`<标题> · <状态>`，多条显示首条 + `+N`）；数据源与任务坞同源（`GET /assistant-agent/conversations/<id>/running-tasks`，仅收起态每 5s 轮询、失败保留上次结果）；空闲显示「空闲 · 随时可以安排」；点击状态栏直接展开面板。**边界**：只覆盖组件当前会话的运行任务，完整面板/其他会话发起的任务不在状态栏展示；
+  - **任务状态栏**（替代输入框）：**跨会话**显示账号级进行中任务（`GET /assistant-agent/running-tasks`，与任务坞同一数据源：活动 run + 活跃子任务，按会话聚合）：
+    - 单会话 → `<任务> · <状态>`；多会话 → `<N> 个会话正在执行中`；空闲 → 「空闲 · 随时可以安排」；点击状态栏展开面板；
+    - **悬停展开列表**：每行「会话名 — 当前任务 — 状态」，点击某行展开并切到该会话。收起态窗口只有 54px，列表由主进程 `setWidgetStatusPeek` **临时加高**（上限 240px、收起后回到悬停前位置；不写入展开尺寸记忆），渲染层随列表行数同步高度；
+    - 仅收起态每 5s 轮询、展开即停、失败保留上次结果；
   - 麦克风按钮 → 胶囊内**就地滑出两个选项**（不弹层，避免溢出 54px 窗口）：**语音转写**（点一下开始、再点一下结束，转写完成自动发送）与 **实时对话**（展开面板 + `RealtimeVoiceDock`，收起即断开采集）；
   - 实时语音链路：`RealtimeVoiceDock` → Socket.IO `/rt-voice`。桌面端页面是 `file://`，握手 Origin 为 `null` / `file://`，服务端 `resolve_socketio_origins()`（`api/internal/extension/socketio_extension.py`）**只对 Socket.IO** 放行这两个本地 Origin；HTTP CORS 白名单不变，连接仍需 JWT 认证。此前未放行 → 实时语音一打开就断开（2026-11-19 实测并修复）。
   - 通知铃铛在两种形态都常显并带未读角标，点击展开直达审批页；

@@ -29,6 +29,7 @@ const {
   WIDGET,
   loadAppMode,
   normalizeMode,
+  sanitizeStatusPeek,
   sanitizeWidgetPosition,
   sanitizeWidgetSize,
   saveAppMode,
@@ -83,6 +84,9 @@ let appModeState = {
 }
 let widgetWindow = null
 let widgetExpanded = false
+// 收起态状态栏悬停展开的额外高度（0=胶囊基准高度）；不写入尺寸记忆。
+let widgetStatusPeek = 0
+let widgetStatusPeekAnchorY = null
 let widgetMoveTimer = null
 let deviceIdFilePath = null
 let bridgeAccessInfo = null
@@ -284,6 +288,9 @@ function openInFullPanel(target) {
 /** 展开/收起组件窗口（宽度不变，高度在胶囊与面板之间切换）。 */
 function setWidgetExpanded(expanded) {
   widgetExpanded = expanded === true
+  // 展开/收起都回到基准高度：peek 只是收起态悬停的临时加高。
+  widgetStatusPeek = 0
+  widgetStatusPeekAnchorY = null
   if (!widgetWindow || widgetWindow.isDestroyed()) return widgetExpanded
   const current = widgetWindow.getBounds()
   const size = widgetExpanded
@@ -304,6 +311,32 @@ function setWidgetExpanded(expanded) {
   widgetWindow.setBounds({ x: current.x, y, width: size.width, height: size.height })
   broadcastAppMode()
   return widgetExpanded
+}
+
+/** 收起态状态栏悬停：临时加高窗口显示任务列表（不改展开态/尺寸记忆）。 */
+function setWidgetStatusPeek(height) {
+  const next = widgetExpanded ? 0 : sanitizeStatusPeek(height)
+  if (!widgetWindow || widgetWindow.isDestroyed()) {
+    widgetStatusPeek = next
+    return widgetStatusPeek
+  }
+  const current = widgetWindow.getBounds()
+  if (next > 0 && widgetStatusPeek === 0) widgetStatusPeekAnchorY = current.y
+  widgetStatusPeek = next
+  const targetHeight = WIDGET.collapsedHeight + next
+  const display = screen.getDisplayMatching(current) || screen.getPrimaryDisplay()
+  const area = display.workArea
+  // 以悬停前的 y 为锚点：靠近屏幕底部时临时上移，收起后回到原位。
+  const anchorY = widgetStatusPeekAnchorY ?? current.y
+  const y = Math.max(area.y, Math.min(anchorY, area.y + area.height - targetHeight))
+  widgetWindow.setBounds({
+    x: current.x,
+    y,
+    width: WIDGET.collapsedWidth,
+    height: targetHeight,
+  })
+  if (next === 0) widgetStatusPeekAnchorY = null
+  return widgetStatusPeek
 }
 
 /**
@@ -1902,6 +1935,7 @@ app.whenReady().then(async () => {
     return appModePayload()
   })
   ipcMain.handle('widget:set-expanded', (_event, expanded) => setWidgetExpanded(expanded))
+  ipcMain.handle('widget:set-status-peek', (_event, height) => setWidgetStatusPeek(height))
   ipcMain.handle('widget:open-in-full', (_event, target) => {
     openInFullPanel(target)
     return true

@@ -27,6 +27,8 @@ export interface DesktopAppModeBridge {
     tutorialDone?: boolean
   }) => Promise<DesktopAppModeState>
   setWidgetExpanded?: (expanded: boolean) => Promise<boolean>
+  /** 收起态状态栏悬停：临时加高窗口（0=恢复胶囊高度）。 */
+  setWidgetStatusPeek?: (height: number) => Promise<number>
   openInFullPanel?: (target: DesktopNavigateTarget | string) => Promise<boolean>
   onAppModeChanged?: (callback: (payload: DesktopAppModeState) => void) => () => void
   onReplayTutorial?: (callback: () => void) => () => void
