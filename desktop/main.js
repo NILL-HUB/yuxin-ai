@@ -215,7 +215,9 @@ function createWidgetWindow() {
     fullscreenable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
-    hasShadow: true,
+    // 透明窗口的系统阴影在 Windows 上按**矩形**绘制，会在圆角外露出四角黑边；
+    // 阴影改由页面 CSS 提供（窗口内留白不足以承载时宁可不要阴影）。
+    hasShadow: false,
     show: false,
     title: '钰见我组件',
     icon: resolveAppIconPath(__dirname),

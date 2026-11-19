@@ -387,11 +387,11 @@ onUnmounted(() => {
   flex-direction: column;
   color: var(--aicss-text);
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif);
-  border-radius: 24px;
+  border-radius: 32px;
   overflow: hidden;
   background: var(--aicss-surface);
   border: 1px solid var(--aicss-border);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.22);
 }
 
 /* 头部：主题色（accent 10% + surface）；收起与展开共用，切换零跳变 */
