@@ -319,7 +319,14 @@ function setWidgetExpanded(expanded) {
 
 /** 收起态状态栏悬停：临时加高窗口显示任务列表（不改展开态/尺寸记忆）。 */
 function setWidgetStatusPeek(height) {
-  const next = widgetExpanded ? 0 : sanitizeStatusPeek(height)
+  // 展开态尺寸由 setWidgetExpanded 唯一管理：这里再 setBounds 会把面板压回胶囊高度
+  // （历史 bug：点头像展开的同一帧里 closeProfilePeek 触发 peek(0)，面板闪现后被压扁）。
+  if (widgetExpanded) {
+    widgetStatusPeek = 0
+    widgetStatusPeekAnchorY = null
+    return 0
+  }
+  const next = sanitizeStatusPeek(height)
   if (!widgetWindow || widgetWindow.isDestroyed()) {
     widgetStatusPeek = next
     return widgetStatusPeek

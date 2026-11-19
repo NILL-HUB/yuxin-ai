@@ -14,7 +14,7 @@
           class="wv-brand"
           :aria-label="displayName"
           :title="displayName"
-          @click="toggleExpanded(true)"
+          @click="openMine"
         >
           <img v-if="avatarUrl" :src="avatarUrl" alt="" class="wv-brand-img" />
           <span v-else>{{ avatarText }}</span>
@@ -222,6 +222,7 @@
             ref="chatView"
             @sent="onChatSent"
             @conversation="onChatSent"
+            @live-voice="startLiveVoice"
           />
           <WidgetSessionsView
             v-if="visited.sessions"
@@ -453,6 +454,12 @@ const toggleExpanded = (next: boolean) => {
     void cancelCapsuleRecord()
   }
   void bridge?.setWidgetExpanded?.(next)
+}
+
+/** 点头像：展开面板并进入「我的」（与铃铛→审批 同语义）。 */
+const openMine = () => {
+  if (!expanded.value) toggleExpanded(true)
+  switchTab('mine')
 }
 
 /** 收起态点铃铛：先展开面板再切审批（角标在任何形态都可见）。 */
@@ -891,8 +898,8 @@ onUnmounted(() => {
   background:
     linear-gradient(
       180deg,
-      color-mix(in srgb, var(--aicss-surface) 84%, transparent),
-      color-mix(in srgb, var(--aicss-surface) 64%, transparent)
+      color-mix(in srgb, var(--aicss-surface) 92%, transparent),
+      color-mix(in srgb, var(--aicss-surface) 82%, transparent)
     );
   backdrop-filter: blur(22px) saturate(1.6);
   -webkit-backdrop-filter: blur(22px) saturate(1.6);
@@ -924,12 +931,11 @@ onUnmounted(() => {
       color-mix(in srgb, var(--aicss-surface) 84%, transparent),
       color-mix(in srgb, var(--aicss-surface) 64%, transparent)
     );
-  backdrop-filter: blur(22px) saturate(1.6);
-  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  /* 透明窗口不启用 backdrop-filter：采样不到背后内容，部分版本会输出暗色矩形 */
   box-shadow:
-    0 10px 26px rgba(0, 0, 0, 0.18),
     inset 0 1px 0 color-mix(in srgb, var(--color-white) 55%, transparent),
-    inset 0 0 0 1px color-mix(in srgb, var(--color-white) 12%, transparent);
+    inset 0 0 0 1px color-mix(in srgb, var(--color-white) 12%, transparent),
+    inset 0 -10px 18px -14px rgba(0, 0, 0, 0.22);
 }
 .wv-root.is-expanded {
   border-radius: 32px;
@@ -1080,7 +1086,9 @@ onUnmounted(() => {
   border-radius: 14px;
   border: 1px solid var(--aicss-border-strong);
   background: var(--aicss-surface);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.16);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--color-white) 55%, transparent),
+    inset 0 -8px 14px -12px rgba(0, 0, 0, 0.18);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1157,12 +1165,10 @@ onUnmounted(() => {
   overflow-y: auto;
   border-radius: 16px;
   border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 80%, transparent);
-  background: color-mix(in srgb, var(--aicss-surface) 94%, transparent);
-  backdrop-filter: blur(18px) saturate(1.5);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  background: color-mix(in srgb, var(--aicss-surface) 97%, transparent);
   box-shadow:
-    0 18px 40px rgba(0, 0, 0, 0.28),
-    inset 0 1px 0 color-mix(in srgb, var(--color-white) 45%, transparent);
+    inset 0 1px 0 color-mix(in srgb, var(--color-white) 45%, transparent),
+    inset 0 -10px 18px -16px rgba(0, 0, 0, 0.2);
 }
 .wv-peek-row {
   display: flex;
@@ -1296,12 +1302,10 @@ onUnmounted(() => {
   padding: 10px;
   border-radius: 14px;
   border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 80%, transparent);
-  background: color-mix(in srgb, var(--aicss-surface) 94%, transparent);
-  backdrop-filter: blur(18px) saturate(1.5);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  background: color-mix(in srgb, var(--aicss-surface) 97%, transparent);
   box-shadow:
-    0 16px 36px rgba(0, 0, 0, 0.26),
-    inset 0 1px 0 color-mix(in srgb, var(--color-white) 48%, transparent);
+    inset 0 1px 0 color-mix(in srgb, var(--color-white) 48%, transparent),
+    inset 0 -10px 18px -16px rgba(0, 0, 0, 0.2);
 }
 /* 桥接头像与卡片之间的 8px 间隙：鼠标穿过去不算离开，避免卡片闪退 */
 .wv-profile::before {

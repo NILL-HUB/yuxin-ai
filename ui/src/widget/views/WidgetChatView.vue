@@ -74,6 +74,7 @@
         :upload-loading="uploadFileLoading"
         :audio-to-text-loading="audioToTextLoading"
         :is-recording="isRecording"
+        :voice-modes="['transcribe', 'interactive']"
         :allow-submit-while-streaming="false"
         size="default"
         @submit="submit"
@@ -84,6 +85,7 @@
         @remove-image="removeImage"
         @start-record="startRecord"
         @stop-record="stopRecord"
+        @voice-interactive="emit('liveVoice')"
       />
       <input ref="fileInput" type="file" accept="image/*" class="wc-file" @change="onFileChange" />
       <div class="wc-meta">
@@ -127,6 +129,8 @@ const props = withDefaults(defineProps<{ initialConversationId?: string }>(), {
 const emit = defineEmits<{
   (event: 'sent', conversationId: string): void
   (event: 'conversation', conversationId: string): void
+  /** 展开态语音菜单选「互动式对话」：交给容器启动实时语音面板 */
+  (event: 'liveVoice'): void
 }>()
 
 const { t } = useI18n()

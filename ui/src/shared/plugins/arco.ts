@@ -10,7 +10,7 @@ import ConfigProvider from '@arco-design/web-vue/es/config-provider'
 import DatePicker from '@arco-design/web-vue/es/date-picker'
 import Divider from '@arco-design/web-vue/es/divider'
 import Drawer from '@arco-design/web-vue/es/drawer'
-import Dropdown from '@arco-design/web-vue/es/dropdown'
+import Dropdown, { Doption } from '@arco-design/web-vue/es/dropdown'
 import Empty from '@arco-design/web-vue/es/empty'
 import Form from '@arco-design/web-vue/es/form'
 import Grid from '@arco-design/web-vue/es/grid'
@@ -299,6 +299,9 @@ export function installArco(app: App) {
   arcoComponents.forEach((component) => {
     app.use(component)
   })
+  // 子组件不会随父组件 install：语音模式菜单用 <a-doption>（语音转写/实时对话），
+  // 未注册会渲染成未知元素、菜单空白。
+  app.component('Doption', Doption)
 
   arcoIcons.forEach(([name, component]) => {
     app.component(name, component)
