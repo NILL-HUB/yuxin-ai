@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from injector import inject
@@ -24,6 +26,11 @@ from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
 logger = logging.getLogger(__name__)
+
+# 精判专用有界执行器：槽位占满时不排队、直接降级反问，避免模型故障转移
+# 留下的长尾线程无限堆积（见 `_invoke_with_timeout`）。
+_JUDGE_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="home-route-judge")
+_JUDGE_SLOTS = threading.BoundedSemaphore(2)
 
 # 指代信号：出现这些词，才值得付出「检索 + 精判」的延迟。
 REFERENCE_MARKERS = (
@@ -35,6 +42,15 @@ REFERENCE_MARKERS = (
     "接着",
     "那个",
     "那些",
+    # 「那+量词」省略指代：「春天那篇短文呢」「那个文档」都是同一类省略表达。
+    "那篇",
+    "那首",
+    "那段",
+    "那份",
+    "那次",
+    "那张",
+    "那条",
+    "那件",
     "还没",
     "怎么样了",
     "做完没",
@@ -59,6 +75,52 @@ REFERENCE_MARKERS = (
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _WORD_RE = re.compile(r"[A-Za-z0-9_]{2,}")
 
+# 中文虚词/指代/疑问字与词组。不过滤时几乎每个会话都会命中（实测：「春天那篇
+# 短文呢」的 top1 会是 recent_text 最长的那条会话），候选排序被噪声主导。
+_STOP_SINGLES = frozenset(
+    "的了是在有和与就都也还很太最更没不我你他她它这那哪个些么呢吗吧啊呀哦嗯"
+    "把被给让对从到向于为以而且但或如所因然又将已请帮看下点儿要会能可需"
+    "什怎怎样如何谁哪"
+)
+_STOP_BIGRAMS = frozenset(
+    {
+        "那个",
+        "那些",
+        "这个",
+        "这些",
+        "哪个",
+        "哪些",
+        "什么",
+        "怎么",
+        "怎样",
+        "如何",
+        "一下",
+        "之前",
+        "上次",
+        "刚才",
+        "刚刚",
+        "继续",
+        "接着",
+        "好了",
+        "完了",
+        "的吗",
+        "了没",
+        "了吗",
+        "做完",
+        "弄好",
+        "请问",
+        "帮我",
+        "看看",
+        "可以",
+        "一个",
+        "现在",
+        "今天",
+        "昨天",
+        "明天",
+        "时候",
+    }
+)
+
 
 @dataclass(frozen=True)
 class RouteDecision:
@@ -79,12 +141,15 @@ def has_reference_marker(query: str) -> bool:
 
 def _terms(text: str) -> tuple[set[str], set[str], set[str]]:
     raw = str(text or "")
-    singles = set(_CJK_RE.findall(raw))
+    chars = _CJK_RE.findall(raw)
+    singles = {char for char in chars if char not in _STOP_SINGLES}
     words = {word.lower() for word in _WORD_RE.findall(raw)}
     bigrams = {
-        raw[index : index + 2]
-        for index in range(len(raw) - 1)
-        if _CJK_RE.match(raw[index]) and _CJK_RE.match(raw[index + 1])
+        chars[index] + chars[index + 1]
+        for index in range(len(chars) - 1)
+        if chars[index] not in _STOP_SINGLES
+        and chars[index + 1] not in _STOP_SINGLES
+        and chars[index] + chars[index + 1] not in _STOP_BIGRAMS
     }
     return singles, words, bigrams
 
@@ -111,17 +176,17 @@ def score_candidate(
 
     title_score = (
         2.0 * len(q_bigrams & t_bigrams)
-        + 1.0 * len(q_single & t_single)
+        + 0.6 * len(q_single & t_single)
         + 1.5 * len(q_words & t_words)
     )
     recent_score = (
         2.0 * len(q_bigrams & r_bigrams)
-        + 1.0 * len(q_single & r_single)
+        + 0.6 * len(q_single & r_single)
         + 1.5 * len(q_words & r_words)
     )
     summary_score = (
         2.0 * len(q_bigrams & s_bigrams)
-        + 1.0 * len(q_single & s_single)
+        + 0.6 * len(q_single & s_single)
         + 1.5 * len(q_words & s_words)
     )
     return title_score * 2.0 + recent_score * 0.8 + summary_score * 0.6
@@ -288,15 +353,18 @@ class HomeSessionRouter(BaseService):
         )
 
     def _load_recent_sessions(self, account, *, limit: int = 30) -> list[dict]:
-        """最近会话（标题 + 最近两条消息 + 最新段摘要），口径与最近会话列表一致。"""
-        from internal.entity.conversation_entity import InvokeFrom
-        from internal.model import (
-            Conversation,
-            ConversationSegment,
-            Message,
-            MessageStatus,
-        )
+        """候选会话（标题 + 最近两条消息 + 最新段摘要）。
 
+        根会话与嵌套子会话（对话内任务）都纳入召回：子会话标题常是用户唯一
+        记得的主题（「春天那篇短文」），而父会话 `updated_at` 不随子会话变化，
+        只取根会话会让整棵子树召不回（真实数据实测）。
+        """
+        from sqlalchemy import func, select
+
+        from internal.entity.conversation_entity import InvokeFrom, MessageStatus
+        from internal.model import Conversation, ConversationSegment, Message
+
+        size = max(int(limit), 1)
         valid_message = (
             self.db.session.query(Message.conversation_id)
             .filter(
@@ -309,50 +377,92 @@ class HomeSessionRouter(BaseService):
             )
             .exists()
         )
-        conversations = (
-            self.db.session.query(Conversation)
-            .filter(
-                Conversation.created_by == account.id,
-                Conversation.invoke_from == InvokeFrom.ASSISTANT_AGENT.value,
-                ~Conversation.is_deleted,
-                Conversation.parent_conversation_id.is_(None),
-                valid_message,
+
+        def _query(parent_is_root: bool):
+            return (
+                self.db.session.query(Conversation)
+                .filter(
+                    Conversation.created_by == account.id,
+                    Conversation.invoke_from == InvokeFrom.ASSISTANT_AGENT.value,
+                    ~Conversation.is_deleted,
+                    (
+                        Conversation.parent_conversation_id.is_(None)
+                        if parent_is_root
+                        else Conversation.parent_conversation_id.isnot(None)
+                    ),
+                    valid_message,
+                )
+                .order_by(desc(Conversation.updated_at))
+                .limit(size)
+                .all()
             )
-            .order_by(desc(Conversation.updated_at))
-            .limit(max(int(limit), 1))
-            .all()
+
+        merged = {item.id: item for item in [*_query(True), *_query(False)]}
+        conversations = sorted(
+            merged.values(),
+            key=lambda item: (
+                item.updated_at.timestamp() if getattr(item, "updated_at", None) else 0
+            ),
+            reverse=True,
         )
         if not conversations:
             return []
         conversation_ids = [item.id for item in conversations]
 
-        recent_rows = (
-            self.db.session.query(Message)
-            .filter(
+        # 每个会话各取最近两条消息：一次 order_by+limit 会被最活跃的会话占满，
+        # 长尾会话拿到空文本、在候选里变成噪声。
+        ranked_messages = (
+            select(
+                Message.conversation_id.label("conversation_id"),
+                Message.query.label("query"),
+                Message.answer.label("answer"),
+                func.row_number()
+                .over(
+                    partition_by=Message.conversation_id,
+                    order_by=desc(Message.created_at),
+                )
+                .label("row_no"),
+            )
+            .where(
                 Message.conversation_id.in_(conversation_ids),
                 Message.answer != "",
                 ~Message.is_deleted,
             )
-            .order_by(desc(Message.created_at))
-            .limit(len(conversation_ids) * 3)
-            .all()
+            .subquery()
         )
+        recent_rows = self.db.session.execute(
+            select(
+                ranked_messages.c.conversation_id,
+                ranked_messages.c.query,
+                ranked_messages.c.answer,
+            ).where(ranked_messages.c.row_no <= 2)
+        ).all()
         recent_map: dict = {}
-        for message in recent_rows:
-            bucket = recent_map.setdefault(message.conversation_id, [])
-            if len(bucket) < 2:
-                bucket.append(message)
+        for row in recent_rows:
+            recent_map.setdefault(row.conversation_id, []).append(row)
 
-        segment_rows = (
-            self.db.session.query(ConversationSegment)
-            .filter(ConversationSegment.conversation_id.in_(conversation_ids))
-            .order_by(desc(ConversationSegment.seq))
-            .limit(len(conversation_ids) * 2)
-            .all()
+        ranked_segments = (
+            select(
+                ConversationSegment.conversation_id.label("conversation_id"),
+                ConversationSegment.summary.label("summary"),
+                func.row_number()
+                .over(
+                    partition_by=ConversationSegment.conversation_id,
+                    order_by=desc(ConversationSegment.seq),
+                )
+                .label("row_no"),
+            )
+            .where(ConversationSegment.conversation_id.in_(conversation_ids))
+            .subquery()
         )
-        summary_map: dict = {}
-        for segment in segment_rows:
-            summary_map.setdefault(segment.conversation_id, segment.summary or "")
+        segment_rows = self.db.session.execute(
+            select(
+                ranked_segments.c.conversation_id, ranked_segments.c.summary
+            ).where(ranked_segments.c.row_no == 1)
+        ).all()
+        summary_map = {
+            row.conversation_id: row.summary or "" for row in segment_rows
+        }
 
         sessions: list[dict] = []
         for conversation in conversations:
@@ -384,7 +494,7 @@ class HomeSessionRouter(BaseService):
             if llm is None:
                 return None
             prompt = build_judge_prompt(query, candidates)
-            timeout_ms = int(cfg.get("llm_timeout_ms") or 2500)
+            timeout_ms = int(cfg.get("llm_timeout_ms") or 8000)
             raw = self._invoke_with_timeout(llm, prompt, timeout_ms)
             return parse_judge_verdict(raw)
         except Exception:
@@ -393,13 +503,30 @@ class HomeSessionRouter(BaseService):
 
     @staticmethod
     def _invoke_with_timeout(llm, prompt: str, timeout_ms: int) -> str:
-        from concurrent.futures import ThreadPoolExecutor
+        """有界精判执行器：超时即返回空串（调用方转反问）。
 
-        pool = ThreadPoolExecutor(max_workers=1)
+        不能用「每次请求新建线程池」：模型故障转移链可能继续跑几分钟，超时后
+        线程仍在抢模型连接，并发一多会把后续请求拖到几十上百秒（真实实测）。
+        这里用全局有界池 + 信号量：槽位占满时**不排队**，直接降级反问。
+        """
+        if not _JUDGE_SLOTS.acquire(blocking=False):
+            logger.info("主页路由精判已有 2 个在途，直接转反问")
+            return ""
+
+        def _run() -> str:
+            try:
+                response = llm.invoke(prompt)
+                return str(getattr(response, "content", response) or "")
+            finally:
+                _JUDGE_SLOTS.release()
+
         try:
-            future = pool.submit(llm.invoke, prompt)
-            response = future.result(timeout=max(int(timeout_ms), 1) / 1000)
-            return str(getattr(response, "content", response) or "")
-        finally:
-            # 超时后不等待线程退出（请求会自行结束），避免超时被 shutdown 抵消。
-            pool.shutdown(wait=False)
+            future = _JUDGE_POOL.submit(_run)
+        except RuntimeError:
+            _JUDGE_SLOTS.release()
+            return ""
+        try:
+            return future.result(timeout=max(int(timeout_ms), 1) / 1000)
+        except TimeoutError:
+            logger.info("主页路由精判超时（%dms），转反问", timeout_ms)
+            return ""

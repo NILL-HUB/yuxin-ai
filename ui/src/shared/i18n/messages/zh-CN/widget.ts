@@ -15,7 +15,6 @@ export default {
   needLogin: '先登录才能用小钰',
   goLogin: '去登录',
   noSession: '未命名会话',
-  routeFailed: '没接上，已切到完整面板，请重试',
   switchToWidget: '切换到组件',
   chooseTitle: '钰见我，怎么出现？',
   chooseSub: '两种形态二选一，只显示一个。之后在托盘菜单里随时切换。',

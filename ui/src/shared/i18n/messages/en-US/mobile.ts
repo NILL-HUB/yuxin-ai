@@ -24,7 +24,6 @@ export default {
     clarifyTitle: 'I found two similar sessions. Which one do you mean?',
     noneOfThem: 'None of them, start new',
     routing: 'Looking for that session…',
-    routeFailed: 'Connection failed. Please try again.',
     recordFailed: 'Recording failed. Check microphone permission.',
     send: 'Send',
     untitled: 'Untitled session',

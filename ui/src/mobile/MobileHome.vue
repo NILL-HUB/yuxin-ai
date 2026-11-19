@@ -329,7 +329,10 @@ const routeAndSend = async (text: string) => {
     pendingText.value = text
     pickerVisible.value = true
   } catch {
-    Message.error(t('mobile.home.routeFailed'))
+    // 路由失败不阻断发送：按新话题继续（与组件端同一降级口径），
+    // 否则用户会卡在报错上、连消息都发不出去。
+    pendingText.value = text
+    pickerVisible.value = true
   } finally {
     routing.value = false
   }

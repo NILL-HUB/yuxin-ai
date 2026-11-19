@@ -35,6 +35,8 @@
         />
       </div>
 
+      <p v-if="routing" class="wc-routing">{{ t('mobile.home.routing') }}</p>
+
       <div v-if="candidates.length" class="wc-clarify">
         <p class="wc-clarify-title">{{ t('mobile.home.clarifyTitle') }}</p>
         <button
@@ -299,6 +301,13 @@ onUnmounted(() => {
   text-align: center;
   font-size: 11.5px;
   color: var(--aicss-muted);
+}
+.wc-routing {
+  margin: 8px 0;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--aicss-accent-text);
 }
 .wc-clarify {
   margin-top: 4px;

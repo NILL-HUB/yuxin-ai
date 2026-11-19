@@ -276,3 +276,41 @@ def test_resolve_with_marker_and_no_judge_clarifies(monkeypatch):
 
     assert decision.decision == "clarify"
     assert decision.candidates
+
+
+def test_has_reference_marker_covers_omitted_quantifier():
+    # 「那+量词」省略指代（小白口语）：只认「那个」会让「春天那篇短文呢」直接漏接。
+    assert has_reference_marker("春天那篇短文呢") is True
+    assert has_reference_marker("上次那首歌唱完了吗") is True
+    assert has_reference_marker("那份报告呢") is True
+
+
+def test_score_candidate_ignores_function_words():
+    # 真实数据实测：不过滤虚词时 top1 会是 recent_text 最长的那条会话，
+    # 「春天那篇短文」反而排不进去。
+    query = "春天那篇短文呢"
+    target = score_candidate(query, title="任务：写 200 字「春天」短文")
+    noise = score_candidate(
+        query,
+        title="询问当前时间并要求一句话回答",
+        recent_text="现在是 2026 年 11 月 16 日，星期一。" * 5,
+    )
+
+    assert target > noise
+
+
+def test_load_recent_sessions_runs_on_real_db():
+    """运行时断链回归：`MessageStatus` 必须从 entity 导入。
+
+    历史缺陷：从 `internal.model` 导入会 ImportError，带指代的 home-route
+    请求全部 500，前端 catch 后静默新建会话（单测因 monkeypatch 未发现）。
+    """
+    from app.http.app import app as quart_app
+    from internal.extension.database_extension import db
+
+    with quart_app.app_context():
+        sessions = HomeSessionRouter(db=db)._load_recent_sessions(
+            SimpleNamespace(id=uuid4()), limit=1
+        )
+
+    assert isinstance(sessions, list)

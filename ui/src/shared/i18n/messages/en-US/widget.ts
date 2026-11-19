@@ -15,7 +15,6 @@ export default {
   needLogin: 'Sign in to use Xiaoyu',
   goLogin: 'Sign in',
   noSession: 'Untitled chat',
-  routeFailed: 'Not connected — switched to the full panel, please retry',
   switchToWidget: 'Switch to widget',
   chooseTitle: 'How should Yujianwo appear?',
   chooseSub: 'Pick one — only one is shown. Switch anytime from the tray menu.',

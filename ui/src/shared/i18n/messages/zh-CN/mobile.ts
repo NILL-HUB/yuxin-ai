@@ -24,7 +24,6 @@ export default {
     clarifyTitle: '我找到两个像的，你是指哪一个？',
     noneOfThem: '都不是，新开一个',
     routing: '正在找上次的对话…',
-    routeFailed: '连接失败，请稍后再试',
     recordFailed: '录音失败，请检查麦克风权限',
     send: '发送',
     untitled: '未命名会话',

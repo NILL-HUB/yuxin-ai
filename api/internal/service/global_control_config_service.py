@@ -115,16 +115,18 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "tool_awareness_hard_ceiling": 400,
         "tool_awareness_desc_chars": 60,
     },
+    # 主页会话路由（指代旧会话）：精度优先；模型未配置/超时时转反问。
+    # llm_timeout_ms 实测依据：tier1 精判模型单次 3.1~3.6s（长尾可到 19s），
+    # 2.5s 会让绝大多数精判被丢弃、退化成「每次都反问 + 白等 2.5 秒」。
+    "home_routing": {
+        "enabled": True,
+        "confidence_threshold": 0.85,
+        "llm_timeout_ms": 8000,
+        "max_candidates": 3,
+    },
     # 回收站容量管理：账号级上限 + 最旧优先自动彻底销毁。
     # 上限 = clamp(总配额 × percent, min_bytes, max_bytes)；仅 user/agent 来源参与，
     # admin 回收站与账号删除（account）不设上限。关闭 auto_purge 后只记账不自动清理。
-    "home_routing": {
-        # 主页会话路由（指代旧会话）：精度优先；模型未配置/超时时转反问
-        "enabled": True,
-        "confidence_threshold": 0.85,
-        "llm_timeout_ms": 2500,
-        "max_candidates": 3,
-    },
     "recycle_bin": {
         "auto_purge_enabled": True,
         "account_cap_percent": 20,
