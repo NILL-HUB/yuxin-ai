@@ -199,7 +199,7 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 - 诊断链：`workflow_component_call` 表 **0 条**；已发布工作流「多语言翻译」绑定的应用「多语言翻译」运行时工具池 **0 个 wf 工具**。
 - 根因：运行时读 `app_config_version`（draft 快照），历史应用只回填了旧主表 `app_config`，draft 的 `workflows` 为空；且两份存储元素格式不同（主表对象 `[{id,name}]` vs draft 期望 UUID 数组），直接复制会抛 `Workflow.id.in_([dict])` 绑定错误。
 - 修复：迁移 `d0e1f2a3b4c5`（回填 + 归一，另修复 1 个同样被污染的应用）；工具层失败原因可读化（`node_errors` + 不再报「缺少字段 translated_text」掩盖上游 LLM 故障）。
-- 实测：适配器直调 **3/3 成功**（`{'translated_text': 'Hello, world'}`）；工具装配 probe 显示 `tools: ['wf_translation_workflow']`；Agent 对话端到端期间 LLM 供应商 401/连接抖动（已自动故障转移到 opencode），指挥官路由判定 `needs_tools=true / single_agent`，工具注入正常，对话未跑完（环境侧）。
+- 实测：适配器直调 **3/3 成功**（`{'translated_text': 'Hello, world'}`）；工具装配 probe 显示 `tools: ['wf_translation_workflow']`；Agent 对话端到端两轮均正常完成（9 条 agent_message、agent_end），但**模型未实际调用 wf 工具**——指挥官把「用翻译工作流翻译」判定为「派给翻译池 Agent、匹配翻译专长模型」（`needs_agent=true`），子代理使用自己的工具池，App 绑定的 wf 工具因此未被选中。属**调度策略**（组件存在且可执行），若希望应用对话中优先用自有组件，需在指挥官提示词/工具目录中显式声明「App 已绑定工具优先」，属后续优化项。
 
 **B. 小钰主动能力（proactive）—— 完整链路实测通过**
 - 链路：`beat`（每日 3:00 `run_daily_consolidation` / 事件点）→ `run_source(quota|goal_stalled|membership_expiry|storage_quota)` + device/recycle/document 事件点 → `ingest`（预筛/预算）→ 决策 → `proactive_feed` 落库 → 用户面未读。
@@ -312,6 +312,12 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 > **Admin 侧一致性实测（`GET /admin/builtin-tools`，14:40）**：45 个 provider 中 **13 个 `not_configured`**，与凭证盘点一致：gaode / serpapi / tavily / stability / openweathermap / google / newsapi / wolframalpha / github / atlascloud_image / atlascloud_video / baidu / x_search。其中 **serpapi / tavily / google（SERPER）属搜索类，已由「搜索供应商联邦配置」替代**——`web_search` 场景实测可用（§5.1 第 9 条），无需补这些 legacy key。真正待补：gaode（优先）、github、newsapi。
 >
 > **P3 说明（模型响应时间监控）**：任务坞已展示运行时长（`TaskDock` 的 `elapsedLabel`），聊天 meta 区已从请求发出起实时走表（§4.1 的 `useLiveElapsedSeconds` + `formatDuration` 单一权威），本项无需新开发。
+
+14. **前端全量测试存在既有漂移（12 项，2026-11-20 复核）**：`vitest run` 全量为 1217 passed / 15 failed；其中 AdminLayout 3 项是真实崩溃（缺 `to`/`route.path` 时 `startsWith` 抛错 → 管理端侧边栏白屏风险，已修 `73912739`），**其余 12 项为既有漂移**且与本次改动无关：
+    - `AiMessage`(3)：隐私 store `privacyEnabled` 被其它 spec 置 true 未重置 → 内容被遮罩，断言「1秒/0秒」失败（测试间污染，需在 spec 内隔离）；
+    - `ChatProgressCards`(2)：断言旧文案「我用的电脑操作没成功 / 正在回忆相关信息」，实际 i18n 已改为「有 1 步没成，我在换办法…」；
+    - `MemoryNodeDetail`(3)、`LoginForm`(1)、`public-ai-feature-keys`(2)：同类文案/键漂移或 mock 缺字段。
+    - 处置：不在本次范围内改写产品文案；建议后续按「i18n 字典为准」批量更新断言（约 30–60 分钟）。
 
 ## 6.1 下一步建议（按优先级）
 
