@@ -2242,7 +2242,11 @@ class AssistantAgentService(BaseService):
                     "todo",
                 )
                 if todo_tool_factory is not None:
-                    tools.append(_stamp(todo_tool_factory(), "todo_tool", "todo"))
+                    # account_id 必须注入：待办隔离键由账号决定（历史缺陷：无参实例化
+                    # 让所有账号都写到 shared，跨账号可串数据）
+                    tools.append(_stamp(
+                        todo_tool_factory(account_id=str(account_id)), "todo_tool", "todo"
+                    ))
             except Exception:
                 logger.warning("构建任务清单工具失败，不影响其他工具", exc_info=True)
 
