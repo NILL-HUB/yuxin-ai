@@ -338,6 +338,9 @@ export type StreamState = {
   clarifyPrompt?: MemoryClarifyPrompt | null
   // 结果合成元数据（agent_message 事件附加）
   synthesisMeta?: SynthesisMeta | null
+  // error 事件的兜底文案：不直接写 message.answer（后端在余额拦截等场景会紧接着补发
+  // agent_message 正文，直接写会与正文叠加成两遍）；流结束时若正文仍为空才回填。
+  errorFallback?: string
 }
 
 export type StreamApplyResult = {
@@ -559,7 +562,14 @@ export const applyChatStreamEvent = (
     // 后端 AGENT_MESSAGE 事件 payload 使用 'answer' 字段（新契约，所有执行器遵循）
     // 旧测试 / 历史数据可能使用 'thought' 字段，两者兼容：优先 answer，回退 thought
     const answerChunk = String(data.answer ?? data.thought ?? '')
-    message.answer += answerChunk
+    const duplicatedErrorEcho = (
+      answerChunk !== ''
+      && nextState.errorFallback === answerChunk
+      && message.answer === nextState.errorFallback
+    )
+    if (!duplicatedErrorEcho) {
+      message.answer += answerChunk
+    }
     // 多智能体合成元数据：summary / confidence / visible_sources / user_warnings
     // 仅 MultiAgentExecutor 在多结果合成时会附加这些字段
     const hasSynthesisMeta = Boolean(
@@ -633,11 +643,24 @@ export const applyChatStreamEvent = (
     message.artifacts = mergeChatArtifacts(message.artifacts, [toolInput.artifact || null])
     shouldRefreshOutputParts = true
   } else if (event === QueueEvent.agentEnd) {
+    // 纯异常轮次（没有任何正文 chunk）时用 error 兜底文案，避免空白气泡。
+    if (!message.answer.trim() && nextState.errorFallback) {
+      message.answer = nextState.errorFallback
+      shouldRefreshOutputParts = true
+      return { state: nextState, didUpdate: true }
+    }
     return { state: nextState, didUpdate: false }
   } else if (event === QueueEvent.agentThought) {
     upsertThought(thoughts, data, nextState, { appendThought: false, eventName: event })
   } else if (event === QueueEvent.error) {
-    message.answer = String(data.observation ?? '')
+    // 契约字段是 observation（ChatRunService.error_frame / 余额拦截等）；
+    // 兼容历史后端只给 message / error 的帧。错误要覆盖残留的半截答案；
+    // 同时记录文案，供 agent_message 去重——余额拦截场景后端会紧接着补发
+    // 同文案的 agent_message（为保证刷新后可读），不去重会显示两遍
+    // （2026-11-20 新号实测）。
+    const errorText = String(data.observation ?? data.message ?? data.error ?? '')
+    nextState.errorFallback = errorText
+    if (errorText) message.answer = errorText
     shouldRefreshOutputParts = true
   } else if (event === QueueEvent.timeout) {
     message.answer = '当前Agent执行已超时，无法得到答案，请重试'

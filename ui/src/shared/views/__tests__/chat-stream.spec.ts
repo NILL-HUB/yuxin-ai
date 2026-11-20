@@ -458,6 +458,41 @@ describe('chat-stream', () => {
     expect(message.answer).toBe('执行失败')
   })
 
+  it('does not duplicate answer when backend echoes the same text after error', () => {
+    // 余额拦截：error 帧 + 同文案 agent_message（保证刷新后可读）→ 只应显示一遍。
+    const message = createMessage()
+    const first = applyChatStreamEvent(
+      message,
+      { event: QueueEvent.error, data: { observation: '余额不足，请充值' } },
+      createState(),
+    )
+    // 流处理器返回新 state（字符串字段），必须链式传递，与生产流式路径一致
+    const result = applyChatStreamEvent(
+      message,
+      { event: QueueEvent.agentMessage, data: { answer: '余额不足，请充值' } },
+      first.state,
+    )
+
+    expect(result.didUpdate).toBe(true)
+    expect(message.answer).toBe('余额不足，请充值')
+  })
+
+  it('appends different text after error (non-echo chunk is kept)', () => {
+    const message = createMessage()
+    const first = applyChatStreamEvent(
+      message,
+      { event: QueueEvent.error, data: { observation: '上游超时' } },
+      createState(),
+    )
+    applyChatStreamEvent(
+      message,
+      { event: QueueEvent.agentMessage, data: { answer: '已使用备用模型回答' } },
+      first.state,
+    )
+
+    expect(message.answer).toBe('上游超时已使用备用模型回答')
+  })
+
   it('sets timeout fallback message on timeout event', () => {
     const message = createMessage()
 

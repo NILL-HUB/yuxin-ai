@@ -765,11 +765,19 @@ class AssistantAgentService(BaseService):
         )
 
     def _stream_insufficient_balance(self, text: str = ""):
-        """余额不足时返回提示事件。"""
+        """余额不足时返回提示事件。
+
+        字段契约：`event: error` 的前端消费字段是 **`observation`**（与
+        `ChatRunService.error_frame` 一致）。历史上这里只给 `message`/`error`，
+        前端 `message.answer = data.observation ?? ''` 取到空串 → 零余额用户
+        界面卡在「小钰正在思考」（2026-11-20 新号实测）。现补 `observation`
+        并保留原字段（run 状态机用 `mechanism.error` 判 failed）。
+        """
         import json
         message_text = str(text or "").strip() or "账户余额不足，无法执行此任务"
         payload = {
             "event": "error",
+            "observation": message_text,
             "message": message_text,
             # run 状态机读取 observation/error 判定 failed；只给 message 会被当成
             # 正常完成（2026-11-14 实测：0 算力拦截后 run 仍显示 completed）。
