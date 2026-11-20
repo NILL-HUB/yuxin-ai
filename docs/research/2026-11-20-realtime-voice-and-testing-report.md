@@ -323,6 +323,18 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 
 **顺带**：`memory/degradation_manager` 的 Neo4j 健康探测由「每次失败打完整堆栈」改为「状态切换才记一条」（Neo4j 重启期间 API 仍 200、降级生效，但原日志每 30s 刷堆栈会淹没真错误）。
 
+### 4.14 改错账场景（高频需求）+ 顺带发现的运行态问题
+
+**场景**（真实口语）：「我把午饭那笔记错了，38 块其实是 45 块，帮我改过来」
+
+**修复前**：账本工具只有 add/query/list/delete —— 改错账只能"删了重记"；模型两次尝试都长时间无产出（run 长时间 `running`、`message.answer` 为空）。
+
+**已修（`e7c3dfbb`）**：ledger 新增 `update`（改金额/类别/备注/日期，支持部分更新）；无 `entry_id` 时按「备注关键词/日期」匹配（`amount` 只作新值，不参与匹配，避免「把 38 改成 45」的歧义）；多条命中返回候选清单要求确认，**不擅自改**。测试 14 passed。
+
+**顺带发现（登记）**：
+1. **对话 run 偶发长时间 `running`**：改账两次请求的 run 停在 running（30 分钟僵尸清理阈值内），`message_agent_thought` 无记录（卡在第一帧之前）。worker 日志显示该轮前置阶段出现 `knowledge:user_memory:<account>` 工具 ID 被按 `knowledge:{kb_id}` 解析失败（WARNING，跳过不阻断），以及模型调用长耗时。建议：`agent_hard_runtime_seconds` 默认 0（无硬顶）在生产调成 3600，并排查 `knowledge:user_memory:*` 工具 ID 的生成方。
+2. **`knowledge:user_memory:<account>` 解析失败**：`knowledge` 工具要求 `knowledge:{uuid}`，实际收到 `user_memory:<account>` → `UUID()` 失败 → 工具不加载（当前仅 WARNING，能力静默缺失）。
+
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
