@@ -83,6 +83,23 @@
 | 回收站到期销毁刷 ERROR | 设备离线类错误降级为「延后重试」warning |
 | 语音轮次插入孤立用户消息 | 不再向主消息列表插用户消息；坞内展示 `rt.agent` 助手文本 |
 
+## 4.1 接口性能基线（本机 Docker，5 次采样）
+
+| 接口 | p50 | p95 |
+|---|---|---|
+| /account | 20ms | 35ms |
+| /account/balance | 20ms | 38ms |
+| /conversations/recent | 54ms | 70ms |
+| /space/files | 30ms | 32ms |
+| /space/knowledge-bases | 19ms | 44ms |
+| /schedule-tasks | 15ms | 31ms |
+| /work-items | 12ms | 17ms |
+| /proactive-feed | 20ms | 42ms |
+| /account/tool-grants | 18ms | 27ms |
+| /notifications | 8ms | 37ms |
+
+结论：元数据接口全部 < 70ms（p95），慢的部分集中在 LLM 往返（22–98s 常见），非后端查询。
+
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
