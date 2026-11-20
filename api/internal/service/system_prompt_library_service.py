@@ -104,6 +104,17 @@ class SystemPromptLibraryService:
         """按双源保护规则更新单个提示词文档。"""
         meta = dict(doc.metadata_ or {})
         if meta.get("source") == _SOURCE_CUSTOM:
+            # 双源保护：custom 不被 YAML 覆盖。但必须**可见**——否则 YAML 侧
+            # 的规则改进了，线上仍跑旧 custom 且没有任何信号（实测 2026-11-21：
+            # agent_system_prompt_template 停在 762 字符旧版，前一天新增的
+            # 「实时信息事实底线」从未进入线上 prompt）。
+            new_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            if meta.get("content_hash") != new_hash:
+                logger.warning(
+                    "系统提示词 key=%s 是 admin 自定义版本，YAML 已有更新但未生效"
+                    "（如需采用：管理端「重置为默认」）",
+                    prompt_key,
+                )
             return
         segment = (
             db.session.query(KnowledgeSegment)
@@ -392,6 +403,11 @@ class SystemPromptLibraryService:
         if meta.get("description"):
             item["description"] = meta["description"]
         item["version"] = 2 if item["source"] == _SOURCE_CUSTOM else 1
+        # 可观测性：custom 版本与 YAML 默认值不一致 → 管理端可提示「YAML 已有
+        # 新版本、当前自定义版本不含这些改动」，并提供「重置为默认」入口。
+        item["yaml_outdated"] = bool(
+            item["source"] == _SOURCE_CUSTOM and item["content"] != default_content
+        )
         item["variables"] = self._extract_variables(item["content"])
         return item
 
