@@ -145,7 +145,8 @@
 8. **MCP stdio 包名问题**：`npm view` 实测 `@modelcontextprotocol/server-time`、`@modelcontextprotocol/server-fetch` 均 404；改试 `mcp-server-time` 同步仍失败（`ENOVERSIONS`：registry 有条目但无可安装版本），已回滚用户配置。其余 4 个官方包存在。time/fetch 已被内置 `current_time` / `web_extract` 覆盖，**建议删除这两个 MCP 条目或换用可用包**。
 9. **图片生成供应商切换有前提**：魔搭 `MiniMax/MiniMax-H3-Image` 经 `/images/generations` 实测可用（200，免费额度），已登记模型池（image_generation）；但把 `qwen_image_text_to_image` 改成「按 model_type 选」后会命中更早创建的 `Qwen/Qwen-Image-Edit-2509`（编辑模型，不支持纯文生图 → 400），已回滚。要做多供应商需按模型名过滤（排除 `*Edit*`）或加「按能力选模型」的筛选层，属后续工作。
 10. **Web Push 配置读取在 Celery 偶发 `'module' object is not callable`**：`web_push_service.notify_account → PushConfigService._row`，被 `Web Push 配置读取失败，跳过` 的 WARNING 捕获（**有优雅降级，不影响任务**）；单独导入 `PushConfig` 在 API/Celery 均为正常类，疑似导入时序问题，未定位到稳定复现路径（低优先级）。
-11. **UI dev 模式 OOM 与构建**：`docker/ui-dev.sh` 下 Vite 依赖优化阶段被 `Killed`（宿主内存）；`docker/ui-prod.sh` 曾因 Docker buildkit 通信失败未完成重建。**代码本身可构建**：`ui` 下 `vite build` 成功（7.32s，产物 dist/）。当前运行 dev 容器（HMR 生效），生产切换待环境内存恢复。
+11. **语音→导出类任务偶发未转交**：「帮我把待办清单导出成文档」实测 S2S 自答「还没学会」，而同一路由矩阵对该文本判 task、天气/记账/待办三类转交均稳定成功——疑为 451/459 时序或该轮 ASR 文本差异，未稳定复现（日志 `asr ended`/`handoff` 为 INFO 级，生产不落盘，排查时临时调 WARNING 可观测）。建议后续把 handoff 决策日志固定为 WARNING（含 transcript 与分类结果）。
+12. **UI dev 模式 OOM 与构建**：`docker/ui-dev.sh` 下 Vite 依赖优化阶段被 `Killed`（宿主内存）；`docker/ui-prod.sh` 曾因 Docker buildkit 通信失败未完成重建。**代码本身可构建**：`ui` 下 `vite build` 成功（7.32s，产物 dist/）。当前运行 dev 容器（HMR 生效），生产切换待环境内存恢复。
 
 ## 7. 配置变更（DB，非代码）
 
