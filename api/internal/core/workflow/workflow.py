@@ -101,9 +101,23 @@ class WorkflowToolAdapter(BaseTool):
                 self._validate_values(kwargs, start_node.inputs, "输入")
             engine = self._build_engine(kwargs)
             outputs: dict[str, Any] = {}
+            finished: dict[str, Any] = {}
             for event in engine.execute(kwargs):
                 if event.get("event") == "workflow_finished":
-                    outputs = self._extract_end_outputs(engine.variable_pool)
+                    finished = event.get("data") or {}
+            # 节点失败时引擎不会终止工作流（失败上游的下游被跳过），END 节点可能
+            # 完全没执行——此时 `_extract_end_outputs` 会报「缺少字段 X」，把真正的
+            # 失败原因（如 LLM 节点报错）掩盖掉（2026-11-20 组件实测踩中）。
+            # 单权威：先按 workflow_finished 的 status/node_errors 给出可读失败原因。
+            status = str(finished.get("status") or "")
+            if status and status != "succeeded":
+                node_errors = finished.get("node_errors") or []
+                detail = "；".join(str(x) for x in node_errors) or str(finished.get("error") or "")
+                raise FailException(
+                    f"工作流执行失败（{status}）"
+                    + (f"：{detail}" if detail else "")
+                )
+            outputs = self._extract_end_outputs(engine.variable_pool)
             self._record_call("succeeded", "", started)
             return outputs
         except Exception as exc:
@@ -166,6 +180,12 @@ class WorkflowToolAdapter(BaseTool):
             return {}
         outputs = variable_pool.get_node_output(str(end_node.id))
         result = dict(outputs) if isinstance(outputs, dict) else {}
+        if not result:
+            # END 节点被跳过（上游失败）时 pool 里没有它的输出；直接给可读原因，
+            # 不要落到「缺少字段 X」这种掩盖真实故障的提示。
+            raise FailException(
+                "工作流未产生输出：END 节点未执行（上游节点执行失败）"
+            )
         self._validate_outputs(result, end_node)
         return result
 

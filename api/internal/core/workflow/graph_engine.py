@@ -184,6 +184,8 @@ class GraphEngine:
             return
 
         failed_node_ids: set[UUID] = set()
+        # 失败节点错误摘要：随 workflow_finished 返回，供工具层给出可读原因
+        failed_errors: list[str] = []
         total_executed = 0
         total_failed = 0
 
@@ -220,6 +222,10 @@ class GraphEngine:
                     if event["event"] == "node_failed":
                         failed_node_ids.add(node_id)
                         total_failed += 1
+                        failed_errors.append(
+                            f"{node.title}（{self._node_type_str(node)}）："
+                            f"{(event.get('data') or {}).get('error') or '未知错误'}"
+                        )
                     elif event["event"] == "node_finished":
                         total_executed += 1
                 continue
@@ -276,6 +282,9 @@ class GraphEngine:
                     # 失败：标记失败，不终止工作流
                     failed_node_ids.add(node_id)
                     total_failed += 1
+                    failed_errors.append(
+                        f"{node.title}（{self._node_type_str(node)}）：{exc or '未知错误'}"
+                    )
                     logger.exception("工作流节点执行失败: node_id=%s", node_id)
                     yield self._emit_event("node_failed", {
                         "node_id": str(node_id),
@@ -301,6 +310,7 @@ class GraphEngine:
         yield self._emit_event("workflow_finished", {
             "status": workflow_status,
             "error": workflow_error,
+            "node_errors": failed_errors[:5],
             "total_executed": total_executed,
             "total_failed": total_failed,
         })
@@ -341,6 +351,8 @@ class GraphEngine:
             return
 
         failed_node_ids: set[UUID] = set()
+        # 失败节点错误摘要：随 workflow_finished 返回，供工具层给出可读原因
+        failed_errors: list[str] = []
         total_executed = 0
         total_failed = 0
 
@@ -425,6 +437,9 @@ class GraphEngine:
                     # 失败：标记失败，不终止工作流
                     failed_node_ids.add(node_id)
                     total_failed += 1
+                    failed_errors.append(
+                        f"{node.title}（{self._node_type_str(node)}）：{exc or '未知错误'}"
+                    )
                     logger.exception("工作流节点执行失败: node_id=%s", node_id)
                     yield self._emit_event("node_failed", {
                         "node_id": str(node_id),
@@ -450,6 +465,7 @@ class GraphEngine:
         yield self._emit_event("workflow_finished", {
             "status": workflow_status,
             "error": workflow_error,
+            "node_errors": failed_errors[:5],
             "total_executed": total_executed,
             "total_failed": total_failed,
         })

@@ -872,3 +872,40 @@ class TestGraphEngineExecuteAsync:
         assert code_finished["data"]["outputs"]["_retry_attempts"] == 2
         finished = next(e for e in events if e["event"] == "workflow_finished")
         assert finished["data"]["status"] == "succeeded"
+
+
+# ----------------------------------------------------------------------
+# 失败可读性：workflow_finished 携带 node_errors（组件模式排障）
+# ----------------------------------------------------------------------
+class TestFailureDiagnostics:
+    """上游节点失败时，必须能拿到「哪个节点失败、为什么」而不是只看到下游缺字段。"""
+
+    def test_workflow_finished_carries_node_errors(self):
+        config = _build_simple_config()
+        pool = VariablePool()
+
+        def _type_of(node) -> str:
+            return getattr(node.node_type, "value", node.node_type)
+
+        def executor(node, _pool):
+            # 线性样例是 start -> code -> end：让 code 节点失败，验证下游 end 被跳过
+            if _type_of(node) == NodeType.CODE.value:
+                raise RuntimeError("模型无响应")
+            if _type_of(node) == NodeType.END.value:
+                return {"answer": "unreachable"}
+            return {"result": "started"}
+
+        engine = GraphEngine(workflow_config=config, variable_pool=pool, node_executor=executor)
+        finished = {}
+        skipped = []
+        for event in engine.execute({"query": "hi"}):
+            if event["event"] == "workflow_finished":
+                finished = event["data"]
+            elif event["event"] == "node_skipped":
+                skipped.append(event["data"])
+
+        assert finished["status"] == "partial_failed"
+        assert finished["node_errors"], "必须带回失败节点错误摘要"
+        assert "模型无响应" in " | ".join(finished["node_errors"])
+        # 下游 END 被跳过（这是既有错误恢复语义），但错误摘要要能解释原因
+        assert any(getattr(item.get("node_type"), "value", item.get("node_type")) == NodeType.END.value for item in skipped)
