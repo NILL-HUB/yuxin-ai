@@ -142,7 +142,7 @@
 
 - `GET /.well-known/agent-card.json` → 200（`Yujianwo AI Gateway`，url `/a2a`，1 skill）。
 - `POST /a2a`（JSON-RPC `message/send`）→ 200，`TASK_STATE_COMPLETED`，Agent 返回文本。
-- 观察到：A2A Agent 自称「小智」（对外品牌是「钰见我/小钰」），属对外身份文案漂移，建议统一到「小钰」。
+- 身份说明：`message/send` 委派到 `route_public_agents`（公共 Agent 路由），实测命中「通用助手」（其 prompt 自定名「小智」），其余公共 Agent 还有「知慧/码匠」等——身份随选中 Agent，非文案漂移；若要对 B 端统一「小钰」身份，需调整公共 Agent prompt 或 A2A 路由策略。
 
 ## 5. 测试覆盖（本次新增/执行）
 
