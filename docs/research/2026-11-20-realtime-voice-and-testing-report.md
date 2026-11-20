@@ -180,11 +180,11 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 2. **语音计价未接**：用量已入 `billing_usage_event`（cost=0），尚未纳入统一计价（`billing_unit` 无语音单位）。
 3. **音色设计待资源包**：`S_` speaker_id 需控制台购买；当前默认 `saturn_zh_female_keainvsheng_tob`。
 4. **图片工具在 Agent 自动发现上仍不稳**：工具工厂/挂载链路已修，但模型偶发改用 `file_center`/`execute_code`（提示词已强化「结构化数据用专用工具」，需继续观察）。
-5. **L2 语义澄清**：L2 产物写 `knowledge_document.parse_profile.tier2`（状态/结果），**不增加 segments**；它面向视频/图片窗口（由 L1 命中帧推导），对纯文本 md 无窗口属预期。实测文本 md 触发后 `tier2.status` 停在 `running`——任务执行期间 Celery 因 Neo4j 容器重启断连，状态机无超时自愈（再次触发会重新执行，可自愈），后续可补「running 超过 N 分钟视为僵尸」的后台收敛。
+5. **L2 语义澄清**：L2 产物写 `knowledge_document.parse_profile.tier2`（状态/结果），**不增加 segments**；它面向视频/图片窗口（由 L1 命中帧推导），对纯文本 md 无窗口属预期。实测文本 md 触发后 `tier2.status` 曾停在 `running`——任务执行期间 Celery 因 Neo4j 容器重启断连，状态机无超时自愈。**已修（2026-11-20，`9f2ed333`）**：`parse_profile.tier2` 增 `started_at` / `finished_at`；`running` 超 30 分钟或缺时间戳视为僵尸自愈重跑，未超时的重复触发返回 409 防并发。
 6. **模型偶发复述内部提示**：8 轮对话后出现「记忆写入次数上限」表述（未见对应代码文案，疑为模型自述），未改提示词，持续观察。
 7. **模型响应时间波动**：同一套查询在 commandcode/deepseek-v4.1-flash 上实测 22–98s 属常见；个别轮次（「待办+账本双查询」）达 342s（无工具调用、直答路径）。非代码回归，属供应商侧波动；前端有进度/工具卡展示，软时间预算只提醒不终止。
 8. **MCP stdio 包名问题**：`npm view` 实测 `@modelcontextprotocol/server-time`、`@modelcontextprotocol/server-fetch` 均 404；改试 `mcp-server-time` 同步仍失败（`ENOVERSIONS`：registry 有条目但无可安装版本），已回滚用户配置。其余 4 个官方包存在。time/fetch 已被内置 `current_time` / `web_extract` 覆盖，**建议删除这两个 MCP 条目或换用可用包**。
-9. **图片生成供应商切换有前提**：魔搭 `MiniMax/MiniMax-H3-Image` 经 `/images/generations` 实测可用（200，免费额度），已登记模型池（image_generation）；但把 `qwen_image_text_to_image` 改成「按 model_type 选」后会命中更早创建的 `Qwen/Qwen-Image-Edit-2509`（编辑模型，不支持纯文生图 → 400），已回滚。要做多供应商需按模型名过滤（排除 `*Edit*`）或加「按能力选模型」的筛选层，属后续工作。
+9. **图片生成多供应商已落地（排除编辑模型）**：魔搭 `MiniMax/MiniMax-H3-Image` 经 `/images/generations` 实测可用（200，免费额度），已登记模型池（image_generation）。`qwen_image_text_to_image` 现经 `LanguageModelService.list_provider_credentials("image_generation", include_keywords=("Image",), exclude_keywords=("Edit",))` 取候选并按 priority 逐个降级——历史上曾因命中 `Qwen-Image-Edit-2509`（编辑模型不支持纯文生图 → 400）回滚过一次，现用模型名过滤正确实现，单测见 `test_image_provider_fallback.py`。
 10. **Web Push 配置读取在 Celery 偶发 `'module' object is not callable`**：`web_push_service.notify_account → PushConfigService._row`，被 `Web Push 配置读取失败，跳过` 的 WARNING 捕获（**有优雅降级，不影响任务**）；单独导入 `PushConfig` 在 API/Celery 均为正常类，疑似导入时序问题，未定位到稳定复现路径（低优先级）。
 11. **语音→导出：功能通、措辞需调优**：「帮我把待办清单导出成文档」的 handoff 日志确认已转交 Agent，产物真实落库（`待办清单_20261120.docx` 37KB ×2，已清理）；但模型**先说「暂时还没有这个功能」再执行导出**，用户会以为失败。属模型措辞问题（导出工具在按需挂载清单里），后续可在提示词强调「先执行再说结论」。handoff 决策日志已固定为 WARNING（含 query），便于线上排查。
 12. **UI dev 模式 OOM 与构建**：`docker/ui-dev.sh` 下 Vite 依赖优化阶段被 `Killed`（宿主内存）；`docker/ui-prod.sh` 曾因 Docker buildkit 通信失败未完成重建。**代码本身可构建**：`ui` 下 `vite build` 成功（7.32s，产物 dist/）。当前运行 dev 容器（HMR 生效），生产切换待环境内存恢复。
@@ -195,9 +195,9 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 |---|---|---|
 | P0 | 语音计费定方案（按次/按 token/按分钟 + 是否对用户收费） | 产品决策，见计费方案文档 |
 | P1 | 购买语音控制台「音色设计」资源包，生成专属 `S_` 青年少女人设音色 | 需你在控制台操作，代码已预留 |
-| P1 | 图片多供应商：按模型名过滤 `*Edit*` 后再走 `image_generation`（当前硬编码 SiliconFlow） | 开发（约 1h） |
+| ~~P1~~ | ~~图片多供应商：按模型名过滤 `*Edit*`~~ | ✅ 已完成（~~2026-11-20~~ 已落地，见 §6 第 9 条） |
 | P2 | 清理 MCP 中 time/fetch 两条无效包（或换可用包），避免同步报错噪音 | 管理端手动 |
-| P2 | L2 状态机兜底：`tier2.status=running` 超过 N 分钟视为僵尸 | 开发（约 30min） |
+| ~~P2~~ | ~~L2 状态机兜底~~ | ✅ 已完成（2026-11-20，`9f2ed333`，见 §6 第 5 条） |
 | P2 | Web Push 配置读取的偶发 module 错误（有降级，非阻塞） | 开发（需先稳定复现） |
 | P3 | 模型响应时间监控（个别轮次 342s），建议在任务坞展示「已等待」提示 | 开发 + 前端 |
 | P3 | A2A 对外身份如需统一「小钰」，调整公共 Agent prompt 或路由策略 | 产品决策 |
