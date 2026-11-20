@@ -49,7 +49,7 @@
 1. **SC2.0 人设字段**：`bot_name/system_role/speaking_style` **只对 O 版本生效**；SC2.0 必须用 `dialog.character_manifest`。未修时模型自称内置角色「夏栀」，修后「我是小钰呀」。
 2. **库层 WS 心跳**：豆包网关不回 ping 帧，`websockets` 默认心跳会在长任务（Agent handoff）期间判 keepalive timeout → 已设 `ping_interval=None`，靠 `input_mod=keep_alive` 保活。
 3. **空闲超时**：不推流超过阈值返回 `52000042 DialogAudioIdleTimeoutError` → 静默重连（1s 退避），前端只看到回到 listening。
-4. **音色可用性**：`saturn_*`（SC2.0 角色音色）、`ICL_*`、`zh_female_*_uranus_bigtts` 实测均可；**音色设计**（`/api/v3/tts/voice_design`）需语音控制台购买「音色设计」资源并分配 `S_` speaker_id，未购买返回 `resource ID is mismatched`，admin 音色字段已预留。
+4. **音色可用性**：`saturn_*`（SC2.0 角色音色）、`ICL_*`、`zh_female_*_uranus_bigtts` 实测均可；**音色设计**（`/api/v3/tts/voice_design`）需语音控制台购买「音色设计」资源并分配 `S_` speaker_id——实测四种格式（`S_yuxin01`/`S_20261120`/`S_abc123`/`S_yuxin2026`）均返回 `resource ID is mismatched with speaker related resource`，**确认是资源包授权校验、非格式问题**；购买后填入真实 `S_` id 即可（admin 音色字段已预留）。
 5. **凭证归属**：语音控制台 API Key 与方舟 API Key 是两套；S2S 用语音 Key（`X-Api-Key`），方舟模型用方舟 Key（`VolcanoArk` provider）。
 
 ## 3. 工具与能力
@@ -101,7 +101,7 @@
 7. **模型响应时间波动**：同一套查询在 commandcode/deepseek-v4.1-flash 上实测 22–98s 属常见；个别轮次（「待办+账本双查询」）达 342s（无工具调用、直答路径）。非代码回归，属供应商侧波动；前端有进度/工具卡展示，软时间预算只提醒不终止。
 8. **MCP stdio 包名有两个不存在**：`npm view` 实测 `@modelcontextprotocol/server-time`、`@modelcontextprotocol/server-fetch` 均 404（正确包为 `mcp-server-time` / `mcp-server-fetch`）；其余 4 个官方包存在。当前 time/fetch 已被内置 `current_time` / `web_extract` 覆盖，未改用户 MCP 配置，仅记录建议。
 9. **图片生成供应商切换有前提**：魔搭 `MiniMax/MiniMax-H3-Image` 经 `/images/generations` 实测可用（200，免费额度），已登记模型池（image_generation）；但把 `qwen_image_text_to_image` 改成「按 model_type 选」后会命中更早创建的 `Qwen/Qwen-Image-Edit-2509`（编辑模型，不支持纯文生图 → 400），已回滚。要做多供应商需按模型名过滤（排除 `*Edit*`）或加「按能力选模型」的筛选层，属后续工作。
-10. **UI dev 模式 OOM**：`docker/ui-dev.sh` 下 Vite 依赖优化阶段被 `Killed`；生产镜像重建曾因 Docker buildkit 通信失败未完成，当前运行 dev 容器（前端改动经 HMR 生效）。
+10. **UI dev 模式 OOM 与构建**：`docker/ui-dev.sh` 下 Vite 依赖优化阶段被 `Killed`（宿主内存）；`docker/ui-prod.sh` 曾因 Docker buildkit 通信失败未完成重建。**代码本身可构建**：`ui` 下 `vite build` 成功（7.32s，产物 dist/）。当前运行 dev 容器（HMR 生效），生产切换待环境内存恢复。
 
 ## 7. 配置变更（DB，非代码）
 
