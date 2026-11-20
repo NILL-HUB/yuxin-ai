@@ -51,10 +51,56 @@ def _local_enabled() -> bool:
 
 
 def _cloud_fallback_enabled() -> bool:
-    """云端回退是否启用（默认启用）。"""
+    """云端回退是否启用。
+
+    **单一权威是 `config.py` 的 `RENDER_CLOUD_FALLBACK_ENABLED`（默认 false）**：
+    重任务默认只在用户设备执行，云端链路保留但需显式开启。此处兜底默认值必须
+    与 config 一致（曾经写成 True，与 docstring/config 矛盾——一旦 config 未初始化
+    就会把渲染派发到默认无人消费的 `render` 队列，任务永久 pending）。
+    """
     from internal.context import current_app
 
-    return bool(current_app.config.get("RENDER_CLOUD_FALLBACK_ENABLED", True))
+    return bool(current_app.config.get("RENDER_CLOUD_FALLBACK_ENABLED", False))
+
+
+_RENDER_WORKER_CACHE: dict[str, Any] = {"checked_at": 0.0, "online": None}
+
+
+def _render_worker_online(*, ttl_seconds: float = 30.0) -> bool | None:
+    """`render` 队列是否有活跃 worker。
+
+    Returns: True=有消费者；False=确认无；None=检测失败（未知，按原行为放行）。
+
+    背景（2026-11-20）：`llmops-render-worker`（profile cloud-render）默认不启动，
+    而 `llmops-celery` 的 `-Q celery,mail,consolidation` 不订阅 `render`。显式开启
+    云端回退但没启动渲染 worker 时，任务会进无人消费的队列并永久 pending，
+    用户只看到「已提交云端渲染」。这里在派发前确认消费者存在，否则给可读错误。
+    """
+    import time
+
+    now = time.time()
+    if (
+        _RENDER_WORKER_CACHE["online"] is not None
+        and now - float(_RENDER_WORKER_CACHE["checked_at"] or 0) < ttl_seconds
+    ):
+        return _RENDER_WORKER_CACHE["online"]
+    try:
+        from app.http.celery_app import celery_app
+
+        stats = celery_app.control.inspect(timeout=1.0).active_queues() or {}
+    except Exception:  # noqa: BLE001 - broker 异常时保持原行为
+        logger.warning("检测 render 队列消费者失败，按原行为派发", exc_info=True)
+        return None
+    if not stats:
+        # inspect 无响应（无任何 worker/超时）：无法判定，放行。
+        return None
+    online = any(
+        str((q or {}).get("name") or "") == "render"
+        for queues in stats.values()
+        for q in (queues or [])
+    )
+    _RENDER_WORKER_CACHE.update({"checked_at": now, "online": online})
+    return online
 
 
 def _run_local_render(*, composition: dict, account_id: str, name: str) -> dict:
@@ -183,6 +229,13 @@ def _dispatch_render(
         local_error = local_result.get("error") or "本机渲染通道不可用"
 
     if _cloud_fallback_enabled():
+        # 显式开启云端回退时，确认 render 队列真有消费者；否则直接给可读错误，
+        # 不要把任务丢进无人消费的队列永久 pending。
+        if _render_worker_online() is False:
+            raise RenderExecutionError(
+                "云端渲染服务未部署（render 队列没有可用 worker）。"
+                "请启动桌面客户端用本机渲染，或联系管理员启动 render-worker 后再试。"
+            )
         return _dispatch_cloud_render(
             composition=composition, account_id=account_id, name=name, context=context
         )

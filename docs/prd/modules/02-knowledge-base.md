@@ -834,7 +834,11 @@ L2 让素材「能被精细修改」，与 L1「能被找到」互补。
 > **云端渲染编排已落地、默认关闭**：`api/Dockerfile.render` + compose 的 `llmops-render-worker`
 > 已加 `profiles: ["cloud-render"]`，默认不启动；需云端回退时
 > `docker compose --profile cloud-render up -d llmops-render-worker` 一键接通。
-> 详见 [deployment-single-node.md](../../deployment-single-node.md) 的「渲染执行位置」与
+> **派发前消费者检测（2026-11-20）**：`_cloud_fallback_enabled()` 的兜底默认值已与
+> `config.RENDER_CLOUD_FALLBACK_ENABLED`（默认 false）对齐；即使显式开启云端回退，
+> `_render_worker_online()` 也会先确认 `render` 队列有活跃 worker（inspect，30s 缓存），
+> 确认无消费者时直接返回可读错误「云端渲染服务未部署」，不再把任务丢进无人消费的队列
+> 永久 pending。详见 [deployment-single-node.md](../../deployment-single-node.md) 的「渲染执行位置」与
 > [09-desktop-client.md](09-desktop-client.md) 的 render worker 小节。
 
 ### 11.15 视频轻量剪辑（KB-P4 已落地）

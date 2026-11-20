@@ -70,6 +70,8 @@ def _install_fakes(monkeypatch, *, delay, admission_allowed=True, admission_reas
     # 既有用例聚焦云端链路：显式关掉本机渲染，避免命中本机分支
     monkeypatch.setattr(module, "_local_enabled", lambda: False)
     monkeypatch.setattr(module, "_cloud_fallback_enabled", lambda: True)
+    # 云端回退前有「render 队列是否有消费者」检测；既有用例按消费者存在处理
+    monkeypatch.setattr(module, "_render_worker_online", lambda **kwargs: True)
 
     class _Task:
         pass
@@ -239,6 +241,7 @@ def test_falls_back_to_cloud_when_local_unavailable(monkeypatch):
     module = _render_video_module()
 
     monkeypatch.setattr(module, "_cloud_fallback_enabled", lambda: True)
+    monkeypatch.setattr(module, "_render_worker_online", lambda **kwargs: True)
     monkeypatch.setattr(
         module,
         "_run_local_render",
@@ -283,6 +286,7 @@ def test_local_disabled_goes_straight_to_cloud(monkeypatch):
 
     monkeypatch.setattr(module, "_local_enabled", lambda: False)
     monkeypatch.setattr(module, "_cloud_fallback_enabled", lambda: True)
+    monkeypatch.setattr(module, "_render_worker_online", lambda **kwargs: True)
     monkeypatch.setattr(
         module,
         "_dispatch_cloud_render",
@@ -311,3 +315,25 @@ def test_cloud_disabled_and_no_device_raises_clear_error(monkeypatch):
             {"segments": [{"start": 0, "duration": 1, "text": "a"}]}, "acc-1", "demo"
         )
     assert "桌面端" in str(exc.value) or "本机" in str(exc.value)
+
+
+def test_cloud_fallback_rejects_when_no_render_worker(monkeypatch):
+    """显式开启云端回退但没有 render worker：必须给可读错误，不能静默派发。"""
+    dispatched = {}
+
+    def _delay(composition, account_id, name, **kwargs):
+        dispatched["called"] = True
+        return None
+
+    module, _calls = _install_fakes(monkeypatch, delay=_delay)
+    monkeypatch.setattr(module, "_render_worker_online", lambda **kwargs: False)
+
+    tool = render_video(account_id="11111111-1111-1111-1111-111111111111")
+    payload = json.loads(
+        tool._run(composition={"composition_id": "main", "duration": 1.0,
+                               "segments": [{"start": 0, "duration": 1, "text": "x"}]})
+    )
+
+    assert payload["ok"] is False
+    assert "未部署" in payload["error"] or "worker" in payload["error"]
+    assert "dispatched" not in dispatched, "无消费者时不得派发"
