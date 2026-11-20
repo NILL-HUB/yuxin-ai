@@ -603,7 +603,7 @@ class RealtimeVoiceService:
         except Exception:  # noqa: BLE001
             logger.warning("[rt-voice] s2s interrupt on handoff failed", exc_info=True)
         await self._emit(session, "rt.state", {"state": "thinking", "text": text})
-        logger.info("[rt-voice] handoff to agent sid=%s query=%s", session.sid, text[:60])
+        logger.warning("[rt-voice] handoff to agent sid=%s query=%s", session.sid, text[:80])
         session.agent_task = asyncio.create_task(self._run_agent_for_voice(session, text))
 
     async def _run_agent_for_voice(self, session: RealtimeVoiceSession, transcript: str) -> None:
