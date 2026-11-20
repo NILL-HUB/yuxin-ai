@@ -3,11 +3,13 @@ import { onMounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import {
+  createScheduleTask,
   enableScheduleTask,
   listScheduleTasks,
   runScheduleTaskNow,
   type ScheduleTaskItem,
 } from '@/shared/services/schedule-task'
+import { listAgents, type AdminAgent } from '@/shared/services/admin-agents'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatAgentTime } from '@/admin/utils/admin-agent-display'
 
@@ -17,6 +19,69 @@ const loading = ref(false)
 const error = ref('')
 const tasks = ref<ScheduleTaskItem[]>([])
 const actionId = ref('')
+
+// 新建任务（管理端 Agent 的定时/主动执行）：管理员 Agent 工作台只在移动端，
+// 此前该页只有 列表/启停/立即运行，"创建"没有任何入口 —— schedule_task
+// 里 admin_agent_id 历史 0 条，管理端 Agent 因此从未被定时驱动过（2026-11-20 实测）。
+const showCreate = ref(false)
+const agents = ref<AdminAgent[]>([])
+const creating = ref(false)
+const form = ref({
+  admin_agent_id: '',
+  name: '',
+  prompt: '',
+  cron_expression: '0 0 9 * * *',
+})
+
+const loadAgents = async () => {
+  if (agents.value.length) return
+  try {
+    agents.value = await listAgents()
+    if (!form.value.admin_agent_id && agents.value.length) {
+      form.value.admin_agent_id = agents.value[0].id
+    }
+  } catch {
+    agents.value = []
+  }
+}
+
+const openCreate = async () => {
+  showCreate.value = true
+  await loadAgents()
+}
+
+const submitCreate = async () => {
+  if (creating.value) return
+  if (!form.value.admin_agent_id) {
+    Message.error(t('admin.workspace.mobile.noAgent'))
+    return
+  }
+  if (!form.value.name.trim() || !form.value.prompt.trim()) {
+    Message.error(t('admin.workspace.mobile.scheduleRequired'))
+    return
+  }
+  creating.value = true
+  try {
+    await createScheduleTask(
+      {
+        name: form.value.name.trim(),
+        prompt: form.value.prompt.trim(),
+        cron_expression: form.value.cron_expression.trim(),
+        admin_agent_id: form.value.admin_agent_id,
+        task_type: 'admin_agent_chat',
+      },
+      true,
+    )
+    Message.success(t('admin.workspace.mobile.scheduleCreated'))
+    showCreate.value = false
+    form.value = { admin_agent_id: form.value.admin_agent_id, name: '', prompt: '', cron_expression: '0 0 9 * * *' }
+    await load()
+  } catch (err) {
+    Message.error(getErrorMessage(err, t('admin.workspace.common.retry')))
+  } finally {
+    creating.value = false
+  }
+}
 
 const load = async () => {
   loading.value = true
@@ -67,8 +132,39 @@ onMounted(load)
         <h1>{{ t('admin.workspace.nav.schedules') }}</h1>
         <p>{{ t('admin.workspace.capabilities.schedulesHint') }}</p>
       </div>
-      <button class="ms-refresh" :disabled="loading" @click="load">{{ t('admin.workspace.common.refresh') }}</button>
+      <div class="ms-head-actions">
+        <button class="ms-refresh" @click="openCreate">{{ t('admin.workspace.mobile.newSchedule') }}</button>
+        <button class="ms-refresh" :disabled="loading" @click="load">{{ t('admin.workspace.common.refresh') }}</button>
+      </div>
     </header>
+
+    <section v-if="showCreate" class="ms-card ms-form">
+      <label class="ms-field">
+        <span>{{ t('admin.workspace.mobile.agent') }}</span>
+        <select v-model="form.admin_agent_id" class="ms-input">
+          <option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option>
+        </select>
+      </label>
+      <label class="ms-field">
+        <span>{{ t('admin.workspace.mobile.scheduleName') }}</span>
+        <input v-model="form.name" class="ms-input" maxlength="100" />
+      </label>
+      <label class="ms-field">
+        <span>{{ t('admin.workspace.mobile.schedulePrompt') }}</span>
+        <textarea v-model="form.prompt" class="ms-input ms-textarea" rows="3" maxlength="4000" />
+      </label>
+      <label class="ms-field">
+        <span>{{ t('admin.workspace.mobile.scheduleCron') }}</span>
+        <input v-model="form.cron_expression" class="ms-input" />
+        <small class="ms-hint">{{ t('admin.workspace.mobile.scheduleCronHint') }}</small>
+      </label>
+      <div class="ms-actions">
+        <button :disabled="creating" @click="showCreate = false">{{ t('admin.workspace.mobile.scheduleCancel') }}</button>
+        <button :disabled="creating" class="ms-primary" @click="submitCreate">
+          {{ t('admin.workspace.mobile.scheduleCreate') }}
+        </button>
+      </div>
+    </section>
 
     <p v-if="error" class="ms-error">{{ error }}</p>
     <p v-if="!loading && !tasks.length" class="ms-empty">{{ t('admin.workspace.mobile.noSchedules') }}</p>
@@ -122,6 +218,48 @@ onMounted(load)
   margin: 4px 0 0;
   font-size: 12px;
   color: var(--color-text-3);
+}
+
+.ms-head-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ms-form {
+  gap: 10px;
+}
+
+.ms-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--color-text-2);
+}
+
+.ms-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--color-border-2);
+  border-radius: 8px;
+  background: var(--color-bg-2);
+  color: var(--color-text-1);
+  padding: 7px 9px;
+  font-size: 13px;
+}
+
+.ms-textarea {
+  resize: vertical;
+}
+
+.ms-hint {
+  color: var(--color-text-3);
+}
+
+.ms-actions .ms-primary {
+  border-color: var(--aicss-accent);
+  color: var(--aicss-accent);
+  font-weight: 600;
 }
 
 .ms-refresh {
