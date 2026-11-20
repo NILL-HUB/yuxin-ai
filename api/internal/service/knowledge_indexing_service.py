@@ -3,6 +3,7 @@ import os
 import re
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from injector import inject
@@ -15,7 +16,7 @@ from internal.core.vision.frame_sampling import plan_l2_windows
 from internal.core.vision.vision_invoke import path_to_data_uri, probe_duration_sec
 from internal.entity.dataset_entity import DocumentStatus, SegmentStatus
 from internal.entity.knowledge_entity import DocumentMediaType
-from internal.exception import NotFoundException
+from internal.exception import ConflictException, NotFoundException
 from internal.model import KnowledgeDocument, KnowledgeSegment, UploadFile
 from internal.service.embeddings_service import EmbeddingsService
 from internal.service.jieba_service import JiebaService
@@ -36,6 +37,24 @@ logger = logging.getLogger(__name__)
 
 # L2 密抽窗口的临时子目录名
 _L2_WINDOW_DIR = "l2_windows"
+
+# L2 状态机僵尸判定阈值：`tier2.status=running` 超过该时长视为上次执行已中断
+# （Celery worker 重启/任务丢失），允许重新触发。窗口化密抽本身只在命中帧附近
+# 0.5 秒/帧抽样，正常远小于该阈值；阈值用于防止状态机永久卡死。
+_L2_RUNNING_STALE_MINUTES = 30
+
+
+def _parse_l2_started_at(value) -> datetime | None:
+    """解析 `parse_profile.tier2.started_at`（ISO 字符串），失败返回 None。"""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 # 默认的处理规则（文档分割与预处理配置）
 _DEFAULT_PROCESS_RULE = {
@@ -248,7 +267,30 @@ class KnowledgeIndexingService(BaseService):
             raise NotFoundException("知识库文档不存在")
 
         parse_profile = dict(getattr(document, "parse_profile", None) or {})
-        parse_profile["tier2"] = {"status": "running"}
+        previous = parse_profile.get("tier2") or {}
+        if previous.get("status") == "running":
+            started_at = _parse_l2_started_at(previous.get("started_at"))
+            if started_at is not None:
+                age = datetime.now(timezone.utc) - started_at
+                if age < timedelta(minutes=_L2_RUNNING_STALE_MINUTES):
+                    # 防呆：上一次 L2 仍在执行，重复触发会并发抽帧、互相清理产物。
+                    raise ConflictException("L2 深度解析正在进行中，请稍后再试")
+                logger.warning(
+                    "L2 状态机自愈：上次 running 已超时 %.1f 分钟（阈值 %s），重新执行 document_id=%s",
+                    age.total_seconds() / 60,
+                    _L2_RUNNING_STALE_MINUTES,
+                    document_id,
+                )
+            else:
+                # 旧记录没有 started_at 视为僵尸（本字段随本次实现引入）。
+                logger.warning(
+                    "L2 状态机自愈：running 缺少 started_at，视为僵尸状态重新执行 document_id=%s",
+                    document_id,
+                )
+        parse_profile["tier2"] = {
+            "status": "running",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
         self.update(document, parse_profile=parse_profile)
 
         explicit_range = (
@@ -261,11 +303,21 @@ class KnowledgeIndexingService(BaseService):
             result = self._enhance_l2(document, explicit_range=explicit_range)
         except Exception as exc:
             logger.exception("L2 深度解析失败 document_id=%s", document_id)
-            parse_profile["tier2"] = {"status": "error", "error": str(exc)}
+            parse_profile["tier2"] = {
+                "status": "error",
+                "error": str(exc),
+                "started_at": parse_profile["tier2"]["started_at"],
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+            }
             self.update(document, parse_profile=parse_profile)
             raise
 
-        parse_profile["tier2"] = {"status": "completed", **result}
+        parse_profile["tier2"] = {
+            "status": "completed",
+            "started_at": parse_profile["tier2"]["started_at"],
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+            **result,
+        }
         self.update(document, parse_profile=parse_profile)
         return {"document_id": str(document_id), "tier2": parse_profile["tier2"]}
 

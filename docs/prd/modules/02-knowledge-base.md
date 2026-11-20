@@ -756,6 +756,7 @@ L2 让素材「能被精细修改」，与 L1「能被找到」互补。
 - **窗口内密抽**：`extract_video_frames_in_range`（`vision_invoke.py`）用 ffmpeg `-ss`/`-t` 限定解码范围 + `-vf fps=1/0.5` 控制密度 + `-frames:v` 封顶。帧数 = `resolve_l2_window_frame_count(duration)` = 窗口秒数 × 2（`L2_INTERVAL_SEC = 0.5`），上限 `L2_MAX_FRAMES_PER_WINDOW`（600 帧 = 5 分钟）。帧的 `time_offset` 是**视频时间轴绝对位置**，与 L1 帧同一坐标系。
 - **回写语义**：窗口内帧**新建 Segment**（`metadata.tier2_window=True` + `tier2_window_start` / `tier2_window_duration` / `time_offset`），与 L1 全片粗抽帧区分；不再改写 L1 片段 `content`。新建 Segment 同时写入文本向量（`index_segment`）与视觉向量（`_index_visual_vectors`），否则密抽产物不可检索。
 - **重复触发先清旧**：`_clear_previous_l2_windows` 清掉上一轮的窗口片段与帧，避免累积重复片段。
+- **状态机与僵尸收敛**：`parse_profile.tier2` 写 `running`（带 `started_at`）→ `completed` / `error`（带 `finished_at`）。入口先看旧状态：`running` 未超 `_L2_RUNNING_STALE_MINUTES`（30 分钟）时重复触发返回 **409 冲突**（防两个任务并发抽帧互相清理产物）；超时或缺 `started_at` 视为僵尸（Celery worker 重启/任务丢失）→ 打 WARNING 后自愈重跑。单测见 `test_l2_state_machine.py`。
 - **无命中即不抽**：没有 L1 命中帧且未给显式区间时，窗口列表为空 → 不抽任何帧（L2 是「放大镜」不是「重扫全片」）。
 - **成本**：1 小时视频改 20 秒片段，视觉调用从 7,200 次降到约 40 次。
 - **配额**：窗口帧是新的持久化产物，经存储代理计入配额（同 L1 帧口径）；重解析会由 `_release_stale_frames` 清理上一轮帧。

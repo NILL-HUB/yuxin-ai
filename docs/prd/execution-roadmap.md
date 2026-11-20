@@ -666,6 +666,7 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 | **视觉向量读取侧接入（自动补充召回）** | `retrieval_service.py`（`_visual_recall_knowledge_base` / `_merge_visual_documents`）+ `visual_embedding_service.py`（`has_vectors` / 过滤下推） | ✅ 已落地；`semantic`/`hybrid` 并行补充、按 `segment_id` 去重、过滤同源、无帧向量时不发编码调用（此前只写不读，已修正） |
 | **L2 按需解析任务与触发入口** | `knowledge_l2_tasks.py` + `celery_app.py` 登记 + `KnowledgeBaseService.trigger_document_l2` + 路由 `POST /space/knowledge-bases/<kb_id>/documents/<document_id>/l2` | ✅ 已落地（`bind=True` / `max_retries=2` / `default_retry_delay=60`；**不加 beat**；Celery 优先、失败回退同步） |
 | **模型类型 `visual_embedding` 登记与防漂移测试** | `model_entity.py` 等 9 处 + `test_model_type_parity.py` | ✅ 已落地 |
+| **L2 状态机僵尸收敛与并发防呆** | `knowledge_indexing_service.py`（`_L2_RUNNING_STALE_MINUTES` / `_parse_l2_started_at` / `build_document_l2` 入口）+ `test_l2_state_machine.py` | ✅ 已落地（2026-11-20）：`parse_profile.tier2` 增 `started_at` / `finished_at`；未超时的 `running` 重复触发返回 409（防两个任务并发抽帧互踩），超过 30 分钟或缺 `started_at` 视为僵尸自愈重跑 |
 | **迁移链守卫测试** | `test_migration_graph_integrity.py` | ✅ 已落地（以 git 跟踪文件重建迁移图，检测悬空 `down_revision` 与多 head） |
 
 > 架构文档同步见 [modules/02-knowledge-base.md §11.9–§11.12](./modules/02-knowledge-base.md#119-检索过滤参数p3-已落地)。
