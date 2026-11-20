@@ -2850,7 +2850,14 @@ class AssistantAgentService(BaseService):
                 return self._load_skill_tools(descriptor, account_id=account_id)
 
             if source_type == "knowledge":
-                # knowledge 工具 ID 格式: "knowledge:{knowledge_base_id}"
+                # knowledge 工具 ID 格式: "knowledge:{knowledge_base_id}"。
+                # 例外：用户记忆检索工具的 ID 是 "knowledge:user_memory:{account_id}"
+                # （tool_inventory_service._collect_user_memory_tools 生成）。
+                # 此前没有对应分支 → UUID 解析失败、工具静默不加载（2026-11-20 实测
+                # worker 反复 WARNING "knowledge_base_id 非法: user_memory:..."）。
+                if str(tool_id or "").startswith("knowledge:user_memory:"):
+                    memory_account = str(tool_id).split(":", 2)[2]
+                    return self._build_user_memory_retriever_tool(memory_account)
                 if self.retrieval_service is None:
                     logger.warning("knowledge 工具加载失败: RetrievalService 未注入, tool_id=%s", tool_id)
                     return None
@@ -2885,6 +2892,52 @@ class AssistantAgentService(BaseService):
         except Exception:
             logger.warning("加载非 MCP 工具失败: %s", tool_id, exc_info=True)
             return None
+
+    def _build_user_memory_retriever_tool(self, account_id: str):
+        """构造「用户记忆检索」工具（按需挂载路径）。
+
+        与自动召回（turn_context 注入）互补：自动召回按当前问题注入，本工具让模型
+        在需要时**主动**检索（例如「我之前说过几次要减肥？」）。
+        返回文本而非结构化对象，便于模型直接引用。
+        """
+        from langchain_core.tools import Tool
+
+        account_text = str(account_id or "").strip()
+
+        def _retrieve(query: str = "") -> str:
+            import json
+            from uuid import UUID as _UUID
+
+            from internal.service.memory.user_memory_recall import (
+                recall_user_memory_for_chat,
+            )
+
+            try:
+                outcome = recall_user_memory_for_chat(
+                    account_id=_UUID(account_text),
+                    query=str(query or "").strip(),
+                    max_tokens=1200,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("用户记忆检索工具执行失败 account=%s", account_text, exc_info=True)
+                return json.dumps({"ok": False, "error": str(exc)[:200]}, ensure_ascii=False)
+            text = str(getattr(outcome, "text", "") or "").strip()
+            if not text:
+                return json.dumps(
+                    {"ok": True, "memories": "", "note": "没有与该问题相关的记忆"},
+                    ensure_ascii=False,
+                )
+            return json.dumps({"ok": True, "memories": text}, ensure_ascii=False)
+
+        return Tool(
+            name="user_memory_retriever",
+            description=(
+                "检索当前用户的历史记忆（偏好、事实、目标、事件等）。"
+                "当用户问「你还记得…吗」「我之前说过什么」「我有什么偏好」时调用；"
+                "query 传用户原话要点。"
+            ),
+            func=_retrieve,
+        )
 
     def _load_skill_tools(self, descriptor, *, account_id: str = "") -> list[BaseTool]:
         """把 skill 类型候选展开为 LangChain 工具列表。"""
