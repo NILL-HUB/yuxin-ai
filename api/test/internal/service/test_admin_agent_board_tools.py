@@ -524,3 +524,22 @@ class TestDraftPayloadValidation:
         from internal.service.admin_agent_board_tools import BoardToolExecutor
 
         BoardToolExecutor.validate_payload(board="builtin_tool", action="update", payload={})
+
+
+class TestRoutingLogBoard:
+    """routing_log 板块：权限点早已存在但板块此前未登记（Agent「有权限无动作」）。"""
+
+    def test_board_registered(self):
+        from internal.core.admin_agent_boards import resolve_action
+
+        declared = resolve_action("routing_log", "list")
+        assert declared.permission_code == "routing_log:read"
+        assert declared.is_write is False
+
+    def test_unknown_action_rejected(self):
+        import pytest as _pytest
+
+        from internal.core.admin_agent_boards import resolve_action
+
+        with _pytest.raises(ValueError):
+            resolve_action("routing_log", "delete")

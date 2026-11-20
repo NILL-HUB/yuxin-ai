@@ -95,6 +95,10 @@ BOARD_ACTIONS: tuple[BoardAction, ...] = (
     _a("app", "get", "read", "app:read", "查看单个应用的配置与状态"),
     _a("workflow", "list", "read", "workflow:read", "列出平台工作流与发布状态"),
     _a("workflow", "get", "read", "workflow:read", "查看单个工作流的配置与状态"),
+    # -------- 路由日志（只读：模型/工具选择与降级归因）--------
+    # 权限点早已存在（routing_log:read）但板块此前未登记 → Agent「有权限无动作」，
+    # 无法回答「模型怎么选的/降级了几次」（2026-11-20 实测 Agent 主动报障）。
+    _a("routing_log", "list", "read", "routing_log:read", "列出路由日志（模型/工具选择与降级原因，可按状态/模型/时间筛选）"),
     # -------- 审计（只读：无人值守巡检的事实来源）--------
     _a("audit", "list", "read", "audit_log:read", "列出审计日志（可按动作/资源筛选）"),
     _a("audit", "overview", "read", "audit_log:read", "查看审计概览与趋势"),

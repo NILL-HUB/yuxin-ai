@@ -428,6 +428,65 @@ class BoardToolExecutor:
             }
         raise FailException(f"workflow 未实现 action: {action}")
 
+    def _do_routing_log(
+        self, principal: AdminAgentPrincipal, *, action: str, payload: dict
+    ) -> dict:
+        """路由日志只读：回答「模型/工具怎么选的、降级到哪一跳、为什么」。
+
+        权限点 routing_log:read 早已存在但板块未登记，Agent 此前只能干瞪眼
+        （2026-11-20 实测：Agent 主动报告「策略已放开、执行未接入」）。
+        只返回摘要字段，不返回完整 payload（单条可达数十 KB）。
+        """
+        from app.http.module import injector
+        from internal.service.routing_log_service import RoutingLogService
+
+        if action != "list":
+            raise FailException(f"routing_log 未实现 action: {action}")
+        # RoutingLogService 是 @inject dataclass（构造需注入 db），不能用无参构造
+        service = injector.get(RoutingLogService)
+        raw_account_id = str(payload.get("account_id") or "").strip()
+        account_uuid = None
+        if raw_account_id:
+            try:
+                from uuid import UUID as _UUID
+
+                account_uuid = _UUID(raw_account_id)
+            except (TypeError, ValueError):
+                account_uuid = None
+        result = service.page(
+            page=int(payload.get("page") or 1),
+            page_size=min(int(payload.get("page_size") or 20), 50),
+            account_id=account_uuid,
+            status=payload.get("status") or None,
+            agent_id=payload.get("agent_id") or None,
+            agent_pool=payload.get("agent_pool") or None,
+            tool_name=payload.get("tool_name") or None,
+            tool_pool=payload.get("tool_pool") or None,
+            model_id=payload.get("model_id") or None,
+            key_id=payload.get("key_id") or None,
+            invoke_from=payload.get("invoke_from") or None,
+            start_at=payload.get("start_at") or None,
+            end_at=payload.get("end_at") or None,
+        )
+        items = []
+        for row in (result.get("list") or result.get("items") or [])[:50]:
+            if isinstance(row, dict):
+                items.append({
+                    "id": row.get("id"),
+                    "created_at": row.get("created_at"),
+                    "status": row.get("status"),
+                    "account_id": row.get("account_id"),
+                    "model_selection": row.get("model_selection"),
+                    "task_classification": row.get("task_classification"),
+                    "user_query": str(row.get("user_query") or "")[:200],
+                })
+        return {
+            "board": "routing_log",
+            "action": "list",
+            "total": result.get("total") or result.get("paginator", {}).get("total_record"),
+            "items": items,
+        }
+
     def _do_audit(self, principal: AdminAgentPrincipal, *, action: str, payload: dict) -> dict:
         """审计板块只读：Agent 巡检的事实来源（不提供写/删除）。"""
         from internal.service.audit_log_service import AuditLogService

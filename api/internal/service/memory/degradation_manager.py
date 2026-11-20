@@ -132,15 +132,25 @@ class DegradationManager:
         }
 
     def _check_neo4j(self) -> bool:
-        """检查 Neo4j 连通性（RETURN 1，2s 超时）。"""
+        """检查 Neo4j 连通性（RETURN 1，2s 超时）。
+
+        健康检查每 30s 跑一次；Neo4j 抖动时"探测失败"是**降级设计的预期输入**，
+        不应每轮都打完整堆栈（会把真错误埋掉）。只在状态切换时记一条：
+        首次失败 WARNING（带可读原因）、恢复 INFO。
+        """
         if self._neo4j_driver is None:
             return False
         try:
             with self._neo4j_driver.session() as session:
                 session.run("RETURN 1").consume()
+            if self._neo4j_ok is False:
+                logger.info("Neo4j 健康检查恢复，退出降级")
+            self._neo4j_ok = True
             return True
-        except Exception:
-            logger.warning("Neo4j 健康检查失败", exc_info=True)
+        except Exception as exc:  # noqa: BLE001
+            if getattr(self, "_neo4j_ok", None) is not False:
+                logger.warning("Neo4j 健康检查失败，进入降级：%s", str(exc)[:160])
+            self._neo4j_ok = False
             return False
 
     def _check_pgvector(self) -> bool:
