@@ -50,12 +50,25 @@ def cleanup_expired_agent_thoughts(self):
 
         slimmed = 0
         for _ in range(_MAX_BATCHES):
+            # message 列是 jsonb，历史上既有数组（转发消息）也有对象（`{}` 占位）；
+            # jsonb_array_length 对 object 会直接报 "cannot get array length of a non-array"
+            # （线上实测：整批清理因此失败并整任务重试，思考表膨胀到 409MB）。
+            # 用 CASE 短路：非数组一律视为长度 0，保证任务幂等可重入。
+            from sqlalchemy import case, literal
+
+            message_length = case(
+                (
+                    func.jsonb_typeof(MessageAgentThought.message) == "array",
+                    func.jsonb_array_length(MessageAgentThought.message),
+                ),
+                else_=literal(0),
+            )
             ids = [
                 row[0]
                 for row in db.session.query(MessageAgentThought.id)
                 .filter(
                     MessageAgentThought.created_at < prompt_cutoff,
-                    func.jsonb_array_length(MessageAgentThought.message) > 0,
+                    message_length > 0,
                 )
                 .limit(_BATCH_SIZE)
                 .all()
