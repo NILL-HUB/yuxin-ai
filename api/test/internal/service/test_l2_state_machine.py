@@ -17,6 +17,7 @@ from internal.exception import ConflictException
 from internal.service.knowledge_indexing_service import (
     _L2_RUNNING_STALE_MINUTES,
     KnowledgeIndexingService,
+    ensure_l2_triggerable,
 )
 
 
@@ -115,3 +116,89 @@ def test_failure_records_finished_at_and_reraises():
     assert last["status"] == "error"
     assert "neo4j down" in last["error"]
     assert last["finished_at"]
+
+
+# ---------------------------------------------------------------------------
+# ensure_l2_triggerable：接口层与任务层共用的单一权威前置校验
+# ---------------------------------------------------------------------------
+
+
+def test_ensure_triggerable_allows_no_previous_state():
+    ensure_l2_triggerable({}, "doc")
+
+
+def test_ensure_triggerable_allows_completed():
+    ensure_l2_triggerable({"tier2": {"status": "completed"}}, "doc")
+
+
+def test_ensure_triggerable_blocks_fresh_running():
+    with pytest.raises(ConflictException):
+        ensure_l2_triggerable(
+            {"tier2": {"status": "running", "started_at": _iso(timedelta(seconds=5))}}, "doc"
+        )
+
+
+def test_ensure_triggerable_allows_stale_running():
+    ensure_l2_triggerable(
+        {"tier2": {"status": "running", "started_at": _iso(timedelta(minutes=_L2_RUNNING_STALE_MINUTES + 1))}},
+        "doc",
+    )
+
+
+def test_ensure_triggerable_allows_running_without_timestamp():
+    ensure_l2_triggerable({"tier2": {"status": "running"}}, "doc")
+
+
+class _FakeTask:
+    def __init__(self):
+        self.calls = 0
+
+    def delay(self, *args, **kwargs):
+        self.calls += 1
+
+
+def test_trigger_l2_rejects_while_running_and_does_not_dispatch(monkeypatch):
+    """接口层必须在派发前拦截：否则用户看到「已触发」，实际任务被 worker 拒绝。"""
+    from internal.service.knowledge_base_service import KnowledgeBaseService
+
+    service = KnowledgeBaseService.__new__(KnowledgeBaseService)
+    kb_id = uuid4()
+    document = SimpleNamespace(
+        id=uuid4(),
+        knowledge_base_id=kb_id,
+        parse_profile={"tier2": {"status": "running", "started_at": _iso(timedelta(seconds=3))}},
+    )
+    service.get_user_content_base = lambda kb, account: SimpleNamespace(id=kb)
+    service.get = lambda model, doc_id: document
+    task = _FakeTask()
+    import internal.task.knowledge_l2_tasks as module
+
+    monkeypatch.setattr(module, "build_document_l2_task", task)
+
+    with pytest.raises(ConflictException):
+        service.trigger_document_l2(kb_id, document.id, SimpleNamespace(id=uuid4()))
+
+    assert task.calls == 0, "冲突时不得派发任务"
+
+
+def test_trigger_l2_dispatches_when_completed(monkeypatch):
+    from internal.service.knowledge_base_service import KnowledgeBaseService
+
+    service = KnowledgeBaseService.__new__(KnowledgeBaseService)
+    kb_id = uuid4()
+    document = SimpleNamespace(
+        id=uuid4(),
+        knowledge_base_id=kb_id,
+        parse_profile={"tier2": {"status": "completed"}},
+    )
+    service.get_user_content_base = lambda kb, account: SimpleNamespace(id=kb)
+    service.get = lambda model, doc_id: document
+    task = _FakeTask()
+    import internal.task.knowledge_l2_tasks as module
+
+    monkeypatch.setattr(module, "build_document_l2_task", task)
+
+    result = service.trigger_document_l2(kb_id, document.id, SimpleNamespace(id=uuid4()))
+
+    assert task.calls == 1
+    assert result.get("dispatched") is True

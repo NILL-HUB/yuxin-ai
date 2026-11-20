@@ -243,6 +243,12 @@ beat_schedule.update(
             "schedule": crontab(minute=20),  # 每小时 20 分取消到期未决的待审批（绝不自动继续）
             "args": [],
         },
+        "knowledge-l2-stale-reap": {
+            # L2 消息丢失/worker 崩溃兜底：把超时 running 收敛为可重试的 error 终态。
+            "task": "internal.task.knowledge_l2_tasks.reap_stale_l2_runs",
+            "schedule": crontab(minute="*/10"),
+            "args": [],
+        },
         "routing-log-retention": {
             "task": "internal.task.routing_log_tasks.cleanup_expired_routing_logs",
             "schedule": crontab(hour=4, minute=30),  # 每日 04:30 清理过期路由日志

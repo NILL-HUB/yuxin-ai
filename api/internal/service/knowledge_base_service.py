@@ -963,7 +963,13 @@ class KnowledgeBaseService(BaseService):
         if document is None or str(document.knowledge_base_id) != str(knowledge_base_id):
             raise NotFoundException("该文档不存在，请核实后重试")
 
-        # 3.派发 L2 任务（Celery 优先，不可用时同步兜底）
+        # 3.触发前置校验（单一权威，与任务层共用）：上一次仍在跑时立刻返回 409，
+        #   避免「接口返回已触发、任务实际被 worker 拒绝」的静默失败。
+        from .knowledge_indexing_service import ensure_l2_triggerable
+
+        ensure_l2_triggerable(getattr(document, "parse_profile", None), document.id)
+
+        # 4.派发 L2 任务（Celery 优先，不可用时同步兜底）
         return self._dispatch_document_l2(
             document.id, start_sec=start_sec, end_sec=end_sec
         )

@@ -56,6 +56,39 @@ def _parse_l2_started_at(value) -> datetime | None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
 
+
+def ensure_l2_triggerable(parse_profile: dict | None, document_id) -> None:
+    """L2 触发前置校验（单一权威，接口层与任务层共用）。
+
+    - 上一次 `running` 未超 `_L2_RUNNING_STALE_MINUTES` → 抛 ConflictException（409），
+      防止用户重复点击/两个任务并发抽帧互相清理产物；
+    - `running` 超时或缺 `started_at`（本字段引入前的旧记录 / Celery 重启导致任务丢失）
+      → 打 WARNING 视为僵尸，允许继续执行（自愈）。
+
+    接口层（`KnowledgeBaseService.trigger_document_l2`）在派发前调用，保证用户
+    立即得到「正在进行中」的明确反馈；任务层（`build_document_l2`）再调用一次兜底，
+    防止绕过接口直接派发。
+    """
+    previous = (parse_profile or {}).get("tier2") or {}
+    if previous.get("status") != "running":
+        return
+    started_at = _parse_l2_started_at(previous.get("started_at"))
+    if started_at is None:
+        logger.warning(
+            "L2 状态机自愈：running 缺少 started_at，视为僵尸状态重新执行 document_id=%s",
+            document_id,
+        )
+        return
+    age = datetime.now(timezone.utc) - started_at
+    if age < timedelta(minutes=_L2_RUNNING_STALE_MINUTES):
+        raise ConflictException("L2 深度解析正在进行中，请稍后再试")
+    logger.warning(
+        "L2 状态机自愈：上次 running 已超时 %.1f 分钟（阈值 %s），重新执行 document_id=%s",
+        age.total_seconds() / 60,
+        _L2_RUNNING_STALE_MINUTES,
+        document_id,
+    )
+
 # 默认的处理规则（文档分割与预处理配置）
 _DEFAULT_PROCESS_RULE = {
     "mode": "custom",
@@ -267,26 +300,7 @@ class KnowledgeIndexingService(BaseService):
             raise NotFoundException("知识库文档不存在")
 
         parse_profile = dict(getattr(document, "parse_profile", None) or {})
-        previous = parse_profile.get("tier2") or {}
-        if previous.get("status") == "running":
-            started_at = _parse_l2_started_at(previous.get("started_at"))
-            if started_at is not None:
-                age = datetime.now(timezone.utc) - started_at
-                if age < timedelta(minutes=_L2_RUNNING_STALE_MINUTES):
-                    # 防呆：上一次 L2 仍在执行，重复触发会并发抽帧、互相清理产物。
-                    raise ConflictException("L2 深度解析正在进行中，请稍后再试")
-                logger.warning(
-                    "L2 状态机自愈：上次 running 已超时 %.1f 分钟（阈值 %s），重新执行 document_id=%s",
-                    age.total_seconds() / 60,
-                    _L2_RUNNING_STALE_MINUTES,
-                    document_id,
-                )
-            else:
-                # 旧记录没有 started_at 视为僵尸（本字段随本次实现引入）。
-                logger.warning(
-                    "L2 状态机自愈：running 缺少 started_at，视为僵尸状态重新执行 document_id=%s",
-                    document_id,
-                )
+        ensure_l2_triggerable(parse_profile, document_id)
         parse_profile["tier2"] = {
             "status": "running",
             "started_at": datetime.now(timezone.utc).isoformat(),

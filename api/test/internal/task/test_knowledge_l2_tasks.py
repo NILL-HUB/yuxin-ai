@@ -50,3 +50,31 @@ class TestKnowledgeIndexingL2:
         from internal.service.knowledge_indexing_service import KnowledgeIndexingService
 
         assert hasattr(KnowledgeIndexingService, "build_document_l2")
+
+
+class TestL2StaleReap:
+    """L2 消息丢失兜底：beat 巡检把超时 running 收敛为 error。"""
+
+    def test_reap_task_registered_in_beat(self):
+        source = _read(CELERY_APP)
+        assert "reap_stale_l2_runs" in source
+        assert "knowledge-l2-stale-reap" in source
+
+    def test_reap_task_defined_with_name(self):
+        source = _read(TASK_FILE)
+        assert "internal.task.knowledge_l2_tasks.reap_stale_l2_runs" in source
+
+    def test_build_task_uses_acks_late(self):
+        """消息必须执行完才 ack：worker 重启不得静默丢任务。"""
+        source = _read(TASK_FILE)
+        assert "acks_late=True" in source
+        assert "reject_on_worker_lost=True" in source
+
+    def test_reap_respects_stale_threshold(self):
+        """巡检必须按 started_at 判断，不能把正在跑的任务误杀。"""
+        from internal.task import knowledge_l2_tasks
+
+        assert hasattr(knowledge_l2_tasks, "reap_stale_l2_runs")
+        source = _read(TASK_FILE)
+        assert "stale_minutes" in source
+        assert "_parse_l2_started_at" in source
