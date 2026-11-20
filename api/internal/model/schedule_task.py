@@ -88,7 +88,6 @@ class ScheduleTaskRun(Base):
     result_summary = Column(Text, nullable=True)
     result_data = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     error_message = Column(Text, nullable=True)
-    message_id = Column(UUID, nullable=True)
     # 工作项生命周期投影（2026-11-03）
     work_item_id = Column(UUID, nullable=True)
 
