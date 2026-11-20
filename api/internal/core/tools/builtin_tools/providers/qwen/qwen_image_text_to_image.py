@@ -1,7 +1,11 @@
+import logging
+
 import requests
 from langchain_core.tools import Tool
 from pydantic import BaseModel, Field
 from internal.exception import FailException
+
+logger = logging.getLogger(__name__)
 from internal.lib.helper import add_attribute
 from internal.service.language_model_service import LanguageModelService
 from ..image_result import build_image_result
@@ -13,13 +17,53 @@ class QwenImageTextToImageArgsSchema(BaseModel):
     prompt: str = Field(description="图像生成的文本描述，详细描述想要生成的图像内容")
 
 
+def _resolve_image_credential_candidates() -> list[dict]:
+    """图片生成凭证候选：模型池 image_generation（排除 Edit 模型）→ 回退 SiliconFlow。
+
+    单一权威：图片模型属于模型池；支持多供应商按优先级尝试（如 SiliconFlow Qwen-Image
+    主用、魔搭 MiniMax 备用）。`*Edit*` 是图像编辑模型，不支持纯文生图，必须排除。
+    """
+    try:
+        candidates = LanguageModelService.list_provider_credentials(
+            "image_generation", include_keywords=("Image",), exclude_keywords=("Edit",)
+        )
+        if candidates:
+            return candidates
+    except Exception:  # noqa: BLE001 - 模型池不可用时走 provider 直连兜底
+        pass
+    fallback = LanguageModelService.get_provider_credentials(provider="SiliconFlow")
+    if (fallback.get("api_key") or "").strip() and (fallback.get("base_url") or "").strip():
+        fallback.setdefault("model", "Qwen/Qwen-Image")
+        return [fallback]
+    return []
+
+
 def _generate_image(prompt: str, **kwargs) -> str:
-    """使用千问Qwen-Image生成图像"""
-    creds = LanguageModelService.get_provider_credentials(provider="SiliconFlow")
+    """使用模型池选中的图像生成模型（默认千问 Qwen-Image）生成图像。"""
+    candidates = _resolve_image_credential_candidates()
+    if not candidates:
+        raise FailException(
+            "数据库未配置图片生成凭证（模型池 image_generation 或 SiliconFlow provider）"
+        )
+    last_error: Exception | None = None
+    for creds in candidates:
+        try:
+            return _generate_with_credentials(creds, prompt, **kwargs)
+        except Exception as error:  # noqa: BLE001 - 逐个候选降级
+            last_error = error
+            logger.warning(
+                "图片生成候选失败 provider=%s model=%s: %s",
+                creds.get("provider"), creds.get("model"), error,
+            )
+    raise FailException(f"图像生成失败（所有候选均失败）：{last_error}")
+
+
+def _generate_with_credentials(creds: dict, prompt: str, **kwargs) -> str:
+    model_name = (creds.get("model") or "").strip() or "Qwen/Qwen-Image"
     api_key = (creds.get("api_key") or "").strip()
     base_url = (creds.get("base_url") or "").rstrip("/")
     if not api_key or not base_url:
-        raise FailException("数据库未配置 SiliconFlow 凭证，请在 admin 后台配置 provider=SiliconFlow 的模型及对应 key")
+        raise FailException("图片生成凭证不完整（缺少 api_key/base_url）")
 
     url = f"{base_url}/images/generations"
 
@@ -42,7 +86,7 @@ def _generate_image(prompt: str, **kwargs) -> str:
     }
 
     body = {
-        "model": "Qwen/Qwen-Image",
+        "model": model_name,
         "prompt": prompt,
         "image_size": image_size,
         "num_inference_steps": num_inference_steps,

@@ -1946,6 +1946,98 @@ class LanguageModelService(BaseService):
             svc = injector.get(LanguageModelService)
             return svc._load_provider_credentials_from_db(provider=provider, model_type=model_type)
 
+    @classmethod
+    def list_provider_credentials(
+        cls,
+        model_type: str,
+        *,
+        include_keywords: tuple[str, ...] = (),
+        exclude_keywords: tuple[str, ...] = (),
+    ) -> list[dict[str, str]]:
+        """按 model_type 列出**全部**可用凭证候选（按优先级排序）。
+
+        用途：同一能力配了多个供应商时（如图片生成：SiliconFlow Qwen-Image +
+        魔搭 MiniMax），工具可逐个尝试、失败切换下一候选。
+        ``include_keywords`` / ``exclude_keywords`` 按 model_name 子串过滤
+        （如排除 `*Edit*`——编辑模型不支持纯文生图）。
+        """
+        with _ensure_app_context():
+            from app.http.module import injector
+
+            svc = injector.get(LanguageModelService)
+            return svc._list_provider_credentials_from_db(
+                model_type, include_keywords, exclude_keywords
+            )
+
+    def _list_provider_credentials_from_db(
+        self,
+        model_type: str,
+        include_keywords: tuple[str, ...] = (),
+        exclude_keywords: tuple[str, ...] = (),
+    ) -> list[dict[str, str]]:
+        from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+        from internal.model.model_provider_entity import ModelProviderConfig
+        from internal.service.admin_model_pool_service import (
+            decrypt_key_value,
+            normalize_provider_base_url,
+        )
+
+        if not model_type:
+            return []
+        models = (
+            self.db.session.query(ModelPoolConfig)
+            .filter_by(status="active", model_type=model_type)
+            .order_by(ModelPoolConfig.priority.desc(), ModelPoolConfig.created_at.asc())
+            .all()
+        )
+        results: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for model_record in models:
+            model_name = str(model_record.model_name or "")
+            lowered = model_name.lower()
+            if include_keywords and not any(k.lower() in lowered for k in include_keywords):
+                continue
+            if exclude_keywords and any(k.lower() in lowered for k in exclude_keywords):
+                continue
+            if model_name in seen:
+                continue
+            key = (
+                self.db.session.query(ModelKeyConfig)
+                .filter(
+                    ModelKeyConfig.provider == model_record.provider,
+                    ModelKeyConfig.status == "active",
+                )
+                .order_by(ModelKeyConfig.used_credits.asc(), ModelKeyConfig.created_at.asc())
+                .first()
+            )
+            if key is None:
+                continue
+            provider_config = (
+                self.db.session.query(ModelProviderConfig)
+                .filter_by(name=model_record.provider)
+                .first()
+            )
+            base_url = (
+                normalize_provider_base_url(
+                    provider_config.default_base_url,
+                    is_full_url=bool(getattr(provider_config, "is_full_url", False)),
+                )
+                if provider_config and provider_config.default_base_url
+                else ""
+            )
+            if not base_url:
+                continue
+            seen.add(model_name)
+            results.append(
+                {
+                    "api_key": decrypt_key_value(key.key_value_encrypted),
+                    "base_url": base_url,
+                    "model": model_name,
+                    "provider": model_record.provider,
+                }
+            )
+        return results
+
     def _load_provider_credentials_from_db(
         self,
         provider: str | None = None,
