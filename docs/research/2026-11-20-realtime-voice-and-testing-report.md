@@ -114,6 +114,8 @@
 
 15.1s 连续语音 → 176 条流式 ASR 增量、final 文本完整、回复 1.48MB PCM、`turn-complete` 正常。S2S 由服务端 VAD 判停，不走 pipeline 的 30s 上限。
 
+**并发隔离**：同一账号两个 session 同时建连（A 问天气 / B 要笑话），transcript 各自正确、PCM 分别 30KB/44KB，互不串扰。
+
 ## 4.2 鉴权与越权（6 项全部符合预期）
 
 | 场景 | 结果 |
