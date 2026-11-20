@@ -150,6 +150,15 @@
 - **闭环实证**：定时任务「冒烟-定时执行验证」执行完成后，`proactive_feed` 自动出现
   `schedule_result` 条目「定时任务…已完成」——调度 → Agent 执行 → 主动投递全链贯通。
 
+## 4.5.1 数据保留任务（止损 341MB）
+
+`message_agent_thought` 表膨胀到 **409MB / 4.5 万行**，且最小 `created_at` 是 4 个月前——每日 04:40 的
+`cleanup_expired_agent_thoughts` 一直失败：`WHERE jsonb_array_length(message) > 0` 对 **object 类型的 jsonb**
+报 `cannot get array length of a non-array`，整任务异常→retry，**90 天删除与 7 天瘦身从未执行**。
+
+修复（CASE 短路：`jsonb_typeof='array'` 才取长度，否则 0）后单次执行：**slimmed 33554 / deleted 3420**；
+`VACUUM FULL` 后表 **409MB → 68MB**。
+
 ## 4.6 运行时资源观察
 
 Docker VM 内存上限 **5.79GiB**，容器实测占用：api 0.99GB、celery 1.57GB、redis 0.72GB、ui 0.17GB、其余 ~0.2GB（合计约 3.6GB）。夜间出现 Redis/Neo4j 容器反复重启（`Cannot receive from redis`、`defunct connection`），与「内存接近上限 + 宿主同时跑 Vite dev」一致，属环境侧压力而非代码缺陷；通知页/记忆召回均已有降级（本轮修复通知 500）。建议把 Docker VM 内存上调或清理残留 node/vite 进程。
