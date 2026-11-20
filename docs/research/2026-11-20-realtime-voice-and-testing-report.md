@@ -209,7 +209,7 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 **C. 管理端主动式 Agent —— 后端可用，前端缺入口**
 - `POST /admin/agents/<id>/chat` 实测：运维 Agent 正确回答能力边界（只读治理内置工具/schedule/audit，变更走 supervised 草稿）。
 - 定时/主动链路实测：`POST /admin/schedule-tasks` 带 `admin_agent_id` 创建 → `run-now` **19s 成功**，Agent 真实调用 `admin_builtin_tool(list)` 并回答「106 个内置工具全部启用、覆盖 45 个 provider」，`result_summary` 落库。
-- **缺口**：前端管理端 0 处引用 `admin_agent_id`（无 UI 入口），`schedule_task.admin_agent_id` 历史数据 0 条 —— 能力存在但用户无法在界面配置；这是「admin 主动式 agent 用不起来」的直接原因。
+- **缺口（已修 `7b1ae0fa`）**：管理端 Agent 工作台按设计只在移动端；`MobileAdminSchedules` 原只有列表/启停/立即运行、**没有创建**，用户端向导的 `admin_agent_id` 选项又因权限死锁不可达（普通用户 `listAgents` 403，管理员被 realm 禁止访问用户端接口）→ `schedule_task.admin_agent_id` 历史 0 条。已在移动端补「新建任务」表单（选 Agent + 名称 + 指令 + 6 段 cron），Playwright 移动视口实测：按钮出现 → 表单可见 → 创建成功入列表 → 0 console error。
 
 **D. 语音 —— UI 语音坞浏览器实测（首次）**
 - 用 Playwright + `--use-file-for-fake-audio-capture`（16k mono WAV，由小钰 S2S 自身 TTS 音频生成）驱动首页语音坞。
