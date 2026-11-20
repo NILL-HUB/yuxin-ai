@@ -216,6 +216,20 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 10. **Web Push 配置读取在 Celery 偶发 `'module' object is not callable`**：`web_push_service.notify_account → PushConfigService._row`，被 `Web Push 配置读取失败，跳过` 的 WARNING 捕获（**有优雅降级，不影响任务**）；单独导入 `PushConfig` 在 API/Celery 均为正常类，疑似导入时序问题，未定位到稳定复现路径（低优先级）。
 11. **语音→导出：功能通、措辞需调优**：「帮我把待办清单导出成文档」的 handoff 日志确认已转交 Agent，产物真实落库（`待办清单_20261120.docx` 37KB ×2，已清理）；但模型**先说「暂时还没有这个功能」再执行导出**，用户会以为失败。属模型措辞问题（导出工具在按需挂载清单里），后续可在提示词强调「先执行再说结论」。handoff 决策日志已固定为 WARNING（含 query），便于线上排查。
 12. **UI dev 模式 OOM 与构建**：`docker/ui-dev.sh` 下 Vite 依赖优化阶段被 `Killed`（宿主内存）；`docker/ui-prod.sh` 曾因 Docker buildkit 通信失败未完成重建。**代码本身可构建**：`ui` 下 `vite build` 成功（7.32s，产物 dist/）。当前运行 dev 容器（HMR 生效），生产切换待环境内存恢复。
+13. **第三方工具凭证缺口（批量盘点，2026-11-20 14:10）**：`get_tool_credential` 覆盖的 8 个凭证中只有 DB 已配置的两类可用，其余为占位符/空值——**相关工具调用时会返回可读中文（如「高德开放平台API未配置」）并由模型自动降级到联网搜索**，不会硬失败，但能力受限：
+
+| 凭证 | 当前状态 | 受影响能力 | 补齐方式 |
+|---|---|---|---|
+| `GAODE_API_KEY` | 占位符 | `gaode_weather` / `poi_search` / `route_planning` / `geocode` / `regeo`（天气/附近/路线/坐标） | 高德开放平台申请 Key，填 admin 工具页凭证 |
+| `GITHUB_ACCESS_TOKEN` | 占位符 | github 系列（仓库/Issue/PR） | GitHub Personal Access Token |
+| `NEWSAPI_API_KEY` | 占位符 | `newsapi` 新闻检索 | newsapi.org 注册 |
+| `STABILITY_API_KEY` | 占位符 | `stability` 图像生成（另有 SiliconFlow/魔搭可用，非必需） | 可选 |
+| `XAI_API_KEY` | 空 | `x_search`（X/Twitter 搜索） | 可选 |
+| `BAIDU_TRANSLATE_APP_ID` / `_SECRET_KEY` | 空 | 百度翻译（模型直答可替代大部分场景） | 可选 |
+| `ATLASCLOUD_API_KEY` | env 空（图片能力走模型池，不受影响） | atlascloud 视频/图像工具 | 可选 |
+| `DASHSCOPE_API_KEY` / `WORKAI_API_KEY` | **DB 已配（加密）** | 百炼视频生成 / 数字人口播 | ✅ 可用 |
+
+> 高德是唯一「补齐后能明显扩展场景」的（天气/附近/路线/导航），建议优先申请；其余多为可选增强。注意：给 `gaode_*` 写「优先用高德」的提示词引导前**必须先确认 key 有效**——本次曾试图引导，验证 `INVALID_USER_KEY` 后立即回滚，避免把模型引到失败路径再降级（多一轮延迟与「未配置」叙述）。
 
 ## 6.1 下一步建议（按优先级）
 
