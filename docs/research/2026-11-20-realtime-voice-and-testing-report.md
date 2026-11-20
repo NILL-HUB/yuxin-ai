@@ -165,6 +165,8 @@ Docker VM 内存上限 **5.79GiB**，容器实测占用：api 0.99GB、celery 1.
 
 Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略）**，键构成 82% 是 ReJSON-RL（checkpoint 类）、另有 1438 个字符串（如 `memory:lexical_index:*` 47KB）。生产建议设 `maxmemory`（如 2GB）+ `volatile-lru`（只淘汰带 TTL 的键，避免误清 checkpoint/记忆索引），当前保持默认以免影响运行。
 
+**checkpoint TTL 巡检**：扫描 `checkpoint:conv:*` 等三类键发现 **28099 个无 TTL（87%）**、3966 个有 TTL；新建会话验证新 checkpoint TTL≈259168s（3 天，配置生效），说明无 TTL 的是 TTL 配置上线前的历史键——已批量 `EXPIRE 259200` 补 3 天，3 天后自动回收，无需立即删除（避免误伤活跃会话）。
+
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
