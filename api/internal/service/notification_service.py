@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from datetime import datetime, UTC
 from uuid import UUID
@@ -7,6 +8,8 @@ from typing import Literal
 from internal.entity.document_index_notification_entity import DocumentIndexNotificationEntity
 from internal.entity.agent_notification_entity import AgentNotificationEntity
 from internal.extension.redis_extension import redis_client
+
+logger = logging.getLogger(__name__)
 
 
 class NotificationService:
@@ -64,8 +67,16 @@ class NotificationService:
         offset: int = 0,
         notification_type: Literal["document", "agent"] | None = None,
     ) -> tuple[list[DocumentIndexNotificationEntity | AgentNotificationEntity], int]:
-        """获取用户的通知列表"""
-        notifications = self._load_user_notifications(user_id, notification_type)
+        """获取用户的通知列表。
+
+        Redis 不可用（容器重启/网络抖动）时降级为空列表：通知是辅助信息，
+        不能因为缓存层故障让整个页面 500（历史实测 Redis 重启期间 /notifications 崩溃）。
+        """
+        try:
+            notifications = self._load_user_notifications(user_id, notification_type)
+        except Exception:  # noqa: BLE001 - 缓存层故障降级，不阻断页面
+            logger.warning("通知列表读取失败（Redis 不可用？），降级为空列表", exc_info=True)
+            return [], 0
         total = len(notifications)
         return notifications[offset : offset + limit], total
 
