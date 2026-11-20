@@ -136,3 +136,67 @@ async def test_chat_utterance_does_not_handoff(monkeypatch):
     events = _drain(session)
     assert [e[0] for e in events] == ["rt.state"]
     assert session.agent_task is None
+
+
+@pytest.mark.anyio
+async def test_task_utterance_triggers_handoff(monkeypatch):
+    """任务型语句：打断 S2S + 创建 Agent 任务；闲聊不触发。"""
+    svc = RealtimeVoiceService()
+    session = _session()
+    calls = {"interrupt": 0, "agent": ""}
+
+    class FakeClient:
+        async def interrupt(self):
+            calls["interrupt"] += 1
+
+    session.s2s_client = FakeClient()
+
+    async def fake_run(session_ref, text):
+        calls["agent"] = text
+
+    monkeypatch.setattr(svc, "_run_agent_for_voice", fake_run)
+    await svc._maybe_handoff_to_agent(session, "帮我查一下明天北京的天气")
+    await asyncio.sleep(0)
+    assert calls["interrupt"] == 1
+    assert calls["agent"] == "帮我查一下明天北京的天气"
+    events = _drain(session)
+    assert events[0][0] == "rt.barge-in"
+    assert events[1] == ("rt.state", {"state": "thinking", "text": "帮我查一下明天北京的天气"})
+
+
+@pytest.mark.anyio
+async def test_chat_utterance_does_not_trigger_handoff(monkeypatch):
+    svc = RealtimeVoiceService()
+    session = _session()
+    calls = {"interrupt": 0}
+
+    class FakeClient:
+        async def interrupt(self):
+            calls["interrupt"] += 1
+
+    session.s2s_client = FakeClient()
+
+    async def fake_run(session_ref, text):  # pragma: no cover - 不应被调用
+        raise AssertionError("chat 不应触发 Agent")
+
+    monkeypatch.setattr(svc, "_run_agent_for_voice", fake_run)
+    await svc._maybe_handoff_to_agent(session, "你今天心情怎么样")
+    assert calls["interrupt"] == 0
+    assert _drain(session) == []
+
+
+@pytest.mark.anyio
+async def test_handoff_skipped_when_agent_busy(monkeypatch):
+    svc = RealtimeVoiceService()
+    session = _session()
+    session.s2s_client = object()
+    session.agent_busy = True
+    calls = {"interrupt": 0}
+
+    class FakeClient:
+        async def interrupt(self):
+            calls["interrupt"] += 1
+
+    session.s2s_client = FakeClient()
+    await svc._maybe_handoff_to_agent(session, "帮我记一笔 35 元")
+    assert calls["interrupt"] == 0
