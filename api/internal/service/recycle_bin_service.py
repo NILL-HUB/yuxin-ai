@@ -43,6 +43,23 @@ def _utcnow_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+# 到期销毁的「可延后」错误特征：本机/设备侧未授权或离线时，物理销毁不可能成功，
+# 保持 pending 等设备上线即可，不应每轮 sweep 都打 ERROR 栈（日志噪音掩盖真错误）。
+_DEFERRED_PURGE_HINTS = (
+    "unauthorized",
+    "offline",
+    "not connected",
+    "device_unavailable",
+    "device offline",
+)
+
+
+def _is_deferred_purge_error(error: Exception) -> bool:
+    """是否为「等设备上线再重试」类错误（不视为永久失败）。"""
+    text = str(error or "").lower()
+    return any(hint in text for hint in _DEFERRED_PURGE_HINTS)
+
+
 @dataclass
 class RecycleDeleteResult:
     """一次删除的完整结果。
@@ -1368,13 +1385,25 @@ class RecycleBinService:
                     remark=f"留存期已到，已彻底销毁（{now.isoformat()}）",
                 )
                 purged += 1
-            except Exception:
+            except Exception as error:
                 failed += 1
+                deferred = _is_deferred_purge_error(error)
                 try:
-                    self._persist_status(item_id, remark="销毁失败")
+                    self._persist_status(
+                        item_id,
+                        remark="设备离线，待上线后重试" if deferred else "销毁失败",
+                    )
                 except Exception:
                     logger.exception("回收站销毁失败状态记录失败 id=%s", item_id)
-                logger.exception("回收站到期销毁失败 id=%s type=%s", item_id, resource_type)
+                if deferred:
+                    logger.warning(
+                        "回收站到期销毁延后（设备离线/未授权） id=%s type=%s: %s",
+                        item_id,
+                        resource_type,
+                        str(error)[:160],
+                    )
+                else:
+                    logger.exception("回收站到期销毁失败 id=%s type=%s", item_id, resource_type)
         # 无论是否有到期条目都结束事务：空列表时 query 已开启只读事务，
         # 若不 commit，连接会以 idle in transaction 滞留（celery 长连接泄漏源之一）。
         db.session.commit()
