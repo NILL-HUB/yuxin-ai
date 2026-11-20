@@ -190,7 +190,13 @@ def _group_by_month(items: list[dict]) -> dict[str, dict[str, float]]:
 
 
 class LedgerInput(BaseModel):
-    action: str = Field("add", description="add=记一笔 / query=按周期汇总 / list=最近记录 / delete=删除一笔")
+    action: str = Field(
+        "add",
+        description=(
+            "add=记一笔 / query=按周期汇总 / list=最近记录 / update=修改一笔（改金额/类别/备注/日期）"
+            " / delete=删除一笔"
+        ),
+    )
     amount: float | None = Field(None, description="金额（元，两位小数；收入填正数并在 note 注明「收入」）")
     category: str = Field("", description=f"类别：{'/'.join(CATEGORIES)}；可留空，默认「其他」")
     note: str = Field("", description="备注，如「午饭 牛肉面」「打车去公司」")
@@ -323,6 +329,85 @@ class LedgerTool(BaseTool):
                 ensure_ascii=False,
             )
 
+        if normalized_action in ("update", "modify", "edit", "修改", "改一下"):
+            target_id = str(entry_id or "").strip()
+            if not target_id:
+                # 用户口语常常不带 id：按近期+金额/关键词唯一匹配，匹配不到就让他确认
+                # 无 entry_id 时只用「备注/日期」做匹配——amount 是**新值**，
+                # 不参与匹配（否则"把 38 改成 45"会把 38 当旧值条件，语义含糊）。
+                recent = items[-30:]
+                note_kw = str(note or "").strip()
+                date_kw = str(occurred_on or "").strip()
+                matches = [
+                    item
+                    for item in recent
+                    if (note_kw and note_kw in str(item.get("note") or ""))
+                    or (date_kw and str(item.get("occurred_on") or "") == date_kw and not note_kw)
+                ]
+                if len(matches) == 1:
+                    target_id = str(matches[0].get("id") or "")
+                elif len(matches) > 1:
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "error": "有多条记录匹配，请提供 entry_id 或更精确的描述",
+                            "candidates": [
+                        {
+                            "id": item.get("id"),
+                            "amount_yuan": round(int(item.get("amount_cents") or 0) / 100, 2),
+                            "category": item.get("category"),
+                            "note": item.get("note", ""),
+                            "occurred_on": item.get("occurred_on"),
+                        }
+                        for item in matches[:5]
+                    ],
+                        },
+                        ensure_ascii=False,
+                    )
+                else:
+                    return json.dumps(
+                        {"ok": False, "error": "没找到要修改的记录：请先用 list 查出 entry_id，或提供备注关键词"},
+                        ensure_ascii=False,
+                    )
+            updated: dict | None = None
+            for item in items:
+                if str(item.get("id")) != target_id:
+                    continue
+                if amount is not None:
+                    item["amount_cents"] = _parse_amount_to_cents(amount)
+                if str(category or "").strip():
+                    item["category"] = _normalize_category(category)
+                if str(note or "").strip():
+                    item["note"] = str(note).strip()[:200]
+                if str(occurred_on or "").strip():
+                    normalized_date = str(occurred_on).strip()
+                    try:
+                        datetime.strptime(normalized_date, "%Y-%m-%d")
+                    except ValueError:
+                        return json.dumps(
+                            {"ok": False, "error": f"日期格式应为 YYYY-MM-DD，收到 {normalized_date}"},
+                            ensure_ascii=False,
+                        )
+                    item["occurred_on"] = normalized_date
+                updated = item
+                break
+            if updated is None:
+                return json.dumps({"ok": False, "error": f"未找到记录: {target_id}"}, ensure_ascii=False)
+            _write(account, items)
+            return json.dumps(
+                {
+                    "ok": True,
+                    "updated": {
+                        "id": updated.get("id"),
+                        "amount_yuan": round(int(updated.get("amount_cents") or 0) / 100, 2),
+                        "category": updated.get("category"),
+                        "note": updated.get("note", ""),
+                        "occurred_on": updated.get("occurred_on"),
+                    },
+                },
+                ensure_ascii=False,
+            )
+
         if normalized_action in ("delete", "remove", "删除"):
             target_id = str(entry_id or "").strip()
             if not target_id:
@@ -334,7 +419,7 @@ class LedgerTool(BaseTool):
             return json.dumps({"ok": True, "deleted": target_id}, ensure_ascii=False)
 
         return json.dumps(
-            {"ok": False, "error": f"未知操作: {normalized_action}（支持 add/query/list/delete）"},
+            {"ok": False, "error": f"未知操作: {normalized_action}（支持 add/query/list/update/delete）"},
             ensure_ascii=False,
         )
 

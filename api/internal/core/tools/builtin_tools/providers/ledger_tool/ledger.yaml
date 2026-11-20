@@ -7,7 +7,7 @@ params:
   type: select
   default: add
   required: false
-  description: add=记一笔 / query=按周期汇总 / list=最近记录 / delete=删除一笔
+  description: add=记一笔 / query=按周期汇总 / list=最近记录 / update=修改一笔（改错账）/ delete=删除一笔
   options:
   - value: add
     label: 记一笔
@@ -15,6 +15,8 @@ params:
     label: 汇总查询
   - value: list
     label: 最近记录
+  - value: update
+    label: 修改一笔
   - value: delete
     label: 删除一笔
 - name: amount

@@ -161,3 +161,55 @@ class TestLedgerRangeAndGrouping:
         out = json.loads(tool._run(action="list", category="餐饮", limit=3))
         assert out["count"] == 7
         assert len(out["recent"]) == 3
+
+
+class TestLedgerUpdate:
+    """改错账：用户高频（记错金额/类别/日期）。"""
+
+    def _tool(self, monkeypatch, items):
+        import importlib
+
+        mod = importlib.import_module(
+            "internal.core.tools.builtin_tools.providers.ledger_tool.ledger"
+        )
+        state = {"items": list(items), "written": None}
+        monkeypatch.setattr(mod, "_read", lambda account: list(state["items"]))
+        monkeypatch.setattr(mod, "_write", lambda account, data: state.__setitem__("written", list(data)))
+        return mod.ledger(account_id="acc-1"), state, mod
+
+    def test_update_by_entry_id(self, monkeypatch):
+        import json
+
+        items = [{"id": "l-1", "amount_cents": 3800, "category": "餐饮", "note": "午饭", "occurred_on": "2026-11-20"}]
+        tool, state, _ = self._tool(monkeypatch, items)
+        out = json.loads(tool._run(action="update", entry_id="l-1", amount=45))
+        assert out["ok"] is True
+        assert out["updated"]["amount_yuan"] == 45.0
+        assert state["written"][0]["amount_cents"] == 4500
+
+    def test_update_without_id_matches_by_note_keyword(self, monkeypatch):
+        import json
+
+        items = [
+            {"id": "l-1", "amount_cents": 3800, "category": "餐饮", "note": "午饭 牛肉面", "occurred_on": "2026-11-20"},
+            {"id": "l-2", "amount_cents": 1200, "category": "交通", "note": "地铁", "occurred_on": "2026-11-20"},
+        ]
+        tool, state, _ = self._tool(monkeypatch, items)
+        # 「把午饭那笔改成 45」：note 作为匹配关键词，amount 只作新值
+        out = json.loads(tool._run(action="update", note="午饭", amount=45))
+        assert out["ok"] is True
+        assert out["updated"]["id"] == "l-1"
+        assert out["updated"]["amount_yuan"] == 45.0
+
+    def test_update_ambiguous_requires_confirmation(self, monkeypatch):
+        import json
+
+        items = [
+            {"id": "l-1", "amount_cents": 3800, "category": "餐饮", "note": "午饭", "occurred_on": "2026-11-20"},
+            {"id": "l-2", "amount_cents": 3800, "category": "餐饮", "note": "晚饭", "occurred_on": "2026-11-19"},
+        ]
+        tool, _, _ = self._tool(monkeypatch, items)
+        out = json.loads(tool._run(action="update", note="饭", amount=45))
+        assert out["ok"] is False
+        assert "多条" in out["error"]
+        assert len(out["candidates"]) == 2
