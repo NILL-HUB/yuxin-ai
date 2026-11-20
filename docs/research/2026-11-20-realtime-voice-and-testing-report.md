@@ -115,6 +115,8 @@
 
 结论：元数据接口全部 < 70ms（p95），慢的部分集中在 LLM 往返（22–98s 常见），非后端查询。
 
+**改动后复测（2026-11-20 16:15，5 次采样）**：/healthz p50 12.6ms、/account 11.6ms、/account/balance 10.0ms、/schedule-tasks 9.5ms、/space/knowledge-bases 11.0ms、/notifications 8.0ms——**无退化**。/health（深度探针：DB/Redis/pgvector/Celery 四项）p50 1009ms，其中 1s 来自 Celery `inspect` 往返（超时设计），四个组件均 `healthy`；存活探测请用 `/healthz`（12ms）。
+
 ## 4.1.1 长语音（15 秒连续说话）
 
 15.1s 连续语音 → 176 条流式 ASR 增量、final 文本完整、回复 1.48MB PCM、`turn-complete` 正常。S2S 由服务端 VAD 判停，不走 pipeline 的 30s 上限。
