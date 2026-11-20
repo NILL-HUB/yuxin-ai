@@ -247,6 +247,10 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 | `DASHSCOPE_API_KEY` / `WORKAI_API_KEY` | **DB 已配（加密）** | 百炼视频生成 / 数字人口播 | ✅ 可用 |
 
 > 高德是唯一「补齐后能明显扩展场景」的（天气/附近/路线/导航），建议优先申请；其余多为可选增强。注意：给 `gaode_*` 写「优先用高德」的提示词引导前**必须先确认 key 有效**——本次曾试图引导，验证 `INVALID_USER_KEY` 后立即回滚，避免把模型引到失败路径再降级（多一轮延迟与「未配置」叙述）。
+>
+> **Admin 侧一致性实测（`GET /admin/builtin-tools`，14:40）**：45 个 provider 中 **13 个 `not_configured`**，与凭证盘点一致：gaode / serpapi / tavily / stability / openweathermap / google / newsapi / wolframalpha / github / atlascloud_image / atlascloud_video / baidu / x_search。其中 **serpapi / tavily / google（SERPER）属搜索类，已由「搜索供应商联邦配置」替代**——`web_search` 场景实测可用（§5.1 第 9 条），无需补这些 legacy key。真正待补：gaode（优先）、github、newsapi。
+>
+> **P3 说明（模型响应时间监控）**：任务坞已展示运行时长（`TaskDock` 的 `elapsedLabel`），聊天 meta 区已从请求发出起实时走表（§4.1 的 `useLiveElapsedSeconds` + `formatDuration` 单一权威），本项无需新开发。
 
 ## 6.1 下一步建议（按优先级）
 
@@ -258,7 +262,7 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 | P2 | 清理 MCP 中 time/fetch 两条无效包（或换可用包），避免同步报错噪音 | 管理端手动 |
 | ~~P2~~ | ~~L2 状态机兜底~~ | ✅ 已完成（2026-11-20，`9f2ed333`，见 §6 第 5 条） |
 | P2 | Web Push 配置读取的偶发 module 错误（有降级，非阻塞） | 开发（需先稳定复现） |
-| P3 | 模型响应时间监控（个别轮次 342s），建议在任务坞展示「已等待」提示 | 开发 + 前端 |
+| ~~P3~~ | ~~模型响应时间监控（任务坞「已等待」）~~ | ✅ 已有（`TaskDock` 运行时长 + 聊天 meta 实时走表，见 §6 第 13 条说明） |
 | P3 | A2A 对外身份如需统一「小钰」，调整公共 Agent prompt 或路由策略 | 产品决策 |
 
 ## 7. 配置变更（DB，非代码）
