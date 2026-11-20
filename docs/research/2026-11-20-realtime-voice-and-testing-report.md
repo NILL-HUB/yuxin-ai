@@ -1,0 +1,95 @@
+# 2026-11-20 实时语音接入与全面测试报告
+
+> 非权威区（`docs/research/`）：本文是**某一时点的工作快照**，记录当时做了什么、验证到什么程度、有哪些已知边界。
+> 系统现状以 `docs/README.md` 导航内的权威文档与代码为准。
+
+## 1. 交付概览
+
+| 类别 | 内容 | 状态 |
+|---|---|---|
+| 豆包端到端实时语音（S2S） | 协议编解码、WebSocket 客户端、服务集成、任务转交、上下文延续、用量留痕 | ✅ 真实链路跑通（含音频回灌） |
+| admin 配置 | `global_control_config.realtime_voice`（Key 加密/掩码/枚举校验）+ 前端卡片 | ✅ 浏览器实测 |
+| 前端语音坞 | PCM 流式播放、barge-in、`rt.agent` 文本、不再插入孤立用户消息 | ✅ 假麦克风端到端实测 |
+| 能力扩展 | 新增 `ledger` 个人记账工具（四件套 + 工厂契约） | ✅ Agent 写入/查询实测 |
+| 模型资源 | 修正魔搭 provider base_url + 接入 `Qwen/Qwen3.8-27B`、`DeepSeek-V4.1-Flash-1017` | ✅ 经系统凭证调用 200 |
+| Bug 修复 | 7 项（含 2 个硬断链：工具工厂、SC2.0 人设字段） | ✅ 均附测试 |
+
+## 2. 语音链路（架构见 `prd/architecture-design.md` §5.8）
+
+### 2.1 实测证据
+
+| 场景 | 结果 |
+|---|---|
+| S2S 连接与会话 | `wss://openspeech.bytedance.com/api/v3/realtime/dialogue` + `X-Api-Key`（**不带旧版 `X-Api-App-Key`，带上是 403**） |
+| 文本→语音 | `ChatTextQuery` → 7.18s 音频（344,630 bytes PCM24k），`sentence_duration` 与字节数吻合 |
+| 音频→识别 | 16k PCM 回灌 → `ASRResponse` 文本正确 |
+| 任务转交 | 「帮我查一下明天北京的天气」→ `VoiceIntentRouter` 判 task → 打断 S2S → Agent 执行（联网结果）→ `ChatTTSText` 播报（实测 73KB PCM） |
+| 跨连接记忆 | 「我叫林小雨」→ 断开重连（同 dialog_id）→「我叫什么名字」→「你叫林小雨呀」 |
+| 多轮语音 | 3 轮：问候/回忆名字/查天气，`rt.transcript`+`rt.pcm` 均正常，无 error 帧 |
+| 浏览器端到端 | Edge + `--use-file-for-fake-audio-capture`：坞内出现用户文本与助手回复「怎么了？是遇到什么不开心的事了吗？」 |
+| 用量落库 | 三轮真实语音 → `billing_usage_event` 3 行（如 396/1370 tokens，cost=0 留痕） |
+
+### 2.2 关键坑与修复
+
+1. **SC2.0 人设字段**：`bot_name/system_role/speaking_style` **只对 O 版本生效**；SC2.0 必须用 `dialog.character_manifest`。未修时模型自称内置角色「夏栀」，修后「我是小钰呀」。
+2. **库层 WS 心跳**：豆包网关不回 ping 帧，`websockets` 默认心跳会在长任务（Agent handoff）期间判 keepalive timeout → 已设 `ping_interval=None`，靠 `input_mod=keep_alive` 保活。
+3. **空闲超时**：不推流超过阈值返回 `52000042 DialogAudioIdleTimeoutError` → 静默重连（1s 退避），前端只看到回到 listening。
+4. **音色可用性**：`saturn_*`（SC2.0 角色音色）、`ICL_*`、`zh_female_*_uranus_bigtts` 实测均可；**音色设计**（`/api/v3/tts/voice_design`）需语音控制台购买「音色设计」资源并分配 `S_` speaker_id，未购买返回 `resource ID is mismatched`，admin 音色字段已预留。
+5. **凭证归属**：语音控制台 API Key 与方舟 API Key 是两套；S2S 用语音 Key（`X-Api-Key`），方舟模型用方舟 Key（`VolcanoArk` provider）。
+
+## 3. 工具与能力
+
+### 3.1 新增 `ledger`（个人记账）
+
+- 动作：`add/query/list/delete`；金额按**分**整数存储；口语类别归一（打车→交通）；时区跟随 `runtime_limits.app_timezone`；账号隔离键 `agent:ledger:<account_id>`。
+- 实测：`tools=['ledger']` 写入后查询返回「这个月打车 18 元」，Redis 键带账号 ID。
+
+### 3.2 两个硬断链（已修）
+
+| 断链 | 现象 | 根因 | 修复 |
+|---|---|---|---|
+| 工具工厂不可调用 | 工具在目录里、模型申请后拿不到，日志 `builtin 工具未找到` | `dynamic_import(provider_pkg, tool_name)` 取包属性，`ledger_tool/__init__.py` 只导出类没导出同名工厂函数 | 导出 `ledger` 函数；文档补「provider 契约」 |
+| 账号隔离失效 | 所有账号写入同一 Redis 键 | `todo` 工厂 `return TodoTool()` 丢弃 `build_builtin_tool` 注入的 `account_id` | 工厂透传 `**kwargs`；测试断言 |
+| **部署坑** | 修完仍失败 | `BuiltinProviderManager` 是启动时 singleton；主对话在 Celery worker 执行，只重启 API 不生效 | **改工具后必须重启 API + 两个 Celery** |
+
+### 3.3 魔搭 provider 修复
+
+- `modelscope.default_base_url` 原为 `https://modelscope.cn/openapi/v1`（chat 404）→ 修正为 `https://api-inference.modelscope.cn/v1`。
+- 可用模型（实测 200）：`Qwen/Qwen3.8-27B`、`deepseek-ai/DeepSeek-V4.1-Flash-1017`；已通过 admin 模型池登记（tier 1，compatible_api=openai）。
+
+## 4. 其他修复
+
+| 问题 | 修复 |
+|---|---|
+| 图片生成后整轮 400 `media_fetch_failed` | 图片输入统一内联为 data URI（4MB 上限/压缩到 1280px/32 条缓存）；历史图片不可达则丢弃；文本裸 URL 脱敏；模型调用层对 media 400 剥离媒体重试一次 |
+| 图片产物 URL 提取带 JSON 尾引号 | 提取后去尾 `"' ] }` |
+| 待办跨会话查不到 | 隔离键改由账号权威决定（`_resolve_board`），board_id 降级为清单名 |
+| 前端类型漂移 6 处 | `GlobalControlConfigs` 补 home_routing/分段字段；MemoryTimeline 类型收敛 models；WidgetChatView 漏解构 `loading`（语音转写 loading 永不生效）等 |
+| 回收站到期销毁刷 ERROR | 设备离线类错误降级为「延后重试」warning |
+| 语音轮次插入孤立用户消息 | 不再向主消息列表插用户消息；坞内展示 `rt.agent` 助手文本 |
+
+## 5. 测试覆盖（本次新增/执行）
+
+- 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
+- 回归：`test/internal/core/agent` 587 passed（其中 1 项随工厂签名同步修复）；`test/internal/core/tools` 全绿。
+- API 冒烟（用户端）：account/balance/sessions/conversations/schedule-tasks/notifications/space/files/knowledge-bases/work-items/proactive-feed 全 200；`/memory/*` 403 privacy_locked（用户隐私锁，预期）。
+- 场景实测：知识库上传+检索（score 0.48）、定时任务 CRUD、汇率、二维码、待办、文件读写、文档导出（docx 38KB 入产物）、审批挂起+取消、计费（6 credits，quota 130919→130913）、多轮上下文（8 轮后召回 CODE-100 成功）。
+
+## 6. 已知限制 / 未完成
+
+1. **S2S 无原生工具调用**：只能经 `VoiceIntentRouter` 转交 Agent；闲聊由 S2S 自答。
+2. **语音计价未接**：用量已入 `billing_usage_event`（cost=0），尚未纳入统一计价（`billing_unit` 无语音单位）。
+3. **音色设计待资源包**：`S_` speaker_id 需控制台购买；当前默认 `saturn_zh_female_keainvsheng_tob`。
+4. **图片工具在 Agent 自动发现上仍不稳**：工具工厂/挂载链路已修，但模型偶发改用 `file_center`/`execute_code`（提示词已强化「结构化数据用专用工具」，需继续观察）。
+5. **L2 触发返回 200 但 segments 未变化**：按需解析产物表未定位，待单独核查。
+6. **模型偶发复述内部提示**：8 轮对话后出现「记忆写入次数上限」表述（未见对应代码文案，疑为模型自述），未改提示词，持续观察。
+7. **UI dev 模式 OOM**：`docker/ui-dev.sh` 下 Vite 依赖优化阶段被 `Killed`；生产镜像重建曾因 Docker buildkit 通信失败未完成，当前运行 dev 容器（前端改动经 HMR 生效）。
+
+## 7. 配置变更（DB，非代码）
+
+| 表 | 变更 |
+|---|---|
+| `model_provider_config` | `modelscope.default_base_url` → `https://api-inference.modelscope.cn/v1` |
+| `model_pool_config` | 新增 `Qwen/Qwen3.8-27B`、`deepseek-ai/DeepSeek-V4.1-Flash-1017`（modelscope，tier 1） |
+| `global_control_config` | 新增 `realtime_voice` section（enabled/provider/api_key_encrypted/speaker/model_version/人设/审核） |
+| 语音控制台 | 创建 API Key（`yuxin-realtime-voice`），开通 `volc.speech.dialog` 资源 |
