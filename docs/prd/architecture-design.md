@@ -561,7 +561,7 @@ checkpoint 有 TTL（默认 3 天）+ 单线程保留最近 50 个，会话彻�
 - 豆包端到端 S2S **不支持原生工具调用**（官方协议无 function-calling 事件），因此任务能力只能经 `VoiceIntentRouter` 转交 Agent；闲聊/情绪表达由 S2S 负责。
 - 音色：S2S 默认音色可用 `saturn_*`（SC2.0 角色音色）与 `ICL_*`/`zh_female_*_uranus_bigtts`（实测均可用）；**音色设计**（`/api/v3/tts/voice_design`）需要语音控制台购买「音色设计」资源并分配 `S_` speaker_id，未购买时返回 `resource ID is mismatched`，接入点已在 admin 音色字段预留。
 - 语音 API Key 与方舟 API Key（`VolcanoArk` provider）是两套凭证：S2S 用语音控制台 Key；`doubao-seed-voice-design` 等方舟模型用方舟 Key。
-- `S2S` 的 `UsageResponse(154)` 目前只记日志，未接入统一计费（`billing_unit` 尚无语音单位）。
+- `S2S` 的 `UsageResponse(154)` 已归一写入 `billing_usage_event`（`source_type=voice_s2s`、`quantity`=三类 token 之和、`cost_credits=0` 留痕）；**统一计价尚未接入**（`billing_unit` 无语音单位，需先确定语音单价/换算策略）。
 
 ## 6. 设计原则
 
