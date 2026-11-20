@@ -210,6 +210,15 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 | 中途停止 | 提交「写 800 字文章」→ 8s 后 `POST /runs/<id>/stop` | stop 返回 200；该消息最终 `answer` 为空（任务未继续产出），停止生效 |
 | Redis 运行键 | `assistant:chat:run:<id>:status` 终态后按 TTL 回收 | 并发 run 键在终态后正常回收，无常驻泄漏 |
 
+### 5.3 其它链路回归（2026-11-20 14:35–14:50）
+
+| 链路 | 操作 | 结果 |
+|---|---|---|
+| 知识库端到端 | 建库 → 上传 txt（内含唯一短语）→ 等解析 → `/hit` 检索 → 删除 | ✅ 解析 `completed`；检索命中原文（score 0.46）；清理 200 |
+| 定时任务端到端 | 创建（6 段 cron）→ `run-now` → 执行记录 → 清理 | ✅ `run-now` 59.5s、`status=success`、`result_summary` 有值、独立 `schedule` 会话落库；任务已删除避免误触发 |
+| S2S 语音回归 | 容器内 `DoubaoRealtimeClient` 真连豆包：connect → start_session → send_text | ✅ 会话建立、收到 181,118 字节 24k PCM、`TTSEnded`（配置/鉴权/协议/音频输出全通） |
+| 删除死列后的接口 | 删 `schedule_task_run.message_id` 后调执行记录/详情接口 | ⚠️ 首次 500（运行中进程持旧 model，`UndefinedColumn`）；**重启 api/celery 三件套后 200**（运维约束已记录） |
+
 ## 6. 已知限制 / 未完成
 
 1. **S2S 无原生工具调用**：只能经 `VoiceIntentRouter` 转交 Agent；闲聊由 S2S 自答。
