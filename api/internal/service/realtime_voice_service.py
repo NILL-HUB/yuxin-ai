@@ -538,9 +538,11 @@ class RealtimeVoiceService:
         elif event == protocol.EVENT_ASR_ENDED:
             # 459 表示「模型认为用户说完」：此时用累积的 ASR 文本做意图判定，
             # 而不是依赖 451 的 is_interim（服务端可能整段都标为中间结果）。
+            # 文本**不清零**：459 与 451 的到达顺序不保证，下一轮 451 会覆盖；
+            # 清空会让「459 先到」的场景永远拿不到文本、任务型请求漏进闲聊链路。
             await self._emit(session, "rt.state", {"state": "thinking"})
             transcript = str(session.s2s_last_asr_text or "").strip()
-            session.s2s_last_asr_text = ""
+            logger.info("[rt-voice] asr ended transcript=%s", transcript[:60])
             if transcript:
                 await self._maybe_handoff_to_agent(session, transcript)
         elif event == protocol.EVENT_CHAT_RESPONSE:

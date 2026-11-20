@@ -55,3 +55,29 @@ def test_chat_override_wins_over_task_verb() -> None:
 def test_task_without_help_prefix_still_detected() -> None:
     assert VoiceIntentRouter.classify("明天十点提醒我交材料") == INTENT_TASK
     assert VoiceIntentRouter.classify("查一下我的知识库里有没有合同") == INTENT_TASK
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "帮我记一笔账，今天午饭花了三十块钱",
+        "古一序傍我记一笔账，今天午饭花了 30 块钱购物。",  # ASR 把「帮我」听成「傍我」
+        "记一笔，打车 18 元",
+        "记个账：买菜 20",
+        "今天午饭花了30块，记一下",
+        "帮我加个待办：明天交房租",
+    ],
+)
+def test_bookkeeping_with_asr_noise_routes_to_agent(text: str) -> None:
+    assert VoiceIntentRouter.classify(text) == INTENT_TASK
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "这个月一共花了多少钱",  # 查询也是任务（要走账本查询）
+        "统计一下这个月的开销",
+    ],
+)
+def test_bookkeeping_query_without_help_prefix(text: str) -> None:
+    assert VoiceIntentRouter.classify(text) == INTENT_TASK
