@@ -1,9 +1,9 @@
 export default  {
     greetingFallback: 'friend',
     hero: {
-      titlePrefix: "Hi, I'm",
+      titlePrefix: '',
       titleAccent: 'Xiaoyu',
-      titleSuffix: 'your AI assistant',
+      titleSuffix: '· here to help with life and work',
       description:
         'Notes, lookups, reminders, documents, and hands-on tasks — just say the word. No commands to memorize.',
       ctaPrimary: 'Get Started',

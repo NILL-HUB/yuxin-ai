@@ -1,9 +1,9 @@
 export default  {
     greetingFallback: '朋友',
     hero: {
-      titlePrefix: '你好，我是',
+      titlePrefix: '',
       titleAccent: '小钰',
-      titleSuffix: '你的 AI 助理',
+      titleSuffix: '· 生活和工作都能搭把手',
       description:
         '记事、查资料、设提醒、写文档、动手办事——说一声就行，不用记命令。',
       ctaPrimary: '开始使用',
