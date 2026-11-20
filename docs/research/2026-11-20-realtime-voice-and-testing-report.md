@@ -172,6 +172,22 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 
 **checkpoint TTL 巡检**：扫描 `checkpoint:conv:*` 等三类键发现 **28099 个无 TTL（87%）**、3966 个有 TTL；新建会话验证新 checkpoint TTL≈259168s（3 天，配置生效），说明无 TTL 的是 TTL 配置上线前的历史键——已批量 `EXPIRE 259200` 补 3 天，3 天后自动回收，无需立即删除（避免误伤活跃会话）。
 
+### 4.7 后台任务可靠性审计（全局归因，2026-11-20 15:35–16:05）
+
+**根因**：L2 任务消息丢失暴露的不是单点问题，而是「用户可见产物 + 外部计费」类 Celery 任务普遍缺可靠性配置。审计全部 **47 个 `@shared_task`**（其中仅 8 个 `acks_late=True`）：
+
+| 任务 | 原风险 | 处置 |
+|---|---|---|
+| `build_document_l2_task` | `acks_late=False`，worker 重启丢消息 → tier2 永久 running | `acks_late` + 幂等 + beat 巡检（`aec3dcc8`） |
+| `talking_video_generate_task`（口播视频） | 同上 + **预扣不退**（任务从未执行则退费逻辑不跑） | `acks_late` + `already_settled` 幂等（`c140a2fb`） |
+| `bailian_video_generate_task`（AI 视频） | 同上 + **提交后进程崩溃则无任何记录** | `acks_late` + outbox（先落库占位再外调）+ 同消息幂等 + poll 跳过空 task_id（`c140a2fb`） |
+| `render_composition_task` | 已有 `acks_late=True` | ✅ 无需改 |
+| `video_edit_tasks` | 已有 `acks_late=True` | ✅ 无需改 |
+| `run_assistant_agent_chat` / `run_external_chat` | 显式 `acks_late=False` **是有意设计**（重跑会重复回答/重复计费），已有 `cleanup_stale_chat_runs` 周期收敛僵尸 run + 用户可重新发送 | ✅ 保持，属「不重跑 + 巡检」模式 |
+| 其余（清理/同步/轮询类） | 幂等或下个周期重跑即可 | ✅ 无需改 |
+
+**统一模式（单一权威）**：`acks_late=True` + 幂等键（结算事件 / message_id / 状态机）+ 必要时 outbox 先落库，再外调；对话类例外用巡检收敛。
+
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
