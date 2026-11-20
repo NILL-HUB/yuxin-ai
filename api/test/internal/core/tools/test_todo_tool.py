@@ -117,3 +117,60 @@ def test_factory_passes_account_id():
 
     tool = todo_factory(account_id="acct-9")
     assert tool.account_id == "acct-9"
+
+
+def test_bulk_replace_requires_confirmation_when_deleting_many(monkeypatch):
+    """整体替换删 ≥3 条时必须先确认（防「全部清空」被单轮直接执行）。
+
+    实测 2026-11-21：用户说「把待办全部清空」→ 模型传 todos=[] + merge=false，
+    单轮清掉 27 条，事后才说不可逆。工具层必须硬拦截，不能只靠提示词。
+    """
+    _patch_store(monkeypatch)
+    tool = TodoTool(account_id="acc-1")
+    for i in range(4):
+        tool._run(action="create", board_id="gate", task=f"任务{i}")
+
+    blocked = json.loads(tool._run(board_id="gate", todos=[], merge=False))
+    assert blocked["ok"] is False
+    assert blocked["needs_confirmation"] is True
+    assert blocked["removed_count"] == 4
+    # 未确认时数据必须原样保留
+    assert json.loads(tool._run(action="list", board_id="gate"))["count"] == 4
+
+    allowed = json.loads(
+        tool._run(board_id="gate", todos=[], merge=False, confirm_bulk_replace=True)
+    )
+    assert allowed["ok"] is True
+    assert json.loads(tool._run(action="list", board_id="gate"))["count"] == 0
+
+
+def test_bulk_replace_small_change_not_gated(monkeypatch):
+    """少量增删（<3 条）不打断常规批量写入。"""
+    _patch_store(monkeypatch)
+    tool = TodoTool(account_id="acc-1")
+    tool._run(action="create", board_id="small", task="保留A")
+    tool._run(action="create", board_id="small", task="保留B")
+
+    result = json.loads(
+        tool._run(
+            board_id="small",
+            todos=[{"content": "保留A", "status": "pending"}, {"content": "新增C", "status": "pending"}],
+            merge=False,
+        )
+    )
+    # 两条无 id 的新数组 → 删除 2 条（保留A/B 都无 id 匹配）→ 恰好低于阈值
+    assert result["ok"] is True
+
+
+def test_bulk_merge_mode_never_gated(monkeypatch):
+    """merge=true（按 id 更新+追加）不做删除，不触发确认。"""
+    _patch_store(monkeypatch)
+    tool = TodoTool(account_id="acc-1")
+    for i in range(4):
+        tool._run(action="create", board_id="mergeboard", task=f"任务{i}")
+
+    result = json.loads(
+        tool._run(board_id="mergeboard", todos=[{"content": "追加一条", "status": "pending"}], merge=True)
+    )
+    assert result["ok"] is True
+    assert json.loads(tool._run(action="list", board_id="mergeboard"))["count"] == 5

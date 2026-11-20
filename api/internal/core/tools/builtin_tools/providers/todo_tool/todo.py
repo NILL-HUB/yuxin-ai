@@ -116,6 +116,13 @@ def _write_todos(board_id: str, todos: list[dict | Any], merge: bool) -> list[di
                 continue
             item_id = str(t.get("id", "")).strip()
             if not item_id:
+                # 修复：文档承诺「merge=true 按 id 更新 + **追加新项**」，但旧实现
+                # 对无 id 项直接 continue → 追加被静默丢弃，工具仍返回 ok=true
+                # （模型会告诉用户"加好了"，实际没写入）。此处补发 id 后追加。
+                if str(t.get("content") or "").strip():
+                    validated = _validate({**t, "id": "t-" + uuid.uuid4().hex[:12]})
+                    existing[validated["id"]] = validated
+                    current.append(validated)
                 continue
             if item_id in existing:
                 if t.get("content") is not None and str(t.get("content") or "").strip():
@@ -163,6 +170,12 @@ def _resolve_board(account_id: str, board_id: str) -> str:
     return "shared" + (f":{suffix}" if suffix else "")
 
 
+# 防呆阈值：整体替换一次删除 ≥ 该条数时，必须先经用户确认
+# （实测 2026-11-21：用户说「把待办全部清空」→ 模型单轮直接清掉 27 条，
+#  事后才说"不可逆"；todos=[] + merge=false 一条参数即可清空全表）。
+BULK_REPLACE_CONFIRM_THRESHOLD = 3
+
+
 class TodoInput(BaseModel):
     action: str = Field(
         "list",
@@ -183,6 +196,11 @@ class TodoInput(BaseModel):
     merge: bool = Field(
         default=False,
         description="批量写入时：true 按 id 更新+追加，false（默认）整体替换清单。",
+    )
+    confirm_bulk_replace: bool = Field(
+        default=False,
+        description="整体替换（merge=false）一次会删除 3 条及以上待办时必须为 true。"
+        "首次调用会被拒绝并返回将删除的条数与条目，须先向用户确认；用户明确同意后再传 true。",
     )
 
 
@@ -206,6 +224,7 @@ class TodoTool(BaseTool):
         status: str = "pending",
         todos: list[dict] | None = None,
         merge: bool = False,
+        confirm_bulk_replace: bool = False,
         **kwargs: Any,
     ) -> str:
         normalized_board = _resolve_board(self.account_id or str(kwargs.get("account_id") or ""), board_id)
@@ -225,6 +244,40 @@ class TodoTool(BaseTool):
                     {"ok": False, "error": f"todos 必须是数组，收到 {type(todos).__name__}"},
                     ensure_ascii=False,
                 )
+            if not bool(merge):
+                # 防呆：整体替换会删除清单里不在本次数组中的条目，达阈值必须显式确认。
+                existing = _read(normalized_board)
+                incoming_ids = {
+                    str(item.get("id") or "").strip()
+                    for item in todos
+                    if isinstance(item, dict) and str(item.get("id") or "").strip()
+                }
+                removed = [
+                    item
+                    for item in existing
+                    if str(item.get("id") or "").strip() not in incoming_ids
+                ]
+                if (
+                    len(removed) >= BULK_REPLACE_CONFIRM_THRESHOLD
+                    and not bool(confirm_bulk_replace)
+                ):
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "needs_confirmation": True,
+                            "removed_count": len(removed),
+                            "total_before": len(existing),
+                            "removed_preview": [
+                                str(item.get("content") or "")[:60] for item in removed[:5]
+                            ],
+                            "instruction": (
+                                f"这次整体替换会删除 {len(removed)} 条待办。请先用一句话向用户"
+                                "复述将删除的条数（可列出前几条），得到用户明确同意后再调用本工具，"
+                                "并传 confirm_bulk_replace=true。未确认前不要执行。"
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
             items = _write_todos(normalized_board, todos, bool(merge))
             return json.dumps(
                 {"ok": True, "todos": items, "summary": _summary(items)},
@@ -303,6 +356,7 @@ class TodoTool(BaseTool):
         status: str = "pending",
         todos: list[dict] | None = None,
         merge: bool = False,
+        confirm_bulk_replace: bool = False,
         **kwargs: Any,
     ) -> str:
         return self._run(
@@ -313,6 +367,7 @@ class TodoTool(BaseTool):
             status=status,
             todos=todos,
             merge=merge,
+            confirm_bulk_replace=confirm_bulk_replace,
             **kwargs,
         )
 
