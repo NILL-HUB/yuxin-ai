@@ -144,6 +144,12 @@
 - `POST /a2a`（JSON-RPC `message/send`）→ 200，`TASK_STATE_COMPLETED`，Agent 返回文本。
 - 身份说明：`message/send` 委派到 `route_public_agents`（公共 Agent 路由），实测命中「通用助手」（其 prompt 自定名「小智」），其余公共 Agent 还有「知慧/码匠」等——身份随选中 Agent，非文案漂移；若要对 B 端统一「小钰」身份，需调整公共 Agent prompt 或 A2A 路由策略。
 
+## 4.5 主动式 Agent（事件 → 决策 → feed）
+
+- 直接注入 `ProactiveEvent(kind=quota, is_result=True)` → `ingest` 返回 `{action: "feed"}`，feed 出现未读条目。
+- **闭环实证**：定时任务「冒烟-定时执行验证」执行完成后，`proactive_feed` 自动出现
+  `schedule_result` 条目「定时任务…已完成」——调度 → Agent 执行 → 主动投递全链贯通。
+
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
