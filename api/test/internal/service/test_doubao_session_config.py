@@ -41,3 +41,35 @@ def test_dialog_id_and_audio_config_passthrough():
     assert config["dialog"]["dialog_id"] == "dialog-1"
     assert config["tts"]["audio_config"]["sample_rate"] == 24000
     assert config["asr"]["audio_info"]["sample_rate"] == 16000
+
+
+def test_build_voice_usage_row_maps_tokens():
+    from internal.service.realtime_voice_service import RealtimeVoiceService
+
+    row = RealtimeVoiceService.build_voice_usage_row(
+        "acc-1",
+        {
+            "input_text_tokens": 265,
+            "input_audio_tokens": 10,
+            "output_text_tokens": 32,
+            "output_audio_tokens": 179,
+            "cached_text_tokens": 512,
+            "cached_audio_tokens": 0,
+        },
+    )
+    assert row["source_type"] == "voice_s2s"
+    assert row["input_tokens"] == 275
+    assert row["output_tokens"] == 211
+    assert row["cached_input_tokens"] == 512
+    assert row["quantity"] == 275 + 211 + 512
+    assert row["cost_credits"] == 0  # 计价未接入，仅留痕
+    assert row["account_id"] == "acc-1"
+
+
+def test_build_voice_usage_row_tolerates_missing_fields():
+    from internal.service.realtime_voice_service import RealtimeVoiceService
+
+    row = RealtimeVoiceService.build_voice_usage_row("acc-1", {})
+    assert row["quantity"] == 0
+    row2 = RealtimeVoiceService.build_voice_usage_row("acc-1", {"input_text_tokens": "bad"})
+    assert row2["input_tokens"] == 0

@@ -565,6 +565,8 @@ class RealtimeVoiceService:
             await self._emit(session, "rt.turn-complete", {"user_exit": exit_intent})
         elif event == protocol.EVENT_USAGE_RESPONSE:
             logger.info("[rt-voice] s2s usage sid=%s %s", session.sid, json.dumps(payload, ensure_ascii=False))
+            # 用量留痕（cost=0：豆包按 token 后付费，统一计价尚未接入；数量与模型可审计）
+            await asyncio.to_thread(self._record_voice_usage, session.account_id, payload)
         elif event in (
             protocol.EVENT_SESSION_FAILED,
             protocol.EVENT_DIALOG_COMMON_ERROR,
@@ -688,6 +690,55 @@ class RealtimeVoiceService:
         await self._emit(session, "rt.error", {
             "message": f"语音服务错误 {code or ''}: {message}".strip(),
         })
+
+    @staticmethod
+    def build_voice_usage_row(account_id, usage: dict[str, Any]) -> dict[str, Any]:
+        """把豆包 UsageResponse 的 usage 归一为计量事件字段（纯函数，便于测试）。"""
+        def _int(key: str) -> int:
+            try:
+                return max(0, int((usage or {}).get(key) or 0))
+            except (TypeError, ValueError):
+                return 0
+
+        input_tokens = _int("input_text_tokens") + _int("input_audio_tokens")
+        output_tokens = _int("output_text_tokens") + _int("output_audio_tokens")
+        cached_tokens = _int("cached_text_tokens") + _int("cached_audio_tokens")
+        return {
+            "task_id": f"voice:{account_id}",
+            "model_id": "doubao-realtime",
+            "source_type": "voice_s2s",
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cached_input_tokens": cached_tokens,
+            "billing_basis": "voice_token",
+            "unit": "token",
+            "quantity": input_tokens + output_tokens + cached_tokens,
+            "is_estimated": False,
+            "estimated_credits": 0,
+            "actual_credits": 0,
+            "cost_credits": 0,
+            "account_id": account_id,
+            "resource_kind": "voice",
+            "tool_name": "",
+        }
+
+    @staticmethod
+    def _record_voice_usage(account_id, payload: dict[str, Any]) -> None:
+        """异步热路径外落库：语音轮次 token 用量写入 billing_usage_event（失败不影响会话）。"""
+        usage = (payload or {}).get("usage") if isinstance(payload, dict) else None
+        if not isinstance(usage, dict):
+            return
+        try:
+            from internal.lib.runtime_context import app_session_scope
+            from internal.extension.database_extension import db
+            from internal.model.billing import BillingUsageEvent
+
+            row = RealtimeVoiceService.build_voice_usage_row(account_id, usage)
+            with app_session_scope():
+                db.session.add(BillingUsageEvent(**row))
+                db.session.commit()
+        except Exception:  # noqa: BLE001 - 计量留痕失败不打断语音
+            logger.warning("[rt-voice] 语音用量落库失败", exc_info=True)
 
     async def _close_s2s(self, session: RealtimeVoiceSession) -> None:
         client = session.s2s_client
