@@ -335,6 +335,19 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 1. **对话 run 偶发长时间 `running`**：改账两次请求的 run 停在 running（30 分钟僵尸清理阈值内），`message_agent_thought` 无记录（卡在第一帧之前）。worker 日志显示该轮前置阶段出现 `knowledge:user_memory:<account>` 工具 ID 被按 `knowledge:{kb_id}` 解析失败（WARNING，跳过不阻断），以及模型调用长耗时。建议：`agent_hard_runtime_seconds` 默认 0（无硬顶）在生产调成 3600，并排查 `knowledge:user_memory:*` 工具 ID 的生成方。
 2. **`knowledge:user_memory:<account>` 解析失败**：`knowledge` 工具要求 `knowledge:{uuid}`，实际收到 `user_memory:<account>` → `UUID()` 失败 → 工具不加载（当前仅 WARNING，能力静默缺失）。
 
+### 4.15 改账闭环与记忆检索工具（两类断链）
+
+**A. 改错账（`d0b31761`）**
+- 修前三种失败：①无 update 动作（只能删了重记）；②加引导前模型不查账、反问「有没有小票」并质疑「想把金额写高我不能做」；③加引导后确实查账，但反复翻页找「38 块那笔」用了 **209.7 秒**，还触发循环守卫（「账本查询重复次数太多被临时锁住」）。
+- 修后：`match_amount` 按金额精确搜索（只给金额时**跨全部历史**，不被默认「本月」截断）+ 工具描述写明「先 list/query 找到那笔再 update；找不到如实说并问哪天，不要要小票/质疑动机」。测试 15 passed。
+
+**B. 用户记忆检索工具（`8246727f`）**
+- 断链：`tool_inventory_service` 把 `user_memory_retriever` 列为候选（tool_id=`knowledge:user_memory:<account>`），但加载器只认 `knowledge:{kb_uuid}` → UUID 解析失败、工具静默不加载（worker 日志反复 `knowledge_base_id 非法: user_memory:...`）。候选清单里「看得见」、申请后「加载不到」，主动记忆检索实际不存在。
+- 修复：加载分支新增 `knowledge:user_memory:` 前缀 → 构造工具（复用 `recall_user_memory_for_chat`，与自动召回同一实现）；空结果明确给「没有与该问题相关的记忆」，异常降级为可读错误。测试 4 passed。
+- 实测：「你还记得我喜欢什么颜色吗」30.3s 正确答「藏青蓝」（自动召回路径仍优先；工具作为主动检索补充）。
+
+**运行态观察（登记）**：celery worker 启动基线内存 ~1.5GB（加载 106 工具/45 provider/embedding/faiss），非泄漏；改账长时间查询期间曾触发循环守卫（3/6 次）——措辞「被临时锁住」对用户不友好，建议后续改为「查询次数过多，我先停一下，请告诉我更精确的日期」。
+
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
