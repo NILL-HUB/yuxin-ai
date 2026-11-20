@@ -71,7 +71,7 @@
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
-- 回归：`test/internal/core/agent` 587 passed（其中 1 项随工厂签名同步修复）；`test/internal/core/tools` 全绿。
+- 回归：`test/internal/core/agent` 587 passed（其中 1 项随工厂签名同步修复）；`test/internal/core/tools` + `test/internal/lib` + 语音/配置服务 **552 passed / 1 skipped**（124s）。
 - API 冒烟（用户端）：account/balance/sessions/conversations/schedule-tasks/notifications/space/files/knowledge-bases/work-items/proactive-feed 全 200；`/memory/*` 403 privacy_locked（用户隐私锁，预期）。
 - 场景实测：知识库上传+检索（score 0.48）、定时任务 CRUD、汇率、二维码、待办、文件读写、文档导出（docx 38KB 入产物）、审批挂起+取消、计费（6 credits，quota 130919→130913）、多轮上下文（8 轮后召回 CODE-100 成功）。
 
@@ -81,7 +81,7 @@
 2. **语音计价未接**：用量已入 `billing_usage_event`（cost=0），尚未纳入统一计价（`billing_unit` 无语音单位）。
 3. **音色设计待资源包**：`S_` speaker_id 需控制台购买；当前默认 `saturn_zh_female_keainvsheng_tob`。
 4. **图片工具在 Agent 自动发现上仍不稳**：工具工厂/挂载链路已修，但模型偶发改用 `file_center`/`execute_code`（提示词已强化「结构化数据用专用工具」，需继续观察）。
-5. **L2 触发返回 200 但 segments 未变化**：按需解析产物表未定位，待单独核查。
+5. **L2 语义澄清**：L2 产物写 `knowledge_document.parse_profile.tier2`（状态/结果），**不增加 segments**；它面向视频/图片窗口（由 L1 命中帧推导），对纯文本 md 无窗口属预期。实测文本 md 触发后 `tier2.status` 停在 `running`——任务执行期间 Celery 因 Neo4j 容器重启断连，状态机无超时自愈（再次触发会重新执行，可自愈），后续可补「running 超过 N 分钟视为僵尸」的后台收敛。
 6. **模型偶发复述内部提示**：8 轮对话后出现「记忆写入次数上限」表述（未见对应代码文案，疑为模型自述），未改提示词，持续观察。
 7. **UI dev 模式 OOM**：`docker/ui-dev.sh` 下 Vite 依赖优化阶段被 `Killed`；生产镜像重建曾因 Docker buildkit 通信失败未完成，当前运行 dev 容器（前端改动经 HMR 生效）。
 
