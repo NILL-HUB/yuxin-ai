@@ -53,9 +53,13 @@ const toggleGroup = (title: string) => {
 
 // 子路由高亮：例如 /admin/apps/:id 也要点亮父级菜单。
 // 只对 /admin 下的多级入口生效，避免 /admin 本身把全部菜单点亮。
-const isMenuPrefixActive = (to: string) => {
-  if (to === '/admin') return false
-  return route.path === to || route.path.startsWith(`${to}/`)
+const isMenuPrefixActive = (to?: string) => {
+  // 菜单项由权限/i18n 动态拼装：缺 to 的项不应让整个侧边栏渲染崩溃
+  // （历史缺陷：item.to 为空时 startsWith 直接抛错，管理端整页白屏）。
+  if (!to || to === '/admin') return false
+  const currentPath = String(route?.path || '')
+  if (!currentPath) return false
+  return currentPath === to || currentPath.startsWith(`${to}/`)
 }
 
 type MenuItem = {
