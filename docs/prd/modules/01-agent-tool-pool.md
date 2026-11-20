@@ -7,6 +7,8 @@
 >
 > **定位说明**：编排主导权已由旧 Orchestrator 串行链路移交至 Conductor（指挥官）+ ExecutionCoordinatorService（见 [03-orchestration-infra.md](./03-orchestration-infra.md)）。本文档描述的 Agent 池/工具池组件（候选收集、策略过滤、排序、跨池子集构建、运行时挂载）是**被 Conductor / Orchestrator / ExecutionCoordinatorService 消费的候选收集与排序层**，不再包含主入口侧的路由/意图决策职责。池组件自身按确定性策略运行，不承担 LLM 编排决策。
 
+- **工具结果长度上限（`internal/lib/tool_result_limits.py`，2026-11-20）**：单条工具结果 ≤ 60k 字符（超限保留头 48k + 尾 8k，中间给可读截断标记并提示改用分页/过滤）。主对话链（`function_call_agent`）与管理端 Agent（`admin_agent_chat_service`）的 ToolMessage 与工具事件统一走 `clamp_tool_result`。**背景事故**：管理端 Agent 巡检调用 `audit.list` 时，工具结果（含历史 25MB/条的审计记录）被整段拼进下一轮上下文，prompt 达 1,251,340 tokens（超模型 1,048,576）→ 400；容器内复跑直接 OOM。同类：审计写入也加了 8KB 上限（`audit_log_service._clamp_audit_payload`），**写入/读取双向截断**，防止「审计存大结果 → 列表读回 → 再审计」的自反膨胀。
+
 ---
 
 ## 8. 动态子集归集与策略过滤设计
@@ -497,6 +499,8 @@ internal_admin 子池默认只对管理员和系统内部流程开放，不参�
 >   板块工具循环，能推进多步骤任务；记忆主体键为 `MemoryOwnerKey.for_admin(admin_user_id, agent_id=...)`（每 Agent 一份，与管理员自身记忆隔离）。
 > - `admin_agent_execution`（显式 `admin_agent_chat=False`）：按 `input_params` 的
 >   `{board, action, payload}` 执行单个板块动作。
+>
+> **只读巡检板块（2026-11-20 补）**：`routing_log`（`list`，权限 `routing_log:read`）此前权限点已存在但板块未登记——Agent「有权限无动作」，无法回答「模型怎么选的/有无降级」。现登记并复用 `RoutingLogService.page`（列表视图已裁剪大字段），Agent 实测可读 total 并给出降级判断。另有 `audit`（`list`/`overview`）、`builtin_tool`、`app`、`workflow`、`memory` 等只读板块。
 >
 > **Agent 自治能力**：`BOARD_ACTIONS` 登记了 `schedule_task` 板块（`list` / `create` / `delete`，
 > 不开 `update`），经 `build_board_tools` 为 Agent 生成 `admin_schedule_task` 工具，使其可在
@@ -1369,7 +1373,8 @@ ToolPolicyFilter 通过此映射在运行时查询对应工具的治理策略。
 - **提示词一致性**：模型无法绑定工具时，`_long_term_memory_recall_node` 选用 `agent_system_prompt_template_no_tools`（不注入任何"调用某工具"指令），避免"提示词承诺工具、运行时没有工具"的错配。
 - **待办工具单一权威（2026-10-12）**：产品内待办工具唯一权威 = 仓库内置工具 `todo`（builtin_tool 登记，助手链白名单挂载）。deepagents 库的 `create_deep_agent` 会无条件注入 `TodoListMiddleware`（额外暴露 `write_todos` + 一段 todo 系统提示词），构成平行机制且进度镜像永不命中——已用官方 `HarnessProfile.excluded_middleware={"TodoListMiddleware"}` 排除（`deep_thinking_agent._exclude_deepagents_todo_middleware`，库对排除项做覆盖校验，未命中即 fail-loud）。深度模式对未挂载 `todo` 的应用链补齐（`_build_todo_tool_if_missing`）：`deep_thinking_system_prompt` 要求"先用 todo 工具列出计划"，运行时必须提供对应工具。
 - **内置工具 provider 契约（2026-11-20，新增工具必读）**：`BuiltinProviderManager` 通过 `dynamic_import("…providers.<provider>", <tool_name>)` 解析工具工厂，因此 **provider 包的 `__init__.py` 必须导出与工具同名的工厂函数**（如 `from .ledger import ledger`），只导出类会导致 `getattr(pkg, tool_name)` 失败——表现为「工具在目录里可见、模型申请后却拿不到」（历史案例：`ledger_tool` 只导出 `LedgerTool`）。工厂还必须**透传运行时账号**：`build_builtin_tool` 按 `accepts_keyword(factory, "account_id")` 注入，工厂写成 `return XxxTool()` 会把参数丢掉（历史案例：`todo` 曾因此让所有账号落到 `shared` 键，账号隔离实际失效）。新增工具的四件套 = `<tool>.py`（含同名工厂）/ `<tool>.yaml`（params 每项需 `label`）/ `positions.yaml` / `providers.yaml` 登记；改完代码与 DB 元数据后**同时重启 API 与两个 Celery worker**（`provider_map` 是启动时构建的 singleton，见 `docs/research` 部署记录）。
-- **个人记账工具 `ledger`（2026-11-20）**：个人收支的唯一权威存储——`add/query/list/delete`，金额按「分」整数存储（避免浮点累加误差）、口语类别归一（打车→交通）、时区跟随 `runtime_limits.app_timezone`、账号隔离键由运行时 `account_id` 决定（`agent:ledger:<account_id>`）。系统提示词明确「账务/待办/日程等结构化数据必须用专用工具，禁止用文件替代」——文件方案用户看不到工具内数据、跨会话无法延续、后续查询会读到过期副本。
+- **个人记账工具 `ledger`（2026-11-20，同日扩展）**：个人收支的唯一权威存储——`add/query/list/update/delete`，金额按「分」整数存储（避免浮点累加误差）、口语类别归一（打车→交通）、时区跟随 `runtime_limits.app_timezone`、账号隔离键由运行时 `account_id` 决定（`agent:ledger:<account_id>`）。
+  **查询与修改能力（2026-11-20 晚扩展，真实数据 QA 驱动）**：`query` 支持任意区间（`start_date`/`end_date`，优先于 `period`）并返回 `by_month`（按月×类别聚合、自动剔除工资）；`list` 支持区间 + `category` 过滤 + `limit`（默认 10/上限 50）+ `match_amount` 按金额精确搜索（只给金额时**跨全部历史**，不被默认「本月」截断）；`update` 改记错的一笔（支持部分更新；无 `entry_id` 时按备注关键词/日期匹配，多条命中返回候选要求确认，不擅自改）。工具描述明确「改账必须先查再改，找不到如实说并问哪天，不要要小票、不要质疑动机」。系统提示词明确「账务/待办/日程等结构化数据必须用专用工具，禁止用文件替代」——文件方案用户看不到工具内数据、跨会话无法延续、后续查询会读到过期副本。
 - **当前时间注入（2026-10-12，单一权威；2026-11-03 位置调整）**：`internal/core/agent/business_time.py` 是唯一时间来源——`business_now()` / `format_current_time()`（业务时区，复用 `schedule_task_service._app_timezone()`：admin `runtime_limits.app_timezone` → env `APP_TIMEZONE` → 内置默认，失败回退 UTC）、`business_utc_offset_hours()`（`current_time` 工具默认时区，不再硬编码 +8）。用户端各路径（`FunctionCallAgent` / `ReACTAgent` / `DeepThinkingAgent` / `DirectAnswerExecutor`，含 override 分支）统一把系统提示词库条目 `current_time_context`（`{current_time}` 运行时替换）拼到**当前用户消息**里（`internal/core/agent/turn_context.py` 的 `build_turn_context` / `prepend_turn_context`），**不再追加到系统提示词末尾**：时间每轮都变，写进 system 会让其后所有历史消息落在变化前缀之后，provider 的前缀缓存无法跨轮命中。文案仍只维护一份，管理员编辑身份模板不会意外丢掉注入。管理端 Agent 提示词的 `{current_time}`（`AdminAgentPromptService._format_now`）委托同一 formatter。历史缺陷：用户端未注入时间，模型凭训练知识臆测日期（实测把定时任务答成 2026-10-07）。
 
 #### 10.5.4 MCP 工具同步失败可见（`mcp_provider.sync_status`）
