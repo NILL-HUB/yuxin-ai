@@ -111,7 +111,9 @@ def test_submit_task_creates_job_and_returns_without_waiting(monkeypatch):
     assert job.task_id == "task-abc"
     assert job.status == AiVideoJob.STATUS_SUBMITTED
     assert job.message_id == "m-1" and job.conversation_id == "c-1"
-    assert session.commits == 1
+    # outbox 语义（2026-11-20 改造）：先落库占位（commit#1），提交成功后回填
+    # task_id 再提交（commit#2）。旧实现是"提交后才落库"的单 commit。
+    assert session.commits == 2
     # 提交阶段不下载、不入库（那是轮询阶段的职责）
     assert not hasattr(service, "download_task")
 
@@ -121,7 +123,14 @@ def test_submit_task_reuses_existing_job_on_duplicate_task_id(monkeypatch):
     existing = SimpleNamespace(id="job-1", task_id="task-abc", status=AiVideoJob.STATUS_RUNNING)
     session = _Session(existing=existing)
 
+    original_commit = session.commit
+
     def _commit():
+        # outbox 占位 commit（第 1 次）要成功；回填 task_id 的 commit（第 2 次）
+        # 才模拟唯一索引冲突。旧替身"每次 commit 都抛"对应的是单 commit 旧实现。
+        if session.commits == 0:
+            original_commit()
+            return
         session.commits += 1
         raise RuntimeError("duplicate key")
 
