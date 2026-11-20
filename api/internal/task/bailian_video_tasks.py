@@ -75,10 +75,38 @@ def _notify_failed(*, account_id: str, name: str, error_message: str) -> None:
         logger.warning("百炼视频失败通知发送失败 account_id=%s", account_id, exc_info=True)
 
 
+def _find_active_job_for_message(db, account_id: str, message_id: str):
+    """同一消息已有未终态作业时返回它（acks_late 重投幂等键）。
+
+    返回 None 表示没有可复用的作业，允许继续提交。
+    """
+    if not str(message_id or "").strip():
+        return None
+    from internal.model import AiVideoJob
+
+    try:
+        return (
+            db.session.query(AiVideoJob)
+            .filter(
+                AiVideoJob.account_id == account_id,
+                AiVideoJob.message_id == str(message_id),
+                AiVideoJob.provider == "bailian",
+                AiVideoJob.status.notin_(AiVideoJob.TERMINAL_STATUSES),
+            )
+            .order_by(AiVideoJob.created_at.desc())
+            .first()
+        )
+    except Exception:  # noqa: BLE001 - 查询失败按无既有作业处理，不阻止正常提交
+        logger.warning("百炼视频幂等查询失败 message_id=%s", message_id, exc_info=True)
+        return None
+
+
 @shared_task(
     name="internal.task.bailian_video_tasks.bailian_video_generate_task",
     bind=True,
     max_retries=0,
+    acks_late=True,
+    reject_on_worker_lost=True,
 )
 def bailian_video_generate_task(
     self,
@@ -97,21 +125,40 @@ def bailian_video_generate_task(
 
     返回 ``{job_id, task_id, status: "submitted"}``；真正的出片由 `poll_ai_video_jobs`
     轮询完成后入库并回填对话消息。
+
+    **可靠性（2026-11-20）**：任务带外部提交（供应商计费）+ 用户可见产物。
+    默认 acks_late=False 时 worker 重启会在执行前 ack → 消息静默丢失 →
+    用户永远等不到视频且无任何记录可排查。改为：
+    - `acks_late=True`：执行完成/失败前不 ack，worker 异常退出时消息重投；
+    - 幂等：同一 `message_id` 已有未终态作业时直接复用（重投不重复提交供应商）；
+    - outbox：**先落库占位（task_id 为空）再外调**，外调失败标记 failed，
+      保证任何时刻都能查到「提交过什么、卡在哪一步」。
     """
     from internal.model import AiVideoJob
 
     service = _load_service()
     db = _load_db()
 
-    submitted = service.submit_task(
-        prompt=prompt, model=model, duration=int(duration or 0),
-        resolution=resolution, ratio=ratio, image_url=image_url,
-    )
+    existing = _find_active_job_for_message(db, account_id, message_id)
+    if existing is not None:
+        logger.info(
+            "百炼视频作业已存在（同消息），复用 job_id=%s status=%s",
+            existing.id, existing.status,
+        )
+        return {
+            "job_id": str(existing.id),
+            "task_id": existing.task_id,
+            "status": str(existing.status),
+            "skipped": "duplicate",
+        }
+
+    # outbox：先落库占位（task_id 空串不受部分唯一索引约束），再调用供应商；
+    # 失败也会留下 failed 记录，便于用户/运维看到失败原因。
     job = AiVideoJob(
         account_id=account_id,
         provider="bailian",
-        task_id=str(submitted.get("task_id") or ""),
-        model=str(submitted.get("model") or ""),
+        task_id="",
+        model=str(model or ""),
         prompt=str(prompt or ""),
         name=str(name or "").strip() or "百炼生成视频",
         status=AiVideoJob.STATUS_SUBMITTED,
@@ -119,6 +166,30 @@ def bailian_video_generate_task(
         conversation_id=str(conversation_id or ""),
     )
     db.session.add(job)
+    db.session.commit()
+
+    try:
+        submitted = service.submit_task(
+            prompt=prompt, model=model, duration=int(duration or 0),
+            resolution=resolution, ratio=ratio, image_url=image_url,
+        )
+    except Exception as exc:  # noqa: BLE001 - 外调失败：留痕并通知，避免无记录
+        job.status = AiVideoJob.STATUS_FAILED
+        job.error = str(exc)[:500]
+        try:
+            db.session.commit()
+        except Exception:  # noqa: BLE001
+            db.session.rollback()
+        logger.warning("百炼视频提交失败 job_id=%s", job.id, exc_info=True)
+        _notify_failed(
+            account_id=str(account_id),
+            name=str(name or "百炼生成视频"),
+            error_message=f"提交视频生成失败：{str(exc)[:200]}",
+        )
+        raise
+
+    job.task_id = str(submitted.get("task_id") or "")
+    job.model = str(submitted.get("model") or model or "")
     try:
         db.session.commit()
     except Exception:  # noqa: BLE001 - 同一 task_id 重复提交：回滚并复用既有作业
@@ -214,6 +285,14 @@ def _advance_job(*, job_id, service, db, now) -> int:
         db.session.commit()
         _notify_failed(account_id=str(job.account_id), name=job.name, error_message=job.error)
         return 1
+
+    # outbox 占位（task_id 为空）= 供应商提交尚未完成/进程在回填前退出：
+    # 此时不能拿空 task_id 去查供应商（会报错并误标 failed）。续租等待；
+    # 若提交阶段本身卡死，上面的超期分支会把它收敛为 expired。
+    if not str(job.task_id or "").strip():
+        job.updated_at = now
+        db.session.commit()
+        return 0
 
     result = service.query_task(job.task_id)
     status = str(result.get("status") or "unknown")

@@ -290,3 +290,28 @@ def settle(
         "diff_credits": diff,
         "ok": ok,
     }
+
+
+def already_settled(task_id: str, *, session=None) -> bool:
+    """该 task 是否已有结算事件（幂等键：`billing_usage_event(task_id, digital_human)`）。
+
+    用于 Celery 任务 `acks_late=True` 后的重复投递保护：消息重投时若已结算，
+    直接跳过，避免重复调用供应商生成（重复成本）与重复回填产物。
+    """
+    from internal.model.billing import BillingUsageEvent
+
+    if not str(task_id or "").strip():
+        return False
+    session = session or _session()
+    try:
+        return (
+            session.query(BillingUsageEvent)
+            .filter(
+                BillingUsageEvent.task_id == str(task_id),
+                BillingUsageEvent.source_type == DIGITAL_HUMAN_SOURCE,
+            )
+            .first()
+            is not None
+        )
+    except Exception:  # noqa: BLE001 - 查询失败按未结算处理（不阻止正常执行）
+        return False

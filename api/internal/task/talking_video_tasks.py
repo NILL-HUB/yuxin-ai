@@ -18,6 +18,11 @@ logger = logging.getLogger(__name__)
     soft_time_limit=3600,
     time_limit=3900,
     max_retries=0,
+    # 用户可见产物 + 预扣计费的任务：worker 重启/崩溃时默认 acks_late=False 会
+    # 在执行前 ack → 消息静默丢失 → 预扣不退、用户永远等不到视频。
+    # 重复投递由任务开头的 already_settled 幂等检查兜住（已结算直接跳过）。
+    acks_late=True,
+    reject_on_worker_lost=True,
 )
 def talking_video_generate_task(self, account_id: str, params: dict):
     """生成口播视频（异步）；成功回填对话、失败回告可读原因。"""
@@ -25,6 +30,7 @@ def talking_video_generate_task(self, account_id: str, params: dict):
 
     from app.http.module import injector
     from internal.service.account_service import AccountService
+    from internal.service.talking_video_billing_service import already_settled
     from internal.service.talking_video_service import TalkingVideoService
     from internal.task.video_edit_tasks import _notify_artifact, notify_video_edit_failed
 
@@ -35,6 +41,14 @@ def talking_video_generate_task(self, account_id: str, params: dict):
     billing_resource_id = str(payload.pop("billing_resource_id", "") or "")
     precharged_credits = int(payload.pop("precharged_credits", 0) or 0)
     name = str(payload.get("name") or "口播视频")
+
+    # 幂等：acks_late 重投时若该任务已结算，直接跳过，避免重复调用供应商。
+    try:
+        if already_settled(billing_task_id):
+            logger.info("口播视频任务已结算，跳过重复执行 task_id=%s", billing_task_id)
+            return {"ok": True, "skipped": "already_settled"}
+    except Exception:  # noqa: BLE001 - 幂等检查失败不阻止正常执行
+        logger.warning("口播视频幂等检查失败，按未结算继续 task_id=%s", billing_task_id, exc_info=True)
 
     try:
         account = injector.get(AccountService).get_account(UUID(str(account_id)))
