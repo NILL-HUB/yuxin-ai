@@ -150,6 +150,10 @@
 - **闭环实证**：定时任务「冒烟-定时执行验证」执行完成后，`proactive_feed` 自动出现
   `schedule_result` 条目「定时任务…已完成」——调度 → Agent 执行 → 主动投递全链贯通。
 
+## 4.6 运行时资源观察
+
+Docker VM 内存上限 **5.79GiB**，容器实测占用：api 0.99GB、celery 1.57GB、redis 0.72GB、ui 0.17GB、其余 ~0.2GB（合计约 3.6GB）。夜间出现 Redis/Neo4j 容器反复重启（`Cannot receive from redis`、`defunct connection`），与「内存接近上限 + 宿主同时跑 Vite dev」一致，属环境侧压力而非代码缺陷；通知页/记忆召回均已有降级（本轮修复通知 500）。建议把 Docker VM 内存上调或清理残留 node/vite 进程。
+
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
