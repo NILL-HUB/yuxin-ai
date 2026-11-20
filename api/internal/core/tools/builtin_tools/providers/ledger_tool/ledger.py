@@ -159,6 +159,7 @@ def _summarize(items: list[dict], start: datetime | None) -> dict:
         "count": len(selected),
         "total_yuan": round(total_cents / 100, 2),
         "by_category": {k: round(v / 100, 2) for k, v in sorted(by_category.items(), key=lambda kv: -kv[1])},
+        "by_month": _group_by_month(selected),
         "recent": [
             {
                 "id": item.get("id"),
@@ -172,13 +173,32 @@ def _summarize(items: list[dict], start: datetime | None) -> dict:
     }
 
 
+def _group_by_month(items: list[dict]) -> dict[str, dict[str, float]]:
+    """按年月聚合支出（不含工资等收入类），供「每月花了多少/哪类最多」类问题。"""
+    buckets: dict[str, dict[str, float]] = {}
+    for item in items:
+        category = str(item.get("category") or "其他")
+        if category == "工资":
+            continue
+        day = str(item.get("occurred_on") or "")
+        month = day[:7] if len(day) >= 7 else "未知"
+        cent = int(item.get("amount_cents") or 0)
+        bucket = buckets.setdefault(month, {})
+        bucket[category] = round(bucket.get(category, 0.0) + cent / 100, 2)
+        bucket["_total"] = round(bucket.get("_total", 0.0) + cent / 100, 2)
+    return dict(sorted(buckets.items()))
+
+
 class LedgerInput(BaseModel):
     action: str = Field("add", description="add=记一笔 / query=按周期汇总 / list=最近记录 / delete=删除一笔")
     amount: float | None = Field(None, description="金额（元，两位小数；收入填正数并在 note 注明「收入」）")
     category: str = Field("", description=f"类别：{'/'.join(CATEGORIES)}；可留空，默认「其他」")
     note: str = Field("", description="备注，如「午饭 牛肉面」「打车去公司」")
     occurred_on: str = Field("", description="发生日期 YYYY-MM-DD；留空用今天")
-    period: str = Field("month", description="query 周期：today/week/month/year/all")
+    period: str = Field("month", description="query 周期：today/week/month/year/all；给了 start_date/end_date 时忽略")
+    start_date: str = Field("", description="自定义区间开始 YYYY-MM-DD（含），与 end_date 一起用时优先于 period")
+    end_date: str = Field("", description="自定义区间结束 YYYY-MM-DD（含）")
+    limit: int = Field(10, description="list 返回条数（默认 10，上限 50）")
     entry_id: str = Field("", description="delete 时必填：要删除的记录 id")
 
 
@@ -202,6 +222,9 @@ class LedgerTool(BaseTool):
         note: str = "",
         occurred_on: str = "",
         period: str = "month",
+        start_date: str = "",
+        end_date: str = "",
+        limit: int = 10,
         entry_id: str = "",
         **kwargs: Any,
     ) -> str:
@@ -249,16 +272,47 @@ class LedgerTool(BaseTool):
                 ensure_ascii=False,
             )
 
+        def _select_range() -> tuple[list[dict], str]:
+            """按自定义区间或 period 选记录，返回 (记录, 描述)。"""
+            raw_start = str(start_date or "").strip()
+            raw_end = str(end_date or "").strip()
+            if raw_start or raw_end:
+                lo = raw_start or "0000-01-01"
+                hi = raw_end or "9999-12-31"
+                picked = [
+                    item
+                    for item in items
+                    if lo <= str(item.get("occurred_on") or "") <= hi
+                ]
+                return picked, f"{lo}~{hi}"
+            return items, str(period or "month")
+
         if normalized_action in ("query", "summary", "汇总", "统计"):
-            start = _period_start(period, now)
-            summary = _summarize(items, start)
+            picked, label = _select_range()
+            start = None if (str(start_date or "").strip() or str(end_date or "").strip()) else _period_start(period, now)
+            summary = _summarize(picked, start)
             summary["ok"] = True
-            summary["period"] = str(period or "month")
+            summary["period"] = label
+            summary["range"] = summary.pop("period")
+            if str(category or "").strip():
+                want = _normalize_category(category)
+                filtered = [i for i in picked if str(i.get("category") or "") == want]
+                cat_summary = _summarize(filtered, start)
+                summary["category_filter"] = {
+                    "category": want,
+                    "count": cat_summary["count"],
+                    "total_yuan": cat_summary["total_yuan"],
+                }
             return json.dumps(summary, ensure_ascii=False)
 
         if normalized_action in ("list", "recent", "列表"):
-            start = _period_start(period, now)
-            summary = _summarize(items, start)
+            picked, label = _select_range()
+            start = None if (str(start_date or "").strip() or str(end_date or "").strip()) else _period_start(period, now)
+            if str(category or "").strip():
+                want = _normalize_category(category)
+                picked = [i for i in picked if str(i.get("category") or "") == want]
+            summary = _summarize(picked, start)
+            summary["recent"] = summary["recent"][-max(1, min(int(limit or 10), 50)):]
             return json.dumps(
                 {
                     "ok": True,

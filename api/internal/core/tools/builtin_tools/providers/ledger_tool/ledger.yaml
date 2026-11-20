@@ -54,6 +54,22 @@ params:
     label: 今年
   - value: all
     label: 全部
+- name: start_date
+  label: 自定义开始日期
+  type: string
+  required: false
+  description: YYYY-MM-DD（含）。与 end_date 一起用时优先于 period，可实现任意区间统计
+- name: end_date
+  label: 自定义结束日期
+  type: string
+  required: false
+  description: YYYY-MM-DD（含）
+- name: limit
+  label: 返回条数
+  type: number
+  default: 10
+  required: false
+  description: list 返回条数，默认 10，上限 50
 - name: entry_id
   label: 记录 ID
   type: string

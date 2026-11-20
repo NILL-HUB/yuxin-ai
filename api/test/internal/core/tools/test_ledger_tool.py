@@ -106,3 +106,58 @@ def test_factory_passes_account_id():
     assert tool.account_id == "acct-9"
     tool_without = ledger_factory()
     assert tool_without.account_id == ""
+
+
+class TestLedgerRangeAndGrouping:
+    """区间统计与按月聚合（真实用户会问「这三个月哪类花最多」）。"""
+
+    def _tool(self, monkeypatch, items):
+        import importlib
+
+        mod = importlib.import_module(
+            "internal.core.tools.builtin_tools.providers.ledger_tool.ledger"
+        )
+
+        monkeypatch.setattr(mod, "_read", lambda account: list(items))
+        monkeypatch.setattr(mod, "_write", lambda account, data: None)
+        return mod.ledger(account_id="acc-1")
+
+    def test_custom_range_filters_by_date(self, monkeypatch):
+        import json
+
+        items = [
+            {"id": "a", "amount_cents": 1000, "category": "餐饮", "note": "", "occurred_on": "2026-08-25"},
+            {"id": "b", "amount_cents": 2000, "category": "餐饮", "note": "", "occurred_on": "2026-10-10"},
+            {"id": "c", "amount_cents": 3000, "category": "交通", "note": "", "occurred_on": "2026-11-01"},
+        ]
+        tool = self._tool(monkeypatch, items)
+        out = json.loads(tool._run(action="query", start_date="2026-09-01", end_date="2026-10-31"))
+        assert out["ok"] is True
+        assert out["count"] == 1
+        assert out["total_yuan"] == 20.0
+
+    def test_by_month_groups_and_excludes_income(self, monkeypatch):
+        import json
+
+        items = [
+            {"id": "a", "amount_cents": 5000, "category": "餐饮", "note": "", "occurred_on": "2026-09-02"},
+            {"id": "b", "amount_cents": 7000, "category": "交通", "note": "", "occurred_on": "2026-09-20"},
+            {"id": "c", "amount_cents": 200000, "category": "工资", "note": "", "occurred_on": "2026-09-01"},
+            {"id": "d", "amount_cents": 9000, "category": "购物", "note": "", "occurred_on": "2026-10-05"},
+        ]
+        tool = self._tool(monkeypatch, items)
+        out = json.loads(tool._run(action="query", start_date="2026-01-01", end_date="2026-12-31"))
+        assert out["by_month"]["2026-09"]["_total"] == 120.0  # 工资不计入
+        assert out["by_month"]["2026-10"]["_total"] == 90.0
+
+    def test_category_filter_and_limit(self, monkeypatch):
+        import json
+
+        items = [
+            {"id": f"i{i}", "amount_cents": 100 * i, "category": "餐饮", "note": "", "occurred_on": "2026-11-01"}
+            for i in range(1, 8)
+        ] + [{"id": "x", "amount_cents": 9999, "category": "交通", "note": "", "occurred_on": "2026-11-02"}]
+        tool = self._tool(monkeypatch, items)
+        out = json.loads(tool._run(action="list", category="餐饮", limit=3))
+        assert out["count"] == 7
+        assert len(out["recent"]) == 3
