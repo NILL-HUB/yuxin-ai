@@ -1541,11 +1541,16 @@ class FunctionCallAgent(BaseAgent):
                 if isinstance(tool_result, str)
                 else json.dumps(tool_result, ensure_ascii=False, default=str)
             )
-            user_visible = self._build_user_visible_tool_result(tool_name, serialized)
+            # 上下文与展示统一截断：大结果（如数千条审计明细）原样入模会撑爆
+            # 上下文（2026-11-20 实测 125 万 tokens → 400）。截断标记让模型改用分页参数。
+            from internal.lib.tool_result_limits import clamp_tool_result
+
+            clamped = clamp_tool_result(serialized, tool_name=tool_name)
+            user_visible = self._build_user_visible_tool_result(tool_name, clamped)
             messages.append(
                 ToolMessage(
                     tool_call_id=tool_call.get("id"),
-                    content=serialized,
+                    content=clamped,
                     name=tool_name,
                 )
             )

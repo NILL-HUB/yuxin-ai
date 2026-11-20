@@ -411,14 +411,19 @@ class AdminAgentChatService:
                             ensure_ascii=False,
                             default=str,
                         )
+                # 与主对话链同一上限：`audit.list` 等板块动作可能一次返回数千条，
+                # 原样进上下文会让 prompt 爆到 125 万 tokens（2026-11-20 实测）。
+                from internal.lib.tool_result_limits import clamp_tool_result
+
+                clamped = clamp_tool_result(result, tool_name=name)
                 event = {
                     "call": {"name": name, "args": call.get("args") or {}, "id": call.get("id") or ""},
-                    "result": result,
+                    "result": clamped,
                 }
                 on_tool(event)
                 messages.append(
                     ToolMessage(
-                        content=result,
+                        content=clamped,
                         tool_call_id=call.get("id") or "",
                         name=name,
                     )

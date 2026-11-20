@@ -489,3 +489,38 @@ class TestScheduleTaskActions:
             executor._do_schedule_task(
                 _schedule_principal(), action="update", payload={}
             )
+
+
+class TestDraftPayloadValidation:
+    """起草前参数校验：supervised 草稿也不能绕过必填校验。"""
+
+    def test_schedule_task_create_requires_prompt_and_cron_expression(self):
+        from internal.service.admin_agent_board_tools import BoardToolExecutor
+
+        with pytest.raises(ValueError) as exc:
+            BoardToolExecutor.validate_payload(
+                board="schedule_task",
+                action="create",
+                payload={"name": "每日巡检", "cron": "0 0 9 * * *"},  # 用错字段名、缺 prompt
+            )
+        msg = str(exc.value)
+        assert "prompt" in msg and "cron_expression" in msg
+        assert "6 段" in msg  # 错误信息要告诉 Agent 正确格式
+
+    def test_schedule_task_create_passes_with_full_payload(self):
+        from internal.service.admin_agent_board_tools import BoardToolExecutor
+
+        BoardToolExecutor.validate_payload(
+            board="schedule_task",
+            action="create",
+            payload={
+                "name": "每日巡检",
+                "prompt": "检查近 24h 审计异常并记录结论",
+                "cron_expression": "0 0 9 * * *",
+            },
+        )
+
+    def test_other_boards_are_not_affected(self):
+        from internal.service.admin_agent_board_tools import BoardToolExecutor
+
+        BoardToolExecutor.validate_payload(board="builtin_tool", action="update", payload={})

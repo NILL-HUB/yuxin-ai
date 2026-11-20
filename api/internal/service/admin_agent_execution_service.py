@@ -82,6 +82,22 @@ class AdminAgentExecutionService:
             )
             raise
 
+        # ---- 第 1.5 步：起草前参数校验（supervised 也要校验）----
+        # 草稿只落参数不执行 body；不在这里校验，Agent 会用错误字段名产出"看着成功"
+        # 的草稿，人工 apply 时才失败（2026-11-20 实测 schedule_task.create）。
+        if declared.is_write:
+            try:
+                self.board_executor.validate_payload(board=board, action=action, payload=payload)
+            except ValueError as exc:
+                self._audit(
+                    principal,
+                    action=f"admin_agent.{board}.{action}.invalid",
+                    resource_type=board,
+                    resource_id=target_id,
+                    after_data={"reason": str(exc), "payload": payload},
+                )
+                raise
+
         # ---- 第 2 步：自动化级别分流 ----
         # 只读动作不进草稿：否则 supervised 档的 Agent 连"看现状"都做不到。
         needs_draft = declared.is_write and self.board_executor.requires_draft(

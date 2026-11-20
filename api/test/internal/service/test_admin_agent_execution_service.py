@@ -57,6 +57,11 @@ class _StubExecutor:
             raise PermissionError("Agent 无权限执行该动作")
         return declared
 
+    @staticmethod
+    def validate_payload(*, board, action, payload):
+        """接口扩展：起草前参数校验（真实规则在 BoardToolExecutor 单测覆盖）。"""
+        return None
+
     def requires_draft(self, principal, board):
         return principal.automation_level_for(board) is AutomationLevel.SUPERVISED
 

@@ -264,6 +264,30 @@ class BoardToolExecutor:
     # ------------------------------------------------------------------
 
     @staticmethod
+    def validate_payload(*, board: str, action: str, payload: dict) -> None:
+        """起草前的参数校验（单一权威，与执行体同一套必填规则）。
+
+        为什么需要：supervised 档的写操作**只落草稿、不执行业务体**，此前草稿阶段
+        不校验参数 → Agent 用错误字段名（如 `cron` 而非 `cron_expression`、缺 `prompt`）
+        也能"成功"产草稿，人工点「应用」时才 400（2026-11-20 实测：Agent 回答
+        「规矩已建好，点应用生效」→ apply 报 create 需要 name/prompt/cron_expression）。
+        起草前校验可让 Agent 立刻拿到可读错误并自行修正。
+        """
+        if board == "schedule_task" and action == "create":
+            missing = [
+                field
+                for field in ("name", "prompt", "cron_expression")
+                if not str((payload or {}).get(field) or "").strip()
+            ]
+            if missing:
+                raise ValueError(
+                    "schedule_task.create 缺少必填字段："
+                    + " / ".join(missing)
+                    + "（cron_expression 需 6 段：秒 分 时 日 月 周，"
+                      "例如 0 0 9 * * * 表示每天 9 点；prompt 是给 Agent 的执行指令）"
+                )
+
+    @staticmethod
     def _schedule_task_service():
         """取 ScheduleTaskService（复用 injector 单例）。"""
         from app.http import asgi_app as a
