@@ -92,15 +92,29 @@ if _AsyncRedisSaverBase is not None:
             redis_client = aioredis.Redis(**connection_args)
             # TTL 是长会话的兜底：没有它，单会话 checkpoint 会永久累积。
             super().__init__(redis_client=redis_client, ttl=_checkpoint_ttl_config())
-            self._bound_loop_id: int | None = None
+            # 强引用当前绑定的 loop：不能用 id(loop) 判等——loop 关闭后对象被回收，
+            # 新 loop 可能分配到同一地址，导致误判「同一循环」而继续用已关闭连接
+            # （实测：正是跨请求每次 prune 都报 Event loop is closed 的直接原因）。
+            self._bound_loop: Any = None
 
-        async def _ensure_loop(self) -> None:
+        async def _rebind_loop(self) -> bool:
+            """事件循环变化时断开旧连接池并重新绑定；返回是否发生了切换。
+
+            只负责「换连接」，不建索引——建索引由调用方决定（``_ensure_loop``
+            在切换后补一次 ``super().asetup()``；显式 ``asetup`` 自己会执行）。
+            先记录新 loop 再断开，避免 ``asetup`` 内部再次进入本方法。
+            """
             try:
                 current = asyncio.get_running_loop()
             except RuntimeError:
-                return
-            if self._bound_loop_id == id(current):
-                return
+                return False
+            if self._bound_loop is current and not current.is_closed():
+                return False
+            previous = self._bound_loop
+            self._bound_loop = current
+            # 首次绑定：连接池还没建立任何连接，无需断开（也避免误伤 pool 状态）。
+            if previous is None:
+                return True
             redis_client = getattr(self, "_redis", None)
             if redis_client is not None:
                 try:
@@ -109,11 +123,28 @@ if _AsyncRedisSaverBase is not None:
                         await pool.disconnect()
                 except Exception:
                     logger.debug("断开旧事件循环 Redis 连接池失败", exc_info=True)
+            return True
+
+        async def _ensure_loop(self) -> None:
+            """读写前确保连接绑定在当前事件循环，并在切换后重建索引。"""
+            if not await self._rebind_loop():
+                return
             try:
-                await self.asetup()
+                await super().asetup()
             except Exception:
                 logger.debug("checkpoint asetup 重建失败（可能索引已存在）", exc_info=True)
-            self._bound_loop_id = id(current)
+
+        async def asetup(self, *args: Any, **kwargs: Any) -> Any:
+            """建索引前先自适应当前事件循环。
+
+            ⚠️ 必须覆盖：``prune_thread_checkpoints`` / ``delete_thread_checkpoints``
+            的收尾闭包是「``asyncio.run`` + ``saver.asetup()``」——若 asetup 不
+            自适应，闭包会拿绑定在**上一个已关闭 loop** 的 Redis 连接去查索引，
+            每次收尾都抛 ``RedisSearchError: ... Event loop is closed``（实测：
+            多轮对话每轮结束都刷一条，checkpoint 清理从未成功过）。
+            """
+            await self._rebind_loop()
+            return await super().asetup(*args, **kwargs)
 
         async def aget_tuple(self, config: Any) -> Any:
             await self._ensure_loop()
@@ -127,9 +158,15 @@ if _AsyncRedisSaverBase is not None:
             await self._ensure_loop()
             return await super().aput_writes(*args, **kwargs)
 
-        async def a_delete_thread(self, *args: Any, **kwargs: Any) -> Any:
+        async def aprune(self, *args: Any, **kwargs: Any) -> Any:
             await self._ensure_loop()
-            return await super().a_delete_thread(*args, **kwargs)
+            return await super().aprune(*args, **kwargs)
+
+        # ⚠️ 方法名必须是 ``adelete_thread``（BaseCheckpointSaver 的既有命名）；
+        # 写成 ``a_delete_thread`` 会创建父类不存在的新方法，覆盖形同虚设。
+        async def adelete_thread(self, *args: Any, **kwargs: Any) -> Any:
+            await self._ensure_loop()
+            return await super().adelete_thread(*args, **kwargs)
 
         def get_tuple(self, config: Any) -> Any:
             """同步读取 checkpoint（供 has_pending_checkpoint 等非事件循环上下文）。
@@ -199,7 +236,6 @@ def prune_thread_checkpoints(thread_id: str, keep_last: int = 50) -> bool:
         return False
 
     async def _prune(saver: Any) -> None:
-        await saver.asetup()
         await saver.aprune(
             [thread_id], strategy="keep_latest", keep_last=keep_last
         )
@@ -214,7 +250,6 @@ def delete_thread_checkpoints(thread_id: str) -> bool:
         return False
 
     async def _delete(saver: Any) -> None:
-        await saver.asetup()
         await saver.adelete_thread(thread_id)
 
     return _run_async_saver_call(_delete)
