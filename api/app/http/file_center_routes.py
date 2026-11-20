@@ -58,11 +58,13 @@ def register_routes(quart_app):
             except (TypeError, ValueError):
                 return default
 
+        # 分页钳制（与 commerce/work_item 同一口径）：page≥1、page_size∈[1,100]。
+        # 未钳制时 page_size=100000 会一次拉全表（接口实测 200 且耗时可放大）。
         result = await a._to_thread(
             lambda: a._get_service(FileCenterService).list_all_files(
                 account_id=account.id,
-                page=_int_arg("page", 1),
-                page_size=_int_arg("page_size", 20),
+                page=max(_int_arg("page", 1), 1),
+                page_size=max(min(_int_arg("page_size", 20), 100), 1),
             )
         )
         return a._ok(result)

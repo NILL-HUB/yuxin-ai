@@ -272,6 +272,22 @@ def register_routes(quart_app):
                 data={"prompt": ["任务需求不能为空"]},
                 status=400,
             )
+        # 长度前置校验：DB 列是 varchar(255)，超长会抛 StringDataRightTruncation
+        # 并把数据库原始错误暴露给用户（接口实测 5000 字名称命中）。
+        if len(name) > 100:
+            return _json_resp(
+                code="validate_error",
+                message="任务名称过长（最多 100 字）",
+                data={"name": ["任务名称过长（最多 100 字）"]},
+                status=400,
+            )
+        if len(prompt) > 4000:
+            return _json_resp(
+                code="validate_error",
+                message="任务需求过长（最多 4000 字）",
+                data={"prompt": ["任务需求过长（最多 4000 字）"]},
+                status=400,
+            )
         if trigger_type == "cron" and not cron_expression:
             return _json_resp(
                 code="validate_error",
