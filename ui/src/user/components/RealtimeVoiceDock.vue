@@ -256,6 +256,11 @@ const handleServerEvent = (payload: VoiceServerEvent) => {
       setState('thinking')
       emit('turn-start', String(data.text || ''))
     }
+  } else if (event === 'rt.agent') {
+    // S2S 助手文本（闲聊与 Agent handoff 都走这条）：坞内展示最近一段
+    const delta = String(data.delta || '')
+    if (delta) assistantDraft.value = (assistantDraft.value + delta).slice(-600)
+    setState('speaking')
   } else if (event === 'rt.stream') {
     const innerEvent = String((data as { event?: string }).event || '')
     const innerData = ((data as { data?: Record<string, unknown> }).data || {}) as Record<string, unknown>
@@ -305,6 +310,7 @@ const connectSocket = () => {
   })
   socket.on('rt.state', (data) => handleServerEvent({ event: 'rt.state', data }))
   socket.on('rt.transcript', (data) => handleServerEvent({ event: 'rt.transcript', data }))
+  socket.on('rt.agent', (data) => handleServerEvent({ event: 'rt.agent', data }))
   socket.on('rt.stream', (data) => handleServerEvent({ event: 'rt.stream', data }))
   socket.on('rt.audio', (data) => handleServerEvent({ event: 'rt.audio', data }))
   socket.on('rt.pcm', (data) => handleServerEvent({ event: 'rt.pcm', data }))

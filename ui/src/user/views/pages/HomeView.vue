@@ -2235,26 +2235,9 @@ const handleVoiceTurnStart = async (text: string) => {
   scheduleSuggestion.value = null
   stopAudioStream()
 
-  messages.value.unshift(
-    withChatRenderId(
-      {
-        id: '',
-        conversation_id: '',
-        query: queryText,
-        image_urls: [],
-        input_parts: [],
-        answer: '',
-        answer_parts: [],
-        artifacts: [],
-        total_token_count: 0,
-        latency: 0,
-        agent_thoughts: [],
-        suggested_questions: [],
-        created_at: 0,
-      },
-      'home-assistant-message',
-    ),
-  )
+  // 语音轮次不再向主消息列表插入「孤立用户消息」：S2S 的回复只走语音坞
+  // （rt.agent / rt.pcm），插一条用户消息会留下永远没有回复的半个轮次。
+  // 任务型语音（handoff 到 Agent）由后端创建真实会话与消息，会话列表仍完整可见。
   voiceStreamState.value = {
     position: 0,
     message_id: '',
