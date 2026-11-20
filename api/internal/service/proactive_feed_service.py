@@ -340,9 +340,15 @@ class ProactiveFeedService(BaseService):
 
         scope = "user" if account_id is not None else "admin"
         try:
+            # 口径：`payload.decision` 是决策内核写入的动作（feed/silent/confirm/execute）。
+            # 影子记录（status=shadow，如 user_model_suggestion 样本/研判中）不经决策
+            # 就落库、没有 decision 字段——归入 `shadow`（面板已单列 shadow 数），
+            # 不能归为 unknown：否则全局面板会把影子样本显示成「未知决策」，
+            # 误导运营以为主动式链路故障（2026-11-20 实测：18 条 unknown 里 17 条是影子）。
             decision_rows = self.db.session.execute(
                 text(
-                    "SELECT COALESCE(payload->>'decision', 'unknown') AS decision, "
+                    "SELECT COALESCE(payload->>'decision', "
+                    "  CASE WHEN status = 'shadow' THEN 'shadow' ELSE 'unknown' END) AS decision, "
                     f"count(*) AS cnt FROM proactive_feed WHERE {where} GROUP BY 1"
                 ),
                 params,
