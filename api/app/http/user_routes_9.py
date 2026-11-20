@@ -468,47 +468,6 @@ def register_routes(quart_app):
             "recall_wait": recall_wait,
         })
 
-    @quart_app.get("/memory/user-model/predict")
-    async def memory_user_model_predict():
-        """用户模型预测（只读）：基于记忆给出「此刻最可能需要什么」的粗粒度候选。
-
-        契约：返回 ``{"predictions": [{action_type, label, confidence, evidence}]}``，
-        ``evidence`` 是真实存在的记忆 id（可解释）。置信度低于 0.6 的候选不会出现。
-
-        **注意**：本接口目前**未接入主动式决策链**——预测准确率尚未离线验证，
-        先以只读能力交付（见 ``user_model_predictor`` 模块注释）。
-        """
-        from app.http import asgi_app as a
-
-        account, err = await a._resolve_account()
-        if err is not None:
-            return err
-        try:
-            from internal.entity.memory_owner_entity import MemoryOwnerKey
-            from internal.service.memory.user_model_predictor import UserModelPredictor
-
-            owner_key = MemoryOwnerKey.for_user(str(account.id)).to_key()
-            predictor = a._get_service(UserModelPredictor)
-            preds = await a._to_thread(predictor.predict, owner_key, limit=3)
-            return a._ok(
-                {
-                    "predictions": [
-                        {
-                            "action_type": x.action_type,
-                            "label": x.label,
-                            "confidence": x.confidence,
-                            "evidence": list(x.evidence),
-                        }
-                        for x in preds
-                    ]
-                }
-            )
-        except Exception as exc:
-            from internal.service.memory.user_model_predictor import logger
-
-            logger.warning("user-model predict 失败", exc_info=True)
-            return a._ok({"predictions": [], "error": str(exc)[:120]})
-
     @quart_app.post("/memory/retrieve")
     async def memory_retrieve():
         from app.http import asgi_app as a
