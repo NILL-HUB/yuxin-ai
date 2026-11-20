@@ -568,6 +568,19 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 - **验证**：复测同一句 → **68.4s**，`tools=[ledger, export_document]`，产出「支出周报_20261116-20261122.docx」38KB，并附人话总结（本周 14 笔 991.25 元；剔除换键盘/手机壳/验光等一次性开销后生活支出 382.48 元）。
 - 数据自证：本周 14 笔 991.25、11-15 起 18 笔 1191.18，与账本 Redis 逐笔核对一致（含 265.05、202.15 两笔）。
 
+### 5.19 计费一致性核对（2026-11-21 06:40，`cef866a0`）
+
+| 环节 | 实测值 | 结论 |
+|---|---|---|
+| SSE `billing_final` | 4 算力（direct_answer_llm_invoke） | ✅ 与下面一致 |
+| `credit_transaction` | consume `-4`，balance_after=529 | ✅ 真实扣减 |
+| `credit_account` | permanent 529 / consumed 815 | ✅ |
+| `billing_usage_event.actual_credits` | **0**（全部历史行） | ❌ 与真实扣费不一致 |
+
+- **根因**：`persist_event` 只写 `estimated_credits`（预估值）；实际算力由 `settle` 按「同模型合并 token 后一次 ceil」重算，但 `settle` 只写对账表 + 调 `adjust_credits`，**没有回写事件行**。管理端计费中心按 `SUM(actual_credits)` 展示 → 运营视角消耗恒为 0。
+- **修复**：`settle` 记录每个模型组实际算力，结束后按各事件 token 占比分摊回写（末行吸收余数，组内合计守恒）。单测 39 passed（新增「3:1 分摊 40 → 30/10」）。
+- **遗留（记录待补）**：无 provider usage 返回的轮次不产生 `BillingUsageEvent`（余额仍正确扣减），因此事件条数会少于实际对话轮次；计费中心按事件条数统计调用量时会偏低。补法：无 usage 时按估算值落库并标 `billing_basis=estimate`。
+
 ## 6. 已知限制 / 未完成
 
 1. **S2S 无原生工具调用**：只能经 `VoiceIntentRouter` 转交 Agent；闲聊由 S2S 自答。
