@@ -541,6 +541,26 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 | 记忆写入真实性（用户视角"帮我记住"） | ✅ 真写入 | 「帮我记住：明天要买猫粮和猫砂」「后天交房租 3200」→ Redis `agent:todo:account:<id>` 实查两条均在（含正确日期 11-22 周日 / 11-23 周一），非口头假称 |
 | 批量删除同类洞扫描 | ✅ 仅 todo 一处 | `ledger.delete` 单条必填 id；`file_center.delete` 单条且进回收站；knowledge_base 工具只有 create；无其他批量破坏入口 |
 
+### 5.17 用户端 10 个页面真实浏览器巡检（2026-11-21 06:20）
+
+从侧边栏读取**真实路由**（不再靠猜，避免把 `/my-apps` 猜成 `/apps` 得到假 404）后逐页访问，真实登录态 + 真实数据：
+
+| 路由 | 渲染文本长度 | console error | 结论 |
+|---|---|---|---|
+| /home | 618 | 0 | ✅ |
+| /search | 1422 | 0 | ✅ |
+| /memory | 592 | 0 | ✅ |
+| /my-knowledge | 646 | 0 | ✅ |
+| /my-apps | 491 | 0 | ✅ |
+| /files | 540 | 0 | ✅ |
+| /recycle-bin | 1590 | 0 | ✅ |
+| /approvals | 491 | 0 | ✅ |
+| /schedules | 1368 | 0 | ✅ |
+| /membership | 1239 | 0 | ✅ |
+| /store/public-apps | 869 | 0 | ✅ |
+
+无白屏、无 `pageerror`、无 404；不存在的路径渲染品牌化 404 页（粉色插画），路由兜底正常。
+
 ## 6. 已知限制 / 未完成
 
 1. **S2S 无原生工具调用**：只能经 `VoiceIntentRouter` 转交 Agent；闲聊由 S2S 自答。
