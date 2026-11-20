@@ -99,7 +99,7 @@
 5. **L2 语义澄清**：L2 产物写 `knowledge_document.parse_profile.tier2`（状态/结果），**不增加 segments**；它面向视频/图片窗口（由 L1 命中帧推导），对纯文本 md 无窗口属预期。实测文本 md 触发后 `tier2.status` 停在 `running`——任务执行期间 Celery 因 Neo4j 容器重启断连，状态机无超时自愈（再次触发会重新执行，可自愈），后续可补「running 超过 N 分钟视为僵尸」的后台收敛。
 6. **模型偶发复述内部提示**：8 轮对话后出现「记忆写入次数上限」表述（未见对应代码文案，疑为模型自述），未改提示词，持续观察。
 7. **模型响应时间波动**：同一套查询在 commandcode/deepseek-v4.1-flash 上实测 22–98s 属常见；个别轮次（「待办+账本双查询」）达 342s（无工具调用、直答路径）。非代码回归，属供应商侧波动；前端有进度/工具卡展示，软时间预算只提醒不终止。
-8. **MCP stdio 包名有两个不存在**：`npm view` 实测 `@modelcontextprotocol/server-time`、`@modelcontextprotocol/server-fetch` 均 404（正确包为 `mcp-server-time` / `mcp-server-fetch`）；其余 4 个官方包存在。当前 time/fetch 已被内置 `current_time` / `web_extract` 覆盖，未改用户 MCP 配置，仅记录建议。
+8. **MCP stdio 包名问题**：`npm view` 实测 `@modelcontextprotocol/server-time`、`@modelcontextprotocol/server-fetch` 均 404；改试 `mcp-server-time` 同步仍失败（`ENOVERSIONS`：registry 有条目但无可安装版本），已回滚用户配置。其余 4 个官方包存在。time/fetch 已被内置 `current_time` / `web_extract` 覆盖，**建议删除这两个 MCP 条目或换用可用包**。
 9. **图片生成供应商切换有前提**：魔搭 `MiniMax/MiniMax-H3-Image` 经 `/images/generations` 实测可用（200，免费额度），已登记模型池（image_generation）；但把 `qwen_image_text_to_image` 改成「按 model_type 选」后会命中更早创建的 `Qwen/Qwen-Image-Edit-2509`（编辑模型，不支持纯文生图 → 400），已回滚。要做多供应商需按模型名过滤（排除 `*Edit*`）或加「按能力选模型」的筛选层，属后续工作。
 10. **Web Push 配置读取在 Celery 偶发 `'module' object is not callable`**：`web_push_service.notify_account → PushConfigService._row`，被 `Web Push 配置读取失败，跳过` 的 WARNING 捕获（**有优雅降级，不影响任务**）；单独导入 `PushConfig` 在 API/Celery 均为正常类，疑似导入时序问题，未定位到稳定复现路径（低优先级）。
 11. **UI dev 模式 OOM 与构建**：`docker/ui-dev.sh` 下 Vite 依赖优化阶段被 `Killed`（宿主内存）；`docker/ui-prod.sh` 曾因 Docker buildkit 通信失败未完成重建。**代码本身可构建**：`ui` 下 `vite build` 成功（7.32s，产物 dist/）。当前运行 dev 容器（HMR 生效），生产切换待环境内存恢复。
