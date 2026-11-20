@@ -86,7 +86,7 @@
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
-- 回归：`test/internal/core/agent` 587 passed（其中 1 项随工厂签名同步修复）；`test/internal/core/tools` + `test/internal/lib` + 语音/配置服务 **552 passed / 1 skipped**（124s）。
+- 回归：`test/internal/core`（agent/tools/memory/… 全量）+ `test/internal/lib` + 语音/配置/通知服务 **1811 passed / 7 skipped**（157s）；前端 `vue-tsc` 全绿、i18n parity 7 passed。
 - API 冒烟（用户端）：account/balance/sessions/conversations/schedule-tasks/notifications/space/files/knowledge-bases/work-items/proactive-feed 全 200；`/memory/*` 403 privacy_locked（用户隐私锁，预期）。
 - 场景实测：知识库上传+检索（score 0.48）、定时任务 CRUD、汇率、二维码、待办、文件读写、文档导出（docx 38KB 入产物）、审批挂起+取消、计费（6 credits，quota 130919→130913）、多轮上下文（8 轮后召回 CODE-100 成功）。
 
