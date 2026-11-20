@@ -473,3 +473,40 @@ def test_margin_summary_returns_empty_buckets_without_events():
     assert result["prompt_tokens_total"] == 0
     assert result["cache_hit_rate"] == 0.0
     assert result["by_model"] == []
+
+def test_settle_backfills_event_actual_credits_by_token_share():
+    """结算后回填用量事件的实际算力（否则计费中心按事件求和恒为 0）。
+
+    实测 2026-11-21：SSE billing_final=4、余额真实扣 4，但
+    billing_usage_event.actual_credits=0 → 管理端「消耗」显示 0。
+    """
+    from types import SimpleNamespace
+
+    rows = [
+        SimpleNamespace(input_tokens=300, output_tokens=0, actual_credits=0),
+        SimpleNamespace(input_tokens=100, output_tokens=0, actual_credits=0),
+    ]
+    session = _SessionStub(
+        [_QueryStub(one_or_none_result=None), _QueryStub(all_result=rows)]
+    )
+    credit_stub, _calls = _credit_stub()
+    svc = BillingReconciliationService(
+        session=session,
+        pricing_engine=_engine(_plan(sell_credits=40, cost_credits=0)),
+        credit_service=credit_stub,
+    )
+
+    svc.settle(
+        task_id="task-bf",
+        account_id=ACCOUNT_ID,
+        events=[
+            {"model_id": "m1", "input_tokens": 300, "output_tokens": 0,
+             "estimated_credits": 40, "billing_basis": "provider_usage"},
+            {"model_id": "m1", "input_tokens": 100, "output_tokens": 0,
+             "estimated_credits": 0, "billing_basis": "provider_usage"},
+        ],
+    )
+
+    # 按 token 3:1 分摊 40 → 30 / 10（末行吸收余数，合计守恒）
+    assert [r.actual_credits for r in rows] == [30, 10]
+    assert sum(r.actual_credits for r in rows) == 40

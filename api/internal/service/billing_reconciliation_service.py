@@ -56,6 +56,47 @@ class BillingReconciliationService:
         self.session.add(event)
         return event
 
+    def _backfill_event_actuals(self, *, task_id: str, group_actual: dict[str, int]) -> None:
+        """把每个模型组的实际算力按 token 比例分摊回写该组的事件行。
+
+        分摊而非"整组写第一行"：同一任务内同模型可能有多轮调用，逐行保留各自
+        用量占比更利于审计；末行吸收舍入余数，保证组内合计 == 组实际算力。
+        """
+        from internal.model.billing import BillingUsageEvent
+
+        for model_id, actual in (group_actual or {}).items():
+            if actual <= 0:
+                continue
+            rows = (
+                self.session.query(BillingUsageEvent)
+                .filter(
+                    BillingUsageEvent.task_id == task_id,
+                    BillingUsageEvent.model_id == (model_id or None),
+                )
+                .order_by(BillingUsageEvent.created_at.asc())
+                .all()
+            )
+            if not rows:
+                continue
+            weights = [
+                max(int(r.input_tokens or 0) + int(r.output_tokens or 0), 0) for r in rows
+            ]
+            total_weight = sum(weights)
+            allocated = 0
+            for index, (row, weight) in enumerate(zip(rows, weights)):
+                if index == len(rows) - 1:
+                    share = actual - allocated
+                elif total_weight > 0:
+                    share = int(round(actual * weight / total_weight))
+                else:
+                    share = actual // len(rows)
+                row.actual_credits = max(int(share), 0)
+                allocated += row.actual_credits
+            logger.debug(
+                "billing_events_actual_backfilled task_id=%s model_id=%s rows=%s actual=%s",
+                task_id, model_id, len(rows), actual,
+            )
+
     @staticmethod
     def _uuid_or_none(value):
         if not value:
@@ -240,6 +281,8 @@ class BillingReconciliationService:
         total_actual = 0
         total_cost = 0
         total_cost_amount = Decimal("0.000000")
+        # 各组实际算力（settle 结束后按 token 分摊回写 BillingUsageEvent.actual_credits）
+        group_actual: dict[str, int] = {}
         for model_id, group in merged.items():
             input_tokens = group["input_tokens"]
             output_tokens = group["output_tokens"]
@@ -256,6 +299,7 @@ class BillingReconciliationService:
                 )
                 total_actual += plan.sell_credits
                 total_cost += plan.cost_credits
+                group_actual[model_id] = plan.sell_credits
                 continue
             plan = self.pricing_engine.plan_usage(
                 model_id,
@@ -266,6 +310,7 @@ class BillingReconciliationService:
             )
             total_actual += plan.sell_credits
             total_cost += plan.cost_credits
+            group_actual[model_id] = plan.sell_credits
             # 人民币成本 = tokens × 成本单价/1000（BillingPlan 提供 cost_input_per_1k/cost_output_per_1k）
             cost_rmb = (input_tokens * plan.cost_input_per_1k + output_tokens * plan.cost_output_per_1k) / 1000
             total_cost_amount += Decimal(str(round(cost_rmb, 6)))
@@ -299,6 +344,11 @@ class BillingReconciliationService:
                 total_cost,
                 diff,
             )
+
+        # 回填用量事件的**实际算力**：管理端计费中心/对账按
+        # BillingUsageEvent.actual_credits 求和展示，不写则账单恒为 0
+        # （2026-11-21 实测：余额真实扣 4，事件行 actual_credits=0）。
+        self._backfill_event_actuals(task_id=task_id, group_actual=group_actual)
 
         row = BillingReconciliation(
             task_id=task_id, account_id=account_id,
