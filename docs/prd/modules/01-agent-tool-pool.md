@@ -2449,3 +2449,21 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 （`app_debug` / `web_app` / `admin_debug`）调用既有 service 生成器（业务逻辑零重写）；
 外部入口的流不一定有 `agent_start` 帧，会话/消息 id 从任意帧首次出现时捕获。
 管理端订阅/停止走 `/admin/chat-runs/<run_id>/(status|stream|stop)`（admin token 不访问用户端接口）。
+
+## 破坏性批量操作闸门（2026-11-21）
+
+**背景**：实测用户说「把待办全部清空」时，模型单轮直接清掉 27 条（`todos=[] + merge=false`
+一条参数即可整体替换全表），事后才说"不可逆"。防呆不能只靠提示词——换模型/换入口就失效。
+
+**现行机制（双保险）**：
+
+| 层 | 机制 | 位置 |
+|---|---|---|
+| 工具硬闸门 | `todo` 整体替换（`merge=false`）一次会删除 ≥3 条时，未传 `confirm_bulk_replace=true` 一律拒绝，返回 `needs_confirmation / removed_count / removed_preview / instruction`（与 `ledger` 改账多匹配要求确认同一模式，不新建平行机制） | `providers/todo_tool/todo.py`（`BULK_REPLACE_CONFIRM_THRESHOLD=3`） |
+| 身份模板规则 | `agent_system_prompt_template` 第 9 条「破坏性操作先确认」：批量删除/清空必须单条消息复述影响范围并等明确确认；一句"全部清空"不等于确认；工具返回 `needs_confirmation` 时禁止自动补确认参数重试 | `system_prompts.yaml` |
+
+同类扫描结论：`ledger.delete` 单条（entry_id 必填）、`file_center.delete` 单条且进回收站、
+`knowledge_base` 工具只有 create——批量破坏性入口仅 `todo` 一处（已加闸门）。
+
+同时修复 `todo` 的 `merge=true` 语义：旧实现把无 id 的新项 `continue` 丢弃却返回 `ok=true`
+（模型会说"加好了"但没写入），现在补发 id 后追加。
