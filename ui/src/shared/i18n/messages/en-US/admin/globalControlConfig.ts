@@ -249,6 +249,8 @@ export default {
     voiceStrictAudit: 'Strict content moderation',
     voiceHint:
       'Speaker examples: saturn_zh_female_keainvseng_tob (young girl), ICL_zh_female_wenrouwenya_tob (gentle and refined). Audio is 16 kHz uplink and 24 kHz PCM downlink played in the browser; a dropped connection reconnects on the next audio frame.',
+    voicePreview: 'Preview voice',
+    voicePreviewFailed: 'Voice preview failed',
     voiceSave: 'Save voice settings',
   },
 }

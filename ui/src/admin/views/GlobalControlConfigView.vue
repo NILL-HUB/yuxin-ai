@@ -6,6 +6,7 @@ import { getErrorMessage } from '@/shared/utils/error'
 import { getAdminProactiveStats, type AdminProactiveStats } from '@/admin/services/admin-proactive-stats'
 import {
   getGlobalControlConfigs,
+  previewRealtimeVoice,
   saveGlobalControlSection,
 } from '@/admin/services/admin-global-control-config'
 import {
@@ -160,6 +161,8 @@ const saving = ref(false)
 const voiceApiKey = ref('')
 const voiceApiKeyClear = ref(false)
 const savingVoice = ref(false)
+const voicePreviewLoading = ref(false)
+let voicePreviewAudio: HTMLAudioElement | null = null
 
 const loadConfig = async () => {
   loading.value = true
@@ -598,6 +601,30 @@ const saveRealtimeVoice = async () => {
     Message.error(getErrorMessage(error, t('admin.globalControlConfig.saveFailed')))
   } finally {
     savingVoice.value = false
+  }
+}
+
+const previewVoice = async () => {
+  if (voicePreviewLoading.value) return
+  voicePreviewLoading.value = true
+  try {
+    const data = await previewRealtimeVoice({ speaker: form.realtime_voice.speaker.trim() })
+    if (voicePreviewAudio) {
+      voicePreviewAudio.pause()
+      voicePreviewAudio = null
+    }
+    const binary = atob(data.audio || '')
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    const blob = new Blob([bytes as unknown as BlobPart], { type: 'audio/wav' })
+    const audio = new Audio(URL.createObjectURL(blob))
+    voicePreviewAudio = audio
+    audio.onended = () => URL.revokeObjectURL(audio.src)
+    await audio.play()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.globalControlConfig.fields.voicePreviewFailed')))
+  } finally {
+    voicePreviewLoading.value = false
   }
 }
 
@@ -1548,9 +1575,12 @@ onMounted(() => {
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.voiceHint') }}</p>
-          <div class="mt-2">
+          <div class="mt-2 flex items-center gap-2">
             <a-button type="primary" size="small" :loading="savingVoice" @click="saveRealtimeVoice">
               {{ t('admin.globalControlConfig.fields.voiceSave') }}
+            </a-button>
+            <a-button size="small" :loading="voicePreviewLoading" @click="previewVoice">
+              {{ t('admin.globalControlConfig.fields.voicePreview') }}
             </a-button>
           </div>
         </section>

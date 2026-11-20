@@ -248,6 +248,8 @@ export default {
     voiceStrictAudit: '严格内容审核',
     voiceHint:
       '音色 ID 示例：saturn_zh_female_keainvsheng_tob（年轻少女）、ICL_zh_female_wenrouwenya_tob（温柔文雅）。音频全程 16kHz 上行、24kHz PCM 下行（浏览器内实时播放），断线会在下一帧自动重连。',
+    voicePreview: '试听音色',
+    voicePreviewFailed: '试听失败',
     voiceSave: '保存语音配置',
   },
 }

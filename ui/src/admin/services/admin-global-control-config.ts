@@ -1,4 +1,4 @@
-import { get, put } from '@/shared/utils/request'
+import { get, post, put } from '@/shared/utils/request'
 import type { BaseResponse } from '@/shared/models/base'
 
 /** 模型运行时降级配置 */
@@ -220,4 +220,23 @@ export const saveGlobalControlSection = async <T extends Record<string, unknown>
     body: { section, configs },
   })
   return response.data.configs
+}
+
+/** 实时语音试听：按当前配置（或指定音色）合成一句，返回 WAV base64。 */
+export interface RealtimeVoicePreview {
+  speaker: string
+  format: string
+  sample_rate: number
+  audio: string
+}
+
+export const previewRealtimeVoice = async (payload: {
+  text?: string
+  speaker?: string
+}): Promise<RealtimeVoicePreview> => {
+  const response = await post<BaseResponse<RealtimeVoicePreview>>(
+    '/admin/global-control-config/voice-preview',
+    { body: payload },
+  )
+  return response.data
 }

@@ -2165,3 +2165,100 @@ def register_routes(quart_app):
             a._get_service(ProactiveFeedService).stats, None, days
         )
         return a._ok(stats)
+
+    # ------------------------------------------------------------------
+    # 实时语音试听：按当前配置（或指定音色）让 S2S 念一句，返回 WAV base64。
+    # 管理员换音色时先听再保存，避免「保存后才发现不合适」。
+    # ------------------------------------------------------------------
+    @quart_app.post("/admin/global-control-config/voice-preview")
+    async def admin_voice_preview():
+        from app.http import asgi_app as a
+
+        admin, err = await a._resolve_admin_permission("system_config:manage")
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        text = str(payload.get("text") or "你好，我是小钰，很高兴认识你。").strip()[:120]
+        requested_speaker = str(payload.get("speaker") or "").strip()
+
+        from internal.service.realtime_voice_service import (
+            RealtimeVoiceService,
+            S2S_OUTPUT_SAMPLE_RATE,
+            _pcm_to_wav_bytes,
+        )
+
+        config = await a._to_thread(RealtimeVoiceService.load_realtime_voice_config)
+        api_key = str(config.get("api_key") or "")
+        if not api_key:
+            return a._json_resp(
+                code="validate_error",
+                message="请先配置语音控制台 API Key",
+                status=400,
+            )
+        speaker = requested_speaker or str(config.get("speaker") or "saturn_zh_female_keainvsheng_tob")
+
+        from internal.service.doubao_realtime_client import DoubaoRealtimeClient
+        from internal.service import doubao_realtime_protocol as protocol
+
+        client = DoubaoRealtimeClient(
+            api_key,
+            resource_id=str(config.get("resource_id") or "volc.speech.dialog"),
+            speaker=speaker,
+            model_version=str(config.get("model_version") or "2.2.0.0"),
+            bot_name=str(config.get("bot_name") or "小钰"),
+            system_role=str(config.get("system_role") or ""),
+            speaking_style=str(config.get("speaking_style") or ""),
+            strict_audit=True,
+            input_mod="text",
+        )
+        audio = bytearray()
+        try:
+            await client.connect()
+            await client.start_session()
+            await client.send_text(text)
+            import asyncio as _asyncio
+            import time as _time
+
+            deadline = _time.monotonic() + 25
+            while _time.monotonic() < deadline:
+                frame = await client.recv(timeout=5)
+                if frame is None:
+                    continue
+                if frame.get("type") == "closed":
+                    break
+                if frame.get("event") == protocol.EVENT_TTS_RESPONSE:
+                    chunk = frame.get("payload") or b""
+                    if isinstance(chunk, (bytes, bytearray)):
+                        audio.extend(chunk)
+                if frame.get("event") == protocol.EVENT_TTS_ENDED:
+                    break
+            await _asyncio.sleep(0)
+        except Exception as exc:  # noqa: BLE001
+            return a._json_resp(
+                code="voice_preview_failed",
+                message=f"试听失败：{type(exc).__name__}: {str(exc)[:120]}",
+                status=502,
+            )
+        finally:
+            try:
+                await client.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        if not audio:
+            return a._json_resp(
+                code="voice_preview_empty",
+                message="试听没有返回音频，请检查音色 ID 与模型版本是否匹配",
+                status=502,
+            )
+
+        import base64 as _base64
+
+        wav = _pcm_to_wav_bytes(bytes(audio), S2S_OUTPUT_SAMPLE_RATE, 1, 2)
+        return a._ok({
+            "speaker": speaker,
+            "format": "wav",
+            "sample_rate": S2S_OUTPUT_SAMPLE_RATE,
+            "audio": _base64.b64encode(wav).decode("ascii"),
+        })
