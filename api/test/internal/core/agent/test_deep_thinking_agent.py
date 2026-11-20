@@ -3090,12 +3090,20 @@ class TestDeepModeTodoToolMounting:
         class _Manager:
             def get_tool(self, provider, name):
                 assert (provider, name) == ("todo_tool", "todo")
-                return lambda: SimpleNamespace(name="todo")
+
+                def _factory(**kwargs):
+                    return SimpleNamespace(
+                        name="todo", account_id=kwargs.get("account_id", "")
+                    )
+
+                return _factory
 
         monkeypatch.setattr("app.http.module.injector.get", lambda _cls: _Manager())
 
-        tool = _build_todo_tool_if_missing([])
+        tool = _build_todo_tool_if_missing([], account_id="acc-9")
         assert getattr(tool, "name", "") == "todo"
+        # 账号必须由运行时注入（隔离键由它决定，模型不参与）
+        assert getattr(tool, "account_id", "") == "acc-9"
         # 已在工具列表（助手链白名单挂载）时不重复添加
         assert _build_todo_tool_if_missing([SimpleNamespace(name="todo")]) is None
 
