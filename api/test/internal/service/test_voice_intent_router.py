@@ -81,3 +81,29 @@ def test_bookkeeping_with_asr_noise_routes_to_agent(text: str) -> None:
 )
 def test_bookkeeping_query_without_help_prefix(text: str) -> None:
     assert VoiceIntentRouter.classify(text) == INTENT_TASK
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "帮我家的待办，明天买牛奶。",  # ASR 把「加个」听成「家的」
+        "看一下我的待办",
+        "我的待办有哪些",
+        "查一下账本",
+    ],
+)
+def test_todo_and_ledger_nouns_route_to_agent(text: str) -> None:
+    assert VoiceIntentRouter.classify(text) == INTENT_TASK
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "你记住了吗",
+        "你还记得吗",
+        "还记得我喜欢什么吗",
+        "你记得我吗",
+    ],
+)
+def test_memory_questions_are_chat(text: str) -> None:
+    assert VoiceIntentRouter.classify(text) == INTENT_CHAT
