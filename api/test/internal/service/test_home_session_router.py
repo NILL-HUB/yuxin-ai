@@ -279,7 +279,7 @@ def test_resolve_with_marker_and_no_judge_clarifies(monkeypatch):
 
 
 def test_has_reference_marker_covers_omitted_quantifier():
-    # 「那+量词」省略指代（小白口语）：只认「那个」会让「春天那篇短文呢」直接漏接。
+    # 「那+量词」省略指代（口语）：只认「那个」会让「春天那篇短文呢」直接漏接。
     assert has_reference_marker("春天那篇短文呢") is True
     assert has_reference_marker("上次那首歌唱完了吗") is True
     assert has_reference_marker("那份报告呢") is True

@@ -159,7 +159,7 @@ followup 3.8s（均 4.2s）。**注意**：高并发评测会让精度与延迟�
 
 脚本：`api/scripts/memory_eval/eval_realpath_v2.py`
 
-- 语料必须由**真实用户数据**产生（当前 nill/林小雨/小白合计 73 条）；
+- 语料必须由**真实用户数据**产生（当前 nill/林小雨/林小满合计 73 条）；
 - 问法冻结（`--queries-in`）后反复跑，结果可比；
 - 低并发（`--workers 1`）+ `--sample` 分层抽样，避免 429/背压失真；
 - 当前基线：**96.2%**（direct 100 / followup 100 / colloquial 88.6）。

@@ -15,7 +15,7 @@ const props = withDefaults(
 
 const { t } = useI18n()
 const router = useRouter()
-// 算力不足提示必须可点击：小白用户看到「请充值」却点不动会直接卡死。
+// 算力不足提示必须可点击：非技术用户看到「请充值」却点不动会直接卡死。
 const goRecharge = () => {
   void router.push('/membership')
 }
