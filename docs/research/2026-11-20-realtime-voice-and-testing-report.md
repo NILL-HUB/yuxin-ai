@@ -82,6 +82,10 @@
 | 前端类型漂移 6 处 | `GlobalControlConfigs` 补 home_routing/分段字段；MemoryTimeline 类型收敛 models；WidgetChatView 漏解构 `loading`（语音转写 loading 永不生效）等 |
 | 回收站到期销毁刷 ERROR | 设备离线类错误降级为「延后重试」warning |
 | 语音轮次插入孤立用户消息 | 不再向主消息列表插用户消息；坞内展示 `rt.agent` 助手文本 |
+| 首页文案停留在旧「AI 原生应用开发平台」定位 | 前端 hero/默认介绍/输入框占位、后端 `intent_recognition_prompt` 操作标识符、`assistant_agent_introduction` 第 3 条、`DEFAULT_INTENT` 兜底五处收敛为小钰助理定位；删除 function call / 垂直 Agent / 后端能力代码等开发者术语（`a7a4d796`、`58519b8d`，截图验证） |
+| HomeView 测试漂移（2 项） | 断言补第 7 参 `startsNewConversation`；测试改为「load 后填充 messages」而非预置（预置会命中「初始化已有消息跳过重载」守卫） |
+| `schedule_task_run.message_id` 死列 | 写迁移 `b7c6d5e4f3a2` 删除 + 删模型字段（`bee6bc2c`）；删列后必须重启 api/celery（旧 model 缓存会 500） |
+| L2 `running` 僵尸无收敛 | `parse_profile.tier2` 增 `started_at`/`finished_at`；未超时重复触发 409、超 30 分钟自愈（`9f2ed333`） |
 
 ## 4.0 语音链路延迟（本机实测，音频回灌）
 
