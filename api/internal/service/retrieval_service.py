@@ -441,6 +441,82 @@ class RetrievalService(BaseService):
             },
         ) for _, segment in scored[:k]]
 
+    _CODE_TOKEN_PATTERN = None
+
+    @classmethod
+    def _extract_code_tokens(cls, query: str) -> list[str]:
+        """提取查询里的「编号类」token（大小写字母+数字组合、长数字串）。"""
+        import re as _re
+
+        if cls._CODE_TOKEN_PATTERN is None:
+            cls._CODE_TOKEN_PATTERN = _re.compile(
+                r"[A-Za-z]{2,}[-_]?\d{2,}|\d{6,}"
+            )
+        tokens = []
+        for match in cls._CODE_TOKEN_PATTERN.findall(str(query or "")):
+            token = match.strip()
+            if token and token.lower() not in {"2026", "2025", "2027"} and token not in tokens:
+                tokens.append(token)
+        return tokens[:4]
+
+    def _code_token_search_knowledge_base(
+            self,
+            knowledge_base_ids: list[UUID],
+            query: str,
+            k: int,
+            *,
+            document_ids: list[UUID] | None = None,
+    ) -> list[LCDocument]:
+        """编号精确匹配：对 query 里的编号 token 做子串查询（置顶召回）。
+
+        jieba 会把 `REQ-011` 切碎、向量对编号无语义，因此「查订单号/条款编号」
+        必须靠精确子串。只用 LIKE 匹配单个 token，参数经 SQLAlchemy 绑定（无拼接）。
+        """
+        tokens = self._extract_code_tokens(query)
+        if not tokens or not knowledge_base_ids:
+            return []
+        from sqlalchemy import or_
+
+        from internal.model import KnowledgeSegment
+
+        docs: list[LCDocument] = []
+        try:
+            base_query = self.db.session.query(KnowledgeSegment).filter(
+                KnowledgeSegment.knowledge_base_id.in_(knowledge_base_ids)
+            )
+            if document_ids:
+                base_query = base_query.filter(
+                    KnowledgeSegment.knowledge_document_id.in_(document_ids)
+                )
+            conditions = []
+            for token in tokens:
+                escaped = (
+                    token.replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_")
+                )
+                conditions.append(KnowledgeSegment.content.ilike(f"%{escaped}%", escape="\\"))
+            rows = base_query.filter(or_(*conditions)).limit(max(int(k), 1) * 2).all()
+            for row in rows:
+                docs.append(LCDocument(
+                    page_content=row.content,
+                    metadata={
+                        "segment_id": str(row.id),
+                        "document_id": str(row.knowledge_document_id),
+                        "knowledge_base_id": str(row.knowledge_base_id),
+                        "score": 1.0,
+                        "match_type": "code_token",
+                    },
+                ))
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "编号精确匹配失败（跳过该路）", exc_info=True
+            )
+            return []
+        return docs
+
     def _hybrid_search_knowledge_base(
             self,
             knowledge_bases: list[KnowledgeBase],
@@ -459,10 +535,16 @@ class RetrievalService(BaseService):
         full_text_docs = self._full_text_search_knowledge_base(
             knowledge_base_ids, query, k, document_ids=restricted_document_ids
         )
+        # 编号类 token（REQ-011 / SF1234567890 / ORD_2026_001）在 jieba 全文与向量里
+        # 都会被切碎，导致「查编号」几乎必错（2026-11-21 实测：REQ-011 命中第 9/15 章，
+        # 而「第11章」「11 个工作日」都能命中）。这里做一路精确子串匹配并置顶。
+        code_docs = self._code_token_search_knowledge_base(
+            knowledge_base_ids, query, k, document_ids=restricted_document_ids
+        )
 
         merged: list[LCDocument] = []
         seen_segment_ids: set[str] = set()
-        for document in semantic_docs + full_text_docs:
+        for document in code_docs + semantic_docs + full_text_docs:
             segment_id = document.metadata.get("segment_id")
             if segment_id and segment_id in seen_segment_ids:
                 continue
@@ -471,8 +553,10 @@ class RetrievalService(BaseService):
             merged.append(document)
 
         semantic_scores = {d.metadata.get("segment_id"): d.metadata.get("score", 0) for d in semantic_docs}
+        code_ids = {d.metadata.get("segment_id") for d in code_docs}
         merged.sort(
             key=lambda d: (
+                d.metadata.get("segment_id") in code_ids,
                 d.metadata.get("segment_id") in semantic_scores,
                 d.metadata.get("score", 0),
             ),
