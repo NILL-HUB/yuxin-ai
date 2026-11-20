@@ -250,7 +250,7 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 2. **语音计价未接**：用量已入 `billing_usage_event`（cost=0），尚未纳入统一计价（`billing_unit` 无语音单位）。
 3. **音色设计待资源包**：`S_` speaker_id 需控制台购买；当前默认 `saturn_zh_female_keainvsheng_tob`。
 4. **图片工具在 Agent 自动发现上仍不稳**：工具工厂/挂载链路已修，但模型偶发改用 `file_center`/`execute_code`（提示词已强化「结构化数据用专用工具」，需继续观察）。
-5. **L2 语义澄清与消息丢失兜底**：L2 产物写 `knowledge_document.parse_profile.tier2`（状态/结果），**不增加 segments**；它面向视频/图片窗口（由 L1 命中帧推导），对纯文本 md 无窗口属预期（`media_type=document`、`window_frames=0`）。**真实链路实测暴露消息丢失**（2026-11-20 15:10–15:35）：Celery 日志只有 `received`、`tier2` 永久停在 `running`——根因是 `llmops-celery` **单并发**被长任务占用时消息停在 prefetch 缓冲，而 `acks_late=False` 已在执行前 ack，DEV_RELOAD 下任何 `.py` 变更重启 worker 都会**静默丢消息**；接口层又不做状态校验，用户以为「已触发」。
+5. **L2 语义澄清与消息丢失兜底**：L2 产物写 `knowledge_document.parse_profile.tier2`（状态/结果），**不增加 segments**；它面向视频/图片窗口（由 L1 命中帧推导），对纯文本 md 无窗口属预期（`media_type=document`、`window_frames=0`）。**真实链路实测暴露消息丢失**（2026-11-20 15:10–15:35）：Celery 日志只有 `received`、`tier2` 永久停在 `running`。**事实核查后的根因**：`llmops-celery` 实际 `CELERY_WORKER_AMOUNT=4`（entrypoint 默认；compose 注释写的"默认 1"已过时），任务并不缺并发；丢失发生在 `acks_late=False` 的窗口——消息已 ack 但尚未执行时，DEV_RELOAD 下任何 `api/*.py` 变更都会重启 worker 进程树，prefetch 缓冲中的消息静默消失；接口层又不做状态校验，用户以为「已触发」。
    **已修（两轮：`9f2ed333` + `aec3dcc8`）**：
    - 状态机：`tier2` 增 `started_at`/`finished_at`；`ensure_l2_triggerable` 为单一权威（接口层派发前调用 → 未超时重复触发立即 **409**；超 30 分钟或缺时间戳自愈）；
    - 可靠性：任务 `acks_late=True` + `reject_on_worker_lost=True`（L2 幂等）+ 软/硬时限 3300/3600s + `track_started` + 开始/完成日志；
