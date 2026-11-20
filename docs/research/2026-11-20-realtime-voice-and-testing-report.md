@@ -530,6 +530,17 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 
 > 判定：修复前属「防呆缺失（P0 体验风险）」；修复后该路径变为"复述影响范围 → 等确认 → 带确认参数执行"，且闸门在工具层，换模型/换入口都不会失效。
 
+### 5.16 补充点检（2026-11-21 06:00–06:20）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 公共 AI 配置漂移 | ✅ 无漂移 | 内置清单 42 == DB 42，无缺项/孤儿；5 个未绑定模型项（rerank_fallback/digital_human/proactive_assessment/home_session_route/api_tool）均有 `fallback_tier=1` 走档位池 |
+| 内置工具元数据一致性 | ✅ 112 == 112 | YAML 目录与 DB 双向 0 缺失 0 幽灵；6 个 enabled=False 为国外搜索/短链（合规预期） |
+| 定时任务调度 | ✅ 正常 | 10 个任务 enabled，`next_run_at` 时区换算正确（喝水任务 `0 0 9-21` 本地 09:00 → 存 UTC 01:00）；`last_run_at=2026-11-20 21:00 本地` 证明真实触发过 |
+| Agent 删文件→回收站→恢复 | ✅ 闭环 | 「建 删除测试.txt」49.8s →「删掉它」23.3s（明确"已移入回收站，想恢复随时说"）→ 回收站出现该条（upload_file / 5B / retention_days=7）→ `POST /space/recycle-bin/565/restore` 200 恢复成功 |
+| 记忆写入真实性（用户视角"帮我记住"） | ✅ 真写入 | 「帮我记住：明天要买猫粮和猫砂」「后天交房租 3200」→ Redis `agent:todo:account:<id>` 实查两条均在（含正确日期 11-22 周日 / 11-23 周一），非口头假称 |
+| 批量删除同类洞扫描 | ✅ 仅 todo 一处 | `ledger.delete` 单条必填 id；`file_center.delete` 单条且进回收站；knowledge_base 工具只有 create；无其他批量破坏入口 |
+
 ## 6. 已知限制 / 未完成
 
 1. **S2S 无原生工具调用**：只能经 `VoiceIntentRouter` 转交 Agent；闲聊由 S2S 自答。
