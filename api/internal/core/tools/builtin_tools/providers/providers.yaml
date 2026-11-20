@@ -208,6 +208,13 @@
   background: "#FFF8E8"
   category: tool
   created_at: 1787400000
+- name: ledger_tool
+  label: 个人记账
+  description: 记一笔支出/收入、按周期汇总、查看最近记录；语音场景「记一笔 / 这个月花了多少」。
+  icon: ""
+  background: "#F3FBF7"
+  category: tool
+  created_at: 1795131400
 - name: x_search
   label: X 消息搜索
   description: 搜索 X（Twitter）公开帖子、账号与话题，使用 xAI 的 X Search 工具。

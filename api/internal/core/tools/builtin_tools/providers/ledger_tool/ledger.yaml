@@ -1,0 +1,75 @@
+name: ledger
+label: 个人记账
+description: 个人记账（账本唯一读写入口）：记一笔支出/收入、按今天/本周/本月/今年汇总、查看最近记录、删除记错的账。用户说「记一笔 / 这个月花了多少 / 查账本」时必须用本工具，禁止用文件或文档另存账本、也不要通过读文件回答账目问题。
+params:
+- name: action
+  label: 操作
+  type: select
+  default: add
+  required: false
+  description: add=记一笔 / query=按周期汇总 / list=最近记录 / delete=删除一笔
+  options:
+  - value: add
+    label: 记一笔
+  - value: query
+    label: 汇总查询
+  - value: list
+    label: 最近记录
+  - value: delete
+    label: 删除一笔
+- name: amount
+  label: 金额（元）
+  type: number
+  required: false
+  description: 金额，单位元，最多两位小数
+- name: category
+  label: 类别
+  type: string
+  required: false
+  description: 餐饮/交通/购物/娱乐/医疗/教育/居住/人情/工资/其他
+- name: note
+  label: 备注
+  type: string
+  required: false
+  description: 备注，如「午饭 牛肉面」
+- name: occurred_on
+  label: 发生日期
+  type: string
+  required: false
+  description: YYYY-MM-DD，留空为今天
+- name: period
+  label: 统计周期
+  type: select
+  default: month
+  required: false
+  description: query 的统计周期
+  options:
+  - value: today
+    label: 今天
+  - value: week
+    label: 本周
+  - value: month
+    label: 本月
+  - value: year
+    label: 今年
+  - value: all
+    label: 全部
+- name: entry_id
+  label: 记录 ID
+  type: string
+  required: false
+  description: 删除时必填
+task_keywords:
+- 记账
+- 记一笔
+- 花了多少
+- 开销
+- 支出
+- 收入
+- 预算
+- 账本
+- 消费
+- 账单
+- 这个月花费
+- 花了多少钱
+- 记账本

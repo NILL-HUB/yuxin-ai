@@ -319,4 +319,5 @@ class TodoTool(BaseTool):
 
 
 def todo(**kwargs: Any) -> BaseTool:
-    return TodoTool()
+    # account_id 必须透传：隔离键由运行时账号决定，工厂丢参数会让所有账号落到 shared 键
+    return TodoTool(account_id=str(kwargs.get("account_id") or ""))

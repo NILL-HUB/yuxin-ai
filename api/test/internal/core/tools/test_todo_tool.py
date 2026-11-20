@@ -107,3 +107,13 @@ def test_resolve_board_normalizes_suffix():
     assert _resolve_board("", "工作") == "shared:工作"
     # 超长清单名截断，避免击穿缓存键长度
     assert len(_resolve_board("acc-1", "x" * 200)) <= len("account:acc-1:") + 32
+
+
+def test_factory_passes_account_id():
+    """工厂必须把运行时 account_id 透传给实例（历史缺陷：return TodoTool() 丢弃参数）。"""
+    from internal.core.tools.builtin_tools.providers.todo_tool.todo import (
+        todo as todo_factory,
+    )
+
+    tool = todo_factory(account_id="acct-9")
+    assert tool.account_id == "acct-9"
