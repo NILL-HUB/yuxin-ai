@@ -762,6 +762,12 @@ const initializeHomeAfterLogin = async () => {
   await loadCurrentUser()
   if (current_user.value && Object.keys(current_user.value).length > 0) {
     accountStore.update(current_user.value)
+    // onMounted 时账号还没加载，默认开场介绍会缓存成「Hi，朋友」的问候；
+    // 姓名就绪后刷新一次，避免「标题叫我真名、介绍叫我朋友」的不一致
+    // （2026-11-20 小白用户真机走查发现）。
+    if (!homeIntentApplied.value && messages.value.length === 0) {
+      resetAssistantIntroduction()
+    }
   }
   try {
     await loadAssistantAgentCapabilities()
