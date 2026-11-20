@@ -67,6 +67,32 @@ def _looks_like_uuid(value: str) -> bool:
     return True
 
 
+# 审计载荷单字段上限（2026-11-20 实测事故）：Agent 巡检调用 audit.list 时，
+# 工具结果被整段写入 after_data —— 单条审计达 25MB；下一次 audit.list 又把它读出来，
+# 再被审计写入 → 指数级膨胀，最终 prompt 1,251,340 tokens / 进程 OOM。
+# 审计只用于追溯"谁在何时改了什么"，不需要完整大结果；超限一律存摘要。
+_AUDIT_PAYLOAD_MAX_CHARS = 8_000
+
+
+def _clamp_audit_payload(data: dict | None) -> dict:
+    """把审计载荷截断到上限，保留可读预览与原始大小。"""
+    if not data:
+        return {}
+    import json
+
+    try:
+        text = json.dumps(data, ensure_ascii=False, default=str)
+    except Exception:  # noqa: BLE001 - 不可序列化时退化为类型摘要
+        return {"_unserializable": True, "type": type(data).__name__}
+    if len(text) <= _AUDIT_PAYLOAD_MAX_CHARS:
+        return data
+    return {
+        "_truncated": True,
+        "_original_chars": len(text),
+        "_preview": text[:_AUDIT_PAYLOAD_MAX_CHARS],
+    }
+
+
 class AuditLogService:
     def __init__(self, session=None):
         self.session = session or db.session
@@ -213,8 +239,8 @@ class AuditLogService:
             resource_id=resource_id,
             ip=ip,
             user_agent=user_agent,
-            before_data=before_data or {},
-            after_data=after_data or {},
+            before_data=_clamp_audit_payload(before_data),
+            after_data=_clamp_audit_payload(after_data),
             actor_type=actor_type,
             agent_id=agent_id,
         )
@@ -523,7 +549,9 @@ class AuditLogService:
             "agent_name": agent_name_map.get(str(agent_id), "") if agent_id else "",
             "ip": audit_log.ip,
             "user_agent": audit_log.user_agent,
-            "before_data": audit_log.before_data,
-            "after_data": audit_log.after_data,
+            # 读取层同样截断：历史脏数据（单条 25MB）若原样返回，列表一次
+            # 拉 20 条可达数百 MB（实测 OOM）。截断后返回摘要预览。
+            "before_data": _clamp_audit_payload(audit_log.before_data),
+            "after_data": _clamp_audit_payload(audit_log.after_data),
             "created_at": int(audit_log.created_at.timestamp()) if audit_log.created_at else 0,
         }

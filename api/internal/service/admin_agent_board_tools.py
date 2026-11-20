@@ -434,8 +434,14 @@ class BoardToolExecutor:
 
         service = AuditLogService()
         if action == "list":
+            # 入参别名归一：模型天然会传 `action`（工具动作同名），实现内部用
+            # `action_filter` 避免与函数名冲突；此前不一致导致 Agent 传的过滤条件
+            # 被静默忽略（2026-11-20 实测：Agent 自己报告"action:delete 被忽略"）。
+            action_filter = str(
+                payload.get("action_filter") or payload.get("action") or ""
+            )
             result = service.list_audit_logs(
-                action=str(payload.get("action_filter") or ""),
+                action=action_filter,
                 resource_type=str(payload.get("resource_type") or ""),
                 admin_user_id=str(payload.get("admin_user_id") or ""),
                 account_id=str(payload.get("account_id") or ""),
