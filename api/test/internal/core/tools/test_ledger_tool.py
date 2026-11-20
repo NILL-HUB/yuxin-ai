@@ -213,3 +213,30 @@ class TestLedgerUpdate:
         assert out["ok"] is False
         assert "多条" in out["error"]
         assert len(out["candidates"]) == 2
+
+
+class TestLedgerMatchAmount:
+    """按金额搜索（「38 块那笔」这类定位，避免反复翻页）。"""
+
+    def _tool(self, monkeypatch, items):
+        import importlib
+
+        mod = importlib.import_module(
+            "internal.core.tools.builtin_tools.providers.ledger_tool.ledger"
+        )
+        monkeypatch.setattr(mod, "_read", lambda account: list(items))
+        monkeypatch.setattr(mod, "_write", lambda account, data: None)
+        return mod.ledger(account_id="acc-1")
+
+    def test_match_amount_filters(self, monkeypatch):
+        import json
+
+        items = [
+            {"id": "a", "amount_cents": 3800, "category": "餐饮", "note": "午饭", "occurred_on": "2026-09-10"},
+            {"id": "b", "amount_cents": 4500, "category": "餐饮", "note": "晚饭", "occurred_on": "2026-09-11"},
+            {"id": "c", "amount_cents": 3800, "category": "交通", "note": "打车", "occurred_on": "2026-10-01"},
+        ]
+        tool = self._tool(monkeypatch, items)
+        out = json.loads(tool._run(action="list", match_amount=38, limit=10))
+        assert out["count"] == 2
+        assert all(round(i["amount_yuan"], 2) == 38.0 for i in out["recent"])

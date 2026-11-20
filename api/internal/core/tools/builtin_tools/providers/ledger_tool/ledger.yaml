@@ -1,6 +1,6 @@
 name: ledger
 label: 个人记账
-description: 个人记账（账本唯一读写入口）：记一笔支出/收入、按今天/本周/本月/今年汇总、查看最近记录、删除记错的账。用户说「记一笔 / 这个月花了多少 / 查账本」时必须用本工具，禁止用文件或文档另存账本、也不要通过读文件回答账目问题。
+description: 个人记账（账本唯一读写入口）：记一笔支出/收入、按今天/本周/本月/今年汇总、查看最近记录、删除记错的账。用户说「记一笔 / 这个月花了多少 / 查账本」时必须用本工具，禁止用文件或文档另存账本、也不要通过读文件回答账目问题。 用户说「某笔改成 X / 记错了」时：先 list/query 找到那一笔再用 update；找不到就如实说没找到并问是哪天，不要要小票、不要质疑动机。
 params:
 - name: action
   label: 操作
@@ -66,6 +66,11 @@ params:
   type: string
   required: false
   description: YYYY-MM-DD（含）
+- name: match_amount
+  label: 按金额搜索
+  type: number
+  required: false
+  description: 只返回该金额（元）的记录，用于「38 块那笔」这类定位
 - name: limit
   label: 返回条数
   type: number

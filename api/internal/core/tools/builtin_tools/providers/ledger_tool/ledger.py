@@ -205,16 +205,24 @@ class LedgerInput(BaseModel):
     start_date: str = Field("", description="自定义区间开始 YYYY-MM-DD（含），与 end_date 一起用时优先于 period")
     end_date: str = Field("", description="自定义区间结束 YYYY-MM-DD（含）")
     limit: int = Field(10, description="list 返回条数（默认 10，上限 50）")
+    match_amount: float | None = Field(
+        None,
+        description="按金额搜索（元）：list 时只返回该金额的记录，用于「38 块那笔」这类定位",
+    )
     entry_id: str = Field("", description="delete 时必填：要删除的记录 id")
 
 
 class LedgerTool(BaseTool):
     name: str = "ledger"
     description: str = (
-        "个人记账（本工具是账本的唯一读写入口）：记一笔支出/收入、按今天/本周/本月/今年汇总、"
-        "查看最近记录、删除记错的账。"
+        "个人记账（本工具是账本的唯一读写入口）：记一笔支出/收入、按今天/本周/本月/今年"
+        "或任意区间汇总、查看/搜索记录、修改记错的一笔、删除记录。"
         "用户说「记一笔/花了多少/这个月开销/查账本」时必须调用本工具（query/list 动作），"
         "**禁止用文件或文档另存账本、也不要通过读取文件来回答账目问题**；金额单位为元。"
+        "用户说「某笔改成 X / 记错了帮我改」时：**必须先 list/query 找到那一笔**"
+        "（用 note 备注关键词、match_amount 精确金额、或日期区间定位，**一次调用就能筛出「38 块那笔」**），找到后用 update 改；"
+        "如果找不到，如实说「账本里没找到这笔」，并问清是哪一天、大概是哪类消费，"
+        "**不要反问用户要小票或质疑动机**。"
     )
     args_schema: type[BaseModel] = LedgerInput
     # 由运行时挂载点注入（_build_tool_context.account_id）；模型不可见
@@ -231,6 +239,7 @@ class LedgerTool(BaseTool):
         start_date: str = "",
         end_date: str = "",
         limit: int = 10,
+        match_amount: float | None = None,
         entry_id: str = "",
         **kwargs: Any,
     ) -> str:
@@ -279,9 +288,15 @@ class LedgerTool(BaseTool):
             )
 
         def _select_range() -> tuple[list[dict], str]:
-            """按自定义区间或 period 选记录，返回 (记录, 描述)。"""
+            """按自定义区间或 period 选记录，返回 (记录, 描述)。
+
+            例外：只给了 match_amount（按金额搜索）且没给区间时，**跨全部历史**搜索
+            —— 用户说「38 块那笔」时那笔可能在任意月份，不能被默认「本月」截断。
+            """
             raw_start = str(start_date or "").strip()
             raw_end = str(end_date or "").strip()
+            if match_amount is not None and not raw_start and not raw_end:
+                return items, "全部记录（按金额搜索）"
             if raw_start or raw_end:
                 lo = raw_start or "0000-01-01"
                 hi = raw_end or "9999-12-31"
@@ -295,7 +310,9 @@ class LedgerTool(BaseTool):
 
         if normalized_action in ("query", "summary", "汇总", "统计"):
             picked, label = _select_range()
-            start = None if (str(start_date or "").strip() or str(end_date or "").strip()) else _period_start(period, now)
+            # 自定义区间或按金额搜索时不做 period 截断（金额可能在任意月份）
+            has_custom = bool(str(start_date or "").strip() or str(end_date or "").strip()) or match_amount is not None
+            start = None if has_custom else _period_start(period, now)
             summary = _summarize(picked, start)
             summary["ok"] = True
             summary["period"] = label
@@ -313,10 +330,18 @@ class LedgerTool(BaseTool):
 
         if normalized_action in ("list", "recent", "列表"):
             picked, label = _select_range()
-            start = None if (str(start_date or "").strip() or str(end_date or "").strip()) else _period_start(period, now)
+            # 自定义区间或按金额搜索时不做 period 截断（金额可能在任意月份）
+            has_custom = bool(str(start_date or "").strip() or str(end_date or "").strip()) or match_amount is not None
+            start = None if has_custom else _period_start(period, now)
             if str(category or "").strip():
                 want = _normalize_category(category)
                 picked = [i for i in picked if str(i.get("category") or "") == want]
+            if match_amount is not None:
+                try:
+                    target_cents = _parse_amount_to_cents(match_amount)
+                except ValueError as error:
+                    return json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False)
+                picked = [i for i in picked if int(i.get("amount_cents") or 0) == target_cents]
             summary = _summarize(picked, start)
             summary["recent"] = summary["recent"][-max(1, min(int(limit or 10), 50)):]
             return json.dumps(
