@@ -100,7 +100,8 @@
 6. **模型偶发复述内部提示**：8 轮对话后出现「记忆写入次数上限」表述（未见对应代码文案，疑为模型自述），未改提示词，持续观察。
 7. **模型响应时间波动**：同一套查询在 commandcode/deepseek-v4.1-flash 上实测 22–98s 属常见；个别轮次（「待办+账本双查询」）达 342s（无工具调用、直答路径）。非代码回归，属供应商侧波动；前端有进度/工具卡展示，软时间预算只提醒不终止。
 8. **MCP stdio 包名有两个不存在**：`npm view` 实测 `@modelcontextprotocol/server-time`、`@modelcontextprotocol/server-fetch` 均 404（正确包为 `mcp-server-time` / `mcp-server-fetch`）；其余 4 个官方包存在。当前 time/fetch 已被内置 `current_time` / `web_extract` 覆盖，未改用户 MCP 配置，仅记录建议。
-9. **UI dev 模式 OOM**：`docker/ui-dev.sh` 下 Vite 依赖优化阶段被 `Killed`；生产镜像重建曾因 Docker buildkit 通信失败未完成，当前运行 dev 容器（前端改动经 HMR 生效）。
+9. **图片生成供应商切换有前提**：魔搭 `MiniMax/MiniMax-H3-Image` 经 `/images/generations` 实测可用（200，免费额度），已登记模型池（image_generation）；但把 `qwen_image_text_to_image` 改成「按 model_type 选」后会命中更早创建的 `Qwen/Qwen-Image-Edit-2509`（编辑模型，不支持纯文生图 → 400），已回滚。要做多供应商需按模型名过滤（排除 `*Edit*`）或加「按能力选模型」的筛选层，属后续工作。
+10. **UI dev 模式 OOM**：`docker/ui-dev.sh` 下 Vite 依赖优化阶段被 `Killed`；生产镜像重建曾因 Docker buildkit 通信失败未完成，当前运行 dev 容器（前端改动经 HMR 生效）。
 
 ## 7. 配置变更（DB，非代码）
 
