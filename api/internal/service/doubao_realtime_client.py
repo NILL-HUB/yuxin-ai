@@ -146,17 +146,29 @@ class DoubaoRealtimeClient:
 
     def _session_config(self) -> dict[str, Any]:
         dialog: dict[str, Any] = {
-            "bot_name": self.bot_name,
             "extra": {
                 "strict_audit": self.strict_audit,
                 "input_mod": self.input_mod,
                 "model": self.model_version,
             },
         }
-        if self.system_role:
-            dialog["system_role"] = self.system_role
-        if self.speaking_style:
-            dialog["speaking_style"] = self.speaking_style
+        if self.model_version.startswith("2."):
+            # SC2.0：人设只认 character_manifest（bot_name/system_role/speaking_style
+            # 仅 O 版本生效，传了会被忽略——实测不传 manifest 时模型会自称内置角色）
+            manifest_parts = [self.system_role or f"你是{self.bot_name}。"]
+            if self.bot_name:
+                manifest_parts.append(f"你的名字是{self.bot_name}。")
+            if self.speaking_style:
+                manifest_parts.append(f"说话风格：{self.speaking_style}")
+            dialog["character_manifest"] = "\n".join(part for part in manifest_parts if part)
+            if self.bot_name:
+                dialog["bot_name"] = self.bot_name
+        else:
+            dialog["bot_name"] = self.bot_name
+            if self.system_role:
+                dialog["system_role"] = self.system_role
+            if self.speaking_style:
+                dialog["speaking_style"] = self.speaking_style
         if self.dialog_id:
             dialog["dialog_id"] = self.dialog_id
         return {
