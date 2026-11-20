@@ -86,6 +86,7 @@
 | HomeView 测试漂移（2 项） | 断言补第 7 参 `startsNewConversation`；测试改为「load 后填充 messages」而非预置（预置会命中「初始化已有消息跳过重载」守卫） |
 | `schedule_task_run.message_id` 死列 | 写迁移 `b7c6d5e4f3a2` 删除 + 删模型字段（`bee6bc2c`）；删列后必须重启 api/celery（旧 model 缓存会 500） |
 | L2 `running` 僵尸无收敛 | `parse_profile.tier2` 增 `started_at`/`finished_at`；未超时重复触发 409、超 30 分钟自愈（`9f2ed333`） |
+| 渲染云端回退默认值与配置矛盾 + 派发到无人消费队列 | `_cloud_fallback_enabled` 兜底默认从 True 改为 False（与 `config.RENDER_CLOUD_FALLBACK_ENABLED` 对齐）；新增 `_render_worker_online()`（inspect active_queues，30s 缓存）在显式开启云端回退时确认消费者，否则返回可读「云端渲染服务未部署」（`cbc62123`） |
 
 ## 4.0 语音链路延迟（本机实测，音频回灌）
 
