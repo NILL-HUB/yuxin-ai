@@ -217,6 +217,10 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 | 知识库端到端 | 建库 → 上传 txt（内含唯一短语）→ 等解析 → `/hit` 检索 → 删除 | ✅ 解析 `completed`；检索命中原文（score 0.46）；清理 200 |
 | 定时任务端到端 | 创建（6 段 cron）→ `run-now` → 执行记录 → 清理 | ✅ `run-now` 59.5s、`status=success`、`result_summary` 有值、独立 `schedule` 会话落库；任务已删除避免误触发 |
 | S2S 语音回归 | 容器内 `DoubaoRealtimeClient` 真连豆包：connect → start_session → send_text | ✅ 会话建立、收到 181,118 字节 24k PCM、`TTSEnded`（配置/鉴权/协议/音频输出全通） |
+| 记忆写入+召回 | 会话 A「请记住：我最喜欢的颜色是藏青蓝」→ 等写入 → 会话 B 新开会话问颜色 | ✅ A 轮调 `memory_add`；`user_memory` 落 `preference/agent_curated`（06:37:46）；B 轮正确回答「藏青蓝」（无工具、记忆注入生效） |
+| 主动式 Agent | `ProactiveEventService.report_device_offline` 注入 → 查 feed；重复注入验证去重 | ✅ 返回 `{id, action:'confirm'}`；`proactive_feed` 落 `device_offline/unread/requires_action`；重复注入返回同一 id（去重生效）；**另观察到定时任务完成会自动产生 `schedule_result` feed 条目** |
+| 安全（凭证卫生） | `git grep` 扫 sk-/ghp_/AKIA/LTAI/xox 模式 + 硬编码长凭证 + 检查跟踪的 env 文件 | ✅ 无真实密钥入库；`.env` 未跟踪（仅 `.env.example` 占位符）；`ui/.env.desktop` 仅 `VITE_DESKTOP_BUILD=1` |
+| DB 体积 | 大表 TOP6 与膨胀 | ✅ 总量约 391MB：最大 `user_memory_question_embedding_1536` 140MB（2793 行，向量表正常）、`message_agent_thought` 70MB、`routing_log` 50MB（483 行，30 天留存任务已接线）、无异常膨胀 |
 | 删除死列后的接口 | 删 `schedule_task_run.message_id` 后调执行记录/详情接口 | ⚠️ 首次 500（运行中进程持旧 model，`UndefinedColumn`）；**重启 api/celery 三件套后 200**（运维约束已记录） |
 
 ## 6. 已知限制 / 未完成
