@@ -416,3 +416,35 @@ def test_execute_chat_run_parses_resume_token_and_passes_resume_flag():
 
     assert service.resume_seen is True
     assert run.finished["resume_token"]["agent"] == "default_agent"
+
+
+def test_started_frame_omits_empty_ids():
+    """引导帧只带非空标识。
+
+    背景（2026-11-21 实测）：run 刚创建时 conversation_id 尚未解析，早期实现
+    仍输出 ``"conversation_id": ""``；按「首个带 id 的帧为准」的客户端会把会话
+    id 锁成空串，之后 agent_start 的真值被忽略 → 每轮都新建会话、多轮上下文
+    全丢（QA 实测 9 轮落在 9 个独立会话里）。
+    """
+    frame = ChatRunService.started_frame(
+        {"run_id": "run-1", "status": "queued", "conversation_id": "", "message_id": ""}
+    )
+    payload = json.loads(frame.split("data:", 1)[1].strip())
+    assert payload["run_id"] == "run-1"
+    assert payload["synthetic"] is True
+    assert "conversation_id" not in payload
+    assert "message_id" not in payload
+
+
+def test_started_frame_carries_ids_when_known():
+    frame = ChatRunService.started_frame(
+        {
+            "run_id": "run-2",
+            "status": "running",
+            "conversation_id": "c-1",
+            "message_id": "m-1",
+        }
+    )
+    payload = json.loads(frame.split("data:", 1)[1].strip())
+    assert payload["conversation_id"] == "c-1"
+    assert payload["message_id"] == "m-1"

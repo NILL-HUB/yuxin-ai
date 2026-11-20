@@ -417,11 +417,16 @@ class ChatRunService:
         payload = {
             "run_id": status.get("run_id", ""),
             "status": status.get("status", "queued"),
-            "conversation_id": status.get("conversation_id", ""),
-            "message_id": status.get("message_id", ""),
             # 合成引导帧：不占事件游标（`after` 只统计原始帧），前端重连计数需跳过它
             "synthetic": True,
         }
+        # 只带**非空**标识：run 刚创建时 conversation_id/message_id 尚未解析，输出
+        # 空串会误导「以首个带 id 的帧为准」的客户端——实测 QA 客户端因此把会话 id
+        # 锁成空、每轮新建会话（多轮上下文全丢）。真值由后续 agent_start 帧下发。
+        for key in ("conversation_id", "message_id"):
+            value = str(status.get(key) or "").strip()
+            if value:
+                payload[key] = value
         return f"event: ping\ndata:{json.dumps(payload, ensure_ascii=False)}\n\n"
 
     @staticmethod
