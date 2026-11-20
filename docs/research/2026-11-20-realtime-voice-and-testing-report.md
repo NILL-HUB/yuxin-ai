@@ -138,6 +138,12 @@
 | 非法 UUID 路径 | 404「接口不存在」（可接受，路由层默认） |
 | 并发 10 个 /conversations/recent | 全部 200 |
 
+## 4.4 A2A（Agent 对外网关）
+
+- `GET /.well-known/agent-card.json` → 200（`Yujianwo AI Gateway`，url `/a2a`，1 skill）。
+- `POST /a2a`（JSON-RPC `message/send`）→ 200，`TASK_STATE_COMPLETED`，Agent 返回文本。
+- 观察到：A2A Agent 自称「小智」（对外品牌是「钰见我/小钰」），属对外身份文案漂移，建议统一到「小钰」。
+
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
