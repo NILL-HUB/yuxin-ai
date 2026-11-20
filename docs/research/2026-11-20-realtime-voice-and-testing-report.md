@@ -154,6 +154,8 @@
 
 Docker VM 内存上限 **5.79GiB**，容器实测占用：api 0.99GB、celery 1.57GB、redis 0.72GB、ui 0.17GB、其余 ~0.2GB（合计约 3.6GB）。夜间出现 Redis/Neo4j 容器反复重启（`Cannot receive from redis`、`defunct connection`），与「内存接近上限 + 宿主同时跑 Vite dev」一致，属环境侧压力而非代码缺陷；通知页/记忆召回均已有降级（本轮修复通知 500）。建议把 Docker VM 内存上调或清理残留 node/vite 进程。
 
+Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略）**，键构成 82% 是 ReJSON-RL（checkpoint 类）、另有 1438 个字符串（如 `memory:lexical_index:*` 47KB）。生产建议设 `maxmemory`（如 2GB）+ `volatile-lru`（只淘汰带 TTL 的键，避免误清 checkpoint/记忆索引），当前保持默认以免影响运行。
+
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
