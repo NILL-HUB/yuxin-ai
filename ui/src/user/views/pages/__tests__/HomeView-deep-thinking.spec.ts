@@ -301,7 +301,8 @@ describe('HomeView deep thinking submit', () => {
     await flushPromises()
 
     // 请求不携带任何用户深度思考开关：是否深度思考由入口指挥官自动决策；
-    // 第 5 个参数是停止用的 AbortSignal，第 6 个是执行位置 override（未切换时 undefined）。
+    // 第 5 个参数是停止用的 AbortSignal，第 6 个是执行位置 override（未切换时 undefined），
+    // 第 7 个是「本轮是否新建会话」（URL 无 conversation_id 时为 true，后端据此不复用旧会话）。
     expect(mocks.handleAssistantAgentChat).toHaveBeenCalledWith(
       '帮我整理需求',
       [],
@@ -309,26 +310,32 @@ describe('HomeView deep thinking submit', () => {
       expect.any(Function),
       expect.any(AbortSignal),
       undefined,
+      true,
     )
   })
 
   it('renders the current conversation header when a conversation id is provided', async () => {
     mocks.route!.fullPath = '/home?conversation_id=conversation-1'
     mocks.route!.query = { conversation_id: 'conversation-1' }
-    mocks.messagesRef!.value = [
-      {
-        id: 'message-1',
-        render_id: 'message-1',
-        query: '你好',
-        image_urls: [],
-        agent_thoughts: [],
-        answer: '你好',
-        answer_parts: [],
-        artifacts: [],
-        suggested_questions: [],
-        created_at: 1717526400,
-      },
-    ] as unknown[]
+    // 历史由 loadAssistantAgentMessages 拉取后填充；不能预置 messages，
+    // 否则会命中「初始化期间已有消息则跳过重载」守卫（该守卫用于避免吞掉刚发出的消息）。
+    mocks.messagesRef!.value = []
+    mocks.loadAssistantAgentMessages.mockImplementation(async () => {
+      mocks.messagesRef!.value = [
+        {
+          id: 'message-1',
+          render_id: 'message-1',
+          query: '你好',
+          image_urls: [],
+          agent_thoughts: [],
+          answer: '你好',
+          answer_parts: [],
+          artifacts: [],
+          suggested_questions: [],
+          created_at: 1717526400,
+        },
+      ]
+    })
 
     const wrapper = shallowMount(HomeView, {
       global: {

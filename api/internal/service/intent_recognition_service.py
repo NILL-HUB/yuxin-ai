@@ -22,21 +22,21 @@ class IntentRecognitionService(BaseService):
     INTENT_CACHE_TTL = 24 * 60 * 60  # 24小时
     MAX_TOKENS = 4000
     DEFAULT_INTENT = {
-        "intent": "你好，欢迎来到 钰见我 🎉\n\n我可以帮你从想法出发，快速创建专属 AI 应用。\n我支持根据你的需求执行 function call，自动调用工具并生成垂直 Agent 的后端能力代码与配置。\n你可以把应用一键发布到 钰见我 平台、微信等多个渠道，也可以部署到你自己的网站。",
+        "intent": "你好，我是小钰 👋\n\n记事、记账、管待办和日程，查资料、写文档、做图剪视频，也能在你授权的设备上代你操作电脑或手机。\n直接说你想做什么就行，不用记命令。",
         "confidence": 0,
         "suggested_actions": [
             {
-                "label": "我想做一个应用",
-                "action": "create_app",
+                "label": "帮我记一笔：午饭 30 块",
+                "action": "log_expense",
                 "icon": "plus"
             },
             {
-                "label": "帮我创建一个天气智能体",
-                "action": "create_weather_agent",
-                "icon": "cloud"
+                "label": "明天早上九点提醒我开会",
+                "action": "create_reminder",
+                "icon": "clock"
             },
             {
-                "label": "你能做什么？",
+                "label": "你都能做什么？",
                 "action": "view_capabilities",
                 "icon": "help"
             }

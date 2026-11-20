@@ -4867,8 +4867,8 @@ class AssistantAgentService(BaseService):
         if not normalized:
             return (
                 f"### Hi，{display_name}\n\n"
-                "- 我可以帮你快速创建专属 AI 应用。\n"
-                "- 你可以直接告诉我你的目标、行业和功能需求。"
+                "- 我是小钰，可以帮你记事、记账、管待办和日程，也能查资料、写文档、动手办事。\n"
+                "- 直接说你想做什么就行，不用记命令。"
             )
 
         if cls._contains_markdown_syntax(normalized):
