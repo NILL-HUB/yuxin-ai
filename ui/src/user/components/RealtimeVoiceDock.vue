@@ -62,6 +62,8 @@ let audioContext: AudioContext | null = null
 let processor: ScriptProcessorNode | null = null
 let audioElement: HTMLAudioElement | null = null
 let speechActive = false
+// 用户主动暂停/停止后，忽略服务端的 listening 覆盖（否则暂停按钮看起来没生效）
+let pausedByUser = false
 let lastVoiceAt = 0
 let destroyed = false
 let playbackQueue: { blob: Blob; sentence: string }[] = []
@@ -241,7 +243,9 @@ const handleServerEvent = (payload: VoiceServerEvent) => {
   const data = payload.data || {}
   if (event === 'rt.state') {
     const serverState = String(data.state || '')
-    if (serverState === 'listening') setState('listening')
+    if (serverState === 'listening') {
+      if (!pausedByUser) setState('listening')
+    }
     else if (serverState === 'transcribing') setState('transcribing')
     else if (serverState === 'thinking') setState('thinking')
     else if (serverState === 'speaking') setState('speaking')
@@ -429,6 +433,7 @@ const start = async () => {
 }
 
 const cancel = () => {
+  pausedByUser = false
   stopCapture()
   if (socket?.connected) socket.emit('rt.stop')
   disconnectSocket()
@@ -438,12 +443,14 @@ const cancel = () => {
 
 const handleStop = () => {
   stopPlayback()
+  pausedByUser = true
   if (socket?.connected) socket.emit('rt.stop')
   speechActive = false
   setState('paused')
 }
 
 const handleResume = () => {
+  pausedByUser = false
   if (socket?.connected) socket.emit('rt.resume')
   setState('listening')
 }

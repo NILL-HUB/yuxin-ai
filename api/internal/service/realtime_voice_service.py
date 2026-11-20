@@ -526,7 +526,11 @@ class RealtimeVoiceService:
             payload = {}
 
         if event == protocol.EVENT_ASR_INFO:
-            # 用户开口：立即让前端停止播报（全双工打断）
+            # 用户开口：立即让前端停止播报（全双工打断）。
+            # 已暂停/已停止时忽略：暂停后环境噪声仍可能触发 ASRInfo，
+            # 若照发 listening 会把用户的「暂停」立刻覆盖掉。
+            if session.paused:
+                return
             session.s2s_speaking = False
             await self._emit(session, "rt.barge-in", {})
             await self._emit(session, "rt.state", {"state": "listening"})
@@ -687,7 +691,10 @@ class RealtimeVoiceService:
             logger.info("[rt-voice] s2s session recycled (%s): %s", code, message)
             await self._close_s2s(session)
             session.s2s_retry_at = time.monotonic() + 1.0
-            await self._emit(session, "rt.state", {"state": "listening"})
+            # 已暂停（用户点了暂停/停止）时不要把状态改回 listening——否则前端
+            # 「暂停」立刻被覆盖成「正在聆听」，用户以为按钮没生效
+            if not session.paused:
+                await self._emit(session, "rt.state", {"state": "listening"})
             return
         await self._emit(session, "rt.error", {
             "message": f"语音服务错误 {code or ''}: {message}".strip(),
