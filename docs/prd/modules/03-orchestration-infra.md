@@ -274,7 +274,7 @@ ExecutionCoordinator
 
 | 事件 | 触发时机 | 载荷 | 用途 |
 | --- | --- | --- | --- |
-| run 引导帧（`event: ping`） | run 创建后、worker 消费前 | `run_id` / `status` / 可用的 `conversation_id`、`message_id` | 前端记录 run_id；断线后查询状态或 `stream?after=N` 重连。用 ping 承载是为了让旧客户端静默忽略 |
+| run 引导帧（`event: ping`） | run 创建后、worker 消费前 | `run_id` / `status` / **仅在已解析时**才出现的 `conversation_id`、`message_id` | 前端记录 run_id；断线后查询状态或 `stream?after=N` 重连。用 ping 承载是为了让旧客户端静默忽略。**空值不落字段**：客户端若以「首个带 id 的帧」为准，空串会把会话 id 锁死为空、导致每轮新建会话（2026-11-21 QA 9 轮落在 9 个独立会话的根因），真值由 `agent_start` 帧下发 |
 | agent_start | 会话消息创建后、路由与模型调用前 | `message_id` / `task_id`（= message.id） / `conversation_id` | 前端在生成中途即可拿到停止句柄；该事件静默，不创建 thought/业务卡 |
 
 停止链路：`POST /assistant-agent/chat/<task_id>/stop` 取消 `CancelToken`；直答、单智能体、多智能体三条流均以 0.2–0.25s 粒度检查取消并中断上游 LLM 流；终态写 `status=stop` / `end_reason=user_stop`，仍补发 `billing_summary → billing_final → agent_end`，前端按已生成片段保留。

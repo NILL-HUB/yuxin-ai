@@ -415,7 +415,7 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 
 | 模块 | 交付状态 | 实测证据 | 阻塞/缺口 |
 |---|---|---|---|
-| 对话（小钰主链） | ✅ 可交付 | §4.9–4.15：模糊口语 11 个场景、真实数据 277 笔账本、8 文档、108 记忆 | 模型延迟 30–220s 波动（供应商侧） |
+| 对话（小钰主链） | ✅ 可交付 | §4.9–4.15：模糊口语 11 个场景、真实数据 277 笔账本、8 文档、108 记忆；**§5.13 多轮 9 轮同会话上下文保持**（第 9 轮 54s 精确复述全部参数）+ 真实浏览器两轮契约验证 | 模型延迟 30–220s 波动（供应商侧）；事件日志依赖 Redis（瞬时抖动已加连接池重试） |
 | 账本 ledger | ✅ 可交付（今日扩展） | §4.12/4.14/4.15：区间统计、按月聚合、按金额搜索、改账 update | — |
 | 待办 / 定时任务 | ✅ 可交付 | 25 条待办 + 10 条定时任务真实读写；admin Agent 可代建 | — |
 | 知识库 | ✅ 可交付 | 上传→解析→检索（hybrid Top1 4/5）；对话链路（rerank）准确答出体检数据 | `/hit` 调试接口无 rerank（已改 hybrid 默认） |
@@ -465,6 +465,31 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 「审批中心 2 条待处理」、「定时任务 2 条（下次执行 2026-11-20 21:00）」、
 「账号 林小满 / 584 积分」、「云端存储 1.9MB/5GB、文件中心 5 文件、知识库 8 篇、回收站 461B」、
 主区域 tabs/搜索/上传/新建文件夹 + 5 个产物 —— 文案与数字全部读对。图片内联修复有效。
+
+### 5.13 多轮上下文与事件可靠性（2026-11-21 05:00–06:00，三项修复）
+
+**多轮上下文：结论「可用」，但暴露一个客户端契约缺陷。**
+
+- 首轮实测（v1，9 轮装修对话）第 9 轮「我们聊到哪了」耗时 **679s**、回答「这个会话是刚开始的，之前没有聊过任何话题」。DB 核查：**9 轮落在 9 个独立会话**里（每会话 1 条消息、segments=0）。
+- 根因：run 引导帧（`event: ping`）在 run 创建即下发，此时 `conversation_id/message_id` 尚未解析，早期实现仍输出 `""`。按「首个带 id 的帧为准」的客户端（QA 脚本、第三方客户端）把会话 id 锁成空串，之后 `agent_start` 的真值被忽略 → 每轮新建会话。真前端从 `agent_start` 采纳，未受影响（本次已用浏览器实测确认）。
+- 修复（`386eede9`）：引导帧只输出非空标识；契约写入 `docs/prd/modules/03-orchestration-infra.md`。
+- 复测（v2，同会话 9 轮，conv=0697796e）：第 9 轮 **54.0s**，精确复述三件事——「89 平两居、原木风、总预算 23.5 万、主材硬性上限 2.6 万、现处选主材阶段；水电点位数量/计价坑/必须到场的三个时间点；年糕掉毛判断为换冬毛+装修应激」，并主动询问是否整理两份核对表。每轮 19–49s，segments=0（未触发关段，热消息直接承载上下文）。
+- UI 端真实浏览器复测：第 1 次 `POST /assistant-agent/chat` 带 `conversation_id: ""` + `new_conversation: true`；第 2 次带 `conversation_id: eb124076-…`，会话内两轮消息（名字问答正确），无页面错误。
+
+**checkpoint 收尾每次必失败（`71840d22`）。**
+
+- 现象：每轮对话收尾刷 `RedisSearchError: Error while fetching checkpoint index info: Event loop is closed`，checkpoint 裁剪/删除从未成功，仅被 warning 吞掉。
+- 三处根因：① prune/delete 闭包直接 `await saver.asetup()`，绕过 LoopAware 的循环自适应；② 覆盖方法名写成 `a_delete_thread`（父类不存在，覆盖形同虚设，实为 `adelete_thread`）；③ 原自适应用 `id(loop)` 判等——loop 关闭后对象被回收、新 loop 可能复用同一地址 → 误判「同一循环」继续用死连接（新增单测正是靠这一点抓到缺陷）。
+- 修复：asetup 也走自适应；`aprune`/`adelete_thread` 各自兜底；改用强引用 loop 对象 + `is_closed()` 判定；首次绑定不做无意义 disconnect。
+- 验证：单测 5 passed；真实链路连跑 2 轮对话，新增日志中 `Event loop is closed` **0 条**（修复前每轮必现）。
+
+**Redis 瞬时故障导致对话事件永丢（`dabbb199`）。**
+
+- 现象：一次容器 DNS 抖动（`Temporary failure in name resolution`）让 `append_frame` 连续失败 **176 次**；worker 已生成的 SSE 帧前端永久收不到，只能等 idle 超时（v1 的 679s 名场面即此机制）。订阅侧 `frames/get` 同样刷 warning 空转。
+- 修复：在唯一连接入口 `redis_extension.init_app` 给连接池统一配指数退避重试（5 次，约 1.5s，覆盖 `ConnectionError`/`TimeoutError`/`BusyLoadingError`），不在各调用点各写一套。
+- 约束核对：redis 5.2.1、全仓无 `BLPOP/BRPOP/XREAD` 阻塞命令，重试不改变阻塞语义。
+
+> 环境说明：本机 Docker Desktop 在该轮压测中出现引擎无响应（`/v1.55/containers/...` 500、CLI 40s 超时），已 `docker desktop restart` 恢复（10 容器自动拉起，UI/API 均 200）。上述 Redis DNS 抖动发生在此窗口内，属本机环境故障，但「事件写丢即不可恢复」是产品侧真实韧性缺口，已按上条修复。
 
 ## 6. 已知限制 / 未完成
 
