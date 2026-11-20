@@ -964,7 +964,10 @@ def register_routes(quart_app):
                 data={"query": ["查询语句不能为空"]},
                 status=400,
             )
-        retrieval_strategy = str(payload.get("retrieval_strategy") or RetrievalStrategy.SEMANTIC.value).strip().lower()
+        # 默认与生产对话一致用 hybrid（向量 + 全文）：实测（2026-11-21 01:40，8 篇文档
+        # 5 个查询）纯 semantic 的 Top1 只对 1/5（「尿酸」召回「杭州攻略」），
+        # 而对话链路（hybrid + rerank）能正确答出体检数据。召回测试页应与线上一致。
+        retrieval_strategy = str(payload.get("retrieval_strategy") or RetrievalStrategy.HYBRID.value).strip().lower()
         if retrieval_strategy not in {item.value for item in RetrievalStrategy}:
             return _json_resp(
                 code="validate_error",
