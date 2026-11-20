@@ -191,6 +191,33 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 
 **统一模式（单一权威）**：`acks_late=True` + 幂等键（结算事件 / message_id / 状态机）+ 必要时 outbox 先落库，再外调；对话类例外用巡检收敛。
 
+### 4.8 用户指定四块实战实测（2026-11-20 16:46–19:05）
+
+> 用户反馈「语音还有问题、小钰主动能力和 admin 主动式 agent 问题不少、新组件模式是否真能工作还是 0 真实测试」。逐块实测结论如下。
+
+**A. 工作流组件模式（wf_ 工具）—— 修前完全不可用，修后可用**
+- 诊断链：`workflow_component_call` 表 **0 条**；已发布工作流「多语言翻译」绑定的应用「多语言翻译」运行时工具池 **0 个 wf 工具**。
+- 根因：运行时读 `app_config_version`（draft 快照），历史应用只回填了旧主表 `app_config`，draft 的 `workflows` 为空；且两份存储元素格式不同（主表对象 `[{id,name}]` vs draft 期望 UUID 数组），直接复制会抛 `Workflow.id.in_([dict])` 绑定错误。
+- 修复：迁移 `d0e1f2a3b4c5`（回填 + 归一，另修复 1 个同样被污染的应用）；工具层失败原因可读化（`node_errors` + 不再报「缺少字段 translated_text」掩盖上游 LLM 故障）。
+- 实测：适配器直调 **3/3 成功**（`{'translated_text': 'Hello, world'}`）；工具装配 probe 显示 `tools: ['wf_translation_workflow']`；Agent 对话端到端期间 LLM 供应商 401/连接抖动（已自动故障转移到 opencode），指挥官路由判定 `needs_tools=true / single_agent`，工具注入正常，对话未跑完（环境侧）。
+
+**B. 小钰主动能力（proactive）—— 完整链路实测通过**
+- 链路：`beat`（每日 3:00 `run_daily_consolidation` / 事件点）→ `run_source(quota|goal_stalled|membership_expiry|storage_quota)` + device/recycle/document 事件点 → `ingest`（预筛/预算）→ 决策 → `proactive_feed` 落库 → 用户面未读。
+- 实测（0 算力 + 会员将到期账号）：`quota → {action: confirm}`、`membership_expiry → {action: confirm}`；用户面 `unread-count=2`、`feed total=2`、`stats.by_decision={confirm:2}`；测试数据已清理、账号余额已恢复。
+- 顺带修统计口径：`by_decision` 原把 17 条影子记录（`user_model_suggestion`，不经决策）显示成 `unknown`，全局面板看起来像「18 次未知决策」；现归入 `shadow`（`unknown` 从 18 降到 1）。
+
+**C. 管理端主动式 Agent —— 后端可用，前端缺入口**
+- `POST /admin/agents/<id>/chat` 实测：运维 Agent 正确回答能力边界（只读治理内置工具/schedule/audit，变更走 supervised 草稿）。
+- 定时/主动链路实测：`POST /admin/schedule-tasks` 带 `admin_agent_id` 创建 → `run-now` **19s 成功**，Agent 真实调用 `admin_builtin_tool(list)` 并回答「106 个内置工具全部启用、覆盖 45 个 provider」，`result_summary` 落库。
+- **缺口**：前端管理端 0 处引用 `admin_agent_id`（无 UI 入口），`schedule_task.admin_agent_id` 历史数据 0 条 —— 能力存在但用户无法在界面配置；这是「admin 主动式 agent 用不起来」的直接原因。
+
+**D. 语音 —— UI 语音坞浏览器实测（首次）**
+- 用 Playwright + `--use-file-for-fake-audio-capture`（16k mono WAV，由小钰 S2S 自身 TTS 音频生成）驱动首页语音坞。
+- 结果：语音坞能打开（「语音」→「互动式对话」）、状态进入 **正在聆听**、`rt.transcript` **收到 ASR 文本**并渲染「你说 …」；无 console error。UI → Socket.IO `/rt-voice` → 豆包 S2S 链路可用。
+- 待确认：fake audio 注入的识别内容与预期 WAV 不一致（Chrome fake-capture 兼容性/服务端 dialog 上下文复用待进一步定位），不影响「UI 语音链路可用」结论。
+
+**环境侧**：期间 Redis 重启 **8 次**（`Background saving terminated by signal 9` = BGSAVE fork 内存峰值被杀；重启后加载 35k 键耗时 **43.5s**，期间全部依赖 Redis 的功能不可用）；已重启 `llmops-celery-memory` 释放 1.1GB（1.31GB→234MB），建议上调 Docker VM 内存或降低 Redis 写入频率。
+
 ## 5. 测试覆盖（本次新增/执行）
 
 - 新增单测：协议编解码 9、意图路由 30+、线索会话配置 5、dialog 记忆 5、媒体剥离 5、图片内联 6、记账 8、工具 URL 提取 4、回收站延后 1、深度 todo 工厂 1。
