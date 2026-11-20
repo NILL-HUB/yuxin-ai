@@ -493,6 +493,28 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 
 > 环境说明：本机 Docker Desktop 在该轮压测中出现引擎无响应（`/v1.55/containers/...` 500、CLI 40s 超时），已 `docker desktop restart` 恢复（10 容器自动拉起，UI/API 均 200）。上述 Redis DNS 抖动发生在此窗口内，属本机环境故障，但「事件写丢即不可恢复」是产品侧真实韧性缺口，已按上条修复。
 
+### 5.14 提示词「改了不生效」：custom 覆盖 YAML 的静默漂移（2026-11-21 05:50，`15ed8693`）
+
+**发现过程**：为抑制模型编造系统状态去改 `agent_system_prompt_template`，改完调 `get_prompt_or_default` 校验，发现运行时只有 **762 字符**、不含新条款——而 YAML 已是 1891 字符。进一步核查：
+
+| 提示词 | DB 内容 | YAML 内容 | metadata.source |
+|---|---|---|---|
+| `agent_system_prompt_template` | 762 字符（旧版，无第 8 条事实底线） | 1891 字符 | `custom` |
+| `max_iteration_response` | 25 字符 | 90 字符 | `custom` |
+
+**影响**：双源保护按设计跳过 `custom` 文档，因此**前一天刚加的「实时信息事实底线」等 4 条规则从未进入线上 prompt**，而系统无任何提示——这属于「文档/代码与运行时不符」的最隐蔽形态。同期 3 条 custom 中仅 1 条与 YAML 一致。
+
+**修复**：
+1. 可观测性：seed 遇到 custom 且 hash 与 YAML 不一致时记 WARNING（含 key 与处理建议）；管理端条目新增 `yaml_outdated` 字段（custom 内容 ≠ YAML 默认值时 true），管理员能看见「YAML 有新版本未生效」并一键「重置为默认」。
+2. 数据修复（离线开发，一次性定向）：两条漂移文档 `reset_managed_prompt` 恢复 catalog（762→1891、25→90），运行时校验 `has_clause=True`。
+3. 同批 prompt 增强：
+   - 「禁止编造系统状态」——不得声称额度已满/被限制，除非工具真的返回（实测模型在**无任何记忆写入工具调用**的轮次口述"系统提示记忆额度满了"，用户会误以为系统有限制）；
+   - 相对日期换算：必须先按注入的当前时间显式换算，写入待办/日程后复述的日期必须与工具记录一致。
+
+**验证**：单测 3 passed（custom 相同/不同、catalog 三态）；真实对话复测「帮我记住：后天要交房租 3200 元」→ **59.6s** 回答「今天11月21日周六，后天就是23号」；对照修复前同会话链路把"明天"说成「11月23日、周日」（工具实际写入 11-22 周日，模型自行改写）。
+
+> 运维提示：**改 `system_prompts.yaml` 后必须确认运行时 `get_prompt_or_default()` 已包含新内容**（YAML 改动不会触发热重载；且 custom 文档会挡住 YAML）。管理端「系统提示词」页对 `yaml_outdated=true` 的条目执行「重置为默认」即可。
+
 ## 6. 已知限制 / 未完成
 
 1. **S2S 无原生工具调用**：只能经 `VoiceIntentRouter` 转交 Agent；闲聊由 S2S 自答。
