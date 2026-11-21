@@ -701,11 +701,20 @@ class AssistantAgentService(BaseService):
         )
         return conversation
 
+    @staticmethod
+    def _req_text(value: Any) -> str:
+        """读取请求字段文本：兼容 wtforms 字段对象（值在 .data）与纯字符串。"""
+        raw = getattr(value, "data", value) if value is not None else ""
+        return str(raw or "").strip()
+
     def _apply_conversation_device_binding(
         self,
         account: Account,
         conversation: Conversation,
         device_field: Any,
+        *,
+        client_type: str = "",
+        query: str = "",
     ) -> str:
         """应用请求中的设备绑定变更，返回本会话生效的 device_id（可能为空串）。
 
@@ -717,6 +726,22 @@ class AssistantAgentService(BaseService):
         raw = getattr(device_field, "data", device_field) if device_field is not None else None
         current = str(getattr(conversation, "desktop_device_id", "") or "")
         if raw is None:
+            # 默认执行位置（2026-11-21 用户要求「桌面端默认本机、Web 默认云端、小钰自己切」）：
+            # 只在**会话尚未绑定**时决策，已绑定会话续聊不漂移；显式传参永远优先。
+            # 优先级：桌面客户端 → 本机；任务意图需要本机能力（渲染/出片/屏幕/文件夹…）
+            # → 本机；其余 → 云端（不借用用户电脑）。
+            if not current:
+                auto_device = self._default_device_for_turn(
+                    account, conversation, client_type=client_type, query=query
+                )
+                if auto_device:
+                    self.update(conversation, desktop_device_id=auto_device)
+                    logger.info(
+                        "自动绑定执行位置为本机 conversation=%s device=%s",
+                        getattr(conversation, "id", None),
+                        auto_device,
+                    )
+                    return auto_device
             return current
         requested = str(raw).strip()
         if requested == current:
@@ -730,6 +755,50 @@ class AssistantAgentService(BaseService):
             raise NotFoundException("指定的设备不存在或已解绑，请在设备列表中选择其他设备后重试")
         self.update(conversation, desktop_device_id=requested)
         return requested
+
+    # 任务意图里「必须在用户电脑上做」的信号：出现即把小钰自动切到本机
+    # （用户明确要求「不用用户自己切」）。桌面端本身默认本机，这里是给 Web /
+    # 其他入口的兜底。宁可少匹配（漏了仍可让用户选），也不要把普通问答拉到本机。
+    _LOCAL_INTENT_MARKERS = (
+        "本机", "我的电脑", "我的设备", "我电脑", "本地文件", "桌面端", "我的桌面",
+        "屏幕", "截图", "录屏", "剪贴板", "进程", "回收站", "清理磁盘", "磁盘", "C 盘", "C盘",
+        "渲染", "出片", "成片", "剪片", "剪辑", "导出视频", "安装包", "注册表", "开机启动",
+        "打开文件夹", "我的文件夹", "本机浏览器", "打开浏览器", "扫码登录",
+    )
+
+    def _default_device_for_turn(
+        self,
+        account: Account,
+        conversation: Conversation,
+        *,
+        client_type: str = "",
+        query: str = "",
+    ) -> str:
+        """按「客户端类型 + 任务意图」决定本轮是否默认走本机；返回 device_id 或空串。"""
+        from internal.model.desktop_device import DesktopDevice
+
+        # a) 桌面客户端 → 默认本机（用户装了客户端就是要用它跑）
+        desktop_client = str(client_type or "").strip().lower() == "desktop"
+
+        # b) 任务意图需要本机能力
+        query_text = str(query or "") or str(getattr(conversation, "name", "") or "")
+        needs_local = any(
+            marker in query_text for marker in self._LOCAL_INTENT_MARKERS
+        )
+        if not desktop_client and not needs_local:
+            return ""
+
+        device = (
+            self.db.session.query(DesktopDevice)
+            .filter(
+                DesktopDevice.account_id == account.id,
+                DesktopDevice.status == "online",
+                DesktopDevice.bridge_origin != "",
+            )
+            .order_by(DesktopDevice.last_seen_at.desc())
+            .first()
+        )
+        return str(device.device_id) if device is not None else ""
 
     def get_capabilities(self) -> dict[str, Any]:
         """返回辅助 Agent 当前可用能力。"""
@@ -2494,11 +2563,14 @@ class AssistantAgentService(BaseService):
         HARD_ATTEMPT_CAP = 20
         applied: dict[str, list[str]] = {}
         request_state = {"attempts": 0, "ineffective": 0, "mounted": 0}
-        pool_names = {
-            str(getattr(t, "name", "") or "") for t in (current_tools or [])
-        }
+        # 当前工具池（供"是否真的新增"判定）。current_tools 是 _provide 的参数，
+        # 这里初始化为空并在每次调用时以传入列表刷新（闭包外引用会 NameError）。
+        pool_names: set[str] = set()
 
         def _provide(query: str, reason: str, current_tools: list):
+            pool_names.update(
+                str(getattr(t, "name", "") or "") for t in (current_tools or [])
+            )
             description = (query or "").strip()
             if not description:
                 return "申请无效：请描述你需要的能力（例如「企业工商信息查询」）。", []
@@ -3333,7 +3405,11 @@ class AssistantAgentService(BaseService):
         # 2.1 会话级设备绑定：请求显式携带 device_id 时更新绑定（空串=解绑，缺省=不改动），
         #     返回本会话生效的绑定值，透传给本机工具（os_*/computer/browser）的注入点。
         bound_device_id = self._apply_conversation_device_binding(
-            account, conversation, getattr(req, "device_id", None)
+            account,
+            conversation,
+            getattr(req, "device_id", None),
+            client_type=self._req_text(getattr(req, "client_type", "")),
+            query=self._req_text(getattr(req, "query", "")),
         )
         # 会话 `desktop_device_id` 是执行目标唯一事实源：
         # - NULL（含本次显式解绑）= 云端：禁止工具层自动挑默认设备；
