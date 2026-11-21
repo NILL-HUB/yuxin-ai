@@ -249,6 +249,12 @@ def _execute_chat_run(
 
     try:
         run_service.mark_running(run_id)
+        # 把 run_id 挂到请求对象上：service 建好会话后要立即回写 run，
+        # 让状态栏/任务卡片/会话列表在规划阶段（agent_start 之前）就有目标。
+        try:
+            setattr(req, "_run_id", run_id)
+        except Exception:
+            logger.debug("req 不支持附加 run_id（忽略）", exc_info=True)
         chat_stream = service.chat(
             req,
             account,

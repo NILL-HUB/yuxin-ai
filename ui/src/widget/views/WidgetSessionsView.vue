@@ -241,6 +241,10 @@ watch(
 )
 
 onMounted(() => void load({ force: true }))
+
+// 供父级（WidgetShell）在「刚发出新消息/新建会话」后主动刷新列表：
+// 否则本视图只在 onMounted 拉一次，新会话在列表里看不到（2026-11-22 实测）。
+defineExpose({ refresh: () => load({ force: true }) })
 </script>
 
 <style scoped>

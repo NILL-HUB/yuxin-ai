@@ -3402,6 +3402,25 @@ class AssistantAgentService(BaseService):
             conversation.invoke_from or invoke_from or InvokeFrom.ASSISTANT_AGENT.value
         )
 
+        # 2.05 会话已就绪 → 立即回写到 run（不要等 agent_start）。
+        # 实测 2026-11-22：新会话从提交到 agent_start 之间有几十秒规划阶段，这期间
+        # run.conversation_id 为空 → 组件状态栏不显示「工作中」、任务卡片点不动、
+        # 会话列表里也找不到这条会话，用户完全不知道小钰在不在干活。
+        _run_id = str(getattr(req, "_run_id", "") or "")
+        if _run_id and getattr(conversation, "id", None):
+            try:
+                from app.http.module import injector as _injector
+
+                from internal.service.chat_run_service import ChatRunService as _RunSvc
+
+                _injector.get(_RunSvc).update_progress(
+                    _run_id, conversation_id=str(conversation.id)
+                )
+            except Exception:
+                logger.debug(
+                    "早期回写 run 会话失败 run_id=%s", _run_id, exc_info=True
+                )
+
         # 2.1 会话级设备绑定：请求显式携带 device_id 时更新绑定（空串=解绑，缺省=不改动），
         #     返回本会话生效的绑定值，透传给本机工具（os_*/computer/browser）的注入点。
         bound_device_id = self._apply_conversation_device_binding(

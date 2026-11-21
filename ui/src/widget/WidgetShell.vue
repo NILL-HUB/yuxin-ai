@@ -232,7 +232,7 @@
             @conversation="onChatSent"
             @live-voice="startLiveVoice"
           />
-          <WidgetSessionsView
+          <WidgetSessionsView ref="sessionsView"
             v-if="visited.sessions"
             v-show="activeTab === 'sessions'"
             :active-id="currentConversationId"
@@ -415,6 +415,7 @@ const choosing = ref(false)
 const tutorialStep = ref(0)
 const pendingCount = ref(0)
 const currentConversationId = ref('')
+const sessionsView = ref<{ refresh?: () => void } | null>(null)
 const chatView = ref<InstanceType<typeof WidgetChatView> | null>(null)
 
 let pollTimer: number | null = null
@@ -750,6 +751,10 @@ const switchTab = (key: TabKey) => {
 
 const onChatSent = (conversationId: string) => {
   currentConversationId.value = conversationId
+  // 新会话/新消息发出后立刻刷新会话列表：否则用户切到会话页看不到这条，
+  // 会以为「小钰根本没开始干活」（2026-11-22 实测反馈）。
+  const sessions = sessionsView.value as { refresh?: () => void } | null
+  sessions?.refresh?.()
 }
 
 const openConversation = async (item: { id: string }) => {
