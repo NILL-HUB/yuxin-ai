@@ -50,6 +50,11 @@ DEFAULT_TTL_SECONDS = 24 * 60 * 60
 DEFAULT_LOCK_SECONDS = 6 * 60 * 60
 DEFAULT_MAX_IDLE_SECONDS = 6 * 60 * 60
 DEFAULT_STALE_SECONDS = 30 * 60
+# queued 状态的收口阈值（比 running 短得多）：Celery 正常投递是秒级，queued 超过
+# 5 分钟基本意味着「消息丢失 / Redis 写入被拒（MISCONF）/ worker 未消费」。
+# 实测 2026-11-21：Redis BGSAVE 失败导致所有写命令被禁，任务 status 停在 queued，
+# 用 30 分钟阈值让用户干等 45 分钟仍无任何提示。
+QUEUED_STALE_SECONDS = 5 * 60
 POLL_INTERVAL_SECONDS = 0.2
 
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
@@ -516,7 +521,11 @@ class ChatRunService:
         ``updated_at``（worker 每个事件/心跳都会 touch），不是创建时间——长任务
         只要还在产出事件就不会被误杀。
         """
-        cutoff = time.time() - max(60, int(max_age_seconds))
+        # 预筛窗口取两者较小值：queued 的收口阈值更短，若仍用 30 分钟窗口，
+        # 5 分钟就卡死的 queued run 根本进不了候选集（扫描形同虚设）。
+        cutoff = time.time() - max(
+            60, min(int(max_age_seconds), QUEUED_STALE_SECONDS)
+        )
         try:
             candidates = self.redis_client.zrangebyscore(ACTIVE_RUNS_KEY, 0, cutoff)
         except Exception:
@@ -546,12 +555,27 @@ class ChatRunService:
                 age = (datetime.now(UTC) - updated_at).total_seconds()
             except Exception:
                 age = max_age_seconds + 1
-            if age <= max_age_seconds:
+            # queued 用更短阈值（消息丢失/写入被拒的前兆），running 沿用长阈值
+            # （长任务只要还在产出事件就不会被误杀）。
+            effective_limit = (
+                min(max_age_seconds, QUEUED_STALE_SECONDS)
+                if str(status.get("status") or "") == "queued"
+                else max_age_seconds
+            )
+            if age <= effective_limit:
                 continue
+            # 文案要区分「没开始」与「执行中断」：queued 卡死通常是消息丢失或
+            # Redis 写入被拒（MISCONF），用户看到的应该是「没能开始，请重发」，
+            # 而不是含糊的"执行中断"。
+            was_queued = str(status.get("status") or "") == "queued"
             self.finish(
                 run_id,
                 "failed",
-                error="任务执行中断（worker 异常或超时）",
+                error=(
+                    "任务在队列中未能开始执行（服务繁忙或消息丢失），请重新发送这条消息"
+                    if was_queued
+                    else "任务执行中断（worker 异常或超时）"
+                ),
                 conversation_id=str(status.get("conversation_id") or ""),
                 message_id=str(status.get("message_id") or ""),
             )
