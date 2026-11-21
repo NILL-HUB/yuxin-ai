@@ -16,6 +16,7 @@ import ipaddress
 import json
 import logging
 import os
+import shutil
 import socket
 import tempfile
 import urllib.request
@@ -25,7 +26,13 @@ from urllib.parse import urlparse
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from internal.core.vision.vision_invoke import extract_video_frames, invoke_vision_model
+from internal.core.vision.vision_invoke import (
+    extract_video_frames_with_offsets,
+    invoke_vision_model,
+    invoke_vision_model_multi,
+    path_to_data_uri,
+    probe_duration_sec,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -130,14 +137,21 @@ def _resolve_kb_video_url(value: str) -> tuple[str, str]:
 class VideoAnalyzeTool(BaseTool):
     name: str = "video_analyze"
     description: str = (
-        "分析视频：下载视频并抽取 3 个关键帧，用视觉模型逐帧分析后汇总。"
-        "用于审阅视频内容、提取字幕、检查画面等场景。"
-        "**视频参数可直接传知识库素材的 document_id 或文件名**（内部会解析为可下载地址），"
-        "也可传 http(s) URL。需要容器具备 ffmpeg 或 imageio-ffmpeg。"
+        "看视频并理解内容：按时间均匀抽多帧（默认 8，可 3–12 帧，带时间戳）**一次性喂给多模态模型**，"
+        "按时间轴描述画面、划分段落与转场、逐字抄录画面文字（字幕/书法/招牌）、判断镜头语言。"
+        "用于审阅成片、核对字幕、回答「这条视频讲什么 / 由几段组成 / 有没有字幕」。"
+        "**video_url 可直接传知识库素材的 document_id 或文件名**（内部解析为下载地址），"
+        "也可传 http(s) URL。"
     )
     args_schema: type[BaseModel] = VideoAnalyzeInput
 
-    def _run(self, video_url: str, prompt: str = "", **kwargs: Any) -> str:
+    def _run(
+        self,
+        video_url: str,
+        prompt: str = "",
+        frame_count: int = 8,
+        **kwargs: Any,
+    ) -> str:
         normalized_url = str(video_url or "").strip()
         if not normalized_url:
             return json.dumps({"ok": False, "error": "视频 URL 不能为空"}, ensure_ascii=False)
@@ -150,25 +164,59 @@ class VideoAnalyzeTool(BaseTool):
         safe, reason = _is_safe_video_url(normalized_url)
         if not safe:
             return json.dumps({"ok": False, "error": reason}, ensure_ascii=False)
-        normalized_prompt = str(prompt or "").strip() or "请分析这段视频的内容：描述画面主体、场景变化、字幕文字与关键动作。"
+        user_ask = str(prompt or "").strip()
 
         video_path = tempfile.mktemp(suffix=os.path.splitext(urlparse(normalized_url).path)[1] or ".mp4")
+        frames_dir = tempfile.mkdtemp(prefix="video_frames_")
         try:
             _download_video(normalized_url, video_path)
-            frames = extract_video_frames(video_path)
-            analysis: list[str] = []
-            for index, frame in enumerate(frames, 1):
-                try:
-                    text = invoke_vision_model(frame, normalized_prompt)
-                    analysis.append(f"帧 {index}\n{text}")
-                except Exception as exc:  # noqa: BLE001
-                    analysis.append(f"帧 {index}: 分析失败（{exc}）")
-            combined = "\n\n".join(analysis)
+            duration = probe_duration_sec(video_path)
+            # 关键改造（2026-11-21 实测）：旧实现**逐帧单独调用**视觉模型，每次只给一张
+            # 静态图，模型明确回答「无法判断时间顺序」——等于看不见视频。这里按时间均匀
+            # 抽多帧（默认 8，可 3–12）**一次调用**喂给多模态模型，并给出每帧时间戳，
+            # 让它能做时间轴叙述、段落划分、转场判断与画面文字逐字抄录。
+            extracted = extract_video_frames_with_offsets(
+                video_path, frames_dir, max(3, min(int(frame_count or 8), 12))
+            )
+            if not extracted:
+                return json.dumps(
+                    {"ok": False, "error": "视频抽帧失败（无可分析画面）"}, ensure_ascii=False
+                )
+            timeline = "、".join(
+                f"第{i + 1}帧≈{frame.time_offset:.1f}s" for i, frame in enumerate(extracted)
+            )
+            vision_prompt = (
+                f"下面是同一条视频按时间顺序均匀抽取的 {len(extracted)} 帧"
+                f"（全片约 {duration:.1f} 秒）：{timeline}。"
+                "请把它们当作**一条连续视频**来理解（不是若干张无关图片），按以下结构回答：\n"
+                "1) 时间轴：从 0 秒到结尾逐段描述画面（人物/物体/动作/场景/光线），标注每段大致起止秒；\n"
+                "2) 段落与转场：这条视频由几段画面/镜头组成？段落边界在哪些秒？段落间是否有内容突变"
+                "（换了主体/场景/色调）；\n"
+                "3) 画面文字：**逐字抄录**画面里出现的一切文字（字幕/唱词/书法/招牌/包装），"
+                "看不清就写「第X帧文字模糊」，不要编造；\n"
+                "4) 镜头语言：景别（特写/中景/全景）、运镜（固定/推移/手持）、构图与色调；\n"
+                "5) 若用户给了具体问题，先直接回答它，再给上面结构。\n"
+                + (f"用户问题：{user_ask}" if user_ask else "")
+            )
+            image_uris = [path_to_data_uri(frame.path) for frame in extracted]
+            fallback_note = ""
+            try:
+                analysis = invoke_vision_model_multi(image_uris, vision_prompt)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("多帧联合分析失败，回退逐帧", exc_info=True)
+                fallback_note = f"（多帧联合调用失败，已回退逐帧：{exc}）\n"
+                analysis = "\n\n".join(
+                    f"帧 {i}（{frame.time_offset:.1f}s）："
+                    f"{invoke_vision_model(path_to_data_uri(frame.path), vision_prompt)}"
+                    for i, frame in enumerate(extracted, 1)
+                )
             return json.dumps(
                 {
                     "ok": True,
-                    "frame_count": len(frames),
-                    "analysis": combined,
+                    "frame_count": len(extracted),
+                    "duration_sec": round(duration, 2),
+                    "timeline": [round(frame.time_offset, 2) for frame in extracted],
+                    "analysis": (fallback_note + str(analysis or "")).strip(),
                 },
                 ensure_ascii=False,
             )
@@ -180,9 +228,17 @@ class VideoAnalyzeTool(BaseTool):
                 os.remove(video_path)
             except OSError:
                 pass
+            try:
+                shutil.rmtree(frames_dir, ignore_errors=True)
+            except Exception:  # noqa: BLE001
+                pass
 
-    async def _arun(self, video_url: str, prompt: str = "", **kwargs: Any) -> str:
-        return self._run(video_url=video_url, prompt=prompt, **kwargs)
+    async def _arun(
+        self, video_url: str, prompt: str = "", frame_count: int = 8, **kwargs: Any
+    ) -> str:
+        return self._run(
+            video_url=video_url, prompt=prompt, frame_count=frame_count, **kwargs
+        )
 
 
 def video_analyze(**kwargs: Any) -> BaseTool:
