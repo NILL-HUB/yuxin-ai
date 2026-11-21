@@ -612,6 +612,18 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 
 **发现并修复的真实 bug（`fe69b71a`）**：工具层 `os_system_inspect`（经 `/system`）报 `desktop_unauthorized: unauthorized`，而 `/exec`、`/file` 正常。根因：`desktop/main.js` 启动 bridge 时只显式传了 file/recycle/snapshot/exec 的 token；`/system`、`/cleanup`、`/mover`、`/defrag` 回退到 `process.env.OS_AUTOMATION_TOKEN`——Electron 主进程没有该 env（token 只注入 worker 子进程）→ 转发 `Authorization: Bearer `（空）→ 401。**影响面**：系统信息/进程/注册表只读、垃圾清理、应用搬家、碎片整理这些本机工具**全部不可用**，而设备显示在线（用户只会看到"未连接/凭据过期"，无法自查）。修复：bridge 统一 `osToken` 回退 + main.js 显式传 `tokens.os`，回归测试断言 `/system` 上游收到正确 Bearer（12 passed）。⚠️ 桌面端为主进程代码，需重启/重发桌面端生效。
 
+**桌面端能力点检（当前已安装版本，2026-11-21 16:55）**：
+
+| bridge 路由 | 结果 |
+|---|---|
+| `/exec` 命令执行 | ✅ `echo`+`hostname` 52–78ms（gitbash，cwd=家目录） |
+| `/file` 文件读写 | ✅ `op=list ~` 返回真实家目录条目 |
+| `/snapshot` 快照列表 | ✅ `list_snapshots` ok=True（当前 0 条） |
+| `/recycle` 本机回收站 | ✅ `list` ok=True（返回 count/entries） |
+| `/system` 系统信息 | ❌ 401 → **根因已修复**（`fe69b71a`，待重发客户端生效） |
+| `/cleanup` `/mover` `/defrag` | ❌ 与 `/system` 同一 token 缺失原因 → 同一修复覆盖 |
+| `/browser` `/control` `/render` | 未测（需 UI 交互 / 长时间渲染；`/control` 会动真实鼠标，避免干扰） |
+
 **仍存在的降级**：`/exec` 在**家目录**等大目录执行时返回 `snapshot.status=skipped_too_large`：不做写前快照 → 该次命令改坏文件无法用 `os_snapshot` 回滚。提示文案已建议把 `working_dir` 指向具体目录，属「可预期降级」。
 
 > 在线支付：用户确认**暂不接入**（缺企业资质），兑换码闭环保留为唯一充值/开通路径。
