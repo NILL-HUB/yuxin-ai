@@ -54,6 +54,7 @@
 ## 调研与计划归档
 
 - [调研文档](research/)：外部项目调研（Hermes 等）与内部审计快照，结论供参考、不代表当前实现
+  - [**状态轮询统一 + UI 自动化验收（2026-11-22）**](research/2026-11-22-ui-automation-and-realtime-unification.md)：两批统一（实时信号通道 + 会话级通知并入，每窗口连接 6→2；自适应轮询基座把状态类空转从 5s/次降到兜底 30–60s），实测空转 `running-tasks` 75s 内 15 次→1 次；修掉「新建会话后发送被清空」「运行中会话点进去空白」两个 P0（含 async/sync 四处 `answer != ""` 过滤），补提示词「草稿已建好≠等你确认」；真实 UI 点击覆盖桌面/组件/移动端/管理端/主动式/视频，附 Redis RDB MISCONF、Celery 消费僵死、Docker 引擎无响应等环境问题与处置
   - [**实时语音接入与全面测试报告（2026-11-20）**](research/2026-11-20-realtime-voice-and-testing-report.md)：豆包端到端实时语音（S2S）全链落地（协议/客户端/配置/前端/上下文延续/用量留痕）+ 任务转交 Agent + ledger 记账工具 + 魔搭 provider 修复；含 2 个硬断链（工具工厂 dynamic_import 契约、SC2.0 人设字段）、部署坑（改工具须重启 Celery）、实测证据与 7 项已知限制
 
   - [**实时语音计费接入方案（2026-11-20）**](research/2026-11-20-voice-billing-decision.md)：现状（用量已落库、未计价）+ 三种方案（按次/按 token 折算/按分钟）对比 + 建议（中期按 token，与供应商账单同口径），列出需用户决策的四个问题  - [**Docker OOM 与组件轮询排查（2026-11-20）**](research/2026-11-20-docker-oom-and-widget-polling-triage.md)：快速切组件 tab 后全量 loading——证据链为宿主内存仅剩 2.9GB（8 个残留 vite 占 4.6G）+ Docker VM 5.79GiB 打满，API 容器曾 `OOMKilled`、daemon 抖动；前端轮询是放大器（running-tasks 常开 5s、切页全量刷新、Redis healthcheck 误报），已修为收起 5s/展开 15s + 视图 8s 节流，清理 dev server 后宿主 free 2.9→7.2GB
