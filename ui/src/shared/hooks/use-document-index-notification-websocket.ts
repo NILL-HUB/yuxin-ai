@@ -4,5 +4,4 @@ import { createNotificationWebSocket } from '@/shared/hooks/use-notification-web
 export const useDocumentIndexNotificationWebSocket = createNotificationWebSocket<DocumentIndexNotification>({
   notificationEvent: 'document_index_notification',
   receiveLogMessage: '[WebSocket] Received notification:',
-  subscribeFailureLogMessage: '[WebSocket] Failed to subscribe document notifications:',
 })

@@ -26,6 +26,22 @@ export const stripHomeNewConversationQuery = (
   return nextQuery
 }
 
+/**
+ * 只摘掉「新建会话」标记，保留 conversation_id。
+ *
+ * 用于「开始处理新建请求时先摘参数」：清空动作是异步的（停止旧轮次/删空会话），
+ * 期间用户可能已经发出新消息并同步了 conversation_id；若此时仍用
+ * `stripHomeNewConversationQuery` 会把新会话 id 一起删掉，路由回退后界面又回到
+ * 欢迎态（2026-11-22 浏览器实测的「发完消息卡在正在思考」根因之一）。
+ */
+export const removeHomeNewConversationQuery = (
+  query: LocationQuery,
+): LocationQueryRaw => {
+  const nextQuery: LocationQueryRaw = { ...query }
+  delete nextQuery[HOME_NEW_CONVERSATION_QUERY_KEY]
+  return nextQuery
+}
+
 export type ShouldSkipHomeConversationDeleteInput = {
   allowSkip: boolean
   hasCompletedInitialHomeLoad: boolean

@@ -24,8 +24,6 @@ type NotificationSocketOptions = {
   /** 服务端 signal 名（如 document_index_notification） */
   notificationEvent: string
   receiveLogMessage: string
-  /** 门控关闭/订阅失败时的告警前缀 */
-  subscribeFailureLogMessage: string
 }
 
 type NotificationHandler<TNotification> = (notification: TNotification) => void
@@ -48,10 +46,8 @@ export const createNotificationWebSocket = <TNotification>(
     let unsubscribe: (() => void) | null = null
 
     const subscribeToNotifications = (callback: NotificationHandler<TNotification>) => {
-      if (!isEnabled.value) {
-        console.warn(options.subscribeFailureLogMessage, 'notification channel gated off')
-        return
-      }
+      // 未登录 / admin 上下文属正常门控：不建消费者，也不刷控制台噪音
+      if (!isEnabled.value) return
       unsubscribe?.()
       unsubscribe = subscribeRealtimeSignal(({ signal, payload }) => {
         if (signal !== signalName) return

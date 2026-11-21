@@ -19,5 +19,4 @@ export const useArtifactNotificationWebSocket =
   createNotificationWebSocket<ArtifactReadyPayload>({
     notificationEvent: 'artifact_ready',
     receiveLogMessage: '[WebSocket] Received artifact ready:',
-    subscribeFailureLogMessage: '[WebSocket] Failed to subscribe artifact notifications:',
   })

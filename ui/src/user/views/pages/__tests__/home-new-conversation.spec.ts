@@ -5,6 +5,7 @@ import {
   buildHomeNewConversationQuery,
   hasHomeNewConversationQuery,
   normalizeHomeNewConversationToken,
+  removeHomeNewConversationQuery,
   shouldSkipHomeConversationDelete,
   stripHomeNewConversationQuery,
 } from '@/user/views/pages/home-new-conversation'
@@ -39,6 +40,21 @@ describe('home-new-conversation', () => {
 
     expect(hasHomeNewConversationQuery(query)).toBe(true)
     expect(stripHomeNewConversationQuery(query)).toEqual({
+      settings: 'account',
+    })
+  })
+
+  it('removes only the new-conversation flag and keeps the conversation id', () => {
+    // 处理新建请求时必须先摘标记、保留会话 id：清空流程是异步的，期间用户发出的
+    // 新消息会同步 conversation_id；连 id 一起删会让界面退回欢迎态（实测根因）。
+    const query = {
+      [HOME_NEW_CONVERSATION_QUERY_KEY]: '1710835200000',
+      conversation_id: 'live-conversation',
+      settings: 'account',
+    }
+
+    expect(removeHomeNewConversationQuery(query)).toEqual({
+      conversation_id: 'live-conversation',
       settings: 'account',
     })
   })

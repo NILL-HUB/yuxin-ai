@@ -1190,7 +1190,7 @@ class ConversationService(BaseService):
                             Message.status.in_(
                                 [MessageStatus.STOP.value, MessageStatus.NORMAL.value]
                             ),
-                            Message.answer != "",
+                            # 不要求 answer 非空：进行中的会话必须立刻可见
                             ~Message.is_deleted,
                             Conversation.created_by == account.id,
                             ~Conversation.is_deleted,
@@ -1279,7 +1279,7 @@ class ConversationService(BaseService):
                 Message.status.in_(
                     [MessageStatus.STOP.value, MessageStatus.NORMAL.value]
                 ),
-                Message.answer != "",
+                # 与最近会话列表同口径：运行中的会话也计入（不再要求 answer 非空）
                 ~Message.is_deleted,
             )
             .exists()
@@ -1565,7 +1565,7 @@ class ConversationService(BaseService):
         filters = [
             Message.conversation_id == conversation_id,
             Message.status.in_([MessageStatus.STOP.value, MessageStatus.NORMAL.value]),
-            Message.answer != "",
+            # 不要求 answer 非空：运行中的会话必须能立刻看到用户消息（与 async 版一致）
             Message.is_deleted == False,
         ]
 
@@ -1661,7 +1661,9 @@ class ConversationService(BaseService):
                 Message.status.in_(
                     [MessageStatus.STOP.value, MessageStatus.NORMAL.value]
                 ),
-                Message.answer != "",
+                # 不要求 answer 非空：用户刚发出、仍在生成的消息此时 answer 为空。
+                # 过滤掉会让「从任务卡/会话列表点进运行中的会话」看到空界面
+                # （2026-11-22 组件窗口实测：点任务卡进去仍是「说一句话开始」）。
                 Message.is_deleted == False,
             ]
             created_at_value = self._request_field(req, "created_at", 0)

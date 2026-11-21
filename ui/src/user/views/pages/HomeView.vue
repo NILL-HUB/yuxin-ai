@@ -91,6 +91,7 @@ import { shouldBlockSubmit } from '@/user/views/pages/home-stream-round'
 import {
   HOME_NEW_CONVERSATION_QUERY_KEY,
   hasHomeNewConversationQuery,
+  removeHomeNewConversationQuery,
   shouldSkipHomeConversationDelete,
   stripHomeNewConversationQuery,
 } from '@/user/views/pages/home-new-conversation'
@@ -271,6 +272,12 @@ const scheduleSuggestion = ref<ScheduleSuggestion | null>(null)
 // 用户切换/新建会话时旧轮次可能仍在后台收尾（stop 是异步的），它的 SSE 事件不得再
 // 写入新会话的界面；后端仍会照常执行与落库，切回旧会话时从历史恢复。
 let streamRequestSequence = 0
+// 用户提交序号：每次真正提交新问题 +1。
+// 「新建会话」的清理是异步的（停止旧轮次/删除空会话，可能数秒），若期间用户已经
+// 发出新消息，说明出现更新的用户意图，旧的新建流程必须放弃后续清空动作——
+// 否则会把刚发出的消息/会话一起清掉（2026-11-22 浏览器实测：发送后约 5s 界面
+// 回到欢迎态，任务卡永远显示「正在思考」）。
+let userSubmitSequence = 0
 // 语音轮次占用的标识（与文本轮次共用同一 activeStreamRequestId 命名空间）
 let voiceStreamRequestId = 0
 const activeStreamRequestId = ref(0)
@@ -1178,6 +1185,10 @@ const startNewAssistantConversation = async (
   try {
     isHandlingNewConversationRequest.value = true
 
+    // 本次「新建」开始时的用户提交序号：异步清理期间若用户已发出新消息，
+    // 说明出现了更新的意图，必须放弃后续清空（否则会把新消息/新会话一起清掉）。
+    const submitSeqAtStart = userSubmitSequence
+
     const shouldSkipDelete = shouldSkipHomeConversationDelete({
       allowSkip: options.skipEmptyConversation === true,
       hasCompletedInitialHomeLoad: hasCompletedInitialHomeLoad.value,
@@ -1191,11 +1202,19 @@ const startNewAssistantConversation = async (
     }
 
     await handleStop()
+    if (userSubmitSequence !== submitSeqAtStart) {
+      // 停止旧轮次期间用户已发出新问题：把这次「新建」让位给更新的意图
+      return false
+    }
     // 停止是异步的：立刻放弃旧轮次的 UI 展示，避免它在切换过程中继续写新会话界面
     const abandonedRound = abandonActiveStream()
     await handleDeleteAssistantAgentConversation({
       showSuccess: options.showSuccess,
     })
+    if (userSubmitSequence !== submitSeqAtStart) {
+      // 删除期间用户已发出新问题：不要再清空界面
+      return false
+    }
     if (abandonedRound) {
       Message.info(t('home.messages.previousRoundStoppedForNewConversation'))
     }
@@ -1229,14 +1248,23 @@ const handleHomeNewConversationRequest = async () => {
     return true
   }
 
-  const started = await startNewAssistantConversation({
+  // 先只摘「新建」标记（保留 conversation_id）：清理是异步的（停旧轮/删空会话），
+  // 参数若一直留在路由里，期间用户发出的新消息会让 watcher 再次进入本函数，
+  // 把刚发出的轮次当作「新建请求」清掉（2026-11-22 浏览器实测的卡死根因）。
+  await router.replace({
+    path: '/home',
+    query: removeHomeNewConversationQuery(route.query),
+  })
+
+  // 本页已经发起轮次：说明「新建」已经发生且用户正在使用，不再清空/停止它
+  if (isStreamingResponse.value || activeStreamRequestId.value !== 0) {
+    return true
+  }
+
+  return await startNewAssistantConversation({
     showSuccess: false,
     skipEmptyConversation: true,
   })
-  if (started) {
-    await clearHomeNewConversationQuery()
-  }
-  return started
 }
 
 watch(
@@ -1593,6 +1621,7 @@ const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolea
   }
 
   // 5.3 满足条件，处理正式提问的前置工作，涵盖：清空建议问题、删除消息id、任务id
+  userSubmitSequence += 1
   suggested_questions.value = []
   message_id.value = ''
   task_id.value = ''

@@ -23,6 +23,4 @@ export const useProactiveFeedWebSocket =
   createNotificationWebSocket<ProactiveFeedNotification>({
     notificationEvent: 'proactive_feed_notification',
     receiveLogMessage: '[WebSocket] Received proactive feed notification:',
-    subscribeFailureLogMessage:
-      '[WebSocket] Failed to subscribe proactive feed notifications:',
   })
