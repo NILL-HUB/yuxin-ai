@@ -662,17 +662,19 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 
 > 结论：**真实素材 → 素材中心 → 本机渲染拼接 → 成品库 → 可下载** 全链打通，非模拟数据。
 
-### 5.23b 本机浏览器不可用（打包缺口，待重打包，2026-11-21 19:05）
+### 5.23b 本机浏览器不可用 → 已修复（2026-11-21 19:05–19:35，`69f9f00c`）
 
 `browser_action`（navigate/snapshot/screenshot）在本机设备上全部失败：
 `浏览器操作失败: Executable doesn't exist at ...\_MEI0004a98c2\playwright\driver\package`
 
 - 根因：`api/scripts/pyinstaller/worker.spec` 明确写着「**仍未打包：browser worker 的 playwright**」；PyInstaller 冻结后 playwright driver 被解析到临时解包目录 `_MEIxxxx`，driver/package 不存在。Chromium 二进制「按设计放 Electron extraResources」也未在 `desktop/package.json` 中配置 playwright browsers 资源。
 - 影响：**本机浏览器会话（含带登录态的平台页面、扫码登录）当前不可用**；云端 `browser-worker`（Docker 内）不受影响，但拿不到本机 persist 登录态。
-- 修复方案（需重打包 worker + 安装包，待执行）：
-  1. `worker.spec`：`collect_all('playwright')` 并把 `playwright/driver` 加入 datas，设置运行时 `PLAYWRIGHT_DRIVER_PATH`；
-  2. `desktop/package.json` extraResources 增加 `ms-playwright` 浏览器目录，worker env 设 `PLAYWRIGHT_BROWSERS_PATH`；
-  3. 重跑 `pyinstaller worker.spec` + `npm run dist` 并重装。
+**修复（已实施并验证）**：
+1. `worker.spec`：`collect_all('playwright')` 打包 driver（node.exe + package/）；
+2. 修好 driver 后暴露第二层问题：冻结环境里 playwright 把浏览器解析到 `driver/package/.local-browsers`（exe 内，不存在）。`browser_automation_worker._ensure_browsers_path()` 在冻结环境且用户未显式指定时，把 `PLAYWRIGHT_BROWSERS_PATH` 指向 `%LOCALAPPDATA%\ms-playwright`（`playwright install chromium` 的标准落点），无需额外打包 150MB 浏览器。
+3. 重新打包 worker 后实测（**不设任何环境变量**）：`navigate https://pan.quark.cn` → `ok=true`、标题「夸克网盘 - 网页版…」；`screenshot` → `ok=true` 返回 JPEG。
+
+⚠️ worker exe 在安装包 extraResources 内，**需重发桌面端安装包**（或直接替换安装目录下的 worker 并重启桌面端）后生效。
 
 ## 6. 已知限制 / 未完成
 
