@@ -1547,11 +1547,6 @@ class FunctionCallAgent(BaseAgent):
             from internal.lib.tool_result_limits import clamp_tool_result
 
             clamped = clamp_tool_result(serialized, tool_name=tool_name)
-            # 检索拿到**有效新结果** → 滚动追加预算（进展驱动，取代固定次数硬顶）：
-            # 研究型任务可以持续深挖；一直空转则只消耗不增长，等价快速熔断。
-            retrieval_counts = credit_retrieval_progress(
-                retrieval_counts, tool_name, clamped
-            )
             user_visible = self._build_user_visible_tool_result(tool_name, clamped)
             messages.append(
                 ToolMessage(
@@ -1791,6 +1786,19 @@ class FunctionCallAgent(BaseAgent):
             # 4.05 同轮检索预算：搜索/网页提取有上限，用尽后不再发网络请求，
             # 回灌「基于已有结果作答」的指令，避免模型无限换词重查（2026-11-02 实测
             # 3 条新闻触发 4 次搜索 + 多次抓取，55 秒无答案）。
+            # 进展驱动预算：在判断本次调用前，先用**上一条工具结果**结算额度。
+            # 放在这里是因为它对串行与并行批次都成立（模型循环中上一次工具结果的
+            # ToolMessage 就是 state["messages"][-1]），且只有这一个入口——
+            # 不必在每个工具执行分支各写一遍（历史上这类分支散落正是漂移源头）。
+            if retrieval_counts and state.get("messages"):
+                last_message = state["messages"][-1]
+                last_tool_name = str(getattr(last_message, "name", "") or "")
+                if last_tool_name:
+                    retrieval_counts = credit_retrieval_progress(
+                        retrieval_counts,
+                        last_tool_name,
+                        str(getattr(last_message, "content", "") or ""),
+                    )
             retrieval_allowed, retrieval_counts = evaluate_retrieval_budget(
                 retrieval_counts, tool_name
             )
