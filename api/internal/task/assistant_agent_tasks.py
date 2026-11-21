@@ -621,7 +621,18 @@ def cleanup_stale_chat_runs() -> dict:
     from internal.service.chat_run_service import ChatRunService
     from internal.service.task_session_service import TaskSessionService
 
-    cleaned = injector.get(ChatRunService).cleanup_stale_runs()
+    run_service = injector.get(ChatRunService)
+    try:
+        active_before = len(run_service.redis_client.zrange("assistant:chat:runs:active", 0, -1) or [])
+    except Exception:
+        active_before = -1
+    cleaned = run_service.cleanup_stale_runs()
+    # 无条件记录扫描结果：历史上清理任务只打 received、不打结果，导致
+    # 「8 小时前卡死的 run 一直没被清」无法判断是没扫到还是清理失败
+    # （2026-11-22 实测）。现在每次都能看到 活跃数 → 清理数。
+    logger.info(
+        "对话 run 僵尸清理：活跃=%s 清理=%s", active_before, cleaned
+    )
     if cleaned:
         logger.warning("已清理 %d 个僵尸对话 run", cleaned)
     # 孤儿收敛：只按「主 run 是否还有活跃执行」判定，不按子任务运行时长——

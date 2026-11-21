@@ -563,6 +563,10 @@ class ChatRunService:
                 else max_age_seconds
             )
             if age <= effective_limit:
+                logger.debug(
+                    "跳过僵尸候选 run=%s status=%s age=%.0fs limit=%ss",
+                    run_id, str(status.get("status") or ""), age, effective_limit,
+                )
                 continue
             # 文案要区分「没开始」与「执行中断」：queued 卡死通常是消息丢失或
             # Redis 写入被拒（MISCONF），用户看到的应该是「没能开始，请重发」，
