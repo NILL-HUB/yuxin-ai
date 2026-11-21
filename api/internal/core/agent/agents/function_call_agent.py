@@ -54,6 +54,7 @@ from internal.core.agent.failure_policy import (
 from internal.core.agent.retrieval_budget import (
     build_budget_exhausted_payload,
     evaluate_retrieval_budget,
+    credit_retrieval_progress,
 )
 from internal.core.backend_privacy import build_blackbox_guidance
 from internal.core.agent.retry_notifier import (
@@ -1546,6 +1547,11 @@ class FunctionCallAgent(BaseAgent):
             from internal.lib.tool_result_limits import clamp_tool_result
 
             clamped = clamp_tool_result(serialized, tool_name=tool_name)
+            # 检索拿到**有效新结果** → 滚动追加预算（进展驱动，取代固定次数硬顶）：
+            # 研究型任务可以持续深挖；一直空转则只消耗不增长，等价快速熔断。
+            retrieval_counts = credit_retrieval_progress(
+                retrieval_counts, tool_name, clamped
+            )
             user_visible = self._build_user_visible_tool_result(tool_name, clamped)
             messages.append(
                 ToolMessage(

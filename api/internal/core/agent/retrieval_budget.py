@@ -18,11 +18,30 @@ from __future__ import annotations
 
 from typing import Any
 
-# 一次任务内允许的检索调用上限：搜索 3 次、网页提取 4 次、合计 6 次。
-# 参考真实任务形态：3 条新闻 = 1 次搜索 + 3 次抓取；多主题对比通常 ≤ 3+4。
-MAX_SEARCH_CALLS = 3
-MAX_EXTRACT_CALLS = 4
-MAX_TOTAL_RETRIEVAL_CALLS = 6
+# 预算模型（2026-11-21 重构：固定硬顶 → 进展驱动的滚动预算）：
+#   原实现是「搜索 3 次 / 提取 4 次 / 合计 6 次」的固定上限，真实工作里会锁死能力：
+#   实测「把知识库两条素材做成小红书成片」在检索阶段就被掐断（要多次 list/analyze/
+#   检索素材），研究型任务同样 3 次搜索就断。问题本质是「反复搜却拿不到新东西」，
+#   不是「次数多」。
+#   现模型：
+#     - BASE_* 是起步额度（不调也够做 3 条新闻这类常规任务）；
+#     - **每次拿到有效新结果（非空、非报错）→ 该家族 +BONUS_*（total 同步 +）**，
+#       滚动放开，直到 HARD_CEILING（防死循环烧钱，正常研究任务远达不到）；
+#     - 一直空转（连续空结果）则只消耗不增长，等价于很快熔断。
+BASE_SEARCH_CALLS = 3
+BASE_EXTRACT_CALLS = 4
+BASE_TOTAL_CALLS = 8
+BONUS_SEARCH_CALLS = 2
+BONUS_EXTRACT_CALLS = 2
+BONUS_TOTAL_CALLS = 3
+HARD_SEARCH_CEILING = 20
+HARD_EXTRACT_CEILING = 20
+HARD_TOTAL_CEILING = 30
+
+# 兼容旧名（其他模块/测试可能引用）
+MAX_SEARCH_CALLS = HARD_SEARCH_CEILING
+MAX_EXTRACT_CALLS = HARD_EXTRACT_CEILING
+MAX_TOTAL_RETRIEVAL_CALLS = HARD_TOTAL_CEILING
 
 # 家族划分：新增检索类工具时在此登记（未登记的工具不受预算约束）。
 _SEARCH_TOOL_NAMES = frozenset({
@@ -68,11 +87,18 @@ def evaluate_retrieval_budget(
         "search": int(counts.get("search", 0)),
         "extract": int(counts.get("extract", 0)),
         "total": int(counts.get("total", 0)),
+        # 进展奖励额度（credit_progress 累加，随状态持久化）
+        "bonus_search": int(counts.get("bonus_search", 0)),
+        "bonus_extract": int(counts.get("bonus_extract", 0)),
+        "bonus_total": int(counts.get("bonus_total", 0)),
     }
+    search_budget = min(BASE_SEARCH_CALLS + updated["bonus_search"], HARD_SEARCH_CEILING)
+    extract_budget = min(BASE_EXTRACT_CALLS + updated["bonus_extract"], HARD_EXTRACT_CEILING)
+    total_budget = min(BASE_TOTAL_CALLS + updated["bonus_total"], HARD_TOTAL_CEILING)
     if (
-        updated["total"] >= MAX_TOTAL_RETRIEVAL_CALLS
-        or (family == "search" and updated["search"] >= MAX_SEARCH_CALLS)
-        or (family == "extract" and updated["extract"] >= MAX_EXTRACT_CALLS)
+        updated["total"] >= total_budget
+        or (family == "search" and updated["search"] >= search_budget)
+        or (family == "extract" and updated["extract"] >= extract_budget)
     ):
         return False, updated
     updated[family] += 1
@@ -80,16 +106,47 @@ def evaluate_retrieval_budget(
     return True, updated
 
 
+def credit_retrieval_progress(
+    counts: dict[str, int],
+    tool_name: str,
+    observation: str,
+) -> dict[str, int]:
+    """检索拿到**有效新结果**时滚动追加额度（无进展则不追加，等价快速熔断）。
+
+    判定"有效"：结果为非空、非错误串、长度超过最小信息量阈值。宁可少给额度
+    （误判为空 → 更快停下来问用户），也不要把报错当进展继续刷。
+    """
+    family = retrieval_family(tool_name)
+    if not family:
+        return counts
+    text = str(observation or "")
+    if len(text.strip()) < 80:
+        return counts
+    lowered = text[:400].lower()
+    if '"ok": false' in lowered or '"error"' in lowered or "失败" in text[:120]:
+        return counts
+    updated = dict(counts)
+    if family == "search":
+        updated["bonus_search"] = int(updated.get("bonus_search", 0)) + BONUS_SEARCH_CALLS
+    else:
+        updated["bonus_extract"] = int(updated.get("bonus_extract", 0)) + BONUS_EXTRACT_CALLS
+    updated["bonus_total"] = int(updated.get("bonus_total", 0)) + BONUS_TOTAL_CALLS
+    return updated
+
+
 def build_budget_exhausted_payload(tool_name: str, counts: dict[str, int]) -> dict[str, Any]:
     """预算用尽的工具结果：让模型停止检索、用已有材料作答。"""
     family = retrieval_family(tool_name)
+    search_budget = min(BASE_SEARCH_CALLS + int(counts.get("bonus_search", 0)), HARD_SEARCH_CEILING)
+    extract_budget = min(BASE_EXTRACT_CALLS + int(counts.get("bonus_extract", 0)), HARD_EXTRACT_CEILING)
+    total_budget = min(BASE_TOTAL_CALLS + int(counts.get("bonus_total", 0)), HARD_TOTAL_CEILING)
     limit_text = (
-        f"本轮搜索已达 {MAX_SEARCH_CALLS} 次上限"
-        if family == "search" and int(counts.get("search", 0)) >= MAX_SEARCH_CALLS
+        f"本轮搜索已达当前预算 {search_budget} 次（拿到有效结果会自动追加额度）"
+        if family == "search" and int(counts.get("search", 0)) >= search_budget
         else (
-            f"本轮网页提取已达 {MAX_EXTRACT_CALLS} 次上限"
-            if family == "extract" and int(counts.get("extract", 0)) >= MAX_EXTRACT_CALLS
-            else f"本轮检索总量已达 {MAX_TOTAL_RETRIEVAL_CALLS} 次上限"
+            f"本轮网页提取已达当前预算 {extract_budget} 次（拿到有效结果会自动追加额度）"
+            if family == "extract" and int(counts.get("extract", 0)) >= extract_budget
+            else f"本轮检索总量已达当前预算 {total_budget} 次"
         )
     )
     return {

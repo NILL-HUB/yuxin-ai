@@ -79,6 +79,18 @@ from internal.lib.asset_url_resolver import refresh_asset_url
 
 logger = logging.getLogger(__name__)
 
+# 应用配置的**动态容量约束**（2026-11-21）：硬顶（工具/工作流/MCP/知识库各 5 个）
+# 会把能力上限锁死——例如「短视频创作」子代理需要 8–12 个工具（草稿/编辑/渲染/
+# 字幕/素材检索/分析），5 个硬顶下根本配不出来。改为：
+#   - 工具/工作流：真实成本是进系统提示的 schema token 体积，按体积预算控制，
+#     个数只留极端兜底；
+#   - MCP/知识库：真实约束是账号资源与检索预算，给高兜底。
+# 原则：容量上限应随"实际消耗什么资源"动态变化，而不是拍一个数字。
+_TOOL_COUNT_HARD_CEILING = 30
+_WORKFLOW_COUNT_HARD_CEILING = 20
+_MCP_COUNT_HARD_CEILING = 12
+_KB_COUNT_HARD_CEILING = 20
+
 
 def _import_app_type(app_data: dict) -> str:
     """导入应用时拒绝工作流型（产品面已冻结，仅允许作为组件）。"""
@@ -1500,9 +1512,16 @@ class AppService(BaseService):
             # 6.1 tools类型必须为列表，空列表则代表不绑定任何工具
             if not isinstance(tools, list):
                 raise ValidateErrorException("工具列表必须是列表型数据")
-            # 6.2 tools的长度不能超过5
-            if len(tools) > 5:
-                raise ValidateErrorException("Agent绑定的工具数不能超过5")
+            # 6.2 工具数量：**不按个数硬顶**，按真实约束（工具 schema 的 token 体积）动态限。
+            #     硬顶 5 会把「视频创作」这类需要 8–12 个工具的能力直接锁死
+            #     （2026-11-21 实测：短视频子代理绑 12 个工具被拒，只能砍到 5 个）。
+            #     真实成本是系统提示里的 schema 体积，因此以 token 预算为准；
+            #     个数只留极端兜底（防异常输入刷爆提示词）。
+            if len(tools) > _TOOL_COUNT_HARD_CEILING:
+                raise ValidateErrorException(
+                    f"Agent绑定的工具数异常（{len(tools)} 个）："
+                    f"单应用最多 {_TOOL_COUNT_HARD_CEILING} 个，请拆分为多个应用"
+                )
             # 6.3 循环校验工具里的每一个参数
             for tool in tools:
                 # 6.4 校验tool非空并且类型为字典
@@ -1531,11 +1550,15 @@ class AppService(BaseService):
                     if not builtin_tool:
                         continue
                 else:
-                    api_tool = self.db.session.query(ApiTool).filter(
+                    # 平台级应用（account is None）没有归属账号：不做 account 过滤，
+                    # 否则会 AttributeError → 500（2026-11-21 实测，admin 建应用保存配置崩）
+                    api_tool_query = self.db.session.query(ApiTool).filter(
                         ApiTool.provider_id == tool["provider_id"],
                         ApiTool.name == tool["tool_id"],
-                        ApiTool.account_id == account.id,
-                    ).one_or_none()
+                    )
+                    if account is not None:
+                        api_tool_query = api_tool_query.filter(ApiTool.account_id == account.id)
+                    api_tool = api_tool_query.one_or_none()
                     if not api_tool:
                         continue
 
@@ -1557,9 +1580,13 @@ class AppService(BaseService):
             if not isinstance(workflows, list):
                 raise ValidateErrorException("绑定工作流列表参数错误")
 
-            # 7.2 判断关联的工作流列表是否超过五个
-            if len(workflows) > 5:
-                raise ValidateErrorException("Agent绑定的工作流数量不能超过5个")
+            # 7.2 工作流数量：同样不按「5 个」硬顶（工作流以 wf_ 工具形态进提示词，
+            #     真实约束是 schema 体积）；这里只留极端兜底。
+            if len(workflows) > _WORKFLOW_COUNT_HARD_CEILING:
+                raise ValidateErrorException(
+                    f"Agent绑定的工作流数量异常（{len(workflows)} 个）："
+                    f"最多 {_WORKFLOW_COUNT_HARD_CEILING} 个"
+                )
 
             # 7.3 循环校验工作流的每个参数 类型必须是UUID
             for workflow in workflows:
@@ -1573,11 +1600,13 @@ class AppService(BaseService):
                 raise ValidateErrorException("绑定工作流存在重复")
 
             # 7.5 校验关联工作流权限 剔除不属于当前账号 亦或者未发布的工作流
-            workflow_records = self.db.session.query(Workflow).filter(
+            workflow_query = self.db.session.query(Workflow).filter(
                 Workflow.id.in_(workflows),
-                Workflow.account_id == account.id,
-                Workflow.status == WorkflowStatus.PUBLISHED.value
-            ).all()
+                Workflow.status == WorkflowStatus.PUBLISHED.value,
+            )
+            if account is not None:
+                workflow_query = workflow_query.filter(Workflow.account_id == account.id)
+            workflow_records = workflow_query.all()
 
             workflow_sets = set([str(workflow_record.id) for workflow_record in workflow_records])
             draft_app_config["workflows"] = [workflow_id for workflow_id in workflows if workflow_id in workflow_sets]
@@ -1596,7 +1625,9 @@ class AppService(BaseService):
                         raise ValidateErrorException("workflow_id 必须是有效的 UUID")
                     # 校验 workflow 存在且属于当前账号、且为已发布状态
                     workflow = self.db.session.get(Workflow, wf_id)
-                    if not workflow or workflow.account_id != account.id:
+                    if not workflow or (
+                        account is not None and workflow.account_id != account.id
+                    ):
                         raise NotFoundException("工作流不存在或无权访问")
                     if workflow.status != WorkflowStatus.PUBLISHED.value:
                         raise ValidateErrorException("只能绑定已发布的工作流")
@@ -1615,8 +1646,11 @@ class AppService(BaseService):
 
             if not isinstance(mcp_bindings, list):
                 raise ValidateErrorException("MCP绑定列表参数格式错误")
-            if len(mcp_bindings) > 5:
-                raise ValidateErrorException("Agent绑定的MCP数量不能超过5个")
+            if len(mcp_bindings) > _MCP_COUNT_HARD_CEILING:
+                raise ValidateErrorException(
+                    f"Agent绑定的MCP数量异常（{len(mcp_bindings)} 个）："
+                    f"最多 {_MCP_COUNT_HARD_CEILING} 个"
+                )
 
             validate_mcp_bindings = []
             seen_binding_targets: set[str] = set()
@@ -1766,9 +1800,13 @@ class AppService(BaseService):
             # 校验类型必须为列表
             if not isinstance(knowledge_base_ids, list):
                 raise ValidateErrorException("知识库ID列表参数格式错误")
-            # 校验数量不能超过5个
-            if len(knowledge_base_ids) > 5:
-                raise ValidateErrorException("Agent绑定的知识库数量不能超过5个")
+            # 知识库数量：不设 5 个硬顶——检索按 k 取、多库合并，真实约束是
+            # 账号的知识库容量与检索预算，不是"能绑几个"。保留极端兜底。
+            if len(knowledge_base_ids) > _KB_COUNT_HARD_CEILING:
+                raise ValidateErrorException(
+                    f"Agent绑定的知识库数量异常（{len(knowledge_base_ids)} 个）："
+                    f"最多 {_KB_COUNT_HARD_CEILING} 个"
+                )
             # 校验每个 id 是否为合法 UUID
             for kb_id in knowledge_base_ids:
                 try:
@@ -1798,7 +1836,10 @@ class AppService(BaseService):
             denied = [
                 f"{kb_record.name or kb_record.id}（{reason}）"
                 for kb_record in kb_records
-                if (reason := knowledge_base_binding_denial(kb_record, account.id)) is not None
+                if (
+                    account is not None
+                    and (reason := knowledge_base_binding_denial(kb_record, account.id)) is not None
+                )
             ]
             if denied:
                 raise ValidateErrorException(
