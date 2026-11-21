@@ -26,7 +26,10 @@ from .upload_file_service import UploadFileService
 # （docker/nginx/nginx.conf）。代码层必须自己拦截：直连 API 端口时 nginx
 # 不参与，且超过 nginx 上限的请求会先被 nginx 用 HTML 413 截断——这是
 # 代码层无法越过的部署边界（见报告「遗留/风险」）。
-MAX_UPLOAD_FILE_BYTES = 15 * 1024 * 1024
+# 单文件直传上限（2026-11-22 从 15MB 提到 200MB）：视频素材 1080p/30s 常见
+# 30–90MB，15MB 硬顶让「上传素材」这个核心动作对视频场景不可用（实测 413）。
+# 超过该值的超大文件走 chunked_upload_service 的分片通道，不受此限制。
+MAX_UPLOAD_FILE_BYTES = 200 * 1024 * 1024
 UPLOAD_SIZE_LIMIT_MB = MAX_UPLOAD_FILE_BYTES // (1024 * 1024)
 
 # 预签名失败告警只打一次，避免列表页批量生成 URL 时刷屏

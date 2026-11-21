@@ -39,6 +39,13 @@ from internal.service.agent_undo_service import InvalidParamException
 logger = logging.getLogger(__name__)
 
 quart_app = Quart(__name__, static_folder=None)
+# 请求体上限（2026-11-22）：Quart 0.20 默认 MAX_CONTENT_LENGTH = 16MB，视频素材
+# （1080p/30s 常见 30–90MB）上传直接被 413 拒绝，且响应头是 uvicorn/Quart 的 413
+# 页面——排查时极易误判为 nginx 限制（实测两层 nginx 都已放到 200M 仍失败）。
+# 这里与 cos_service.MAX_UPLOAD_FILE_BYTES（200MB）对齐；更大的文件走分片上传。
+quart_app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
+# 表单非文件字段内存上限保持宽松（默认 500KB 对多字段表单偏紧，与文件大小无关）
+quart_app.config.setdefault("MAX_FORM_MEMORY_SIZE", 8 * 1024 * 1024)
 
 
 @quart_app.before_serving
