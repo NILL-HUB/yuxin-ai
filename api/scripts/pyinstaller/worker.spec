@@ -12,10 +12,14 @@
 # - worker_super 只 import 各 worker 模块，第三方依赖在各 worker 内部延迟 import；
 #   computer worker 的 pyautogui/Pillow 已显式打包（见下 collect_all），使桌面端
 #   安装包开箱即可真正操作鼠标/键盘/截屏，无需用户额外装 Python 依赖。
-# - 仍未打包：browser worker 的 playwright、wake 的 openwakeword 及其模型；
-#   执行到对应能力时 worker 会返回清晰的依赖缺失错误（各 worker 已内置处理）。
-# - browser worker 的 Chromium 二进制与 wake 模型文件按设计放在 Electron
-#   extraResources / 运行时目录，不打包进本 exe。
+# - browser worker 的 playwright（含 driver/ 下的 Node 二进制与 package/）已通过
+#   collect_all 打包进本 exe（2026-11-21 修：此前未打包，冻结后 playwright 把
+#   driver 解析到 _MEI 临时目录，报 "Executable doesn't exist at
+#   ...\_MEIxxxx\playwright\driver\package"，本机浏览器能力整体不可用）。
+# - Chromium 浏览器二进制不打包：playwright 默认从用户目录
+#   %LOCALAPPDATA%\ms-playwright 读取（`playwright install chromium` 的标准位置）。
+# - 仍未打包：wake 的 openwakeword 及其模型；执行到该能力时 worker 返回清晰的
+#   依赖缺失错误（worker 已内置处理）。
 
 import json
 import os
@@ -90,6 +94,9 @@ for _pkg in (
     'PIL',
     # os worker /system 端点（进程列表/终止）延迟 import 的进程库
     'psutil',
+    # browser worker：playwright 的 driver/（node.exe + package/）是子进程形态，
+    # 不进 datas 就会在冻结环境中解析到 _MEI 临时目录（历史断链，见文件头说明）
+    'playwright',
 ):
     _d, _b, _h = collect_all(_pkg)
     _computer_datas += _d

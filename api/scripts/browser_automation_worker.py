@@ -36,6 +36,7 @@ import ipaddress
 import json
 import logging
 import os
+import sys
 import re
 import socket
 import threading
@@ -967,7 +968,25 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def _ensure_browsers_path() -> None:
+    """冻结（PyInstaller）环境下把 Playwright 浏览器路径指向标准安装位置。
+
+    PyInstaller 打包后 playwright 认为自己是「随包分发版」，把 browsers 解析到
+    `driver/package/.local-browsers`（exe 内，不存在）——实测报
+    `Executable doesn't exist at ...\_MEIxxxx\playwright\driver\package\.local-browsers\...`。
+    这里在 import playwright 之前把环境变量指向系统标准位置
+    （`playwright install chromium` 的默认落点），用户机器已装好即可直接用。
+    """
+    if os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        return
+    if getattr(sys, "frozen", False):
+        default = os.path.join(os.environ.get("LOCALAPPDATA", ""), "ms-playwright")
+        if os.path.isdir(default):
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = default
+
+
 def main() -> None:
+    _ensure_browsers_path()
     parser = argparse.ArgumentParser(description="Browser automation worker")
     parser.add_argument("--host", default=_env("BROWSER_AUTOMATION_HOST", DEFAULT_HOST))
     parser.add_argument(
