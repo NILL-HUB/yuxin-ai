@@ -676,6 +676,24 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 
 ⚠️ worker exe 在安装包 extraResources 内，**需重发桌面端安装包**（或直接替换安装目录下的 worker 并重启桌面端）后生效。
 
+### 5.24 客户端 0.1.35 重装 + 夸克网盘 CLI 选材出片（2026-11-21 19:10–20:00）
+
+**客户端重装（已装好）**：`npm run dist` → `钰见我 Setup 0.1.35.exe`（394MB）→ 关旧进程 → 静默安装 `/S`。装机后核验：
+- `钰见我.exe` 239MB / `resources/yujianwo-worker/yujianwo-worker.exe` **71,967,931 B（与含 playwright 的新产物一致）**
+- 启动后 3 主进程 + 8 worker 正常，设备重新注册
+- **新客户端本机浏览器实测**：经 bridge `POST /browser navigate https://pan.quark.cn` → `ok=true`，标题「夸克网盘 - 网页版…」→ 上一轮修的打包缺口在真机生效
+
+**夸克网盘 CLI 选材（不是旧 downloads）**：CLI 已绑定账号「十七」（SVIP，容量 6.6TB，已用 126GB）。
+- 搜索：`search --keyword 抄经` → 命中 3 个「抄经佛歌素材」目录 + 图片；`search --keyword mp4/mov` → 412/1400 条视频
+- 选定并下载 2 个真实素材（`download --fid`）：
+  - `5b802338…_WT10001.mp4`：**1080×1920 / 27.82s / 1.5MB**（hevc+aac）
+  - `cc1e62be…_WT10001(1).mp4`：**720×1280 / 16.07s / 2.0MB**（hevc+aac）
+- 上传知识库 → `video_concat` → 成品「抄经成片-网盘CLI选材」`completed`
+
+**异构素材拼接结果（引擎自动统一）**：成品 **3,599,625 B / 720×1280 / hevc+aac / 1313 帧 / 43.86 秒**；两段源合计 43.89s，时长精确匹配；不同分辨率（1080p 与 720p）被自动统一到 720×1280，未失败。
+
+> 结论：**网盘 CLI 选材 → 下载 → 素材中心 → 本机渲染 → 成品库 → 可下载** 全链用真实账号素材跑通，含异构分辨率场景。
+
 ## 6. 已知限制 / 未完成
 
 1. **S2S 无原生工具调用**：只能经 `VoiceIntentRouter` 转交 Agent；闲聊由 S2S 自答。
