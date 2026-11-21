@@ -32,7 +32,12 @@ LEVEL_RESULTS_ONLY = "results_only"
 LEVEL_OPPORTUNITIES = "opportunities"
 LEVEL_AUTONOMOUS = "autonomous"
 PROACTIVITY_LEVELS = (LEVEL_RESULTS_ONLY, LEVEL_OPPORTUNITIES, LEVEL_AUTONOMOUS)
-DEFAULT_LEVEL = LEVEL_RESULTS_ONLY
+# 默认档位（2026-11-21 调整）：results_only → opportunities。
+# 实测反馈：results_only 只推"任务结果"，用户完全感受不到主动性（目标停摆、
+# 机会建议一律静默），而 opportunities 会主动提出「要不要我帮你…」并等待确认——
+# 既不擅自执行（风险可控），用户又能感知到小钰在替他想事。愿意更安静的用户
+# 可在设置里调回 results_only。
+DEFAULT_LEVEL = LEVEL_OPPORTUNITIES
 DEFAULT_DAILY_FEED_LIMIT = 5
 # 静默时段（用户时区，跨午夜）：此区间内 autonomous 不自动执行，只写动态流
 DEFAULT_QUIET_START = 22
