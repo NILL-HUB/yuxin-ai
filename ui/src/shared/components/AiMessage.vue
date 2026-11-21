@@ -302,6 +302,26 @@ const taskProgressThoughts = computed(() => {
   ) as Record<string, unknown>[]
 })
 
+/** 当前正在执行的步骤文案（供"正在思考"角标显示，解决长时间执行时用户不知道在干什么）。
+
+    取最后一条 agent_progress 的口语化摘要（tool_label / narration.summary / thought），
+    截断到 24 字；没有进度事件时返回空串，角标退回纯"正在思考"。
+    2026-11-22 用户反馈：精剪任务跑了 5 分钟，界面只有"小钰正在思考中"，
+    完全看不出是在下载素材、分析画面还是渲染。
+ */
+const latestProgressLabel = computed(() => {
+  const progress = taskProgressThoughts.value
+  for (let i = progress.length - 1; i >= 0; i -= 1) {
+    const item = progress[i] as Record<string, any>
+    const narration = item.narration || {}
+    const label = String(
+      item.tool_label || narration.tool_label || narration.summary || item.thought || '',
+    ).trim()
+    if (label) return label.length > 24 ? `${label.slice(0, 24)}…` : label
+  }
+  return ''
+})
+
 /** 兼容旧版 deep_thinking 文本事件 */
 const legacyDeepThinkingThought = computed(() => {
   return props.agent_thoughts.find(
@@ -453,7 +473,12 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
           v-if="props.loading && !hasRenderableAnswer"
           class="aicss-message-thinking self-start"
         >
-          <ai-thinking-state :label="t('chat.progress.thinking')" compact />
+          <ai-thinking-state
+            :label="latestProgressLabel
+              ? `${t('chat.progress.thinking')} · ${latestProgressLabel}`
+              : t('chat.progress.thinking')"
+            compact
+          />
         </div>
         <!-- 任务进度：用户面唯一进度面（ZCode 风格内联折叠卡：任务清单 / 工具步骤 /
              子代理卡片）。不随 show_technical_details 隐藏——技术细节是给管理端的，

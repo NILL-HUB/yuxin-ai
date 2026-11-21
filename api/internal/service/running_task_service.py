@@ -200,6 +200,30 @@ class RunningTaskService(BaseService):
         by_conversation: dict[str, list[dict]] = {}
         for item in runs:
             conversation_id = str(item.get("conversation_id") or "")
+            # 兼容「任务在 agent_start 之前卡住」：run 状态里 conversation_id 为空
+            # （queued 阶段还没解析会话），但 message_id 可能已有——用 message 反查。
+            # 不补这一步，这类任务在收起态悬停列表里直接消失，用户点了也回不到会话
+            # （2026-11-21 实测：17:05 的精剪任务正是此形态）。
+            if not conversation_id:
+                message_id = str(item.get("message_id") or "")
+                if message_id:
+                    try:
+                        from internal.model import Message
+
+                        row = (
+                            self.db.session.query(Message.conversation_id)
+                            .filter(Message.id == UUID(message_id))
+                            .one_or_none()
+                        )
+                        if row is not None:
+                            conversation_id = str(row[0] or "")
+                            item["conversation_id"] = conversation_id
+                    except (TypeError, ValueError):
+                        conversation_id = ""
+                    except Exception:
+                        logger.debug(
+                            "反查 message 会话失败 message_id=%s", message_id, exc_info=True
+                        )
             if not conversation_id:
                 continue
             by_conversation.setdefault(conversation_id, []).append(item)

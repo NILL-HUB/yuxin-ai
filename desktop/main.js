@@ -255,7 +255,15 @@ function createWidgetWindow() {
       persistWidgetBounds()
     }, 300)
   }
-  widgetWindow.on('move', schedulePersistBounds)
+  // 悬停 peek（状态栏临时加高）期间拖动窗口时同步锚点：否则 mouseleave 触发
+  // setWidgetStatusPeek(0) 会按**旧锚点**把窗口拉回原处，用户看到的就是
+  // 「拖了又弹回上一个位置」（2026-11-22 实测反馈）。这里改成跟随当前 y。
+  widgetWindow.on('move', () => {
+    if (widgetStatusPeek > 0 && widgetWindow && !widgetWindow.isDestroyed()) {
+      widgetStatusPeekAnchorY = widgetWindow.getBounds().y
+    }
+    schedulePersistBounds()
+  })
   widgetWindow.on('resize', schedulePersistBounds)
   widgetWindow.on('closed', () => {
     widgetWindow = null

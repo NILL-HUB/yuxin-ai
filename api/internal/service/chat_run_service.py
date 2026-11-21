@@ -579,6 +579,24 @@ class ChatRunService:
                 conversation_id=str(status.get("conversation_id") or ""),
                 message_id=str(status.get("message_id") or ""),
             )
+            # 同步把「失败」写到 message：run 状态只在 Redis，用户看的是 message
+            # （不写就永远"正在思考中"，2026-11-21 实测挂了 8 小时）。
+            try:
+                from internal.service.message_finalize_service import (
+                    finalize_interrupted_message,
+                )
+
+                finalize_interrupted_message(
+                    message_id=str(status.get("message_id") or ""),
+                    status_code="failed",
+                    error=(
+                        "任务在队列中未能开始执行（服务繁忙或消息丢失），请重新发送"
+                        if was_queued
+                        else "任务执行中断（服务异常或超时），请重新发送"
+                    ),
+                )
+            except Exception:
+                logger.warning("僵尸 run 收口写 message 失败 run_id=%s", run_id, exc_info=True)
             # 生命周期契约：僵尸 run 收口时，同步收尾它名下未终态的子任务——
             # 否则子代理会一直挂在任务坞里（2026-11-15 实测：470+ 分钟）。
             self._finish_message_subtasks(

@@ -431,6 +431,14 @@ def _execute_chat_run(
             finish_kwargs["resume_token"] = last_resume_token
         run_service.finish(run_id, status_code, **finish_kwargs)
         _finish_work_item(work_item_id, status_code, error=error)
+        if status_code != "completed":
+            from internal.service.message_finalize_service import (
+                finalize_interrupted_message,
+            )
+
+            finalize_interrupted_message(
+                message_id=message_id, status_code=status_code, error=error
+            )
         _send_email_reply_if_needed(
             email_outbox_id=email_outbox_id,
             message_id=message_id,
@@ -458,6 +466,13 @@ def _execute_chat_run(
             retryable=False,
         )
         _finish_work_item(work_item_id, "failed", error=str(exc))
+        from internal.service.message_finalize_service import (
+            finalize_interrupted_message,
+        )
+
+        finalize_interrupted_message(
+            message_id=message_id, status_code="failed", error=str(exc)
+        )
         _send_email_reply_if_needed(
             email_outbox_id=email_outbox_id,
             message_id=message_id,
