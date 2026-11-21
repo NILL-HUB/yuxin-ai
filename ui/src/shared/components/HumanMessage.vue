@@ -38,8 +38,12 @@ const handleCopyHumanMessage = async () => {
   const humanMessage = [...imageUrls, props.query].filter((item) => item.trim() !== '').join('\n')
   if (!humanMessage) return
 
-  await copyTextToClipboard(humanMessage)
-  Message.success(t('chat.messages.humanCopied'))
+  const ok = await copyTextToClipboard(humanMessage)
+  if (ok) {
+    Message.success(t('chat.messages.humanCopied'))
+  } else {
+    Message.error(t('chat.messages.copyFailed'))
+  }
 }
 </script>
 

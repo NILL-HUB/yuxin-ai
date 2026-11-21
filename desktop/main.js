@@ -82,6 +82,43 @@ let appModeState = {
   widgetPosition: null,
   widgetSize: { width: 560, height: 780 },
 }
+// 剪贴板 IPC 与右键菜单（2026-11-22）：Electron 默认没有右键菜单，且 file:// 窗口
+// 里 navigator.clipboard 不可用——组件里复制按钮因此完全无效、右键也没有"复制/粘贴"。
+{
+  const { ipcMain, clipboard, Menu } = require('electron')
+  try {
+    ipcMain.handle('clipboard:write', (_event, text) => {
+      clipboard.writeText(String(text ?? ''))
+      return true
+    })
+    ipcMain.handle('clipboard:read', () => clipboard.readText())
+  } catch (error) {
+    console.warn('[desktop] 注册剪贴板 IPC 失败', error)
+  }
+
+  const attachContextMenu = (win) => {
+    if (!win || win.isDestroyed()) return
+    win.webContents.on('context-menu', (_event, params) => {
+      const template = []
+      const hasSelection = Boolean(params.selectionText && params.selectionText.trim())
+      const isEditable = Boolean(params.isEditable)
+      if (hasSelection) {
+        template.push({ role: 'copy', label: '复制' })
+      }
+      if (isEditable) {
+        template.push(
+          { role: 'cut', label: '剪切', enabled: hasSelection },
+          { role: 'paste', label: '粘贴' },
+        )
+      }
+      template.push({ role: 'selectAll', label: '全选' })
+      if (!template.length) return
+      Menu.buildFromTemplate(template).popup({ window: win })
+    })
+  }
+  global.__attachDesktopContextMenu = attachContextMenu
+}
+
 let widgetWindow = null
 let widgetExpanded = false
 // 收起态状态栏悬停展开的额外高度（0=胶囊基准高度）；不写入尺寸记忆。
@@ -238,6 +275,9 @@ function createWidgetWindow() {
   })
   // floating 层级：普通置顶之上但不抢全屏演示/游戏
   widgetWindow.setAlwaysOnTop(true, 'floating')
+  if (typeof global.__attachDesktopContextMenu === 'function') {
+    global.__attachDesktopContextMenu(widgetWindow)
+  }
 
   const persistWidgetBounds = () => {
     if (!widgetWindow || widgetWindow.isDestroyed()) return

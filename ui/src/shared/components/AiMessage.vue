@@ -409,8 +409,14 @@ const handleStopAudio = () => {
 
 const handleCopyAnswer = async () => {
   if (!props.answer) return
-  await copyTextToClipboard(props.answer)
-  Message.success(t('chat.messages.aiCopied'))
+  // 按真实结果提示：此前无论成功失败都弹「已复制」，组件窗口（file:// 非安全上下文）
+  // 里复制实际失败时用户会以为复制成功（2026-11-22 实测反馈）。
+  const ok = await copyTextToClipboard(props.answer)
+  if (ok) {
+    Message.success(t('chat.messages.aiCopied'))
+  } else {
+    Message.error(t('chat.messages.copyFailed'))
+  }
 }
 
 /** 产物下载链接白名单：只允许 http(s) 与站内路径，其余不渲染为可点击链接。 */

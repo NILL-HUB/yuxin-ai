@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import hljs from 'highlight.js/lib/common'
 import { useI18n } from 'vue-i18n'
+import { copyTextToClipboard } from '@/shared/utils/clipboard'
 import 'highlight.js/styles/github.css'
 
 // 1.定义自定义组件所需数据
@@ -19,13 +20,15 @@ onMounted(() => {
 })
 
 // 3.复制代码功能
-const copyCode = () => {
+const copyCode = async () => {
   const code = codeElement.value?.textContent || ''
-  navigator.clipboard.writeText(code).then(() => {
+  // 统一走 clipboard 工具：桌面端组件窗口里 navigator.clipboard 不可用
+  const ok = await copyTextToClipboard(code)
+  if (ok) {
     Message.success(t('chat.messages.codeCopied'))
-  }).catch(() => {
+  } else {
     Message.error(t('chat.messages.copyFailed'))
-  })
+  }
 }
 </script>
 
