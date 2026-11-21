@@ -421,16 +421,16 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 | 知识库 | ✅ 可交付 | 上传→解析→检索（hybrid Top1 4/5）；对话链路（rerank）准确答出体检数据 | `/hit` 调试接口无 rerank（已改 hybrid 默认） |
 | 记忆（召回/图谱/时间线） | ✅ 可交付 | 108 条记忆；「记得我喜欢什么颜色」答藏青蓝；图谱页/详情面板渲染正常 | 时间线无相关性过滤（历史遗留，未修） |
 | 文件中心 / 产物 / 预览 / **编辑** | ✅ 可交付 | 5 个真实产物；产物目录/云端用量/点击回来源会话；**改文档实测**（03:40）：`file_center → ledger → read_document → edit_document` 118.6s，把环比句精确插到「三、支出结构」段末、表格格式不动，新版存回、原版可一键恢复 | — |
-| 语音（豆包 S2S） | ✅ 可交付（音色待升级） | 服务端烟测 2 次 PASS（22 万字节音频）；UI 语音坞可开、能听、有 ASR 文本 | 专属音色需购买「音色设计」资源包；计价待决策 |
+| 语音（豆包 S2S） | ✅ 可交付（音色已定稿） | §5.20：内置音色试听 5 选 1 → 暖心学姐；新音色全链 PASS（183,504B 音频）；UI 语音坞可开、能听、有 ASR 文本 | 专属音色（音色设计包）暂不购买，已用最贴人设的内置音色 |
 | 主动式（小钰动态） | ✅ 可交付 | §4.9B：事件→决策 confirm→feed→未读角标全链 | — |
 | 管理端 Agent（运维/运营） | ✅ 可交付（今日补 3 处） | §4.9C/4.13：巡检报告、草稿→审批→apply、定时任务执行、routing_log 只读 | 模型用量/成本板块未接入 |
 | 工作流组件（wf_） | ✅ 修复后可用 | §4.8A：绑定回填后工具装配成功、直调 3/3、翻译正确 | 指挥官倾向派池 Agent（策略优化项） |
 | 我的应用 | ✅ 正常（只读列表 + 对话创建） | `/my/apps` 200；小白号 0 应用 → 空态引导去商店 | 用户端无「新建应用」入口（设计如此） |
 | 应用商店 | ✅ 可交付（含安装+对话） | 商店 4 个公共应用 → `POST /public/apps/<id>/fork` 200 → 我的应用 1 个 → 与 fork 应用对话 22.6s 正确自述能力 | — |
-| 会员 / 兑换码 | ✅ 兑换闭环；⚠️ 在线支付 | 兑换 1000 算力+7 天会员、二次兑换被拒 | 在线支付需配置支付渠道 |
+| 会员 / 兑换码 | ✅ 兑换闭环（在线支付暂不接） | 兑换 1000 算力+7 天会员、二次兑换被拒 | 在线支付需企业资质，用户确认暂不接入；兑换码为唯一路径 |
 | 审批中心 | ✅ 可交付 | 工具确认、主动式动态、结果反馈按钮 | — |
 | 回收站 | ✅（早前实测） | 删除→恢复→彻底删除 | — |
-| 设备 / 桌面端 | ⚠️ 需装桌面端 | 无在线设备；本机操作类请求会明确要求选设备 | 客户端未连接 |
+| 设备 / 桌面端 | ✅ 可交付（两种模式已实测） | §5.21：设备在线 + bridge `/exec` 52–78ms 返回主机名、`/file` 列真实目录；云端目标正确拒绝隐式挑设备 | `/system` 经 bridge 401（systemToken 与 exec token 不同源）；家目录执行跳过写前快照 |
 | 用户端接口层 | ✅ 86 个 GET 全可用 | 04:40 扫描：87 个中 15 个预期 403（管理员专属）、1 个 ReadTimeout；**已删除该零调用方接口**（下条） | — |
 
 **零调用方接口清理（2026-11-21 05:40）**：`GET /memory/user-model/predict` 是唯一 ReadTimeout 项。核查：`ui/src` 全仓 0 命中、无测试引用，只被离线 Celery 评估任务（`proactive_user_model_tasks`）直接调 service，**HTTP 路由零消费方**；且内部同步 LLM 调用无接口级预算，模型慢时用户会卡 60s+。按死代码规则删除路由（service/预测器保留给离线任务），验证：带 token 请求返回 404「接口不存在」，`py_compile` 通过。用户端 GET 接口由 87 → 86，全部有明确状态。
@@ -580,6 +580,41 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 - **根因**：`persist_event` 只写 `estimated_credits`（预估值）；实际算力由 `settle` 按「同模型合并 token 后一次 ceil」重算，但 `settle` 只写对账表 + 调 `adjust_credits`，**没有回写事件行**。管理端计费中心按 `SUM(actual_credits)` 展示 → 运营视角消耗恒为 0。
 - **修复**：`settle` 记录每个模型组实际算力，结束后按各事件 token 占比分摊回写（末行吸收余数，组内合计守恒）。单测 39 passed（新增「3:1 分摊 40 → 30/10」）。
 - **遗留（记录待补）**：无 provider usage 返回的轮次不产生 `BillingUsageEvent`（余额仍正确扣减），因此事件条数会少于实际对话轮次；计费中心按事件条数统计调用量时会偏低。补法：无 usage 时按估算值落库并标 `billing_basis=estimate`。
+
+### 5.20 实时语音音色定稿（2026-11-21 16:10，不购买音色设计资源包）
+
+用户决策：**不买「音色设计」资源包（需按包购买、不支持按量），从内置音色里选最贴人设的一款。**
+
+人设（admin `realtime_voice` 现有配置）：温柔、聪慧、有主见、简洁自然、像朋友聊天、偶尔俏皮。
+
+试听实测（`POST /admin/global-control-config/voice-preview`，同一句 30 字文案）：
+
+| 音色 | speaker | 结果 |
+|---|---|---|
+| 可爱女生（原配置） | `saturn_zh_female_keainvsheng_tob` | ✅ 2.75s / 132KB（语速明显偏快） |
+| **暖心学姐（选定）** | `saturn_zh_female_nuanxinxuejie_tob` | ✅ 6.49s / 311KB（4.6 字/秒，语速正常） |
+| 温柔文雅 | `saturn_zh_female_wenrouwenya_tob` | ✅ 7.87s / 378KB（偏慢、偏书面） |
+| 爽快思思 | `saturn_zh_female_shuangkuaisisi_tob` | ❌ 502（当前 model_version 2.2.0.0 不支持该 id） |
+| vv 精品 | `zh_female_vv_jupiter_bigtts` | ❌ 502（O2.0 精品音色不适用 SC2.0 S2S） |
+
+**结论：`saturn_zh_female_nuanxinxuejie_tob`（暖心学姐）**——年轻但不像"可爱女生"那样撒娇（也避免与豆包默认款重合）、语速与「简洁自然」人设一致、有分寸感贴合「有主见」。已通过 admin `PUT /admin/global-control-config` 保存（`system_config:manage` 鉴权），运行时校验 `speaker=saturn_zh_female_nuanxinxuejie_tob`。
+
+**S2S 全链复测（新音色）**：连接 → 建会话 → 文本输入 → **183,504 字节音频** + `tts_ended` → **PASS**。
+
+### 5.21 桌面客户端两种模式实测（2026-11-21 16:15）
+
+设备：`WIN-SKJR7V57HO7`（账号 a1623884620@qq.com），`status=online`，`last_seen=2026-11-21 16:11 本地`（心跳正常）；桌面端进程 `钰见我` ×2 + `yujianwo-worker` ×8，本地能力桥 `127.0.0.1:9876` → OS 自动化 worker `127.0.0.1:8765`。
+
+| 模式 | 验证方式 | 结果 |
+|---|---|---|
+| 设备（本机执行） | 后端 `resolve_desktop_bridge(account_id)` 解密设备凭证 → 直连 bridge | ✅ `/exec` 执行 `echo desk-bridge-ok && hostname` → `WIN-SKJR7V57HO7`，**52–78ms**，shell=gitbash，cwd=`C:\Users\Administrator`；`/file op=list` 返回真实家目录条目 |
+| 云端（禁止隐式挑设备） | 注入 `ExecutionTarget.cloud()` 后再解析 | ✅ 返回 `None`，文案「没找到可用的本机连接…请打开桌面客户端并保持登录，或先在设备列表里选一台设备」——不会静默换到本机执行 |
+
+**发现的小缺口（记录，不阻塞）**：
+1. `POST /system`（系统信息）返回 **401**：bridge 的 `/system` 使用独立的 `systemToken`，而 `resolve_desktop_bridge` 只返回 exec token → 系统信息能力经 bridge 不可达（`/exec`、`/file`、`/snapshot` 均正常）。
+2. `/exec` 在**家目录**等大目录执行时返回 `snapshot.status=skipped_too_large`：不做写前快照 → 该次命令改坏文件无法用 `os_snapshot` 回滚。提示文案已建议把 `working_dir` 指向具体目录，属「可预期降级」。
+
+> 在线支付：用户确认**暂不接入**（缺企业资质），兑换码闭环保留为唯一充值/开通路径。
 
 ## 6. 已知限制 / 未完成
 
