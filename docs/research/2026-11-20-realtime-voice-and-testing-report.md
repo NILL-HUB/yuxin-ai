@@ -622,7 +622,8 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 | `/recycle` 本机回收站 | ✅ `list` ok=True（返回 count/entries） |
 | `/system` 系统信息 | ❌ 401 → **根因已修复**（`fe69b71a`，待重发客户端生效） |
 | `/cleanup` `/mover` `/defrag` | ❌ 与 `/system` 同一 token 缺失原因 → 同一修复覆盖 |
-| `/browser` `/control` `/render` | 未测（需 UI 交互 / 长时间渲染；`/control` 会动真实鼠标，避免干扰） |
+| `/control` 截图（computer_action） | ✅ `ok=True`，`backend=cua`（后台控制，不抢焦点/不动真实光标） |
+| `/browser` `/render` | 未测（`/browser` 需本机浏览器会话；`/render` 长任务需素材） |
 
 **仍存在的降级**：`/exec` 在**家目录**等大目录执行时返回 `snapshot.status=skipped_too_large`：不做写前快照 → 该次命令改坏文件无法用 `os_snapshot` 回滚。提示文案已建议把 `working_dir` 指向具体目录，属「可预期降级」。
 
