@@ -21,11 +21,8 @@ export interface ProactiveFeedNotification {
  */
 export const useProactiveFeedWebSocket =
   createNotificationWebSocket<ProactiveFeedNotification>({
-    connectLogMessage: '[WebSocket] Connected for proactive feed',
     notificationEvent: 'proactive_feed_notification',
     receiveLogMessage: '[WebSocket] Received proactive feed notification:',
-    subscribeEvent: 'subscribe_proactive_feed_notification',
     subscribeFailureLogMessage:
       '[WebSocket] Failed to subscribe proactive feed notifications:',
-    unsubscribeEvent: 'unsubscribe_proactive_feed_notification',
   })

@@ -33,12 +33,6 @@ def test_push_notification_fans_out_to_system_push(monkeypatch):
 
     monkeypatch.setattr("app.http.module.injector", _Injector())
 
-    ws_calls = []
-    monkeypatch.setattr(
-        "internal.lib.websocket_manager.ws_manager.emit_notification_to_user",
-        lambda user_id, payload, event="": ws_calls.append({"user_id": user_id, "event": event, "payload": payload}),
-    )
-
     task = SimpleNamespace(id=uuid4(), account_id=uuid4(), name="每日报表")
     run = SimpleNamespace(
         id=uuid4(),
@@ -49,9 +43,6 @@ def test_push_notification_fans_out_to_system_push(monkeypatch):
 
     service = ScheduleExecutionService.__new__(ScheduleExecutionService)
     service._push_notification(task, run)
-
-    assert len(ws_calls) == 1
-    assert ws_calls[0]["event"] == "schedule_task_result"
 
     assert len(gateway.calls) == 1
     # 手机锁屏点通知落到移动端「待你处理」
@@ -70,10 +61,6 @@ def test_push_notification_swallows_push_errors(monkeypatch):
             raise RuntimeError("push down")
 
     monkeypatch.setattr("app.http.module.injector", _BoomInjector())
-    monkeypatch.setattr(
-        "internal.lib.websocket_manager.ws_manager.emit_notification_to_user",
-        lambda user_id, payload, event="": None,
-    )
 
     task = SimpleNamespace(id=uuid4(), account_id=uuid4(), name="任务")
     run = SimpleNamespace(

@@ -4,10 +4,7 @@ import pytest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from internal.service.proactive_delivery_service import (
-    ProactiveDeliveryService,
-    proactive_feed_room,
-)
+from internal.service.proactive_delivery_service import ProactiveDeliveryService
 
 
 def _service():
@@ -36,7 +33,7 @@ def test_shadow_item_is_not_delivered():
     service, session = _service()
 
     with patch(
-        "internal.lib.websocket_manager.ws_manager.emit_notification_to_user"
+        "internal.service.realtime_signal_service.publish_realtime_signal"
     ) as emit:
         outcome = service.deliver(_item(status="shadow", payload={"delivery_level": 3}))
 
@@ -50,7 +47,7 @@ def test_level_one_only_records_in_app_channel():
     service, session = _service()
 
     with patch(
-        "internal.lib.websocket_manager.ws_manager.emit_notification_to_user"
+        "internal.service.realtime_signal_service.publish_realtime_signal"
     ) as emit:
         outcome = service.deliver(_item(payload={"delivery_level": 1}))
 
@@ -66,17 +63,17 @@ def test_level_two_emits_realtime_notification():
     item = _item(payload={"delivery_level": 2})
 
     with patch(
-        "internal.lib.websocket_manager.ws_manager.emit_notification_to_user"
+        "internal.service.realtime_signal_service.publish_realtime_signal"
     ) as emit:
         outcome = service.deliver(item)
 
     assert outcome.channels == ["in_app", "ws"]
     emit.assert_called_once()
-    room, payload = emit.call_args.args
-    assert room == proactive_feed_room("account-1")
+    account_id, signal, payload = emit.call_args.args
+    assert account_id == "account-1"
+    assert signal == "proactive_feed_notification"
     assert payload["id"] == "feed-1"
     assert payload["requires_ack"] is False
-    assert emit.call_args.kwargs["event"] == "proactive_feed_notification"
 
 
 def test_level_three_requires_ack_and_is_clamped():
@@ -84,12 +81,12 @@ def test_level_three_requires_ack_and_is_clamped():
     item = _item(payload={})
 
     with patch(
-        "internal.lib.websocket_manager.ws_manager.emit_notification_to_user"
+        "internal.service.realtime_signal_service.publish_realtime_signal"
     ) as emit:
         outcome = service.deliver(item, level=9)
 
     assert outcome.level == 3
-    assert emit.call_args.args[1]["requires_ack"] is True
+    assert emit.call_args.args[2]["requires_ack"] is True
 
 
 @pytest.fixture(autouse=True)
@@ -110,7 +107,7 @@ def test_ws_failure_degrades_to_feed_only():
     service, session = _service()
 
     with patch(
-        "internal.lib.websocket_manager.ws_manager.emit_notification_to_user",
+        "internal.service.realtime_signal_service.publish_realtime_signal",
         side_effect=RuntimeError("redis down"),
     ):
         outcome = service.deliver(_item(payload={"delivery_level": 2}))
@@ -124,7 +121,7 @@ def test_missing_account_skips_ws():
     service, _ = _service()
 
     with patch(
-        "internal.lib.websocket_manager.ws_manager.emit_notification_to_user"
+        "internal.service.realtime_signal_service.publish_realtime_signal"
     ) as emit:
         outcome = service.deliver(
             _item(owner_account_id=None, payload={"delivery_level": 2})
@@ -138,7 +135,7 @@ def test_invalid_level_falls_back_to_feed():
     service, _ = _service()
 
     with patch(
-        "internal.lib.websocket_manager.ws_manager.emit_notification_to_user"
+        "internal.service.realtime_signal_service.publish_realtime_signal"
     ) as emit:
         outcome = service.deliver(_item(payload={"delivery_level": "not-a-number"}))
 
@@ -151,7 +148,7 @@ def test_delivery_result_is_written_back_to_payload():
     item = _item(payload={"delivery_level": 2})
 
     with patch(
-        "internal.lib.websocket_manager.ws_manager.emit_notification_to_user"
+        "internal.service.realtime_signal_service.publish_realtime_signal"
     ):
         service.deliver(item)
 

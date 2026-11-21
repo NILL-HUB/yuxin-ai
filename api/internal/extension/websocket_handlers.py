@@ -98,116 +98,6 @@ async def handle_unsubscribe_message(sid: str, data: dict[str, Any] | None = Non
     ws_manager.unsubscribe_message(sid, message_id)
 
 
-async def handle_subscribe_document_index_notification(sid: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-    """订阅文档索引完成通知。"""
-    from internal.extension.socketio_extension import get_socketio
-
-    try:
-        connection = _require_authenticated_connection(sid)
-    except UnauthorizedException as exc:
-        logging.warning("[WS] rejected document subscribe sid=%s: %s", sid, exc)
-        return {"ok": False, "error": "unauthorized"}
-
-    user_channel = str(connection.account_id)
-    ws_manager.subscribe_notification(sid, user_channel)
-    sio = get_socketio()
-    if sio is not None:
-        await sio.enter_room(sid, user_channel)
-    return {"ok": True, "channel": user_channel}
-
-
-async def handle_unsubscribe_document_index_notification(sid: str, data: dict[str, Any] | None = None) -> None:
-    """取消订阅文档索引完成通知。"""
-    from internal.extension.socketio_extension import get_socketio
-
-    try:
-        connection = _require_authenticated_connection(sid)
-    except UnauthorizedException as exc:
-        logging.warning("[WS] rejected document unsubscribe sid=%s: %s", sid, exc)
-        return
-
-    ws_manager.unsubscribe_notification(sid, str(connection.account_id))
-    sio = get_socketio()
-    if sio is not None:
-        await sio.leave_room(sid, str(connection.account_id))
-
-
-async def handle_subscribe_agent_notification(sid: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-    """订阅Agent构建完成通知。"""
-    from internal.extension.socketio_extension import get_socketio
-
-    try:
-        connection = _require_authenticated_connection(sid)
-    except UnauthorizedException as exc:
-        logging.warning("[WS] rejected agent subscribe sid=%s: %s", sid, exc)
-        return {"ok": False, "error": "unauthorized"}
-
-    # 使用前缀区分Agent通知
-    agent_notification_key = f"agent:{connection.account_id}"
-    ws_manager.subscribe_notification(sid, agent_notification_key)
-    sio = get_socketio()
-    if sio is not None:
-        await sio.enter_room(sid, agent_notification_key)
-    return {"ok": True, "channel": agent_notification_key}
-
-
-async def handle_unsubscribe_agent_notification(sid: str, data: dict[str, Any] | None = None) -> None:
-    """取消订阅Agent构建完成通知。"""
-    from internal.extension.socketio_extension import get_socketio
-
-    try:
-        connection = _require_authenticated_connection(sid)
-    except UnauthorizedException as exc:
-        logging.warning("[WS] rejected agent unsubscribe sid=%s: %s", sid, exc)
-        return
-
-    # 使用前缀区分Agent通知
-    agent_notification_key = f"agent:{connection.account_id}"
-    ws_manager.unsubscribe_notification(sid, agent_notification_key)
-    sio = get_socketio()
-    if sio is not None:
-        await sio.leave_room(sid, agent_notification_key)
-
-
-async def handle_subscribe_artifact_notification(sid: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-    """订阅「成品就绪」回填通知（对话内成片预览）。
-
-    房间仍按账号隔离（与文档索引通知同一 room 语义），只是事件名独立——
-    前端据此把播放器插入原消息，而不是像文档通知那样弹 toast。
-    """
-    from internal.extension.socketio_extension import get_socketio
-
-    try:
-        connection = _require_authenticated_connection(sid)
-    except UnauthorizedException as exc:
-        logging.warning("[WS] rejected artifact subscribe sid=%s: %s", sid, exc)
-        return {"ok": False, "error": "unauthorized"}
-
-    artifact_channel = f"artifact:{connection.account_id}"
-    ws_manager.subscribe_notification(sid, artifact_channel)
-    sio = get_socketio()
-    if sio is not None:
-        await sio.enter_room(sid, artifact_channel)
-    return {"ok": True, "channel": artifact_channel}
-
-
-async def handle_unsubscribe_artifact_notification(sid: str, data: dict[str, Any] | None = None) -> None:
-    """取消订阅「成品就绪」回填通知。"""
-    from internal.extension.socketio_extension import get_socketio
-
-    try:
-        connection = _require_authenticated_connection(sid)
-    except UnauthorizedException as exc:
-        logging.warning("[WS] rejected artifact unsubscribe sid=%s: %s", sid, exc)
-        return
-
-    artifact_channel = f"artifact:{connection.account_id}"
-    ws_manager.unsubscribe_notification(sid, artifact_channel)
-    sio = get_socketio()
-    if sio is not None:
-        await sio.leave_room(sid, artifact_channel)
-
-
 async def handle_subscribe_device_notification(sid: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     """订阅设备定向通知（房间 device:<device_id>，订阅前校验设备归属）。
 
@@ -269,48 +159,6 @@ async def handle_unsubscribe_device_notification(sid: str, data: dict[str, Any] 
         await sio.leave_room(sid, channel)
 
 
-async def handle_subscribe_proactive_feed_notification(sid: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-    """订阅「小钰动态」实时提醒（房间 proactive:<account_id>）。
-
-    与动态流落库解耦：L2 及以上等级的事件会向该房间推送
-    ``proactive_feed_notification``；前端只负责刷新列表与提示，
-    未订阅（或离线）时依旧能在动态列表里看到记录，不会丢消息。
-    """
-    from internal.extension.socketio_extension import get_socketio
-    from internal.service.proactive_delivery_service import proactive_feed_room
-
-    try:
-        connection = _require_authenticated_connection(sid)
-    except UnauthorizedException as exc:
-        logging.warning("[WS] rejected proactive feed subscribe sid=%s: %s", sid, exc)
-        return {"ok": False, "error": "unauthorized"}
-
-    channel = proactive_feed_room(connection.account_id)
-    ws_manager.subscribe_notification(sid, channel)
-    sio = get_socketio()
-    if sio is not None:
-        await sio.enter_room(sid, channel)
-    return {"ok": True, "channel": channel}
-
-
-async def handle_unsubscribe_proactive_feed_notification(sid: str, data: dict[str, Any] | None = None) -> None:
-    """取消订阅「小钰动态」实时提醒。"""
-    from internal.extension.socketio_extension import get_socketio
-    from internal.service.proactive_delivery_service import proactive_feed_room
-
-    try:
-        connection = _require_authenticated_connection(sid)
-    except UnauthorizedException as exc:
-        logging.warning("[WS] rejected proactive feed unsubscribe sid=%s: %s", sid, exc)
-        return
-
-    channel = proactive_feed_room(connection.account_id)
-    ws_manager.unsubscribe_notification(sid, channel)
-    sio = get_socketio()
-    if sio is not None:
-        await sio.leave_room(sid, channel)
-
-
 async def handle_subscribe_realtime(sid: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     """订阅账号实时信号（前端状态类轮询的唯一唤醒通道）。
 
@@ -359,15 +207,7 @@ def register_socketio_handlers(socketio: Any) -> None:
     socketio.on("disconnect")(handle_disconnect)
     socketio.on("subscribe_message")(handle_subscribe_message)
     socketio.on("unsubscribe_message")(handle_unsubscribe_message)
-    socketio.on("subscribe_document_index_notification")(handle_subscribe_document_index_notification)
-    socketio.on("unsubscribe_document_index_notification")(handle_unsubscribe_document_index_notification)
-    socketio.on("subscribe_agent_notification")(handle_subscribe_agent_notification)
-    socketio.on("unsubscribe_agent_notification")(handle_unsubscribe_agent_notification)
-    socketio.on("subscribe_artifact_notification")(handle_subscribe_artifact_notification)
-    socketio.on("unsubscribe_artifact_notification")(handle_unsubscribe_artifact_notification)
     socketio.on("subscribe_realtime")(handle_subscribe_realtime)
     socketio.on("unsubscribe_realtime")(handle_unsubscribe_realtime)
     socketio.on("subscribe_device_notification")(handle_subscribe_device_notification)
     socketio.on("unsubscribe_device_notification")(handle_unsubscribe_device_notification)
-    socketio.on("subscribe_proactive_feed_notification")(handle_subscribe_proactive_feed_notification)
-    socketio.on("unsubscribe_proactive_feed_notification")(handle_unsubscribe_proactive_feed_notification)

@@ -1,211 +1,79 @@
-import { computed, onUnmounted, ref, watch, type Ref } from 'vue'
-import { socketConnectionUrl, socketPath } from '@/shared/config'
+/**
+ * 会话级通知订阅工厂（统一实时信号版）。
+ *
+ * 2026-11-22：原先每条通知通道各建一条 Socket.IO 连接（文档索引 / Agent /
+ * 成品就绪 / 主动动态 = 4 条），加上任务信号共 6 条。现在全部收敛到
+ * `realtime-signal` 的**同一条**账号级连接，本工厂只做两件事：
+ * 1. 按 `options.notificationEvent`（= 服务端 signal 名）过滤；
+ * 2. 保持既有 hook 的对外接口不变（`subscribeToNotifications` / `isReady` …），
+ *    调用方（App.vue / 各组件）零改动。
+ *
+ * 新增通知类型：在 `realtime_signal_service` 登记 signal 常量，用本工厂建 hook，
+ * **禁止**再新建 socket 连接。
+ */
+
+import { computed, onUnmounted, type Ref } from 'vue'
+import {
+  realtimeSignalReady,
+  subscribeRealtimeSignal,
+} from '@/shared/services/realtime-signal'
 import { useCredentialStore } from '@/shared/stores/credential'
 import { getCredentialAccessToken } from '@/shared/utils/auth'
-import io, { Socket } from 'socket.io-client'
-
-type SubscriptionAck = {
-  ok?: boolean
-  channel?: string
-  error?: string
-}
 
 type NotificationSocketOptions = {
-  connectLogMessage: string
+  /** 服务端 signal 名（如 document_index_notification） */
   notificationEvent: string
   receiveLogMessage: string
-  subscribeEvent: string
+  /** 门控关闭/订阅失败时的告警前缀 */
   subscribeFailureLogMessage: string
-  unsubscribeEvent: string
 }
 
 type NotificationHandler<TNotification> = (notification: TNotification) => void
-
-const SUBSCRIBE_ACK_TIMEOUT_MS = 5000
 
 export const createNotificationWebSocket = <TNotification>(
   options: NotificationSocketOptions,
 ) => {
   return (enabled?: Ref<boolean>) => {
     const credentialStore = useCredentialStore()
-    const socket = ref<Socket | null>(null)
-    const isConnected = ref(false)
-    const subscribedChannel = ref('')
-    const notificationHandler = ref<NotificationHandler<TNotification> | null>(null)
-    const accessToken = computed(() => getCredentialAccessToken(credentialStore.credential))
-    // 门控：通知通道是用户域能力，admin 上下文下不应建立连接（缺少消费者，且
-    // 会拿用户域 token 去握手，撞上已吊销会话时污染控制台）。默认无门控=始终允许。
+    const signalName = options.notificationEvent
+    const hasToken = computed(() =>
+      Boolean(getCredentialAccessToken(credentialStore.credential)),
+    )
+    // 门控：通知通道是用户域能力，admin 上下文不建立/不订阅（与既有语义一致）
     const isGateOpen = computed(() => (enabled ? enabled.value : true))
-    const isEnabled = computed(() => Boolean(accessToken.value) && isGateOpen.value)
+    const isEnabled = computed(() => hasToken.value && isGateOpen.value)
+    const isConnected = realtimeSignalReady
+    const isReady = computed(() => isEnabled.value && realtimeSignalReady.value)
 
-    const removeNotificationListener = () => {
-      if (!socket.value || !notificationHandler.value) {
-        notificationHandler.value = null
+    let unsubscribe: (() => void) | null = null
+
+    const subscribeToNotifications = (callback: NotificationHandler<TNotification>) => {
+      if (!isEnabled.value) {
+        console.warn(options.subscribeFailureLogMessage, 'notification channel gated off')
         return
       }
-
-      socket.value.off(options.notificationEvent, notificationHandler.value)
-      notificationHandler.value = null
-    }
-
-    const subscribeNotifications = () => {
-      if (!socket.value?.connected || !isEnabled.value || subscribedChannel.value) {
-        return
-      }
-
-      socket.value.timeout(SUBSCRIBE_ACK_TIMEOUT_MS).emit(
-        options.subscribeEvent,
-        (error: Error | null, response?: SubscriptionAck) => {
-          if (error || !response?.ok || !response.channel) {
-            subscribedChannel.value = ''
-            console.warn(options.subscribeFailureLogMessage, error || response)
-            return
-          }
-
-          subscribedChannel.value = response.channel
-        },
-      )
-    }
-
-    const unsubscribeNotifications = () => {
-      if (!socket.value || !subscribedChannel.value) {
-        subscribedChannel.value = ''
-        return
-      }
-
-      if (socket.value.connected) {
-        socket.value.emit(options.unsubscribeEvent)
-      }
-
-      subscribedChannel.value = ''
-    }
-
-    const updateSocketAuth = () => {
-      if (!socket.value) {
-        return
-      }
-
-      socket.value.auth = {
-        token: accessToken.value,
-      }
-    }
-
-    const initializeSocket = () => {
-      if (socket.value || !isEnabled.value) {
-        return
-      }
-
-      socket.value = io(socketConnectionUrl, {
-        auth: (callback) => {
-          callback({
-            token: accessToken.value,
-          })
-        },
-        path: socketPath,
-        // Avoid polling->websocket upgrade races; App.vue already falls back to HTTP polling.
-        transports: ['websocket'],
-        reconnection: true,
-        reconnectionDelay: 1000,
-        reconnectionDelayMax: 5000,
-        reconnectionAttempts: 5,
+      unsubscribe?.()
+      unsubscribe = subscribeRealtimeSignal(({ signal, payload }) => {
+        if (signal !== signalName) return
+        console.log(options.receiveLogMessage, payload)
+        callback(payload as TNotification)
       })
-
-      socket.value.on('connect', () => {
-        isConnected.value = true
-        subscribedChannel.value = ''
-        console.log(options.connectLogMessage)
-        subscribeNotifications()
-      })
-
-      socket.value.on('disconnect', () => {
-        isConnected.value = false
-        subscribedChannel.value = ''
-        console.log('[WebSocket] Disconnected')
-      })
-
-      socket.value.on('connect_error', (error) => {
-        isConnected.value = false
-        subscribedChannel.value = ''
-        console.error('[WebSocket] Connection error:', error)
-      })
-    }
-
-    const subscribeToNotifications = (callback: (notification: TNotification) => void) => {
-      if (!socket.value) {
-        initializeSocket()
-      }
-
-      if (!socket.value) {
-        return
-      }
-
-      removeNotificationListener()
-
-      const handler = (notification: TNotification) => {
-        console.log(options.receiveLogMessage, notification)
-        callback(notification)
-      }
-
-      notificationHandler.value = handler
-      socket.value.on(options.notificationEvent, handler)
     }
 
     const disconnect = () => {
-      if (!socket.value) {
-        return
-      }
-
-      removeNotificationListener()
-      unsubscribeNotifications()
-      socket.value.disconnect()
-      socket.value = null
-      isConnected.value = false
-      subscribedChannel.value = ''
+      unsubscribe?.()
+      unsubscribe = null
     }
 
-    watch(
-      [isEnabled, accessToken],
-      ([enabled, nextToken], oldValue) => {
-        const previousToken = oldValue?.[1]
+    /** 兼容旧接口：连接由 App.vue 统一建立，这里无事可做。 */
+    const initializeSocket = () => {}
 
-        // 门控关闭（如进入 admin 上下文）或令牌失效：断开并停止一切订阅。
-        if (!enabled || !nextToken) {
-          disconnect()
-          return
-        }
-
-        if (!socket.value) {
-          initializeSocket()
-          return
-        }
-
-        updateSocketAuth()
-
-        if (previousToken && previousToken !== nextToken && socket.value.connected) {
-          subscribedChannel.value = ''
-          socket.value.disconnect()
-          socket.value.connect()
-          return
-        }
-
-        if (!socket.value.connected) {
-          socket.value.connect()
-          return
-        }
-
-        subscribeNotifications()
-      },
-      { immediate: true },
-    )
-
-    onUnmounted(() => {
-      disconnect()
-    })
+    onUnmounted(disconnect)
 
     return {
       isConnected,
       isEnabled,
-      isReady: computed(() => isEnabled.value && isConnected.value && Boolean(subscribedChannel.value)),
+      isReady,
       initializeSocket,
       subscribeToNotifications,
       disconnect,

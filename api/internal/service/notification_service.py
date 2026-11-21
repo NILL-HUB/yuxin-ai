@@ -58,6 +58,25 @@ class NotificationService:
             notification_type="document",
         )
 
+        # 统一实时信号（单一推送入口）：索引/渲染/视频编辑完成都经这里通知前端。
+        # 失败只记日志——通知落库已完成，推送失败不能影响主流程。
+        try:
+            from internal.schema.document_index_notification_schema import (
+                DocumentIndexNotificationSchema,
+            )
+            from internal.service.realtime_signal_service import (
+                SIGNAL_DOCUMENT_INDEX,
+                publish_realtime_signal,
+            )
+
+            publish_realtime_signal(
+                user_id,
+                SIGNAL_DOCUMENT_INDEX,
+                DocumentIndexNotificationSchema().dump(notification),
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("文档索引通知实时推送失败", exc_info=True)
+
         return notification
 
     def get_user_notifications(

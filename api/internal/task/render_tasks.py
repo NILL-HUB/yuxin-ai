@@ -121,10 +121,6 @@ def _notify_render_finished(*, account_id: str, name: str, result: dict | None) 
     """
     try:
         from app.http.module import injector
-        from internal.lib.websocket_manager import ws_manager
-        from internal.schema.document_index_notification_schema import (
-            DocumentIndexNotificationSchema,
-        )
         from internal.service.notification_service import NotificationService
 
         if result:
@@ -146,11 +142,9 @@ def _notify_render_finished(*, account_id: str, name: str, result: dict | None) 
             status=status,
             error_message=error_message,
         )
-        payload = DocumentIndexNotificationSchema().dump(notification)
-        ws_manager.emit_notification_to_user(
-            str(account_id), payload, event="document_index_notification"
-        )
-        logger.info("渲染完成通知已推送 account_id=%s status=%s", account_id, status)
+        # 实时推送由 NotificationService.create_notification 统一发出（单一入口），
+        # 这里不再单独 emit，避免同一信号发两次。
+        logger.info("渲染完成通知已创建 account_id=%s status=%s id=%s", account_id, status, notification.id)
     except Exception:
         logger.warning("渲染完成回链失败 account_id=%s", account_id, exc_info=True)
 

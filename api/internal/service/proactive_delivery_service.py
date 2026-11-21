@@ -33,15 +33,6 @@ DELIVERY_LEVEL_STRONG = 3
 
 MAX_DELIVERY_LEVEL = DELIVERY_LEVEL_STRONG
 
-# 站内实时提醒的事件名与房间前缀（前端 hook 必须与此保持一致）
-PROACTIVE_FEED_EVENT = "proactive_feed_notification"
-PROACTIVE_FEED_ROOM_PREFIX = "proactive:"
-
-
-def proactive_feed_room(account_id: Any) -> str:
-    """账号维度的主动动态房间键（订阅端与投递端共用，禁止各自拼接）。"""
-    return f"{PROACTIVE_FEED_ROOM_PREFIX}{account_id}"
-
 
 @dataclass
 class DeliveryOutcome:
@@ -128,10 +119,14 @@ class ProactiveDeliveryService:
         if not account_id:
             return False, "missing_account"
         try:
-            from internal.lib.websocket_manager import ws_manager
+            from internal.service.realtime_signal_service import (
+                SIGNAL_PROACTIVE_FEED,
+                publish_realtime_signal,
+            )
 
-            ws_manager.emit_notification_to_user(
-                proactive_feed_room(account_id),
+            publish_realtime_signal(
+                account_id,
+                SIGNAL_PROACTIVE_FEED,
                 {
                     "id": str(getattr(item, "id", "") or ""),
                     "kind": getattr(item, "kind", "") or "system",
@@ -143,7 +138,6 @@ class ProactiveDeliveryService:
                     "requires_ack": level >= DELIVERY_LEVEL_STRONG,
                     "created_at": self._iso(getattr(item, "created_at", None)),
                 },
-                event=PROACTIVE_FEED_EVENT,
             )
             return True, ""
         except Exception as exc:  # 通道不可用 → 降级为纯动态流

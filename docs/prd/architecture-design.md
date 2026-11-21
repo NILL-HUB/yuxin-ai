@@ -586,6 +586,13 @@ checkpoint 有 TTL（默认 3 天）+ 单线程保留最近 50 个，会话彻�
 
 禁止事项：新增状态类能力时直接写 `setInterval`；为同一业务域新建第二个 socket 事件/房间；把逐帧进度（token/答案增量）接到信号通道（仍走 SSE/run 事件流）。
 
+**会话级通知并入（2026-11-22 第二批）**：文档索引/渲染结果、Agent 构建完成、成品就绪、小钰主动动态原本各建一条 Socket.IO 连接（每窗口 4 条），现全部改走同一 `realtime_signal`：
+
+- 后端发布点：`NotificationService.create_notification`（渲染/视频编辑/索引结果的**单一入口**）、`app_task`（Agent 构建完成）、`artifact_notification_service`（成品就绪）、`proactive_delivery_service`（主动动态）；`render_tasks` / `video_edit_tasks` 不再单独 emit（避免同一信号发两次）。
+- 前端：`createNotificationWebSocket` 改为「按 signal 过滤统一连接」，4 个 hook（document/agent/artifact/proactive）与 `App.vue` 的接口不变；signal 名沿用 `document_index_notification` / `agent_notification` / `artifact_ready` / `proactive_feed_notification`。
+- 删除：4 组独立订阅 handler 与注册项、`ws_manager.emit_notification_to_user`、`proactive_feed_room`、以及前端 4 条独立连接实现（旧 hook 测试合并为 `use-notification-websocket.spec.ts`）。
+- 结果：每窗口 Socket.IO 连接数 **6 → 2**（统一实时信号 + 实时语音独立连接）；设备定向通知仍保留 `device:<id>` 房间（按设备隔离 + 归属校验，语义不同）。
+
 ## 6. 设计原则
 
 ### 6.1 默认简单，必要时复杂

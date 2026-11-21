@@ -24,10 +24,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["ARTIFACT_READY_EVENT", "notify_artifact_ready"]
+__all__ = ["notify_artifact_ready"]
 
-# 前端监听的事件名（socket.io）
-ARTIFACT_READY_EVENT = "artifact_ready"
 
 
 def notify_artifact_ready(
@@ -163,20 +161,23 @@ def _push_artifact_ready(
     tool: str,
     title: str,
 ) -> bool:
-    """经 Socket.IO 推送成品就绪事件（当前在线用户免刷新即可看到）。
+    """推送成品就绪事件（当前在线用户免刷新即可看到）。
 
-    房间名必须与订阅处理器一致（`artifact:<account_id>`）——
-    用账号 id 直接当 room 会推给「文档索引通知」的订阅者，前端收不到。
+    走统一实时信号通道（`realtime:<account_id>` + `SIGNAL_ARTIFACT_READY`），
+    不再单独维护 `artifact:` 房间——前端所有会话级通知共用一条连接。
     """
     if not str(account_id or "").strip():
         return False
 
     try:
-        from internal.extension.socketio_extension import get_redis_manager
+        from internal.service.realtime_signal_service import (
+            SIGNAL_ARTIFACT_READY,
+            publish_realtime_signal,
+        )
 
-        manager = get_redis_manager()
-        manager.emit(
-            ARTIFACT_READY_EVENT,
+        publish_realtime_signal(
+            account_id,
+            SIGNAL_ARTIFACT_READY,
             {
                 "message_id": str(message_id or ""),
                 "conversation_id": str(conversation_id or ""),
@@ -184,7 +185,6 @@ def _push_artifact_ready(
                 "tool": str(tool or ""),
                 "title": str(title or "") or str(artifact.get("name") or ""),
             },
-            room=f"artifact:{account_id}",
         )
         return True
     except Exception:

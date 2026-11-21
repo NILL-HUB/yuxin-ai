@@ -156,22 +156,21 @@ def test_persist_skips_when_message_id_missing(monkeypatch):
     ) is False
 
 
-def test_push_sends_to_artifact_room(monkeypatch):
-    """房间名必须是 artifact:<account_id>，与订阅处理器一致。
+def test_push_sends_unified_realtime_signal(monkeypatch):
+    """成品就绪走统一实时信号（账号房间 + artifact_ready signal）。
 
-    推错 room 前端收不到——这是「代码全对但功能不可见」的典型断链，
-    故用断言锁死房间名。
+    2026-11-22 起不再使用独立的 `artifact:<account_id>` 房间：所有会话级通知
+    共用一条连接，signal 由服务端区分；这里锁死信号名与账号，防断链。
     """
     captured = {}
 
-    class _Manager:
-        def emit(self, event, data, room=None):
-            captured["event"] = event
-            captured["data"] = data
-            captured["room"] = room
+    def _publish(account_id, signal, payload=None):
+        captured["account_id"] = account_id
+        captured["signal"] = signal
+        captured["data"] = payload or {}
 
     monkeypatch.setattr(
-        "internal.extension.socketio_extension.get_redis_manager", lambda: _Manager()
+        "internal.service.realtime_signal_service.publish_realtime_signal", _publish
     )
 
     ok = ans._push_artifact_ready(
@@ -180,8 +179,8 @@ def test_push_sends_to_artifact_room(monkeypatch):
     )
 
     assert ok is True
-    assert captured["event"] == ans.ARTIFACT_READY_EVENT
-    assert captured["room"] == "artifact:acc-1"
+    assert captured["account_id"] == "acc-1"
+    assert captured["signal"] == "artifact_ready"
     assert captured["data"]["message_id"] == "m1"
     assert captured["data"]["artifact"]["url"] == "https://cdn.example.com/a.mp4"
 
@@ -189,11 +188,11 @@ def test_push_sends_to_artifact_room(monkeypatch):
 def test_push_failure_is_swallowed(monkeypatch):
     """推送失败不得把已成功的任务带崩。"""
 
-    def _boom():
+    def _boom(*args, **kwargs):
         raise RuntimeError("redis down")
 
     monkeypatch.setattr(
-        "internal.extension.socketio_extension.get_redis_manager", _boom
+        "internal.service.realtime_signal_service.publish_realtime_signal", _boom
     )
 
     assert ans._push_artifact_ready(

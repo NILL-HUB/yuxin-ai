@@ -210,9 +210,13 @@ def test_socketio_extension_should_align_cors_settings_with_http_defaults(monkey
 
     app = socketio_extension.init_socketio_asgi(object(), flask_config)
 
+    # Socket.IO 额外放行 Electron 本地 Origin（file:// 页面握手为 null/file://），
+    # HTTP CORS 白名单不受影响
     assert asgi_calls[0]["cors_allowed_origins"] == [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "null",
+        "file://",
     ]
     assert asgi_calls[0]["async_mode"] == "asgi"
     assert asgi_calls[0]["cors_credentials"] is True

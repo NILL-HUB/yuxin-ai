@@ -22,7 +22,6 @@ class TestAutoCreateAppTask:
         """测试auto_create_app是否创建通知"""
         mock_app_service = Mock()
         mock_notification_service = Mock()
-        mock_ws_manager = Mock()
         mock_app = SimpleNamespace(id=self.app_id, name=self.app_name)
         mock_app_service.auto_create_app.return_value = mock_app
         mock_notification = AgentNotificationEntity(
@@ -39,8 +38,8 @@ class TestAutoCreateAppTask:
         )
 
         with patch("app.http.module.injector", injector), patch(
-            "internal.lib.websocket_manager.ws_manager",
-            mock_ws_manager,
+            "internal.service.realtime_signal_service.publish_realtime_signal",
+            lambda *args, **kwargs: None,
         ):
             auto_create_app.run(self.app_name, self.description, self.account_id)
 
@@ -57,7 +56,6 @@ class TestAutoCreateAppTask:
         """测试auto_create_app是否通过WebSocket发送通知"""
         mock_app_service = Mock()
         mock_notification_service = Mock()
-        mock_ws_manager = Mock()
         mock_app = SimpleNamespace(id=self.app_id, name=self.app_name)
         mock_app_service.auto_create_app.return_value = mock_app
         mock_notification = AgentNotificationEntity(
@@ -73,23 +71,27 @@ class TestAutoCreateAppTask:
             get=lambda cls: mock_app_service if cls.__name__ == "AppService" else mock_notification_service
         )
 
+        signals = []
+
+        def _publish(account_id, signal, payload=None):
+            signals.append((account_id, signal, payload or {}))
+
         with patch("app.http.module.injector", injector), patch(
-            "internal.lib.websocket_manager.ws_manager",
-            mock_ws_manager,
+            "internal.service.realtime_signal_service.publish_realtime_signal",
+            _publish,
         ):
             auto_create_app.run(self.app_name, self.description, self.account_id)
 
-        expected_key = f"agent:{self.account_id}"
-        mock_ws_manager.emit_notification_to_user.assert_called_once()
-        call_args = mock_ws_manager.emit_notification_to_user.call_args
-        assert call_args[0][0] == expected_key
-        assert call_args[1]["event"] == "agent_notification"
+        assert len(signals) == 1
+        account_id, signal, payload = signals[0]
+        assert str(account_id) == str(self.account_id)
+        assert signal == "agent_notification"
+        assert str(payload["app_id"]) == str(self.app_id)
 
     def test_auto_create_app_websocket_key_format(self, setup):
         """测试WebSocket通知键格式是否正确"""
         mock_app_service = Mock()
         mock_notification_service = Mock()
-        mock_ws_manager = Mock()
         mock_app = SimpleNamespace(id=self.app_id, name=self.app_name)
         mock_app_service.auto_create_app.return_value = mock_app
         mock_notification = AgentNotificationEntity(
@@ -105,15 +107,17 @@ class TestAutoCreateAppTask:
             get=lambda cls: mock_app_service if cls.__name__ == "AppService" else mock_notification_service
         )
 
+        signals = []
+
         with patch("app.http.module.injector", injector), patch(
-            "internal.lib.websocket_manager.ws_manager",
-            mock_ws_manager,
+            "internal.service.realtime_signal_service.publish_realtime_signal",
+            lambda account_id, signal, payload=None: signals.append((account_id, signal)),
         ):
             auto_create_app.run(self.app_name, self.description, self.account_id)
 
-        key = mock_ws_manager.emit_notification_to_user.call_args[0][0]
-        assert key.startswith("agent:")
-        assert str(self.account_id) in key
+        assert len(signals) == 1
+        assert str(signals[0][0]) == str(self.account_id)
+        assert signals[0][1] == "agent_notification"
 
     def test_auto_create_app_error_handling(self, setup):
         """测试auto_create_app错误处理"""

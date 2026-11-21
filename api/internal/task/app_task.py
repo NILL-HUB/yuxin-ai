@@ -39,8 +39,11 @@ def auto_create_app(
     from app.http.module import injector
     from internal.service import AppService
     from internal.service.notification_service import NotificationService
-    from internal.lib.websocket_manager import ws_manager
     from internal.schema.agent_notification_schema import AgentNotificationSchema
+    from internal.service.realtime_signal_service import (
+        SIGNAL_AGENT_NOTIFICATION,
+        publish_realtime_signal,
+    )
 
     app_service = injector.get(AppService)
     notification_service = injector.get(NotificationService)
@@ -61,11 +64,12 @@ def auto_create_app(
             app_name=app.name,
         )
 
-        # 通过 WebSocket 推送通知
+        # 统一实时信号（前端所有会话级通知共用一条连接）
         schema = AgentNotificationSchema()
         notification_data = schema.dump(notification)
-        agent_notification_key = f"agent:{account_id}"
-        ws_manager.emit_notification_to_user(agent_notification_key, notification_data, event="agent_notification")
+        publish_realtime_signal(
+            account_id, SIGNAL_AGENT_NOTIFICATION, notification_data
+        )
 
         logger.info("Created and emitted notification for agent %s", app.id)
     except Exception as e:

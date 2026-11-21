@@ -39,6 +39,12 @@ SIGNAL_APPROVALS = "approvals"  # 审批待办数量变化
 SIGNAL_TOOL_CONFIRMATION = "tool_confirmation"  # 工具待确认出现/被处理
 SIGNAL_CHAT_QUEUE = "chat_queue"  # 对话消息队列变化
 SIGNAL_BACKGROUND_TASKS = "background_tasks"  # 后台任务进度/终态
+# 会话级通知（2026-11-22 并入统一通道：原 5 条独立 Socket.IO 连接收敛为 1 条）
+SIGNAL_DOCUMENT_INDEX = "document_index_notification"  # 文档索引/渲染/视频编辑结果
+SIGNAL_AGENT_NOTIFICATION = "agent_notification"  # Agent 构建完成
+SIGNAL_ARTIFACT_READY = "artifact_ready"  # 异步成品就绪回填
+SIGNAL_PROACTIVE_FEED = "proactive_feed_notification"  # 小钰主动动态
+# 设备通道（device:<id>）仍独立：按设备而非账号隔离，且需设备归属校验。
 
 
 def realtime_room(account_id: UUID | str) -> str:

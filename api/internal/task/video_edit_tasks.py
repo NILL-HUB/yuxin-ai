@@ -120,10 +120,6 @@ def notify_video_edit_failed(
         from uuid import UUID
 
         from app.http.module import injector
-        from internal.lib.websocket_manager import ws_manager
-        from internal.schema.document_index_notification_schema import (
-            DocumentIndexNotificationSchema,
-        )
         from internal.service.notification_service import NotificationService
 
         notification = injector.get(NotificationService).create_notification(
@@ -136,11 +132,8 @@ def notify_video_edit_failed(
             status="error",
             error_message=str(error_message or "视频处理失败")[:500],
         )
-        payload = DocumentIndexNotificationSchema().dump(notification)
-        ws_manager.emit_notification_to_user(
-            str(account_id), payload, event="document_index_notification"
-        )
-        logger.info("视频编辑失败已回告 account_id=%s tool=%s", account_id, tool)
+        # 实时推送由 NotificationService.create_notification 统一发出
+        logger.info("视频编辑失败已回告 account_id=%s tool=%s id=%s", account_id, tool, notification.id)
     except Exception:
         logger.warning("视频编辑失败回告推送失败 account_id=%s", account_id, exc_info=True)
 

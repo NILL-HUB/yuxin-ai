@@ -5,8 +5,7 @@ from uuid import uuid4
 from internal.exception import UnauthorizedException
 from internal.extension.websocket_handlers import (
     handle_connect,
-    handle_subscribe_agent_notification,
-    handle_subscribe_document_index_notification,
+    handle_subscribe_realtime,
     register_socketio_handlers,
 )
 
@@ -49,7 +48,8 @@ def test_handle_connect_should_reject_invalid_token(monkeypatch):
     assert result is False
 
 
-def test_handle_subscribe_document_notification_should_ack_with_server_channel(monkeypatch):
+def test_handle_subscribe_realtime_should_enter_account_room(monkeypatch):
+    """统一实时信号：单房间 realtime:<account_id>（所有会话级通知共用）。"""
     account_id = uuid4()
     subscribe_calls: list[tuple[str, str]] = []
     room_calls: list[tuple[str, str]] = []
@@ -69,42 +69,15 @@ def test_handle_subscribe_document_notification_should_ack_with_server_channel(m
         lambda: SimpleNamespace(enter_room=fake_enter_room),
     )
 
-    result = _run(handle_subscribe_document_index_notification("sid-3", None))
+    result = _run(handle_subscribe_realtime("sid-3", None))
 
-    assert result == {"ok": True, "channel": str(account_id)}
-    assert subscribe_calls == [("sid-3", str(account_id))]
-    assert room_calls == [("sid-3", str(account_id))]
-
-
-def test_handle_subscribe_agent_notification_should_ack_with_prefixed_channel(monkeypatch):
-    account_id = uuid4()
-    subscribe_calls: list[tuple[str, str]] = []
-    room_calls: list[tuple[str, str]] = []
-
-    async def fake_enter_room(sid, room):
-        room_calls.append((sid, room))
-
-    monkeypatch.setattr(
-        "internal.extension.websocket_handlers.ws_manager",
-        SimpleNamespace(
-            get_connection=lambda sid: SimpleNamespace(account_id=account_id, sid=sid),
-            subscribe_notification=lambda sid, channel: subscribe_calls.append((sid, channel)),
-        ),
-    )
-    monkeypatch.setattr(
-        "internal.extension.socketio_extension.get_socketio",
-        lambda: SimpleNamespace(enter_room=fake_enter_room),
-    )
-
-    result = _run(handle_subscribe_agent_notification("sid-4", None))
-
-    expected_channel = f"agent:{account_id}"
+    expected_channel = f"realtime:{account_id}"
     assert result == {"ok": True, "channel": expected_channel}
-    assert subscribe_calls == [("sid-4", expected_channel)]
-    assert room_calls == [("sid-4", expected_channel)]
+    assert subscribe_calls == [("sid-3", expected_channel)]
+    assert room_calls == [("sid-3", expected_channel)]
 
 
-def test_handle_subscribe_document_notification_should_reject_unauthenticated_sid(monkeypatch):
+def test_handle_subscribe_realtime_should_reject_unauthenticated_sid(monkeypatch):
     monkeypatch.setattr(
         "internal.extension.websocket_handlers.ws_manager",
         SimpleNamespace(
@@ -113,7 +86,7 @@ def test_handle_subscribe_document_notification_should_reject_unauthenticated_si
         ),
     )
 
-    result = _run(handle_subscribe_document_index_notification("sid-5", None))
+    result = _run(handle_subscribe_realtime("sid-5", None))
 
     assert result == {"ok": False, "error": "unauthorized"}
 
@@ -136,16 +109,10 @@ def test_register_socketio_handlers_should_bind_expected_events():
         ("disconnect", "handle_disconnect"),
         ("subscribe_message", "handle_subscribe_message"),
         ("unsubscribe_message", "handle_unsubscribe_message"),
-        ("subscribe_document_index_notification", "handle_subscribe_document_index_notification"),
-        ("unsubscribe_document_index_notification", "handle_unsubscribe_document_index_notification"),
-        ("subscribe_agent_notification", "handle_subscribe_agent_notification"),
-        ("unsubscribe_agent_notification", "handle_unsubscribe_agent_notification"),
-        ("subscribe_artifact_notification", "handle_subscribe_artifact_notification"),
-        ("unsubscribe_artifact_notification", "handle_unsubscribe_artifact_notification"),
+        # 统一实时信号（会话级通知 + 状态信号共用一个房间）
+        ("subscribe_realtime", "handle_subscribe_realtime"),
+        ("unsubscribe_realtime", "handle_unsubscribe_realtime"),
         # 设备定向通知（手机端遥控）：房间 device:<device_id>，订阅前校验设备归属
         ("subscribe_device_notification", "handle_subscribe_device_notification"),
         ("unsubscribe_device_notification", "handle_unsubscribe_device_notification"),
-        # 小钰动态实时提醒（L2 起）：房间 proactive:<account_id>
-        ("subscribe_proactive_feed_notification", "handle_subscribe_proactive_feed_notification"),
-        ("unsubscribe_proactive_feed_notification", "handle_unsubscribe_proactive_feed_notification"),
     ]

@@ -817,20 +817,9 @@ end
             logger.warning("_publish_failure_streak: 写入失败（不影响停用逻辑）", exc_info=True)
 
     def _push_notification(self, task: ScheduleTask, run: ScheduleTaskRun) -> None:
-        try:
-            from internal.lib.websocket_manager import ws_manager
-
-            payload = {
-                "type": "schedule_task",
-                "title": f"定时任务「{task.name}」{'执行成功' if run.status == ScheduleRunStatus.SUCCESS.value else '执行失败'}",
-                "summary": run.result_summary or run.error_message or "",
-                "task_id": str(task.id),
-                "run_id": str(run.id),
-                "status": run.status,
-            }
-            ws_manager.emit_notification_to_user(str(task.account_id), payload, event="schedule_task_result")
-        except Exception as exc:
-            logger.warning("定时任务结果推送失败: %s", exc)
+        # 站内实时通道（旧 schedule_task_result 事件）历史上没有前端消费者，
+        # 2026-11-22 统一实时信号时移除，避免"推了没人收"的死通道；
+        # 定时任务结果通过系统推送（个推/友盟）与页面数据触达。
 
         # 系统推送（个推为主/友盟为辅）：离线手机也能收到任务结果。
         # 未启用/未注册令牌时静默跳过；任何异常都不影响调度主流程。

@@ -154,21 +154,6 @@ class WebSocketManager:
 
         logging.info(f"[WS] sid={sid} unsubscribed from notifications for user={user_id}")
 
-    def emit_notification_to_user(self, user_id: str, notification_data: dict, event: str = "document_index_notification") -> None:
-        from internal.extension.socketio_extension import get_redis_manager
-
-        try:
-            manager = get_redis_manager()
-        except Exception as exc:
-            logging.warning(f"[WS] RedisManager 不可用，跳过 {event} for user={user_id}: {exc}")
-            return
-
-        try:
-            manager.emit(event, notification_data, room=user_id)
-            logging.debug(f"[WS] Emitted {event} to room={user_id}")
-        except Exception as e:
-            logging.error(f"[WS] Failed to emit {event} to room={user_id}: {e}")
-
     def emit_to_device(self, device_id: str, notification_data: dict, event: str = "device_notification") -> None:
         """向订阅了指定设备的连接推送（房间 device:<device_id>）。
 
