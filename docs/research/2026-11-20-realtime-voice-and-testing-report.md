@@ -430,7 +430,7 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 | 会员 / 兑换码 | ✅ 兑换闭环（在线支付暂不接） | 兑换 1000 算力+7 天会员、二次兑换被拒 | 在线支付需企业资质，用户确认暂不接入；兑换码为唯一路径 |
 | 审批中心 | ✅ 可交付 | 工具确认、主动式动态、结果反馈按钮 | — |
 | 回收站 | ✅（早前实测） | 删除→恢复→彻底删除 | — |
-| 设备 / 桌面端 | ✅ 可交付（两种模式已实测） | §5.21：设备在线 + bridge `/exec` 52–78ms 返回主机名、`/file` 列真实目录；云端目标正确拒绝隐式挑设备 | `/system` 经 bridge 401（systemToken 与 exec token 不同源）；家目录执行跳过写前快照 |
+| 设备 / 桌面端 | ✅ 可交付（两种模式已实测；1 处 bridge token bug 已修，需重发客户端） | §5.21：设备在线 + bridge `/exec` 52–78ms 返回主机名、`/file` 列真实目录；云端目标正确拒绝隐式挑设备；系统信息类工具 401 根因已定位并修复（`fe69b71a`） | 修复需重启/重发桌面端生效；家目录执行跳过写前快照 |
 | 用户端接口层 | ✅ 86 个 GET 全可用 | 04:40 扫描：87 个中 15 个预期 403（管理员专属）、1 个 ReadTimeout；**已删除该零调用方接口**（下条） | — |
 
 **零调用方接口清理（2026-11-21 05:40）**：`GET /memory/user-model/predict` 是唯一 ReadTimeout 项。核查：`ui/src` 全仓 0 命中、无测试引用，只被离线 Celery 评估任务（`proactive_user_model_tasks`）直接调 service，**HTTP 路由零消费方**；且内部同步 LLM 调用无接口级预算，模型慢时用户会卡 60s+。按死代码规则删除路由（service/预测器保留给离线任务），验证：带 token 请求返回 404「接口不存在」，`py_compile` 通过。用户端 GET 接口由 87 → 86，全部有明确状态。
@@ -610,9 +610,9 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 | 设备（本机执行） | 后端 `resolve_desktop_bridge(account_id)` 解密设备凭证 → 直连 bridge | ✅ `/exec` 执行 `echo desk-bridge-ok && hostname` → `WIN-SKJR7V57HO7`，**52–78ms**，shell=gitbash，cwd=`C:\Users\Administrator`；`/file op=list` 返回真实家目录条目 |
 | 云端（禁止隐式挑设备） | 注入 `ExecutionTarget.cloud()` 后再解析 | ✅ 返回 `None`，文案「没找到可用的本机连接…请打开桌面客户端并保持登录，或先在设备列表里选一台设备」——不会静默换到本机执行 |
 
-**发现的小缺口（记录，不阻塞）**：
-1. `POST /system`（系统信息）返回 **401**：bridge 的 `/system` 使用独立的 `systemToken`，而 `resolve_desktop_bridge` 只返回 exec token → 系统信息能力经 bridge 不可达（`/exec`、`/file`、`/snapshot` 均正常）。
-2. `/exec` 在**家目录**等大目录执行时返回 `snapshot.status=skipped_too_large`：不做写前快照 → 该次命令改坏文件无法用 `os_snapshot` 回滚。提示文案已建议把 `working_dir` 指向具体目录，属「可预期降级」。
+**发现并修复的真实 bug（`fe69b71a`）**：工具层 `os_system_inspect`（经 `/system`）报 `desktop_unauthorized: unauthorized`，而 `/exec`、`/file` 正常。根因：`desktop/main.js` 启动 bridge 时只显式传了 file/recycle/snapshot/exec 的 token；`/system`、`/cleanup`、`/mover`、`/defrag` 回退到 `process.env.OS_AUTOMATION_TOKEN`——Electron 主进程没有该 env（token 只注入 worker 子进程）→ 转发 `Authorization: Bearer `（空）→ 401。**影响面**：系统信息/进程/注册表只读、垃圾清理、应用搬家、碎片整理这些本机工具**全部不可用**，而设备显示在线（用户只会看到"未连接/凭据过期"，无法自查）。修复：bridge 统一 `osToken` 回退 + main.js 显式传 `tokens.os`，回归测试断言 `/system` 上游收到正确 Bearer（12 passed）。⚠️ 桌面端为主进程代码，需重启/重发桌面端生效。
+
+**仍存在的降级**：`/exec` 在**家目录**等大目录执行时返回 `snapshot.status=skipped_too_large`：不做写前快照 → 该次命令改坏文件无法用 `os_snapshot` 回滚。提示文案已建议把 `working_dir` 指向具体目录，属「可预期降级」。
 
 > 在线支付：用户确认**暂不接入**（缺企业资质），兑换码闭环保留为唯一充值/开通路径。
 
