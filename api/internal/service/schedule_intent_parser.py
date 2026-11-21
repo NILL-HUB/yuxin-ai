@@ -131,9 +131,12 @@ class ScheduleIntentParser:
     def humanize(self, cron_expression: str) -> str:
         """把 6 段秒级 cron 转成中文时间描述。
 
-        优先识别常见模式（每X秒/每分钟/每N分钟/每小时/每天/每周/每月）；
-        无法识别时，用 croniter 取接下来 3 次执行时间（UTC 基准）兜底，
-        并转为 Asia/Shanghai 本地时区展示。
+        优先识别常见模式（每X秒/每分钟/每N分钟/每小时/每天/每周/每月/每年/
+        小时区间）；无法识别时只给**纯描述**（`自定义周期（<cron>）`）。
+
+        ⚠️ 本方法的返回值会存进 `schedule_task.cron_humanized`，是**创建时的一次性
+        快照**；因此绝不能嵌入"下次执行 <日期>"这类动态值——否则列表会长期显示
+        过去时刻（2026-11-21 实测）。下次执行的唯一权威是 API 的 `next_run_at`。
         """
         cron_expression = cron_expression.strip()
         parts = cron_expression.split()
@@ -178,20 +181,38 @@ class ScheduleIntentParser:
         dom_fixed = dom.isdigit() or ("," in dom and all(tok.isdigit() for tok in dom.split(",")))
         if all(is_num(tok) for tok in (second, minute, hour)) and dom_fixed and all_star(month, dow):
             return f"每月{self._dom_desc(dom)} {int(hour):02d}:{int(minute):02d}:{int(second):02d}"
-        # 兜底：接下来 3 次执行时间（按**业务时区**解释 cron，与调度器同源）
-        #
-        # 历史缺陷：此处曾把 cron 当 UTC 解释、再把结果硬转 Asia/Shanghai，与
-        # 调度器 `ScheduleTaskService.compute_next_run_at`（`_to_business_aware`
-        # 后交 croniter）不一致——非上海时区的部署会显示错误的下次执行时间。
-        from internal.service.schedule_task_service import _app_timezone
+        # 年周期（每年某月某日某时）：生日/年检这类最容易被兜底成 cron 原文
+        if (
+            all(is_num(tok) for tok in (second, minute, hour))
+            and dom.isdigit()
+            and month.isdigit()
+            and all_star(dow)
+        ):
+            return f"每年{int(month)}月{int(dom)}日 {int(hour):02d}:{int(minute):02d}"
 
-        base = datetime.now(UTC).astimezone(_app_timezone())
-        iterator = croniter(cron_expression, base, second_at_beginning=True)
-        formatted = "、".join(
-            item.astimezone(_app_timezone()).strftime("%Y-%m-%d %H:%M:%S")
-            for item in (iterator.get_next(datetime) for _ in range(3))
-        )
-        return f"下次执行：{formatted}"
+        # 小时区间/集合（如 9-21、9,12,18）且其余通配 → 「每天 9:00 到 21:00 每小时」，
+        # 比直接甩 cron 原文对普通用户可读得多。
+        if (
+            is_num(second)
+            and is_num(minute)
+            and re.fullmatch(r"\d{1,2}(-\d{1,2})?(,\d{1,2}(-\d{1,2})?)*", hour)
+            and all_star(dom, month, dow)
+        ):
+            parts = hour.split(",")
+            suffix = "" if int(minute) == 0 else f"（第 {int(minute)} 分）"
+            if "-" in hour and len(parts) == 1:
+                start, end = hour.split("-")
+                return f"每天 {int(start)}:00 到 {int(end)}:00 每小时{suffix}"
+            return f"每天 {hour.replace(',', '/')} 点每小时{suffix}"
+
+        # 兜底：只给**纯描述**，不写入"下次执行"时间快照。
+        #
+        # 历史缺陷（2026-11-21 实测）：此兜底曾把「接下来 3 次执行时间」写进
+        # `cron_humanized` 存库；该字段是**创建时的一次性快照**，之后永不重算，
+        # 于是侧边栏长期显示「下次执行：2026-11-20 21:00:00…」这类过去时刻，
+        # 用户会以为任务停摆（实际调度正常、run_count 在涨）。
+        # 下次执行时间是动态值，唯一权威是 API 的 `next_run_at`（每次实时计算）。
+        return f"自定义周期（{cron_expression}）"
 
     def _weekday_desc(self, dow: str) -> str:
         """周位数值映射：1=周一..7=周日/0=周日，支持逗号列表与区间"""

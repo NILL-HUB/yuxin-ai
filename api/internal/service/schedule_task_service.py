@@ -438,8 +438,10 @@ class ScheduleTaskService(BaseService):
         列表却因本方法不识别而落回裸 `0 */3 * * * *`（2026-10-12 实测，
         Agent 自建的自拉起任务即此形态）。
 
-        无法识别时由解析器给出「下次执行：<3 个时刻>」兜底；表达式非法
+        无法识别时由解析器给出纯描述「自定义周期（<cron>）」；表达式非法
         （理论上不会发生，create/update 已先校验）时原样返回，不臆测。
+        兜底**不再写入"下次执行"时刻**：本字段存库后不再重算，写动态时间会让
+        列表长期显示过去时刻（2026-11-21 实测）。
         """
         expression = str(cron_expression or "").strip()
         if not expression:
