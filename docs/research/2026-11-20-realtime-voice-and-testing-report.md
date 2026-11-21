@@ -649,6 +649,31 @@ Redis 侧：`used_memory` 725MB、**`maxmemory=0`（无上限、无淘汰策略�
 - 侧边栏积分首屏瞬时显示 `0`（`creditBalance ?? 0` 占位），请求返回后变 497 —— 瞬时占位，非数据错误。
 - 支付宝配置页存在真实 App ID 前缀（已脱敏）与内网异步通知地址；在线支付按用户决策不接入。
 
+### 5.23 真实素材本机出片（夸克网盘素材 → 成品库，2026-11-21 17:45–18:50）
+
+用户指定「真实素材从夸克网盘取」。本机夸克网盘素材：`~/.agents/skills/quarkclouddrive/downloads/抄经素材/`（8 个竖屏 MV，各 10–15MB，1440×2560 / 30fps / ≈4.7s，共 102MB）。
+
+| 步骤 | 结果 |
+|---|---|
+| 上传素材到知识库 | 2 个 mp4（11MB/12MB）→ `POST /space/knowledge-bases/<kb>/documents/upload` **200**，`status=completed` |
+| 触发本机拼接 | `video_concat` 工具 → Celery `video_concat_task` 已 received，参数正确 |
+| 产物入库 | 自动创建「成品库」知识库，新增文档「抄经成片-真实素材」`status=completed` |
+| 文件核验 | `upload_file` 记录 `output.mp4` **25,745,170 B**；下载后 ffprobe：**1440×2560 / h264+aac / 253 帧 / 9.08s**（两段 4.7s 拼接 ≈ 9.4s，符合预期） |
+
+> 结论：**真实素材 → 素材中心 → 本机渲染拼接 → 成品库 → 可下载** 全链打通，非模拟数据。
+
+### 5.23b 本机浏览器不可用（打包缺口，待重打包，2026-11-21 19:05）
+
+`browser_action`（navigate/snapshot/screenshot）在本机设备上全部失败：
+`浏览器操作失败: Executable doesn't exist at ...\_MEI0004a98c2\playwright\driver\package`
+
+- 根因：`api/scripts/pyinstaller/worker.spec` 明确写着「**仍未打包：browser worker 的 playwright**」；PyInstaller 冻结后 playwright driver 被解析到临时解包目录 `_MEIxxxx`，driver/package 不存在。Chromium 二进制「按设计放 Electron extraResources」也未在 `desktop/package.json` 中配置 playwright browsers 资源。
+- 影响：**本机浏览器会话（含带登录态的平台页面、扫码登录）当前不可用**；云端 `browser-worker`（Docker 内）不受影响，但拿不到本机 persist 登录态。
+- 修复方案（需重打包 worker + 安装包，待执行）：
+  1. `worker.spec`：`collect_all('playwright')` 并把 `playwright/driver` 加入 datas，设置运行时 `PLAYWRIGHT_DRIVER_PATH`；
+  2. `desktop/package.json` extraResources 增加 `ms-playwright` 浏览器目录，worker env 设 `PLAYWRIGHT_BROWSERS_PATH`；
+  3. 重跑 `pyinstaller worker.spec` + `npm run dist` 并重装。
+
 ## 6. 已知限制 / 未完成
 
 1. **S2S 无原生工具调用**：只能经 `VoiceIntentRouter` 转交 Agent；闲聊由 S2S 自答。
