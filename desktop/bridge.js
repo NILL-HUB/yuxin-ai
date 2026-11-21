@@ -2,68 +2,73 @@ const http = require('http')
 
 function createBridge(options = {}) {
   const bridgeToken = options.token || process.env.DESKTOP_BRIDGE_TOKEN || ''
+  // 统一 OS worker token：所有转发到 8765 的 target 都应使用同一个 OS_AUTOMATION_TOKEN。
+  // 历史缺陷（2026-11-21 实测）：main.js 只显式传了 file/recycle/snapshot/exec 的 token，
+  // /system、/cleanup、/mover、/defrag 回退到主进程 env（Electron 主进程没有该 env）→
+  // 转发时 Authorization 为空 → worker 401，用户侧「看下电脑状态/清垃圾」直接失败。
+  const osToken = options.osToken || process.env.OS_AUTOMATION_TOKEN || ''
   const targets = options.targets || {
     '/file': {
       port: Number(options.filePort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.fileToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.fileToken || osToken,
       path: '/file',
     },
     '/recycle': {
       port: Number(options.recyclePort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.recycleToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.recycleToken || osToken,
       path: '/recycle',
     },
     '/snapshot': {
       port: Number(options.snapshotPort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.snapshotToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.snapshotToken || osToken,
       path: '/snapshot',
     },
     '/exec': {
       port: Number(options.execPort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.execToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.execToken || osToken,
       path: '/exec',
     },
     // 终端增量输出（NDJSON）：与 /exec 同一执行语义，额外边跑边回传 stdout/stderr。
     // 独立路由保证旧客户端/旧桥对未知 purpose 的兼容行为不变（旧桥会 404，工具回退 /exec）。
     '/exec_stream': {
       port: Number(options.execPort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.execToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.execToken || osToken,
       path: '/exec_stream',
     },
     // 后台任务：启动即返回 task_id / 状态查询 / 终止（同一 os worker）
     '/exec_background': {
       port: Number(options.execPort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.execToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.execToken || osToken,
       path: '/exec_background',
     },
     '/exec_status': {
       port: Number(options.execPort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.execToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.execToken || osToken,
       path: '/exec_status',
     },
     '/exec_kill': {
       port: Number(options.execPort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.execToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.execToken || osToken,
       path: '/exec_kill',
     },
     '/system': {
       port: Number(options.systemPort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.systemToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.systemToken || osToken,
       path: '/system',
     },
     '/cleanup': {
       port: Number(options.cleanupPort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.cleanupToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.cleanupToken || osToken,
       path: '/cleanup',
     },
     '/mover': {
       port: Number(options.moverPort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.moverToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.moverToken || osToken,
       path: '/mover',
     },
     '/defrag': {
       port: Number(options.defragPort || process.env.OS_AUTOMATION_PORT || 8765),
-      token: options.defragToken || process.env.OS_AUTOMATION_TOKEN || '',
+      token: options.defragToken || osToken,
       path: '/defrag',
     },
     '/browser': {

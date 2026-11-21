@@ -270,3 +270,33 @@ test('bridge forwards /artifact to render worker with worker token', async () =>
     server.close()
   }
 })
+
+test('bridge forwards osToken to /system (missing per-target token regression)', async () => {
+  // 回归：main.js 只显式传了 file/recycle/snapshot/exec 的 token，/system 等
+  // target 回退到主进程 env（Electron 主进程没有 OS_AUTOMATION_TOKEN）→ 转发
+  // Authorization 为空 → worker 401，用户侧「看电脑状态」永久失败。
+  let seenAuth = null
+  const upstream = http.createServer((req, res) => {
+    seenAuth = req.headers.authorization || ''
+    req.resume()
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true }))
+    })
+  })
+  const upstreamPort = await listen(upstream)
+  const server = createBridge({
+    token: 'bridge-t',
+    osToken: 'os-token-123',
+    systemPort: upstreamPort,
+  })
+  const port = await listen(server)
+  try {
+    const result = await request(port, '/system', 'bridge-t')
+    assert.equal(result.status, 200)
+    assert.equal(seenAuth, 'Bearer os-token-123')
+  } finally {
+    server.close()
+    upstream.close()
+  }
+})

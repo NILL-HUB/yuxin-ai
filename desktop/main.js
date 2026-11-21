@@ -1669,6 +1669,9 @@ app.whenReady().then(async () => {
     // 本地知识库文件（产物落到稳定目录 / 解析时按需读取 / 删除移入回收站）
     localFileHandler: (payload) => handleLocalFileRequest(payload),
     token: tokens.bridge,
+    // 统一 os worker token：bridge 内 /system、/cleanup、/mover、/defrag 等 target
+    // 都靠它转发（漏传会让这些路由 401，2026-11-21 实测）。
+    osToken: tokens.os,
     filePort: osPort,
     fileToken: tokens.os,
     recyclePort: osPort,
