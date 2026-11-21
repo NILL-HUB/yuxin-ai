@@ -297,8 +297,33 @@ def normalize_plan(plan: Any) -> dict[str, Any]:
     clips_in = plan.get("clips")
     if not isinstance(clips_in, list) or not clips_in:
         raise ValueError("编辑计划至少需要一段 clips")
-    if len(clips_in) > 12:
-        raise ValueError("单条成片最多 12 段（超出请先精简素材）")
+    # 段数上限（2026-11-21 从「硬顶 12 段」改为按时长推导）：
+    #   一条 60 秒成片用 25 个 2.4 秒镜头是正常剪辑节奏，硬顶 12 段会被迫拉长镜头、
+    #   锁死表达。真实约束是 ffmpeg filter 链规模（甚至可写 script 文件规避命令行
+    #   长度），因此按「总时长 ÷ 单段最短时长」给额度，只留极端兜底。
+    #   例：44 秒成片 → 最多 max(12, 44/1.2)=36 段；5 分钟 → 触顶 _MAX_CLIPS_CEILING。
+    _MAX_CLIPS_CEILING = 90
+    _MIN_CLIP_SECONDS = 1.2
+    _estimated_seconds = 0.0
+    for _raw in clips_in:
+        if not isinstance(_raw, dict):
+            continue
+        try:
+            _start = float(_raw.get("in_sec") or 0.0)
+            _end = _raw.get("out_sec")
+            if _end is not None:
+                _estimated_seconds += max(float(_end) - _start, 0.0)
+        except (TypeError, ValueError):
+            continue
+    _clip_limit = min(
+        _MAX_CLIPS_CEILING,
+        max(12, int(_estimated_seconds / _MIN_CLIP_SECONDS) + 1),
+    )
+    if len(clips_in) > _clip_limit:
+        raise ValueError(
+            f"单条成片最多 {_clip_limit} 段（按总时长 {_estimated_seconds:.1f} 秒推导，"
+            "每段至少 1.2 秒）；请合并相邻镜头或拆成多条成片"
+        )
 
     clips: list[dict[str, Any]] = []
     for index, raw in enumerate(clips_in):
