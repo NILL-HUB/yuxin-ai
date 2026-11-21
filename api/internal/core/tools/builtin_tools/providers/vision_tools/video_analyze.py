@@ -79,11 +79,61 @@ class VideoAnalyzeInput(BaseModel):
     )
 
 
+def _resolve_kb_video_url(value: str) -> tuple[str, str]:
+    """把知识库 document_id / 文件名解析为可下载的签名 URL；返回 (url, error)。
+
+    实测缺陷（2026-11-21）：用户让小钰「把知识库素材做成成片」时，她按
+    list_knowledge_base_documents 拿到的 document_id 调 video_analyze，被
+    「仅支持 http/https」直接拒绝 → 读不到素材时长/画面内容，整条创作链路断在
+    第一步。知识库素材的规范入口就是 document_id/文件名，这里补齐解析。
+    """
+    import uuid as _uuid
+
+    from internal.extension.database_extension import db
+    from internal.model import KnowledgeDocument, UploadFile
+    from internal.service.cos_service import CosService
+
+    try:
+        doc = None
+        try:
+            doc = (
+                db.session.query(KnowledgeDocument)
+                .filter(KnowledgeDocument.id == _uuid.UUID(value))
+                .first()
+            )
+        except (ValueError, TypeError):
+            doc = None
+        if doc is None:
+            doc = (
+                db.session.query(KnowledgeDocument)
+                .filter(KnowledgeDocument.name == value)
+                .order_by(KnowledgeDocument.created_at.desc())
+                .first()
+            )
+        if doc is None:
+            return "", (
+                f"知识库里找不到该素材：{value}。请先用 list_knowledge_base_documents "
+                "取准确的 document_id 或文件名。"
+            )
+        file_id = (doc.metadata_ or {}).get("upload_file_id")
+        if not file_id:
+            return "", f"素材缺少文件记录：{value}"
+        record = db.session.query(UploadFile).filter(UploadFile.id == file_id).first()
+        if record is None or not record.key:
+            return "", f"素材文件不存在：{value}"
+        return CosService.get_file_url(record.key), ""
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("解析知识库素材地址失败 value=%s", value, exc_info=True)
+        return "", f"解析素材地址失败：{exc}"
+
+
 class VideoAnalyzeTool(BaseTool):
     name: str = "video_analyze"
     description: str = (
         "分析视频：下载视频并抽取 3 个关键帧，用视觉模型逐帧分析后汇总。"
-        "用于审阅视频内容、提取字幕、检查画面等场景。需要容器具备 ffmpeg 或 imageio-ffmpeg。"
+        "用于审阅视频内容、提取字幕、检查画面等场景。"
+        "**视频参数可直接传知识库素材的 document_id 或文件名**（内部会解析为可下载地址），"
+        "也可传 http(s) URL。需要容器具备 ffmpeg 或 imageio-ffmpeg。"
     )
     args_schema: type[BaseModel] = VideoAnalyzeInput
 
@@ -91,6 +141,12 @@ class VideoAnalyzeTool(BaseTool):
         normalized_url = str(video_url or "").strip()
         if not normalized_url:
             return json.dumps({"ok": False, "error": "视频 URL 不能为空"}, ensure_ascii=False)
+        # 知识库素材（document_id / 文件名）→ 签名 URL；http(s) 原样使用
+        if not normalized_url.lower().startswith(("http://", "https://")):
+            resolved, resolve_error = _resolve_kb_video_url(normalized_url)
+            if resolve_error:
+                return json.dumps({"ok": False, "error": resolve_error}, ensure_ascii=False)
+            normalized_url = resolved
         safe, reason = _is_safe_video_url(normalized_url)
         if not safe:
             return json.dumps({"ok": False, "error": reason}, ensure_ascii=False)

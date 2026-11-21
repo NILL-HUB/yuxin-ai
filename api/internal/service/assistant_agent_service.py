@@ -1922,14 +1922,25 @@ class AssistantAgentService(BaseService):
             "没有就向用户索取（工作台只是只读画面，用户不能在里面操作）；"
             "拿到后用 browser_action 的 type 动作填入，不要把密码写进终端/脚本猜测。\n"
             "2. 上面的清单里没有你需要的工具时，用 `request_more_tools` **按能力描述**申请"
-            "（最多 3 次；换说法可以，但不要重复同一说法）。已挂载的工具直接调用，"
-            "不要反复申请已存在的工具。\n"
+            "（不设固定次数上限：每成功拿到新工具就可以继续；**连续多次拿不到新工具**才会熔断，"
+            "那种情况属能力缺口，按工具纪律如实上报即可）。按「最终要产出什么」描述能力，"
+            "已挂载的工具直接调用，不要反复申请已存在的工具。\n"
             "3. 工具返回 `error_code` 为 `desktop_offline` / `desktop_unauthorized` / "
             "`desktop_outdated` / `desktop_unreachable` 时，表示桌面端能力不可用。"
             "**立即停止这条任务**：不要用终端、沙箱或静态抓取替代，直接告诉用户"
             "「请启动桌面端并登录后重试」，或询问是否改用其他方案。\n"
             "4. `os_terminal` / `execute_code` 只用于**纯代码/网络计算类**任务；"
             "需要用户登录态、真实浏览器、本机文件或 GUI 的任务不适用。\n"
+            "4b. **知识库/文件中心里的视频、图片素材直接交给创作工具，不要去本机找文件**："
+            "先用 `list_knowledge_base_documents` 拿到 document_id（或名称），再按需调用 "
+            "`video_analyze`（读时长/分辨率/画面内容）、`video_concat`（按顺序拼接 ≥2 段）、"
+            "`video_subtitle`（加字幕）、`video_trim`（掐头去尾）、`video_create_draft` + "
+            "`video_edit_draft` + `video_render_draft`（精剪草稿渲染成片）、`video_finish`"
+            "（成片精修）。这些工具的素材参数是**知识库 id 与文档 id/名称，不是本机路径**——"
+            "用 `os_terminal`/`find` 去找知识库素材必然失败（device_required），属于错误路径。\n"
+            "背景音乐同样走知识库：`audio.bgm.document_id` 必须是知识库里的**音频文档**；"
+            "没有现成音频时，先用 `fetch_media` 把公开可用的 BGM 链接存进知识库，再引用它的 "
+            "document_id（不要把本地路径或外部直链直接填进 bgm）。\n"
             "5. **仍然做不到就不要硬做**：同一失败最多重试 2 次，然后如实说明缺什么能力、"
             "卡在哪一步，并让回答中独立成行出现「无法完成：<原因>」，停止这条任务——"
             "禁止用近似工具假装完成，也禁止反复重试同一件事。\n"
@@ -2470,19 +2481,39 @@ class AssistantAgentService(BaseService):
 
         # 同一轮执行内的「申请记忆」：同一句能力描述不再重复走选择器（省一次 LLM 调用），
         # 也让模型知道"这句已经问过了、拿到的是这些"，避免它换着说法反复试探。
+        #
+        # 额度模型（2026-11-21 重构，取代「最多 3/6 次」硬顶）：
+        #   真实问题不是"申请次数多"，而是"反复申请却拿不到任何新能力（空转）"。
+        #   因此不设任务级硬顶，改为状态驱动：
+        #   - **连续空转熔断**：连续 INEFFECTIVE_LIMIT 次都没有新增工具 → 判定能力缺口并停止；
+        #   - **每成功挂载新工具即清零空转计数**：复杂任务（视频创作、多工具编排）可持续补工具；
+        #   - **极端兜底** HARD_ATTEMPT_CAP 只防死循环烧 token，正常任务远达不到；
+        #   - 申请到的能力**本来就在池里**时不计空转，直接把可调用工具名点出来（这才是模型
+        #     卡住时最需要的答案，而不是"无需重复申请"这种模糊话）。
+        INEFFECTIVE_LIMIT = 3
+        HARD_ATTEMPT_CAP = 20
         applied: dict[str, list[str]] = {}
-        request_state = {"count": 0}
+        request_state = {"attempts": 0, "ineffective": 0, "mounted": 0}
+        pool_names = {
+            str(getattr(t, "name", "") or "") for t in (current_tools or [])
+        }
 
         def _provide(query: str, reason: str, current_tools: list):
             description = (query or "").strip()
             if not description:
                 return "申请无效：请描述你需要的能力（例如「企业工商信息查询」）。", []
-            request_state["count"] += 1
-            if request_state["count"] > 3:
+            request_state["attempts"] += 1
+            if request_state["attempts"] > HARD_ATTEMPT_CAP:
                 return (
-                    "本轮补充工具申请已达上限（3 次）。请立即使用已挂载工具完成任务；"
-                    "若仍缺能力，按工具纪律停止并如实上报「无法完成：<原因>」，"
-                    "不要继续申请、也不要反复重试同一件事。",
+                    f"本轮工具申请次数异常（超过 {HARD_ATTEMPT_CAP} 次），已停止补充以防无效循环。"
+                    "请立即用已挂载工具完成，或如实上报「无法完成：<缺什么能力>」。",
+                    [],
+                )
+            if request_state["ineffective"] >= INEFFECTIVE_LIMIT:
+                return (
+                    f"已连续 {INEFFECTIVE_LIMIT} 次申请都没有获得任何**新增**可用工具——"
+                    "这属于能力缺口，不是表达问题。请停止申请：用现有工具尽力完成，"
+                    "或如实上报「无法完成：<缺什么能力>」，不要换说法继续试探。",
                     [],
                 )
             if self.orchestrator_service is None:
@@ -2491,9 +2522,9 @@ class AssistantAgentService(BaseService):
             if previous is not None:
                 mounted = "、".join(previous) if previous else "（无新增）"
                 return (
-                    f"这个能力你已经申请过（当时拿到：{mounted}）。"
-                    "已挂载的工具可直接调用；若仍不够，请换一种能力描述，"
-                    "或按工具纪律停止并如实上报「无法完成：<原因>」。",
+                    f"这个能力描述你已经申请过（当时拿到：{mounted}）。"
+                    "已挂载的工具可直接调用；若仍不够，请换一种更具体的「最终产出」描述，"
+                    "或按工具纪律如实上报「无法完成：<原因>」。",
                     [],
                 )
             # 单次追加上限：取保守默认值（编排层无档位信息时的口径）
@@ -2506,11 +2537,17 @@ class AssistantAgentService(BaseService):
                 )
             except Exception:
                 logger.warning("申请追加工具选择失败", exc_info=True)
+                request_state["ineffective"] += 1
                 return "申请追加工具失败，请继续用现有工具尽力完成。", []
-            if not (tool_subset or {}).get("selected_tools"):
+            selected_names = [
+                str((item or {}).get("name") or "")
+                for item in ((tool_subset or {}).get("selected_tools") or [])
+            ]
+            selected_names = [name for name in selected_names if name]
+            if not selected_names:
                 applied[description] = []
+                request_state["ineffective"] += 1
                 # 能力缺口证据（唯一落库点）：供每日聚合生成工具获取提案。
-                # 记录失败不得影响本轮回答（工具可用性优先）。
                 try:
                     from internal.service.tool_acquisition_service import ToolAcquisitionService
 
@@ -2533,6 +2570,16 @@ class AssistantAgentService(BaseService):
                     "不要用终端/沙箱/静态抓取替代；其他纯代码/网络任务才考虑通用兜底。",
                     [],
                 )
+            new_names = [name for name in selected_names if name not in pool_names]
+            if not new_names:
+                # 能力本来就在池里：不计空转，直接把**可调用的工具名**点出来（模型真正缺的信息）
+                applied[description] = selected_names
+                shown = "、".join(selected_names[:8])
+                return (
+                    f"这些能力**已经在你当前的工具列表里**：{shown}。"
+                    "请直接调用它们，不要再申请；如果不知道参数怎么给，先看工具描述或先取一条数据再决定。",
+                    [],
+                )
             try:
                 loaded = self._mount_runtime_tools(
                     prebound_tools=[],
@@ -2544,47 +2591,46 @@ class AssistantAgentService(BaseService):
                 )
             except Exception:
                 logger.warning("申请追加工具挂载失败", exc_info=True)
+                request_state["ineffective"] += 1
                 return "申请追加工具失败，请继续用现有工具尽力完成。", []
             loaded = list(loaded or [])
-            loaded_names = [
-                str(getattr(tool, "name", "") or "") for tool in loaded
-            ]
-            logger.info(
-                "request_more_tools 挂载结果 message=%s loaded=%s",
-                message_id,
-                loaded_names,
-            )
-            if not loaded:
-                return (
-                    "申请到了候选能力，但没有加载出可调用工具（可能被治理/权限拦截，"
-                    "或对应 provider 未启用）。不要重复申请；请按工具纪律停止并"
-                    "如实上报「无法完成：<原因>」，或改用已挂载工具。",
-                    [],
-                )
-            existing_names = {getattr(t, "name", "") for t in (current_tools or [])}
+            loaded_names = [str(getattr(tool, "name", "") or "") for tool in loaded]
             added = [
                 tool for tool in loaded
-                if getattr(tool, "name", "") not in existing_names
+                if getattr(tool, "name", "") not in pool_names
             ]
             added_names = [getattr(tool, "name", "") for tool in added]
+            logger.info(
+                "request_more_tools 挂载结果 message=%s selected=%s loaded=%s added=%s",
+                message_id,
+                selected_names,
+                loaded_names,
+                added_names,
+            )
             applied[description] = added_names
             if not added:
-                mounted_names = "、".join(sorted(existing_names)[:30])
-                mounted_hint = f"当前已挂载：{mounted_names}。" if mounted_names else ""
+                request_state["ineffective"] += 1
+                mounted_names = "、".join(sorted(pool_names)[:12])
                 return (
-                    "申请的候选工具均已挂载，无需重复申请。"
-                    f"{mounted_hint}请直接调用已挂载的工具（例如 browser_action / "
-                    "computer_action / os_terminal 中与任务匹配的那个）；"
-                    "若依赖桌面端的能力返回 desktop_* 错误，按工具纪律立即停止并告知用户"
-                    "启动桌面端，不要用终端/沙箱替代。",
+                    "申请到的候选工具都已在当前列表中（没有新增）。"
+                    f"当前可用：{mounted_names}… 请直接调用与任务最匹配的那个；"
+                    "若依赖桌面端的能力返回 desktop_* 错误，按工具纪律停止并告知用户启动桌面端。",
                     [],
                 )
+            request_state["ineffective"] = 0
+            request_state["mounted"] += len(added)
+            pool_names.update(added_names)
             # 带用途回传（模型据此判断工具是否真的够用；只有名字时它无从判断）
             described = "；".join(
                 f"{getattr(t, 'name', '')}（{(getattr(t, 'description', '') or '')[:50]}）"
                 for t in added[:10]
             )
-            return f"已追加 {len(added)} 个工具：{described}。请继续完成任务。", added
+            return (
+                f"已追加 {len(added)} 个工具：{described}。"
+                f"（本轮累计新增 {request_state['mounted']} 个；需要别的能力可以继续按最终产出申请，"
+                "只有连续多次拿不到新工具才会熔断。）请继续完成任务。",
+                added,
+            )
 
         return _provide
 
