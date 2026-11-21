@@ -1003,7 +1003,10 @@ class ConversationService(BaseService):
                     ]
                 ),
                 Message.status.in_([MessageStatus.STOP.value, MessageStatus.NORMAL.value]),
-                Message.answer != "",
+                # 注意：**不能**要求 answer != ""。用户刚发出、仍在生成的会话此时
+                # answer 为空，一旦过滤掉，用户就「看不见正在工作的会话」，也没法
+                # 点进去看进度（2026-11-22 实测反馈）。失败的会话同理需要可见，
+                # 才能看到失败原因并重发。
                 ~Message.is_deleted,
                 Conversation.created_by == account.id,
                 ~Conversation.is_deleted,

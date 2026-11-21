@@ -40,6 +40,7 @@ import {
   useStopAssistantAgentChat,
 } from '@/shared/hooks/use-assistant-agent'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import { subscribeRealtimeSignal } from '@/shared/services/realtime-signal'
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import {
   connectRunStream,
@@ -396,6 +397,7 @@ const {
   activeRunId: chatQueueActiveRunId,
   activeMessageId: chatQueueActiveMessageId,
 } = chatQueue
+let offRealtimeSignal: (() => void) | null = null
 const {
   loading: getAssistantAgentMessagesWithPageLoading,
   messages,
@@ -2352,6 +2354,10 @@ onMounted(async () => {
   resetAssistantIntroduction()
   resetOpeningQuestions()
   if (isAuthenticated.value) chatQueue.startPolling()
+  // 队列变化（入队/认领/跨端暂停）由服务端推送唤醒；4s 轮询降为兜底
+  offRealtimeSignal = subscribeRealtimeSignal(({ signal }) => {
+    if (signal === 'chat_queue' || signal === 'running_tasks') chatQueue.wakePolling()
+  })
 
   if (isAuthenticated.value) {
     void loadMemoryPrivacyStatus()
@@ -2423,6 +2429,8 @@ onDeactivated(() => {
 onUnmounted(() => {
   clearInputBreathTimer()
   typingBreathing.value = false
+  offRealtimeSignal?.()
+  offRealtimeSignal = null
   chatQueue.stopPolling()
   introductionAbortController.value?.abort()
   introductionAbortController.value = null

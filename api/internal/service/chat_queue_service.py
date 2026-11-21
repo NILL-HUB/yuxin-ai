@@ -125,6 +125,30 @@ class ChatQueueService:
     # enqueue / list / remove
     # ------------------------------------------------------------------
 
+    def _signal_queue_changed(
+        self, account_id: str, conversation_id: str, reason: str = ""
+    ) -> None:
+        """队列变化 → 通知同账号各端唤醒队列刷新（失败静默）。
+
+        前端队列轮询已降级为低频兜底（见 ``use-chat-queue``），入队/出队/
+        认领后立即推送一次，避免用户等待下一个轮询周期。
+        """
+        if not str(account_id or "").strip():
+            return
+        try:
+            from internal.service.realtime_signal_service import (
+                SIGNAL_CHAT_QUEUE,
+                publish_realtime_signal,
+            )
+
+            publish_realtime_signal(
+                account_id,
+                SIGNAL_CHAT_QUEUE,
+                {"conversation_id": str(conversation_id or ""), "reason": reason},
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
     def enqueue(
         self,
         conversation_id: str,
@@ -170,6 +194,7 @@ class ChatQueueService:
         }
         self.redis_client.rpush(queue_key, self._dump(item))
         self.redis_client.expire(queue_key, QUEUE_TTL_SECONDS)
+        self._signal_queue_changed(str(account_id), conversation_id, "enqueued")
         return item
 
     def pop_next(self, conversation_id: str) -> Optional[dict]:
@@ -180,7 +205,12 @@ class ChatQueueService:
         raw = self.redis_client.lpop(self._queue_key(conversation_id))
         if raw is None:
             return None
-        return self._load(raw)
+        item = self._load(raw)
+        if item is not None:
+            self._signal_queue_changed(
+                str(item.get("created_by") or ""), conversation_id, "popped"
+            )
+        return item
 
     def push_front(self, conversation_id: str, item: dict) -> bool:
         """派发失败时把队列项放回队首（LPUSH，与 pop_next 的 LPOP 对齐）。"""
@@ -189,6 +219,9 @@ class ChatQueueService:
             return False
         self.redis_client.lpush(self._queue_key(conversation_id), self._dump(item))
         self.redis_client.expire(self._queue_key(conversation_id), QUEUE_TTL_SECONDS)
+        self._signal_queue_changed(
+            str(item.get("created_by") or ""), conversation_id, "requeued"
+        )
         return True
 
     def list_items(self, conversation_id: str) -> list[dict]:
@@ -339,6 +372,9 @@ class ChatQueueService:
             )
         except Exception:  # pragma: no cover
             pass
+        self._signal_queue_changed(
+            str(item.get("created_by") or ""), conversation_id, "claimed"
+        )
         return {"item": item, "claim_token": token}
 
     def ack(self, conversation_id: str, item_id: str, claim_token: str = "") -> bool:

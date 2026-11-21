@@ -19,6 +19,7 @@ import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import { subscribeRealtimeSignal } from '@/shared/services/realtime-signal'
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
 import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
@@ -100,6 +101,7 @@ const {
   activeRunId: chatQueueActiveRunId,
   activeMessageId: chatQueueActiveMessageId,
 } = chatQueue
+let offRealtimeSignal: (() => void) | null = null
 // 本轮 run_id（由流帧回写；停止优先走 run stop）
 const activeRunId = ref('')
 const image_urls = ref<string[]>([])
@@ -460,9 +462,14 @@ watch(
 onMounted(() => {
   void nextTick(() => adjustQueryTextareaHeight())
   chatQueue.startPolling()
+  offRealtimeSignal = subscribeRealtimeSignal(({ signal }) => {
+    if (signal === 'chat_queue' || signal === 'running_tasks') chatQueue.wakePolling()
+  })
 })
 
 onUnmounted(() => {
+  offRealtimeSignal?.()
+  offRealtimeSignal = null
   chatQueue.stopPolling()
 })
 </script>

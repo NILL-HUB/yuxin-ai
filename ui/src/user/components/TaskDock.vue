@@ -12,6 +12,8 @@ import {
   type RunningTaskItem,
 } from '@/shared/services/running-tasks'
 import { getErrorMessage } from '@/shared/utils/error'
+import { createAdaptivePolling } from '@/shared/hooks/use-adaptive-polling'
+import { subscribeRealtimeSignal } from '@/shared/services/realtime-signal'
 
 const props = defineProps<{ conversationId: string }>()
 const { t } = useI18n()
@@ -24,10 +26,18 @@ const panelStyle = ref<Record<string, string>>({})
 const loading = ref(false)
 const acting = ref('')
 const items = ref<RunningTaskItem[]>([])
-let timer: ReturnType<typeof setInterval> | null = null
 let inflight = false
 const POLL_IDLE_MS = 5000
 const POLL_OPEN_MS = 2000
+// 常驻自适应轮询：服务端 running_tasks 信号即时唤醒；无信号时按 2s(展开)/5s(收起)，
+// 连续无变化退避到 60s 兜底；页面隐藏自动暂停。
+const taskPoller = createAdaptivePolling({
+  run: () => load({ silent: true }),
+  activeMs: POLL_IDLE_MS,
+  idleMs: 60_000,
+  idleAfter: 3,
+})
+let offRealtimeSignal: (() => void) | null = null
 // 运行时长文本的刷新节拍：只更新文本节点，不替换 items 引用（避免整列表重渲染闪烁）
 const clockTick = ref(0)
 
@@ -132,15 +142,17 @@ const itemsSignature = (list: RunningTaskItem[]) =>
     .sort()
     .join('|')
 
-const load = async (options: { silent?: boolean } = {}) => {
-  if (!props.conversationId || inflight) return
+const load = async (options: { silent?: boolean } = {}): Promise<boolean> => {
+  if (!props.conversationId || inflight) return false
   inflight = true
   if (!options.silent) loading.value = true
+  let changed = false
   try {
     const resp = await listRunningTasks(props.conversationId)
     const next = resp.data?.items || []
     if (itemsSignature(next) !== itemsSignature(items.value)) {
       items.value = next
+      changed = true
     }
     clockTick.value += 1
     maybeAutoOpen()
@@ -150,25 +162,19 @@ const load = async (options: { silent?: boolean } = {}) => {
     inflight = false
     if (!options.silent) loading.value = false
   }
+  return changed
 }
 
 const schedulePolling = () => {
-  if (typeof window === 'undefined') return
-  if (timer) clearInterval(timer)
-  // 轮询静默：不改 loading（刷新按钮不闪），数据不变不替换 items（列表不闪）
-  timer = setInterval(() => load({ silent: true }), open.value ? POLL_OPEN_MS : POLL_IDLE_MS)
+  taskPoller.setActiveMs(open.value ? POLL_OPEN_MS : POLL_IDLE_MS)
 }
 
 const stopPolling = () => {
-  if (timer) {
-    clearInterval(timer)
-    timer = null
-  }
+  taskPoller.stop()
 }
 
 const startPolling = () => {
-  load({ silent: true })
-  schedulePolling()
+  taskPoller.start()
 }
 
 /** 检测到新的运行中任务时自动展开（用户收起过的同一批任务不重复弹）。 */
@@ -291,11 +297,17 @@ onMounted(() => {
   document.addEventListener('keydown', onDocumentKeydown)
   // 常驻轮询：即使面板收起，也要能感知新任务并自动展开、更新收起态条目。
   startPolling()
+  // 服务端任务状态变化 → 立即刷新（任务出现/开始/结束、会话绑定）
+  offRealtimeSignal = subscribeRealtimeSignal(({ signal }) => {
+    if (signal === 'running_tasks' || signal === 'conversations') taskPoller.wake()
+  })
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocumentPointerDown)
   document.removeEventListener('keydown', onDocumentKeydown)
+  offRealtimeSignal?.()
+  offRealtimeSignal = null
   stopPolling()
 })
 </script>

@@ -9,6 +9,7 @@
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { createAdaptivePolling } from '@/shared/hooks/use-adaptive-polling'
 import {
   chatQueueApi,
   type ChatQueueApi,
@@ -68,9 +69,16 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
   const api = options.api ?? chatQueueApi
 
-  let pollTimer: ReturnType<typeof setInterval> | null = null
   let dispatching = false
   let disposeToken = 0
+  // 队列状态走自适应轮询：4s 起，无变化退到 30s；页面隐藏暂停。
+  // 服务端队列变化（入队/认领/暂停）由 realtime 信号唤醒（见各入口订阅）。
+  const queuePoller = createAdaptivePolling({
+    run: () => refresh(),
+    activeMs: pollIntervalMs,
+    idleMs: 30_000,
+    idleAfter: 3,
+  })
 
   const reportError = (message: string) => {
     options.onError?.(message)
@@ -85,21 +93,30 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
     !serverRunning.value &&
     hasQueued.value
 
-  const refresh = async () => {
+  const refresh = async (): Promise<boolean> => {
     const cid = conversationId()
     if (!cid) {
       // 会话准备中/未选中：清空本地快照，避免把上一个会话的队列显示到新会话。
+      const changed =
+        items.value.length > 0 || paused.value || serverRunning.value || Boolean(activeRunId.value)
       items.value = []
       paused.value = false
       serverRunning.value = false
-      return
+      return changed
     }
-    if (refreshing.value) return
+    if (refreshing.value) return false
     const token = disposeToken
+    const before = JSON.stringify([
+      items.value.map((item) => item.id),
+      paused.value,
+      serverRunning.value,
+      activeRunId.value,
+    ])
     refreshing.value = true
+    let changed = false
     try {
       const resp = await api.get(cid)
-      if (token !== disposeToken) return
+      if (token !== disposeToken) return false
       const data = resp.data
       items.value = Array.isArray(data?.items) ? data.items : []
       paused.value = Boolean(data?.paused)
@@ -107,6 +124,14 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
       activeRunId.value = String(data?.active_run_id || '')
       activeMessageId.value = String(data?.active_message_id || '')
       activeFrameCount.value = intOrZero(data?.active_frame_count)
+      changed =
+        before !==
+        JSON.stringify([
+          items.value.map((item) => item.id),
+          paused.value,
+          serverRunning.value,
+          activeRunId.value,
+        ])
     } catch {
       // 轮询失败静默：网络抖动不应反复弹错误提示
     } finally {
@@ -114,6 +139,7 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
     }
     // 跨端场景：另一端结束/暂停变化后，本端在空闲时自动续跑。
     if (canDispatch()) void maybeDispatch()
+    return changed
   }
 
   const maybeDispatch = async (): Promise<void> => {
@@ -256,18 +282,16 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
   }
 
   const startPolling = () => {
-    if (pollTimer) return
-    void refresh()
-    pollTimer = setInterval(() => {
-      void refresh()
-    }, pollIntervalMs)
+    queuePoller.start() // immediate=true：启动即拉一次
+  }
+
+  /** 收到 realtime `chat_queue` 信号时唤醒（入队/认领/跨端变化）。 */
+  const wakePolling = () => {
+    queuePoller.wake()
   }
 
   const stopPolling = () => {
-    if (pollTimer) {
-      clearInterval(pollTimer)
-      pollTimer = null
-    }
+    queuePoller.stop()
     disposeToken += 1
     items.value = []
     paused.value = false
@@ -304,6 +328,7 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
     consumePending,
     notifyRoundFinished,
     startPolling,
+    wakePolling,
     stopPolling,
   }
 }

@@ -110,6 +110,38 @@ class ChatRunService:
         )
         return status
 
+    def _publish_running_tasks_signal(self, status: Optional[dict], reason: str) -> None:
+        """任务状态变化时通知前端立即刷新（轮询改为低频兜底的唤醒源）。
+
+        失败静默：Redis/Socket 抖动不得影响状态机主流程。前端收到后只做一次
+        ``running-tasks`` 拉取，未订阅时无副作用。
+        """
+        if not status:
+            return
+        try:
+            from internal.service.realtime_signal_service import (
+                SIGNAL_RUNNING_TASKS,
+                publish_realtime_signal,
+            )
+
+            publish_realtime_signal(
+                status.get("account_id"),
+                SIGNAL_RUNNING_TASKS,
+                {
+                    "reason": reason,
+                    "run_id": status.get("run_id", ""),
+                    "conversation_id": status.get("conversation_id", ""),
+                    "status": status.get("status", ""),
+                },
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug(
+                "推送任务信号失败 run=%s reason=%s",
+                (status or {}).get("run_id"),
+                reason,
+                exc_info=True,
+            )
+
     # ------------------------------------------------------------------
     # create / read
     # ------------------------------------------------------------------
@@ -142,6 +174,8 @@ class ChatRunService:
             self.redis_client.zadd(ACTIVE_RUNS_KEY, {run_id: time.time()})
         except Exception:
             logger.warning("记录活动 run 失败（不影响执行）: %s", run_id, exc_info=True)
+        # 任务一出现就通知前端（任务胶囊/任务坞/移动端立刻可见，不必等轮询周期）
+        self._publish_running_tasks_signal(status, "created")
         return status
 
     def get(self, run_id: str) -> Optional[dict]:
@@ -260,7 +294,9 @@ class ChatRunService:
             status["message_id"] = str(message_id)
         if not status.get("started_at"):
             status["started_at"] = _now_iso()
-        return self._save(status)
+        saved = self._save(status)
+        self._publish_running_tasks_signal(saved, "started")
+        return saved
 
     def touch(self, run_id: str) -> None:
         """刷新运行态 updated_at（长任务心跳，供僵尸清理判断）。"""
@@ -283,6 +319,7 @@ class ChatRunService:
         status = self.get(run_id)
         if status is None:
             return None
+        previous_conversation_id = str(status.get("conversation_id") or "")
         if conversation_id:
             status["conversation_id"] = str(conversation_id)
         if message_id:
@@ -292,7 +329,12 @@ class ChatRunService:
         if stalled is not None:
             # 只做「无进展提醒」，不改变 run 状态、不终止执行（对齐 ZCode stall）。
             status["stalled"] = bool(stalled)
-        return self._save(status)
+        saved = self._save(status)
+        # 会话 id 首次回填是关键节点：前端此前拿到的任务卡没有 conversation_id，
+        # 点不进会话；推送一次让它立刻可跳转（实测用户等待 10s 才可见）。
+        if conversation_id and str(conversation_id) != previous_conversation_id:
+            self._publish_running_tasks_signal(saved, "conversation_linked")
+        return saved
 
     def finish(
         self,
@@ -335,6 +377,7 @@ class ChatRunService:
             self.redis_client.expire(self._events_key(run_id), DEFAULT_TTL_SECONDS)
         except Exception:
             pass
+        self._publish_running_tasks_signal(saved, "finished")
         return saved
 
     def force_finish(
@@ -372,6 +415,7 @@ class ChatRunService:
             self.redis_client.expire(self._events_key(run_id), DEFAULT_TTL_SECONDS)
         except Exception:
             pass
+        self._publish_running_tasks_signal(saved, "force_finished")
         return saved
 
     def request_cancel(self, run_id: str) -> Optional[dict]:
@@ -379,7 +423,9 @@ class ChatRunService:
         if status is None:
             return None
         status["cancel_requested"] = True
-        return self._save(status)
+        saved = self._save(status)
+        self._publish_running_tasks_signal(saved, "cancel_requested")
+        return saved
 
     def is_cancel_requested(self, run_id: str) -> bool:
         status = self.get(run_id) or {}

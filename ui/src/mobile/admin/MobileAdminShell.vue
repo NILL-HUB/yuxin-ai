@@ -4,6 +4,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { getWorkspaceInboxCounts } from '@/shared/services/admin-workspace'
 import { useAdminStore } from '@/shared/stores/admin'
+import { createAdaptivePolling } from '@/shared/hooks/use-adaptive-polling'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -14,7 +15,13 @@ const adminName = computed(
 )
 
 const badgeCount = ref(0)
-let timer: ReturnType<typeof setInterval> | null = null
+// 收件箱角标：30s 起，无变化退到 90s，页面隐藏暂停（基座统一处理）
+const badgePoller = createAdaptivePolling({
+  run: () => loadBadge(),
+  activeMs: 30_000,
+  idleMs: 90_000,
+  idleAfter: 2,
+})
 
 const navItems = [
   { key: 'overview', to: '/admin/m/overview', icon: 'icon-apps', label: 'admin.workspace.mobile.nav.overview' },
@@ -26,22 +33,25 @@ const navItems = [
 
 const isActive = (to: string) => route.path === to || route.path.startsWith(`${to}/`)
 
-const loadBadge = async () => {
+const loadBadge = async (): Promise<boolean> => {
   try {
     const data = await getWorkspaceInboxCounts()
-    badgeCount.value = Number(data.total || 0)
+    const next = Number(data.total || 0)
+    const changed = next !== badgeCount.value
+    badgeCount.value = next
+    return changed
   } catch {
     // 角标是增强信息，失败静默，不打扰当前操作。
+    return false
   }
 }
 
 onMounted(() => {
-  void loadBadge()
-  timer = setInterval(loadBadge, 30000)
+  badgePoller.start()
 })
 
 onUnmounted(() => {
-  if (timer) clearInterval(timer)
+  badgePoller.stop()
 })
 </script>
 

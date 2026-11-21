@@ -14,6 +14,12 @@ import {
   type ArtifactReadyPayload,
 } from '@/shared/hooks/use-artifact-notification-websocket'
 import { useArtifactBackfillStore } from '@/shared/stores/artifact-backfill'
+import { useCredentialStore } from '@/shared/stores/credential'
+import { getCredentialAccessToken } from '@/shared/utils/auth'
+import {
+  connectRealtimeSignal,
+  disconnectRealtimeSignal,
+} from '@/shared/services/realtime-signal'
 import type { DocumentIndexNotification as DocumentNotificationType } from '@/shared/models/notification'
 import type { AgentNotification as AgentNotificationType } from '@/shared/models/agent-notification'
 import { useI18n } from 'vue-i18n'
@@ -78,6 +84,19 @@ const artifactBackfillStore = useArtifactBackfillStore()
 // 初始化 Agent 通知轮询备选方案
 const { startPolling: startAgentPolling, stopPolling: stopAgentPolling } =
   useAgentNotificationPolling()
+
+// 账号实时信号（单连接、多订阅者）：状态变化由服务端推送，各页面轮询降为兜底。
+// 与其它通知通道同属用户域，admin 上下文下不建立连接。
+const credentialStore = useCredentialStore()
+const realtimeSignalToken = computed(() => getCredentialAccessToken(credentialStore.credential))
+watch(
+  [realtimeSignalToken, notificationGateOpen],
+  ([token, gateOpen]) => {
+    if (gateOpen && token) connectRealtimeSignal(token)
+    else disconnectRealtimeSignal()
+  },
+  { immediate: true },
+)
 
 const handleDocumentNotifications = (notifications: DocumentNotificationType[]) => {
   notifications.forEach((notification) => {
@@ -219,6 +238,7 @@ onUnmounted(() => {
 
   stopDocumentPollingFallback()
   stopAgentPollingFallback()
+  disconnectRealtimeSignal()
 })
 </script>
 

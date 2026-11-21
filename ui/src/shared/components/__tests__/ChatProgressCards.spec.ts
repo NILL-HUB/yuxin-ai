@@ -74,8 +74,9 @@ describe('ChatProgressCards.vue', () => {
       }),
     ])
 
-    expect(wrapper.text()).toContain('我用的电脑操作没成功')
-    expect(wrapper.text()).toContain('已按你的要求取消')
+    // 失败在总览层先给一句人话（具体原因由后端 summary 决定是否展开）
+    expect(wrapper.text()).toContain('有 1 步没成')
+    expect(wrapper.text()).toContain('电脑操作')
   })
 
   it('renders agent cards with per-agent details and keeps running cards open', () => {
@@ -110,10 +111,15 @@ describe('ChatProgressCards.vue', () => {
 
   it('narrates memory recall in plain language', () => {
     const wrapper = mountCards([
-      progressThought('mem-1', { stage: 'memory', status: 'running' }),
+      progressThought('mem-1', {
+        stage: 'memory',
+        status: 'running',
+        // 叙述类型由后端结构化下发（narration.kind），为空时不渲染模板句
+        narration: { kind: 'memory', memory_items: ['偏好简洁的新闻'] },
+      }),
     ])
 
-    expect(wrapper.text()).toContain('正在回忆相关信息')
+    expect(wrapper.text()).toContain('翻了翻之前的记录')
   })
 })
 

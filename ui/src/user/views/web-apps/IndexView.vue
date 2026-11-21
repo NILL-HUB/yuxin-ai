@@ -12,6 +12,7 @@ import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useAudioPlayer, useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import { subscribeRealtimeSignal } from '@/shared/services/realtime-signal'
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
 import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
@@ -137,6 +138,7 @@ const chatQueue = useChatQueue({
   sendQueued: (item) => sendQueuedMessage(item),
   onError: (message) => Message.warning(message),
 })
+let offRealtimeSignal: (() => void) | null = null
 const {
   items: chatQueueItems,
   paused: chatQueuePaused,
@@ -786,6 +788,10 @@ onMounted(async () => {
   addConversation()
   await nextTick(() => adjustQueryTextareaHeight())
   chatQueue.startPolling()
+  // 队列变化由服务端推送唤醒（入队/认领/跨端暂停），2s 轮询降为兜底
+  offRealtimeSignal = subscribeRealtimeSignal(({ signal }) => {
+    if (signal === 'chat_queue' || signal === 'running_tasks') chatQueue.wakePolling()
+  })
 })
 
 // 会话切换：立即同步该会话的排队队列
@@ -796,6 +802,8 @@ watch(selectedConversation, () => {
 // 18.页面卸载后停止播放
 onUnmounted(() => {
   stopAudioStream()
+  offRealtimeSignal?.()
+  offRealtimeSignal = null
   chatQueue.stopPolling()
 })
 </script>

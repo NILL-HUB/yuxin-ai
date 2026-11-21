@@ -137,6 +137,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import AudioRecorder from 'js-audio-recorder'
+import { createAdaptivePolling } from '@/shared/hooks/use-adaptive-polling'
+import { subscribeRealtimeSignal } from '@/shared/services/realtime-signal'
 import { useAccountStore } from '@/shared/stores/account'
 import { QueueEvent } from '@/shared/config'
 import { ASSISTANT_APP } from '@/shared/config/brand'
@@ -255,7 +257,8 @@ const runPolling = ref(false)
 const busy = computed(
   () => chatLoading.value || runPolling.value || Boolean(chatQueueActiveRunId.value),
 )
-let runPollTimer: ReturnType<typeof setInterval> | null = null
+let runPoller: ReturnType<typeof createAdaptivePolling> | null = null
+let offRealtimeSignal: (() => void) | null = null
 let runPollStartedAt = 0
 let activeStreamingMessage: { answer: string; loading?: boolean } | null = null
 let userStopped = false
@@ -339,10 +342,8 @@ const openSession = async () => {
 }
 
 const stopRunPolling = () => {
-  if (runPollTimer !== null) {
-    clearInterval(runPollTimer)
-    runPollTimer = null
-  }
+  runPoller?.stop()
+  runPoller = null
   runPolling.value = false
 }
 
@@ -399,17 +400,25 @@ const startRunPolling = () => {
   if (runPolling.value) return
   runPolling.value = true
   runPollStartedAt = Date.now()
-  if (runPollTimer !== null) clearInterval(runPollTimer)
-  runPollTimer = setInterval(() => {
-    if (Date.now() - runPollStartedAt > RUN_POLL_MAX_MS) {
-      stopRunPolling()
-      if (activeStreamingMessage) activeStreamingMessage.loading = false
-      Message.error(t('mobile.chat.runTimeout'))
-      return
-    }
-    void pollRunOnce()
-  }, RUN_POLL_INTERVAL_MS)
-  void pollRunOnce()
+  runPoller?.stop()
+  // 运行期间仍需要近实时进度：2s 起，连续无变化退到 5s；锁屏/切后台自动暂停，
+  // 回前台立即补一次（不再依赖固定 setInterval 空转）。
+  runPoller = createAdaptivePolling({
+    run: async () => {
+      if (Date.now() - runPollStartedAt > RUN_POLL_MAX_MS) {
+        stopRunPolling()
+        if (activeStreamingMessage) activeStreamingMessage.loading = false
+        Message.error(t('mobile.chat.runTimeout'))
+        return false
+      }
+      await pollRunOnce()
+      return true
+    },
+    activeMs: RUN_POLL_INTERVAL_MS,
+    idleMs: 5000,
+    idleAfter: 6,
+  })
+  runPoller.start()
 }
 
 /** 发送（流式处理与桌面同源：applyChatStreamEvent）。 */
@@ -835,6 +844,10 @@ onMounted(() => {
   void loadDevice()
   void openSession().then(consumeDraft)
   chatQueue.startPolling()
+  // 队列变化（入队/认领/跨端暂停）由服务端推送，唤醒本地队列刷新
+  offRealtimeSignal = subscribeRealtimeSignal(({ signal }) => {
+    if (signal === 'chat_queue' || signal === 'running_tasks') chatQueue.wakePolling()
+  })
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 watch(() => route.params.id, () => {
@@ -846,6 +859,8 @@ watch(conversationId, () => {
 })
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  offRealtimeSignal?.()
+  offRealtimeSignal = null
   stopRunPolling()
   chatQueue.stopPolling()
   if (recorder) {

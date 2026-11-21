@@ -311,6 +311,48 @@ async def handle_unsubscribe_proactive_feed_notification(sid: str, data: dict[st
         await sio.leave_room(sid, channel)
 
 
+async def handle_subscribe_realtime(sid: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """订阅账号实时信号（前端状态类轮询的唯一唤醒通道）。
+
+    一个房间 ``realtime:<account_id>``、一个事件 ``realtime_signal``，payload 的
+    ``signal`` 字段区分业务域（running_tasks / approvals / chat_queue ...）。
+    新增业务域只加 signal 常量，不新建事件名与房间——避免每类状态各建一套推送。
+    """
+    from internal.extension.socketio_extension import get_socketio
+    from internal.service.realtime_signal_service import realtime_room
+
+    try:
+        connection = _require_authenticated_connection(sid)
+    except UnauthorizedException as exc:
+        logging.warning("[WS] rejected realtime subscribe sid=%s: %s", sid, exc)
+        return {"ok": False, "error": "unauthorized"}
+
+    rt_channel = realtime_room(connection.account_id)
+    ws_manager.subscribe_notification(sid, rt_channel)
+    sio = get_socketio()
+    if sio is not None:
+        await sio.enter_room(sid, rt_channel)
+    return {"ok": True, "channel": rt_channel}
+
+
+async def handle_unsubscribe_realtime(sid: str, data: dict[str, Any] | None = None) -> None:
+    """取消订阅账号实时信号。"""
+    from internal.extension.socketio_extension import get_socketio
+    from internal.service.realtime_signal_service import realtime_room
+
+    try:
+        connection = _require_authenticated_connection(sid)
+    except UnauthorizedException as exc:
+        logging.warning("[WS] rejected realtime unsubscribe sid=%s: %s", sid, exc)
+        return
+
+    rt_channel = realtime_room(connection.account_id)
+    ws_manager.unsubscribe_notification(sid, rt_channel)
+    sio = get_socketio()
+    if sio is not None:
+        await sio.leave_room(sid, rt_channel)
+
+
 def register_socketio_handlers(socketio: Any) -> None:
     """在 Socket.IO 初始化完成后显式注册事件处理器（on 装饰器形式）。"""
     socketio.on("connect")(handle_connect)
@@ -323,6 +365,8 @@ def register_socketio_handlers(socketio: Any) -> None:
     socketio.on("unsubscribe_agent_notification")(handle_unsubscribe_agent_notification)
     socketio.on("subscribe_artifact_notification")(handle_subscribe_artifact_notification)
     socketio.on("unsubscribe_artifact_notification")(handle_unsubscribe_artifact_notification)
+    socketio.on("subscribe_realtime")(handle_subscribe_realtime)
+    socketio.on("unsubscribe_realtime")(handle_unsubscribe_realtime)
     socketio.on("subscribe_device_notification")(handle_subscribe_device_notification)
     socketio.on("unsubscribe_device_notification")(handle_unsubscribe_device_notification)
     socketio.on("subscribe_proactive_feed_notification")(handle_subscribe_proactive_feed_notification)

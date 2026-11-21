@@ -8,6 +8,7 @@
  */
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { createAdaptivePolling } from '@/shared/hooks/use-adaptive-polling'
 import ChatTodoCard from './ChatTodoCard.vue'
 import ChatStepCard from './ChatStepCard.vue'
 import ChatAgentCard from './ChatAgentCard.vue'
@@ -124,8 +125,14 @@ const hasContent = computed(
 const backgroundOverrides = ref<Record<string, Record<string, unknown>>>({})
 const finishedTaskIds = ref<Set<string>>(new Set())
 const backgroundFailures = new Map<string, number>()
-let pollTimer: ReturnType<typeof setInterval> | null = null
 let polling = false
+// 只在有 running 后台任务时启动；2s 起，连续无变化退到 8s；页面隐藏暂停。
+const backgroundPoller = createAdaptivePolling({
+  run: () => pollBackgroundTasks(),
+  activeMs: 2000,
+  idleMs: 8000,
+  idleAfter: 3,
+})
 
 const effectivePayload = (entry: ProgressEntry): TaskProgressPayload => {
   const taskId = String(entry.payload.task_id || '')
@@ -154,11 +161,12 @@ const runningBackgroundTaskIds = computed(() => {
   return [...ids]
 })
 
-const pollBackgroundTasks = async () => {
-  if (polling) return
+const pollBackgroundTasks = async (): Promise<boolean> => {
+  if (polling) return false
   const taskIds = runningBackgroundTaskIds.value
-  if (!taskIds.length) return
+  if (!taskIds.length) return false
   polling = true
+  const before = JSON.stringify(backgroundOverrides.value)
   try {
     await Promise.all(
       taskIds.map(async (taskId) => {
@@ -188,22 +196,20 @@ const pollBackgroundTasks = async () => {
   } finally {
     polling = false
   }
+  return JSON.stringify(backgroundOverrides.value) !== before
 }
 
 const ensureBackgroundPolling = () => {
-  if (runningBackgroundTaskIds.value.length && !pollTimer) {
-    pollTimer = setInterval(() => void pollBackgroundTasks(), 2000)
-    void pollBackgroundTasks()
-  } else if (!runningBackgroundTaskIds.value.length && pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
+  if (runningBackgroundTaskIds.value.length && !backgroundPoller.isRunning()) {
+    backgroundPoller.start()
+  } else if (!runningBackgroundTaskIds.value.length && backgroundPoller.isRunning()) {
+    backgroundPoller.stop()
   }
 }
 
 watch(runningBackgroundTaskIds, ensureBackgroundPolling, { immediate: true })
 onUnmounted(() => {
-  if (pollTimer) clearInterval(pollTimer)
-  pollTimer = null
+  backgroundPoller.stop()
 })
 </script>
 

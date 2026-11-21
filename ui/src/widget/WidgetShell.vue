@@ -342,6 +342,8 @@ import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 
 import { useAudioToText } from '@/shared/hooks/use-audio'
+import { createAdaptivePolling } from '@/shared/hooks/use-adaptive-polling'
+import { subscribeRealtimeSignal } from '@/shared/services/realtime-signal'
 import { createAudioRecorder } from '@/shared/utils/audio-recorder'
 import type { AudioRecorderLike } from '@/shared/utils/audio-recorder'
 import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
@@ -402,8 +404,24 @@ const {
   loadProfile,
   reset: resetProfile,
 } = useWidgetProfile(() => loggedIn.value)
-let taskPollTimer: number | null = null
-let taskPollRetryTimer: number | null = null
+// 任务胶囊走统一自适应轮询：服务端 state 变化会推送 running_tasks 信号唤醒，
+// 未收到信号时按 5s（收起）/15s（展开）节奏，连续无变化退避到 60s 兜底。
+// 页面隐藏自动暂停——组件窗口被遮挡时不再空转。
+const taskPoller = createAdaptivePolling({
+  run: () => pollCapsuleSessions(),
+  activeMs: RUNNING_TASK_POLL_COLLAPSED_MS,
+  idleMs: 60_000,
+  idleAfter: 2,
+})
+// 待确认/审批数量：30s 起，无变化退避 60s，信号（approvals/tool_confirmation）即时唤醒
+const pendingPoller = createAdaptivePolling({
+  run: () => refreshPending(),
+  activeMs: 30_000,
+  idleMs: 60_000,
+  idleAfter: 3,
+})
+let capsuleSignature = ''
+let offRealtimeSignal: (() => void) | null = null
 const visited = ref<Record<TabKey, boolean>>({
   chat: true,
   sessions: false,
@@ -418,7 +436,6 @@ const currentConversationId = ref('')
 const sessionsView = ref<{ refresh?: () => void } | null>(null)
 const chatView = ref<InstanceType<typeof WidgetChatView> | null>(null)
 
-let pollTimer: number | null = null
 let offReplay: (() => void) | null = null
 let offMode: (() => void) | null = null
 let offNavigate: (() => void) | null = null
@@ -609,54 +626,73 @@ const closeProfilePeek = () => {
 }
 
 
-const pollCapsuleSessions = async () => {
+const pollCapsuleSessions = async (): Promise<boolean> => {
   // 展开态也需要（头部状态点/忙碌文案），只按登录态启停
   if (!loggedIn.value) {
+    const changed = capsuleSessions.value.length > 0 || capsuleSignature !== ''
     capsuleSessions.value = []
-    return
+    capsuleSignature = ''
+    return changed
   }
   try {
     const resp = await listAccountRunningTasks()
-    capsuleSessions.value = resp.data?.sessions || []
+    const next = resp.data?.sessions || []
+    // 返回「是否有变化」供自适应轮询退避；无变化时逐步拉长到 60s 兜底
+    const signature = JSON.stringify(next)
+    const changed = signature !== capsuleSignature
+    capsuleSignature = signature
+    capsuleSessions.value = next
     if (peekOpen.value) void syncStatusPeek()
+    return changed
   } catch {
-    /* 轮询失败保留上次结果，不打扰用户 */
+    /* 拉取失败保留上次结果，不打扰用户；按无变化退避，避免故障时打爆接口 */
+    return false
   }
 }
 
 const restartTaskPolling = () => {
-  if (taskPollTimer !== null) {
-    window.clearInterval(taskPollTimer)
-    taskPollTimer = null
-  }
+  taskPoller.stop()
+  capsuleSignature = ''
   if (!loggedIn.value) {
     capsuleSessions.value = []
     closeStatusPeek()
     return
   }
-  void pollCapsuleSessions()
-  // run 可能刚创建：收起后补一次，避免状态栏要等下一个 5s tick 才显示任务。
-  if (taskPollRetryTimer !== null) window.clearTimeout(taskPollRetryTimer)
-  taskPollRetryTimer = window.setTimeout(() => {
-    taskPollRetryTimer = null
-    void pollCapsuleSessions()
-  }, 1200)
-  const interval = expanded.value
-    ? RUNNING_TASK_POLL_EXPANDED_MS
-    : RUNNING_TASK_POLL_COLLAPSED_MS
-  taskPollTimer = window.setInterval(() => void pollCapsuleSessions(), interval)
+  taskPoller.setActiveMs(
+    expanded.value ? RUNNING_TASK_POLL_EXPANDED_MS : RUNNING_TASK_POLL_COLLAPSED_MS,
+  )
+  taskPoller.start()
 }
 
 watch([() => expanded.value, loggedIn], restartTaskPolling)
+// 登录态到位后立即补一次待确认数（bootstrap 可能晚于 poller 首轮，首轮会以未登录跳过）
+watch(loggedIn, (value) => {
+  if (value) pendingPoller.wake()
+})
+
+// 会话视图是 v-if 懒挂载：首次进入 / 再次切回都要拉一次，否则刚发的会话看不到。
+watch(activeTab, (tab) => {
+  if (tab !== 'sessions') return
+  void nextTick().then(() => {
+    const sessions = sessionsView.value as { refresh?: () => void } | null
+    sessions?.refresh?.()
+  })
+})
 
 /** 点悬停列表里的会话：展开并切到该会话，继续看进度。 */
 const openSessionFromPeek = async (session: AccountRunningSession) => {
+  const target = String(session.conversation_id || '').trim()
+  if (!target) {
+    // 没有会话 id 说明任务还在「会话解析之前」：给一次即时刷新再放弃，避免点了没反应。
+    void pollCapsuleSessions()
+    return
+  }
   closeStatusPeek()
   toggleExpanded(true)
   await nextTick()
-  await chatView.value?.openConversation(session.conversation_id)
-  currentConversationId.value = session.conversation_id
   switchTab('chat')
+  await chatView.value?.openConversation(target)
+  currentConversationId.value = target
 }
 
 /** 语音转写结果直接交给对话发送（收起态没有输入框可回填）。 */
@@ -751,8 +787,10 @@ const switchTab = (key: TabKey) => {
 
 const onChatSent = (conversationId: string) => {
   currentConversationId.value = conversationId
-  // 新会话/新消息发出后立刻刷新会话列表：否则用户切到会话页看不到这条，
-  // 会以为「小钰根本没开始干活」（2026-11-22 实测反馈）。
+  // 新会话/新消息发出后**立刻**刷新运行任务与会话列表：
+  // - 状态栏「工作中」原依赖轮询（收起 5s / 展开 15s），实测用户等 10 秒才看到；
+  // - 会话列表在懒挂载（v-if）时尚未存在，refresh 会落空，切过去时要再拉一次。
+  void pollCapsuleSessions()
   const sessions = sessionsView.value as { refresh?: () => void } | null
   sessions?.refresh?.()
 }
@@ -808,16 +846,21 @@ const openInFull = (target: string | { path: string; query?: Record<string, stri
   void bridge?.openInFullPanel?.(target)
 }
 
-const refreshPending = async () => {
+const refreshPending = async (): Promise<boolean> => {
   if (!loggedIn.value) {
+    const changed = pendingCount.value !== 0
     pendingCount.value = 0
-    return
+    return changed
   }
   try {
     const resp = await getToolConfirmations({ status: 'pending', page_size: 1 })
-    pendingCount.value = Number((resp as { total?: number }).total || 0)
+    const next = Number((resp as { total?: number }).total || 0)
+    const changed = next !== pendingCount.value
+    pendingCount.value = next
+    return changed
   } catch {
     pendingCount.value = 0
+    return false
   }
 }
 
@@ -882,8 +925,24 @@ onMounted(() => {
     expanded.value = true
     void bridge?.setWidgetExpanded?.(true)
   }
-  void refreshPending()
-  pollTimer = window.setInterval(refreshPending, 30_000)
+  pendingPoller.start()
+  // 服务端状态变化 → 立即刷新对应数据；轮询只作兜底。
+  offRealtimeSignal = subscribeRealtimeSignal(({ signal, payload }) => {
+    if (signal === 'running_tasks') {
+      taskPoller.wake()
+      // conversation_linked：任务刚绑定会话，会话列表可能刚出现，立即刷新
+      if (payload?.conversation_id) sessionsView.value?.refresh?.()
+      return
+    }
+    if (signal === 'conversations') {
+      taskPoller.wake()
+      sessionsView.value?.refresh?.()
+      return
+    }
+    if (signal === 'approvals' || signal === 'tool_confirmation') {
+      pendingPoller.wake()
+    }
+  })
   restartTaskPolling()
   void loadProfile()
   offMode = bridge?.onAppModeChanged?.((payload) => {
@@ -904,9 +963,10 @@ onUnmounted(() => {
   window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired)
   document.documentElement.classList.remove('widget-mode')
   document.body.classList.remove('widget-mode')
-  if (pollTimer) window.clearInterval(pollTimer)
-  if (taskPollTimer !== null) window.clearInterval(taskPollTimer)
-  if (taskPollRetryTimer !== null) window.clearTimeout(taskPollRetryTimer)
+  taskPoller.stop()
+  pendingPoller.stop()
+  offRealtimeSignal?.()
+  offRealtimeSignal = null
   closeVoiceMenu()
   void cancelCapsuleRecord()
   offReplay?.()

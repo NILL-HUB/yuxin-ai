@@ -49,23 +49,6 @@ export const postToolConfirmationRedirect = (id: string, message: string) => {
   })
 }
 
-export const pollPendingConfirmations = (
-  interval: number,
-  callback: (confirmations: ToolConfirmation[]) => void,
-) => {
-  const fetchPending = () => {
-    // 轮询只关心「待处理」是否出现新审批，取单页上限（50）足够覆盖并发待办
-    void getToolConfirmations({ status: 'pending', page_size: 50 })
-      .then(({ items }) => callback(items))
-      .catch(() => {})
-  }
-  void fetchPending()
-  const timerId = window.setInterval(fetchPending, interval)
-  return () => {
-    window.clearInterval(timerId)
-  }
-}
-
 /**
  * 短信审批通知开关（审批页；默认开启、可关闭）。
  *

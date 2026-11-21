@@ -586,6 +586,7 @@ import AppEmpty from '@/shared/components/AppEmpty.vue'
 import AppModal from '@/shared/components/AppModal.vue'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import AppTag from '@/shared/components/AppTag.vue'
+import { createAdaptivePolling } from '@/shared/hooks/use-adaptive-polling'
 import WorkItemsPanel from '@/user/views/space/approvals/WorkItemsPanel.vue'
 import { usePagination } from '@/shared/hooks/use-pagination'
 import {
@@ -1234,25 +1235,25 @@ const onTabChange = (key: string | number) => {
   void load()
 }
 
-/* ---------------- 待处理自动刷新（15s；页面隐藏/非待处理页签时暂停） ---------------- */
-let refreshTimer: number | undefined
+/* ---------------- 待处理自动刷新（15s 起，无变化退到 60s；隐藏暂停由基座处理） ---------------- */
+const refreshSignature = () =>
+  `${total.value}|${items.value.length}|${feedItems.value.length}|${actionItems.value.length}`
+const pendingPoller = createAdaptivePolling({
+  run: async () => {
+    if (activeStatus.value !== 'pending' || loading.value) return false
+    const before = refreshSignature()
+    await load()
+    return refreshSignature() !== before
+  },
+  activeMs: 15_000,
+  idleMs: 60_000,
+  idleAfter: 4,
+})
 const startAutoRefresh = () => {
-  stopAutoRefresh()
-  refreshTimer = window.setInterval(() => {
-    if (
-      document.visibilityState === 'visible' &&
-      activeStatus.value === 'pending' &&
-      !loading.value
-    ) {
-      void load()
-    }
-  }, 15000)
+  pendingPoller.start()
 }
 const stopAutoRefresh = () => {
-  if (refreshTimer !== undefined) {
-    window.clearInterval(refreshTimer)
-    refreshTimer = undefined
-  }
+  pendingPoller.stop()
 }
 
 /* ---------------- 展示映射 ---------------- */

@@ -13,6 +13,7 @@ import { computed, ref } from 'vue'
 import { getToolConfirmations } from '@/shared/services/tool-confirmation'
 import { useProactiveFeedWebSocket } from '@/shared/hooks/use-proactive-feed-websocket'
 import { useProactiveUnread } from '@/shared/hooks/use-proactive-unread'
+import { createAdaptivePolling } from '@/shared/hooks/use-adaptive-polling'
 
 /** 实时提醒到达时广播给审批页（页面据此重载列表）。 */
 export const MOBILE_APPROVALS_REFRESH_EVENT = 'mobile-approvals:refresh'
@@ -21,17 +22,28 @@ const pendingTotal = ref(0)
 const proactive = useProactiveUnread()
 
 let socketApi: ReturnType<typeof useProactiveFeedWebSocket> | null = null
-let pollTimer: ReturnType<typeof setInterval> | null = null
 let started = false
 
-const refreshPendingCount = async () => {
+const refreshPendingCount = async (): Promise<boolean> => {
   try {
     const result = await getToolConfirmations({ status: 'pending', page_size: 1 })
-    pendingTotal.value = Math.max(0, Number(result.total || 0))
+    const next = Math.max(0, Number(result.total || 0))
+    const changed = next !== pendingTotal.value
+    pendingTotal.value = next
+    return changed
   } catch {
     // 角标是旁路展示：失败保持旧值，不打扰用户
+    return false
   }
 }
+
+// 低频兜底：WebSocket 断开/后台恢复时仍能让角标收敛；无变化退到 90s，隐藏暂停。
+const pendingPoller = createAdaptivePolling({
+  run: () => refreshPendingCount(),
+  activeMs: 30_000,
+  idleMs: 90_000,
+  idleAfter: 2,
+})
 
 const refreshAll = async () => {
   await Promise.all([refreshPendingCount(), proactive.refresh()])
@@ -55,18 +67,14 @@ const start = () => {
   })
 
   void refreshAll()
-  // 低频兜底：WebSocket 断开/后台恢复时仍能让角标收敛
-  pollTimer = setInterval(() => void refreshPendingCount(), 30_000)
+  pendingPoller.start() // 30s 起、无变化退到 90s、隐藏暂停
   document.addEventListener('visibilitychange', onVisibilityChange)
 }
 
 const stop = () => {
   if (!started) return
   started = false
-  if (pollTimer !== null) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
+  pendingPoller.stop()
   document.removeEventListener('visibilitychange', onVisibilityChange)
   socketApi?.disconnect()
   socketApi = null
