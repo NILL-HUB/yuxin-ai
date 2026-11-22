@@ -1,0 +1,13 @@
+name: video_batch_analyze
+label: 批量视频分析
+description: 一次分析多段视频素材（最多 12 段），并行抽帧理解，返回每段时长、时间轴与画面/字幕摘要，用于先看清全部素材再制定剪辑方案。
+params: []
+task_keywords:
+  - 批量视频分析
+  - 素材分析
+  - 分析素材
+  - 视频素材
+  - 素材清单
+  - 逐段分析
+  - video batch
+  - 剪辑素材

@@ -2155,6 +2155,25 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 - 主题变更后的当前页面：前端在每轮回复结束时调用 `refreshThemeFromServer()` 同步
   `/account.theme`，不依赖额外 SSE 事件。
 
+## 11L. 内置工具：批量素材分析 `video_batch_analyze`（2026-11-22）
+
+视频创作任务中，模型此前逐段调用 `video_analyze`：每段一次工具往返 + 一条长结果进入上下文。
+2026-11-22 实测一次 30 秒成片任务里 9 段素材 = 9 轮 LLM + 9 条长观察，整任务 **1,049,331 tokens**。
+`video_batch_analyze` 把「批量分析」收成一次调用：
+
+| 项 | 值 |
+| --- | --- |
+| provider | `vision_tools`（第三件：`vision_analyze` / `video_analyze` / `video_batch_analyze`） |
+| 文件 | `video_batch_analyze.py` / `.yaml` + `positions.yaml` 登记 + `__init__.py` 导出 |
+| 入参 | `document_ids`（≤12，知识库 document_id）、`frame_count`（2–8，默认 4）、`concurrency`（1–5，默认 3）、`prompt`（统一附加要求） |
+| 复用 | 直接调用 `VideoAnalyzeTool._run`（下载 / 抽帧 / 多帧视觉调用同一链路），不重复实现 |
+| 返回 | `{ok, count, failed_count, items:[{document_id, duration_sec, timeline, analysis≤1000字}], failed:[{document_id, error}]}`；单项失败隔离，顺序按传入 |
+| 挂载 | 随 `vision_tools` provider 注册；工具池关键词（`批量视频分析/素材分析/剪辑素材` 等）可检索到（实测两个视频 query 均命中） |
+| 提示词配合 | 助手工具纪律 4b：**分析多段素材用 `video_batch_analyze` 一次看完，不要逐段调 `video_analyze`**；单段精读/成片复核才用 `video_analyze` |
+
+单测覆盖并行聚合、输入顺序稳定、单项失败隔离、参数上限、分析文本截断、document_id 去重
+（`api/test/internal/core/tools/test_video_batch_analyze.py`，6 passed）。
+
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）
 
 运行时名为 `search_knowledge_base`（常量 `KNOWLEDGE_RETRIEVAL_TOOL_NAME`）的检索工具由 `RetrievalService.create_knowledge_retrieval_tool(...)` 构造，其 `args_schema`（`KnowledgeRetrievalInput`）在 P3 新增 4 个**可选**过滤字段：
