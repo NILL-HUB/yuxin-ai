@@ -4706,6 +4706,102 @@ class AssistantAgentService(BaseService):
                     task_id,
                     exc_info=True,
                 )
+            # 级联取消子任务：主会话停止后，子代理/后台子任务不能继续跑
+            # （用户实测：点了终止，视频分析/子代理仍在跑）。
+            try:
+                cls._cancel_child_task_sessions(task_id, service)
+            except Exception:
+                logger.warning(
+                    "stop_chat 级联取消子任务失败: task_id=%s", task_id, exc_info=True
+                )
+
+    @classmethod
+    def _cancel_child_task_sessions(cls, parent_message_id: UUID, service) -> int:
+        """主任务停止 → 级联取消它的所有非终态子任务（子会话 run + 注册表标记）。
+
+        子会话/子代理有**自己的** conversation 与 run：只停主 run 时，子会话的
+        run 仍会跑到自己结束（用户实测：主会话显示已停止，视频分析仍在跑）。
+        这里按 task_session 投影找到子会话，逐个取消其活跃 run，并按任务打
+        注册表取消标记（执行线程的 is_task_cancelled 会感知）。
+        """
+        from datetime import UTC, datetime
+
+        from internal.model.conversation import TaskSession
+
+        cancelled = 0
+        try:
+            db = service.db
+            sessions = (
+                db.session.query(TaskSession)
+                .filter(
+                    TaskSession.parent_message_id == parent_message_id,
+                    TaskSession.status.notin_(
+                        ("completed", "failed", "cancelled", "lost")
+                    ),
+                )
+                .all()
+            )
+        except Exception:
+            logger.warning(
+                "查询子任务失败（跳过级联取消）: parent=%s", parent_message_id, exc_info=True
+            )
+            return 0
+        if not sessions:
+            return 0
+
+        run_service = None
+        registry = None
+        try:
+            from app.http.module import injector
+
+            from internal.service.chat_run_service import ChatRunService
+            from internal.service.subtask_registry_service import SubtaskRegistryService
+
+            run_service = injector.get(ChatRunService)
+            registry = injector.get(SubtaskRegistryService)
+        except Exception:
+            logger.warning("级联取消：获取 run/注册表服务失败", exc_info=True)
+
+        for task in sessions:
+            # 1) 子会话的活跃 run：请求取消 + 强制收口（执行线程靠令牌感知）
+            if run_service is not None and task.child_conversation_id:
+                try:
+                    active = run_service.get_active_for_conversation(
+                        str(task.child_conversation_id)
+                    )
+                    if active and active.get("run_id"):
+                        run_service.request_cancel(str(active["run_id"]))
+                        run_service.force_finish(
+                            str(active["run_id"]),
+                            "cancelled",
+                            error="父任务已停止：子任务级联取消",
+                        )
+                        cancelled += 1
+                except Exception:
+                    logger.warning(
+                        "级联取消子会话 run 失败: task=%s", task.task_id, exc_info=True
+                    )
+            # 2) 注册表按任务取消（在执行线程内生效）
+            if registry is not None:
+                try:
+                    registry.request_task_cancel(str(parent_message_id), str(task.task_id))
+                except Exception:
+                    logger.debug("注册表取消标记失败: task=%s", task.task_id, exc_info=True)
+            # 3) 投影标记 cancelled（任务坞/历史一致）
+            try:
+                task.status = "cancelled"
+                task.ended_at = datetime.now(UTC).replace(tzinfo=None)
+                db.session.commit()
+            except Exception:
+                logger.warning(
+                    "标记子任务已取消失败: task=%s", task.task_id, exc_info=True
+                )
+                db.session.rollback()
+        if cancelled:
+            logger.info(
+                "级联取消子任务: parent=%s count=%s", parent_message_id, cancelled
+            )
+        return cancelled
 
     @classmethod
     def register_cancel_token(cls, task_id: UUID, token: CancelToken) -> CancelToken:
