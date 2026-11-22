@@ -52,31 +52,74 @@ class VideoDeconstructInput(BaseModel):
         ),
     )
     lang: str = Field(default="zh", description="报告语言：zh / en")
+    use_vlm: bool = Field(
+        default=True,
+        description="是否启用平台视觉模型做画面判定（从公共 AI 配置的 vision_analyze 取；关闭则只用像素统计，准确率明显下降）",
+    )
+    max_vlm_shots: int = Field(
+        default=4,
+        description="最多让 VLM 看多少个镜头（默认 4；镜头多时先看最不确定的，其余用确定性统计，控制耗时）",
+    )
+    moments: bool = Field(
+        default=False,
+        description="是否额外找特殊时刻（魔术揭秘/反转/高潮；多花 3-5 次 VLM 调用，默认关）",
+    )
+    packaging: bool = Field(
+        default=False,
+        description="是否解析包装层（逐句字幕时间轴/花字/贴纸；OCR 较慢，默认关；需要字幕样式时再开）",
+    )
     timeout_seconds: int = Field(
         default=600, description="拆解超时秒数（30 秒视频约 1 分钟；长视频建议 900+）"
     )
 
 
-def _build_command(*, video: str, run_dir: str, lang: str) -> tuple[str, str]:
+def _build_command(
+    *, video: str, run_dir: str, lang: str, vlm_env: dict[str, str] | None = None,
+    max_vlm_shots: int = 12, moments: bool = False, packaging: bool = False,
+) -> tuple[str, str]:
     """构造设备端执行脚本，返回 (script, 输入说明)。纯函数便于单测。"""
     lang_value = "en" if str(lang or "").strip().lower() == "en" else "zh"
-    quoted_dir = shlex.quote(run_dir)
+    # $HOME 必须留在引号外（shlex.quote 会把 $HOME 当字面量，导致建出名为 "$HOME" 的目录）
+    quoted_dir = '"$HOME"' + shlex.quote(run_dir)
     is_url = video.lower().startswith(("http://", "https://"))
     if is_url:
         quoted_url = shlex.quote(video)
-        input_path = f"{run_dir}/input." + (
-            "mov" if ".mov" in video.lower().split("?")[0] else "mp4"
-        )
-        prep = f'curl -L --fail --silent --show-error -o {shlex.quote(input_path)} {quoted_url}'
+        # 统一先 cd 到 $DIR 再全用相对路径：MSYS 下 "/绝对路径" 会被映射到 Git 安装目录
+        # （rea-video 报 C:\Program Files\Git\...\input.mp4 不存在），相对路径无此问题。
+        input_arg = "input.mp4"
+        prep = f'curl -L --fail --silent --show-error --retry 2 -o input.mp4 {quoted_url}'
         note = "url"
     else:
-        input_path = video
+        input_arg = shlex.quote(video)
         prep = ":"
         note = "path"
+    vlm_lines: list[str] = []
+    vlm_flag = ""
+    if vlm_env:
+        import base64 as _b64
+
+        payload = "\n".join(f"{k}={v}" for k, v in vlm_env.items()) + "\n"
+        encoded = _b64.b64encode(payload.encode("utf-8")).decode("ascii")
+        # key 不进命令行明文：base64 后写入临时 env 文件，进程退出即删（trap）
+        vlm_lines = [
+            f"REA_ENV_B64={shlex.quote(encoded)}",
+            'printf %s "$REA_ENV_B64" | base64 -d > .rea_env',
+            "chmod 600 .rea_env",
+            "trap 'rm -f .rea_env' EXIT",
+        ]
+        vlm_flag = " --env-file .rea_env"
+        vlm_arg = f" --vlm --max-vlm-shots {max(1, min(int(max_vlm_shots or 4), 60))}"
+        if not moments:
+            vlm_arg += " --no-moments"
+    else:
+        vlm_arg = ""
+    # 设备 worker 的 /exec 硬上限 300s：外层再包 240s，超时给可读错误而不是被 worker 杀掉
+    packaging_arg = "" if packaging else " --no-packaging"
     decompose_line = (
-        f"rea-video decompose {shlex.quote(input_path)} -o \"$DIR\" --lang {lang_value}"
-        ' > "$DIR/decompose.log" 2>&1'
-        ' || { echo __REA_FAILED__; tail -n 20 "$DIR/decompose.log"; exit 4; }'
+        f"timeout 280 rea-video{vlm_flag} decompose {input_arg} -o . --lang {lang_value}{vlm_arg}{packaging_arg}"
+        ' > decompose.log 2>&1'
+        ' || { rc=$?; echo __REA_FAILED__; tail -n 20 decompose.log;'
+        ' if [ "$rc" = "124" ]; then echo __REA_TIMEOUT__; fi; exit 4; }'
     )
     # 设备 worker 的 PATH 通常不含用户级 Python Scripts（pip --user 安装位置）：
     # 幂等注入常见目录，避免「明明装了却报未安装」。
@@ -96,13 +139,66 @@ def _build_command(*, video: str, run_dir: str, lang: str) -> tuple[str, str]:
             path_probe,
             f"DIR={quoted_dir}",
             'mkdir -p "$DIR"',
+            'cd "$DIR"',
             "command -v rea-video >/dev/null 2>&1 || { echo __REA_VIDEO_MISSING__; exit 3; }",
+            *vlm_lines,
             prep,
             decompose_line,
-            'head -c 4000 "$DIR/VIDEO.md"',
+            "head -c 4000 VIDEO.md",
         ]
     )
     return script, note
+
+
+def _resolve_vlm_env() -> dict[str, str]:
+    """从公共 AI 配置的 ``vision_analyze`` 取视觉模型 + 模型池真实 key。
+
+    ``get_feature_model`` 返回的实例只带掩码/空 key，真实 key 必须按
+    provider+model 从 ``model_key_config`` 解密（与
+    ``LanguageModelService._try_load_key_overrides_for_config`` 同一权威链）。
+
+    返回 ``{REA_VLM_BASE_URL, REA_VLM_API_KEY, REA_VLM_MODEL}``；任一项缺失返回空
+    dict（拆解继续跑，结果里会标注「未开 VLM」）。
+    """
+    try:
+        from app.http.module import injector
+        from pkg.sqlalchemy import SQLAlchemy
+
+        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.service.admin_model_pool_service import decrypt_key_value
+        from internal.service.language_model_service import LanguageModelService
+        from internal.service.runtime_model_pool_service import RuntimeModelPoolService
+
+        llm = LanguageModelService.get_feature_model("vision_analyze")
+        base = str(getattr(llm, "openai_api_base", "") or "").strip()
+        model = str(getattr(llm, "model_name", "") or "").strip()
+        if not (base and model):
+            return {}
+        db = injector.get(SQLAlchemy)
+        record = (
+            db.session.query(ModelPoolConfig)
+            .filter(
+                ModelPoolConfig.model_name == model,
+                ModelPoolConfig.status == "active",
+            )
+            .first()
+        )
+        if record is None:
+            return {}
+        key_row = RuntimeModelPoolService(db=db).select_key(record.id)
+        if key_row is None:
+            return {}
+        api_key = str(decrypt_key_value(key_row.key_value_encrypted) or "").strip()
+        if not api_key:
+            return {}
+        return {
+            "REA_VLM_BASE_URL": base,
+            "REA_VLM_API_KEY": api_key,
+            "REA_VLM_MODEL": model,
+        }
+    except Exception:  # noqa: BLE001 - 未配置 VLM 不应阻断拆解
+        logger.warning("读取 vision_analyze 模型/密钥失败，本次拆解不使用 VLM", exc_info=True)
+    return {}
 
 
 class VideoDeconstructTool(BaseTool):
@@ -128,9 +224,20 @@ class VideoDeconstructTool(BaseTool):
             timeout_seconds = 600
         timeout_seconds = max(60, min(timeout_seconds, 1800))
 
-        run_dir = f"$HOME/yujianwo-rea/{uuid4().hex[:12]}"
+        run_id = uuid4().hex[:12]
+        run_dir = f"/yujianwo-rea/{run_id}"
+        display_dir = f"$HOME/yujianwo-rea/{run_id}"
+        use_vlm = kwargs.get("use_vlm")
+        use_vlm = True if use_vlm is None else bool(use_vlm)
+        vlm_env = _resolve_vlm_env() if use_vlm else {}
         script, note = _build_command(
-            video=video, run_dir=run_dir, lang=str(kwargs.get("lang") or "zh")
+            video=video,
+            run_dir=run_dir,
+            lang=str(kwargs.get("lang") or "zh"),
+            vlm_env=vlm_env or None,
+            max_vlm_shots=int(kwargs.get("max_vlm_shots") or 12),
+            moments=bool(kwargs.get("moments")),
+            packaging=bool(kwargs.get("packaging")),
         )
 
         payload = {
@@ -162,22 +269,31 @@ class VideoDeconstructTool(BaseTool):
             )
         if "__REA_FAILED__" in stdout:
             detail = stdout.split("__REA_FAILED__", 1)[-1].strip()
-            return json.dumps(
-                {
-                    "ok": False,
-                    "error": "rea-video 拆解失败，请查看日志",
-                    "detail": detail[:1500],
-                    "out_dir": run_dir,
-                },
-                ensure_ascii=False,
-            )
+            timed_out = "__REA_TIMEOUT__" in detail
+            result: dict[str, Any] = {
+                "ok": False,
+                "error": (
+                    "拆解超时（设备端单次执行上限约 280 秒）" if timed_out
+                    else "rea-video 拆解失败，请查看日志"
+                ),
+                "detail": detail.replace("__REA_TIMEOUT__", "").strip()[:1500],
+                "out_dir": display_dir,
+            }
+            if timed_out:
+                result["hint"] = (
+                    "可缩短耗时的做法：① use_vlm=false 只用像素统计（52 秒视频约 2 分钟，"
+                    "但实拍/AI 判定准确率下降）；② 换更快的视觉模型（公共 AI 配置的 "
+                    "vision_analyze，当前模型单次调用可能超过 1 分钟）；③ 降低 "
+                    "max_vlm_shots；④ 长视频先切片再逐段拆。"
+                )
+            return json.dumps(result, ensure_ascii=False)
         if not result.get("ok") or (exit_code not in (None, 0)):
             return json.dumps(
                 {
                     "ok": False,
                     "error": str(result.get("error") or "拆解未完成")[:300],
                     "detail": stdout[-800:],
-                    "out_dir": run_dir,
+                    "out_dir": display_dir,
                 },
                 ensure_ascii=False,
             )
@@ -187,7 +303,7 @@ class VideoDeconstructTool(BaseTool):
             {
                 "ok": True,
                 "input_kind": note,
-                "out_dir": run_dir,
+                "out_dir": display_dir,
                 "video_md": text[:4000],
                 "truncated": len(text) >= 4000,
             },

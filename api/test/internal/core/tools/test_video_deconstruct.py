@@ -89,3 +89,72 @@ def test_run_rejects_empty_video():
     data = json.loads(tool._run(video=""))
     assert data["ok"] is False
     assert "不能为空" in data["error"]
+
+def test_build_command_injects_vlm_env_without_plain_key():
+    script, _ = _build_command(
+        video="/d/videos/ref.mp4",
+        run_dir="$HOME/x",
+        lang="zh",
+        vlm_env={
+            "REA_VLM_BASE_URL": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "REA_VLM_API_KEY": "sk-secret-123",
+            "REA_VLM_MODEL": "qwen3.8-omni-flash",
+        },
+    )
+    assert "--vlm" in script
+    assert '.rea_env' in script
+    # key 不进命令行明文：脚本里不应出现原始 key
+    assert "sk-secret-123" not in script
+
+
+def test_run_uses_vlm_env_when_available():
+    tool = VideoDeconstructTool(requester="acc-1")
+    captured = {}
+
+    def fake_worker(payload, **kwargs):
+        captured["command"] = payload.get("command") or ""
+        return {"ok": True, "stdout": "# VIDEO.md", "exit_code": 0}
+
+    with patch(
+        MODULE + ".call_host_worker", side_effect=fake_worker
+    ), patch(
+        MODULE + "._resolve_vlm_env",
+        return_value={"REA_VLM_BASE_URL": "u", "REA_VLM_API_KEY": "k", "REA_VLM_MODEL": "m"},
+    ):
+        data = json.loads(tool._run(video="/d/videos/ref.mp4"))
+    assert data["ok"] is True
+    assert "--vlm" in captured["command"]
+
+
+def test_build_command_defaults_to_no_packaging():
+    """包装层（逐句字幕 OCR）默认关闭：长视频会因此多花约 100 秒并超时。"""
+    script, _ = _build_command(
+        video="/d/videos/ref.mp4", run_dir="$HOME/x", lang="zh"
+    )
+    assert "--no-packaging" in script
+    assert "timeout 280" in script
+
+
+def test_build_command_can_enable_packaging():
+    script, _ = _build_command(
+        video="/d/videos/ref.mp4", run_dir="$HOME/x", lang="zh", packaging=True
+    )
+    assert "--no-packaging" not in script
+
+
+def test_run_timeout_returns_actionable_hint():
+    tool = VideoDeconstructTool(requester="acc-1")
+    with patch(
+        MODULE + ".call_host_worker",
+        return_value={
+            "ok": True,
+            "stdout": "__REA_FAILED__\nVLM attempt 1 failed: read timed out\n__REA_TIMEOUT__",
+            "exit_code": 4,
+        },
+    ):
+        data = json.loads(tool._run(video="/d/videos/ref.mp4", use_vlm=True))
+    assert data["ok"] is False
+    assert "超时" in data["error"]
+    assert "use_vlm=false" in data["hint"]
+    # 内部标记不应回显给模型
+    assert "__REA_TIMEOUT__" not in data["detail"]
