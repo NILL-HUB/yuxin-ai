@@ -54,6 +54,7 @@
 ## 调研与计划归档
 
 - [调研文档](research/)：外部项目调研（Hermes 等）与内部审计快照，结论供参考、不代表当前实现
+  - [**夜间修复：剪辑循环/多端同步/停止联动（2026-11-23）**](research/2026-11-23-nightly-fixes-video-loop-sync-stop.md)：剪辑 2 小时 9 次出片的方案级缺陷（出片守卫+草稿迭代纪律+提示词重写）、多端不同步三层根因（落库/组件渲染/子会话镜像）、终止不联动（级联取消+长工具取消+任务卡收口+cancelled 态）、同类步骤归并 ×N、组件计费、ZCode 双胶囊；附 Playwright GUI 实测证据与已知问题清单
   - [**rea-video 接入评估（2026-11-22）**](research/2026-11-22-rea-video-integration-assessment.md)：Apache-2.0 的「逐镜头反解视频制作方式」工具（实拍/AI/3D/代码判定、相机打光、字幕时间轴、音效卡拍、复刻方案）；与 `video_analyze`/`video_style_learn` 的差异对照；三层接入方案（设备端 `video_deconstruct` 工具 → video_studio 参考视频输入 → 对标账号周期性拆解）；依赖/许可/版权约束；**设备端安装与 52.9s 真实视频端到端已通过**，含 `platform_note_video` 笔记直链、VLM 从模型池取、耗时与参数边界（packaging 默认关 / max_vlm_shots=4 / timeout 280）
   - [**状态轮询统一 + UI 自动化验收（2026-11-22）**](research/2026-11-22-ui-automation-and-realtime-unification.md)：两批统一（实时信号通道 + 会话级通知并入，每窗口连接 6→2；自适应轮询基座把状态类空转从 5s/次降到兜底 30–60s），实测空转 `running-tasks` 75s 内 15 次→1 次；修掉「新建会话后发送被清空」「运行中会话点进去空白」两个 P0（含 async/sync 四处 `answer != ""` 过滤），补提示词「草稿已建好≠等你确认」；真实 UI 点击覆盖桌面/组件/移动端/管理端/主动式/视频，附 Redis RDB MISCONF、Celery 消费僵死、Docker 引擎无响应等环境问题与处置
   - [**实时语音接入与全面测试报告（2026-11-20）**](research/2026-11-20-realtime-voice-and-testing-report.md)：豆包端到端实时语音（S2S）全链落地（协议/客户端/配置/前端/上下文延续/用量留痕）+ 任务转交 Agent + ledger 记账工具 + 魔搭 provider 修复；含 2 个硬断链（工具工厂 dynamic_import 契约、SC2.0 人设字段）、部署坑（改工具须重启 Celery）、实测证据与 7 项已知限制
