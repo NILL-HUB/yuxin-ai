@@ -1467,12 +1467,15 @@ async function registerThisDevice({ silent = false } = {}) {
   // 服务端一直持有上一轮旧 bridge token，本机能力全 401 而日志里一行线索都没有）。
   if (!bridgeAccessInfo || !credentialStore) {
     console.warn('[desktop] 设备注册跳过: 桥信息/凭证存储未就绪（bridgeAccessInfo 或 credentialStore 为空）')
+    // 启动早期状态：桥信息稍后才就绪，交给心跳定时器 60s 后重试（否则永久离线）
+    startDeviceHeartbeat()
     return { ok: false, reason: 'not_ready' }
   }
   // 桥未绑定成功时**绝不注册**：注册会把「没人能连上的 token」写进服务端，
   // 让本机能力永久 401 且无任何用户可见症状（见桥 listen 的 error 处理注释）。
   if (!bridgeBound) {
     console.warn('[desktop] 设备注册跳过: 本机能力桥尚未绑定端口')
+    startDeviceHeartbeat()
     return { ok: false, reason: 'bridge_not_bound' }
   }
   const accessToken = credentialStore.load()
@@ -1484,6 +1487,7 @@ async function registerThisDevice({ silent = false } = {}) {
   const apiBase = cfg && cfg.apiBase
   if (!apiBase) {
     console.warn('[desktop] 设备注册跳过: 服务端地址未解析（server-config 未就绪）')
+    startDeviceHeartbeat()
     return { ok: false, reason: 'no_api_base' }
   }
   const result = await registerDevice({
@@ -1519,6 +1523,16 @@ async function registerThisDevice({ silent = false } = {}) {
     if (!silent) console.log('[desktop] 设备注册成功')
     startDeviceHeartbeat()
     startDeviceGateway()
+  }
+  if (!result.ok) {
+    // 首次注册失败时也必须让心跳定时器接手重试：否则「启动瞬间服务端不可用」
+    // （Docker/API 重启窗口、网关未起、本机桥尚未绑定端口）会让本机能力**永久离线**，
+    // 只能靠用户手动重启客户端恢复（2026-11-22 实测：安装版在 API 重启窗口内启动，
+    // 首次注册失败后无任何重试，设备 last_seen 一直停在几小时前）。
+    // 只有「无登录凭证 / 凭证失效」不重试——那需要用户在客户端重新登录，
+    // 登录流程会再调一次 registerThisDevice 并启动心跳。
+    const needsUserAction = result.reason === 'no_credential' || result.reason === 'http_401'
+    if (!needsUserAction) startDeviceHeartbeat()
   }
   return result
 }

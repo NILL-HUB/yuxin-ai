@@ -91,7 +91,8 @@ Electron 主进程（desktop/main.js，唯一入口）
   - `resolveBridgePublicOrigin`：桥的对外地址；默认 `http://host.docker.internal:9876`（Bridge 仅监听 `127.0.0.1`，容器经 `host.docker.internal` 可达宿主回环，已实测），可用 `DESKTOP_BRIDGE_PUBLIC_ORIGIN` 覆盖。
   - `registerDevice(...)`：`POST {apiBase}/desktop/devices/register`，Bearer = 登录 access_token，body `{device_id, bridge_origin, bridge_token, name, platform}`。
 - `main.js`：`app.whenReady` 内记录 `bridgeAccessInfo` 并尝试注册；`desktop:set-credential`（登录同步）与新增 `desktop:register-device` IPC 均触发注册（凭证落盘后再注册，避免竞态）。
-- **设备心跳（2026-09-30）**：注册成功后 `main.js` 启动 `setInterval`，每 60s（`DEVICE_HEARTBEAT_INTERVAL_MS`）复用 `registerDevice` 上报一次以刷新服务端 `last_seen_at`；登出（`desktop:clear-credential`）与退出（`before-quit`）时停止。心跳是「设备在线」的唯一凭据——没有心跳，服务端无法区分设备是在线还是已关机。
+- **设备心跳（2026-09-30，2026-11-22 补自愈）**：`main.js` 启动 `setInterval`，每 60s（`DEVICE_HEARTBEAT_INTERVAL_MS`）复用 `registerDevice` 上报一次以刷新服务端 `last_seen_at`；登出（`desktop:clear-credential`）与退出（`before-quit`）时停止。心跳是「设备在线」的唯一凭据——没有心跳，服务端无法区分设备是在线还是已关机。
+  **首次注册失败也启动心跳（2026-11-22 实测缺口）**：原实现只在注册**成功**后启动定时器，若客户端恰好在服务端重启窗口内启动（首次注册 5xx/超时/桥未绑定/server-config 未就绪），之后**再无任何重试**——设备 `last_seen_at` 永久停在旧值，本机能力持续不可用，只能靠用户手动重启客户端恢复。现在除「无登录凭证 / 凭证失效（需用户重新登录）」外，所有失败路径都启动心跳由 60s 定时器接手重试。
 - UI：`desktop-credential-sync.ts` 在 `setCredential` 成功后调用 `registerDevice()`（可选桥方法）。
 - 服务端：`desktop_device` 表 + `DesktopDeviceService`（幂等 UPSERT / 按账号解析默认在线设备 / list / revoke）+ `resolve_desktop_bridge(account_id, purpose)`；工具层（os_* / computer_action / 渲染 / 浏览器自动化）统一经该解析器取 bridge，静态配置回退。详见 [08-os-automation.md](./08-os-automation.md) 与 [product-vision.md §4.1](../product-vision.md)。
 - **设备租约（2026-09-30）**：`resolve_bridge` 在 `status = online` 之外，还要求 `last_seen_at` 落在 `DEVICE_ONLINE_TTL_SECONDS`（**300s**）内；`list_devices` 返回的 `status` 为**读时计算**（`_effective_status`，心跳超期显示 `offline`，不写库）。修复「`status` 由注册直接置位、无心跳维持」导致设备关机后仍被判在线、任务被派给死设备的主链路缺陷。约束：TTL 必须显著大于客户端心跳间隔（心跳 60s，当前取 5 倍），改动需两端同步核对。
