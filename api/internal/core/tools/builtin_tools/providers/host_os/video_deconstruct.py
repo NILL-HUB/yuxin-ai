@@ -74,7 +74,12 @@ class VideoDeconstructInput(BaseModel):
         description="是否解析包装层（逐句字幕时间轴/花字/贴纸；OCR 较慢，默认关；需要字幕样式时再开）",
     )
     timeout_seconds: int = Field(
-        default=600, description="拆解超时秒数（30 秒视频约 1 分钟；长视频建议 900+）"
+        default=280,
+        description=(
+            "拆解超时秒数。设备端单次执行硬上限 300 秒，工具内层用 280 秒兜底；"
+            "超过该时长会返回可读超时错误（提示关 VLM / 降镜头数 / 切片），"
+            "长视频请先切片再逐段拆"
+        ),
     )
 
 
@@ -224,10 +229,11 @@ class VideoDeconstructTool(BaseTool):
         if not video:
             return json.dumps({"ok": False, "error": "video 不能为空"}, ensure_ascii=False)
         try:
-            timeout_seconds = int(kwargs.get("timeout_seconds") or 600)
+            timeout_seconds = int(kwargs.get("timeout_seconds") or 280)
         except (TypeError, ValueError):
-            timeout_seconds = 600
-        timeout_seconds = max(60, min(timeout_seconds, 1800))
+            timeout_seconds = 280
+        # 设备 worker /exec 硬上限 300s：这里超过 290 没有意义，只会让外层白等
+        timeout_seconds = max(60, min(timeout_seconds, 290))
 
         run_id = uuid4().hex[:12]
         run_dir = f"/yujianwo-rea/{run_id}"

@@ -2230,7 +2230,7 @@ start(kb_name/topic/duration/aspect/requirements)
 | `max_vlm_shots` | `4` | VLM 每次 10–60s，是长尾耗时主因；镜头多时先看最不确定的 |
 | `packaging` | `false` | 逐句字幕 OCR 在长视频上多花约 100s（首版因此超 240s 被杀），需要字幕样式时再开 |
 | `moments` | `false` | 特殊时刻额外 3–5 次 VLM 调用 |
-| 内层超时 | `timeout 280` | 设备 `/exec` 硬上限 300s；超时回传 `__REA_TIMEOUT__` 给可读错误，避免 worker 静默杀进程 |
+| `timeout_seconds` | `280`（钳到 ≤290） | 设备 `/exec` 硬上限 300s；工具内层再包 `timeout 280`，超时回传 `__REA_TIMEOUT__` 给可读错误 + 降级建议，避免 worker 静默杀进程。传更大值无意义 |
 
 **已知边界（未实现）**：带 VLM 且视觉模型较慢、或长视频（>2 分钟）时，拆解会超过 `/exec` 300s 窗口。当前靠可读超时 + `hint` 引导降级（关 VLM / 降镜头数 / 切片）；正式方案是把拆解放到设备后台任务（`/exec_background` + `/exec_status`，`os_terminal` 已用同一机制），需要同时放宽后台上限（worker 当前对后台任务同样裁剪到 300s）。
 
