@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Lock, Thread
 from typing import Any, Generator
+import uuid
 from uuid import UUID
 
 from internal.service.tool_policy_resolver import resolve_tool_policy
@@ -1382,6 +1383,8 @@ class AssistantAgentService(BaseService):
                 resume=resume,
             )
             billing_delta_prefix = f"event: {BillingEventType.DELTA.value}"
+            # SSE 帧收集的思考（落库兜底，finally 与 emitter 收集合并去重）
+            sse_collected_thoughts: list = []
             executor_stream = executor.execute(
                 query=getattr(req, "agent_query", req.query.data),
                 conversation=conversation,
@@ -1405,6 +1408,9 @@ class AssistantAgentService(BaseService):
                         "智能体流已按停止请求中断: message_id=%s", message.id
                     )
                     break
+                # 落库兜底：SSE 帧里的思考/进度事件同步收集（与展示同源），
+                # 避免 executor emitter 漏收时刷新/换端看不到进度卡
+                self._collect_thought_from_frame(chunk, sse_collected_thoughts)
                 if chunk.startswith(f"event: {QueueEvent.AGENT_MESSAGE.value}"):
                     try:
                         data_part = chunk.split("data:", 1)[1].strip()
@@ -3952,7 +3958,10 @@ class AssistantAgentService(BaseService):
                         account.id,
                         cancel=sys.exc_info()[0] is not None,
                     )
-                    collected_thoughts = getattr(message, "_collected_thoughts", None) or []
+                    collected_thoughts = self._merge_collected_thoughts(
+                        getattr(message, "_collected_thoughts", None) or [],
+                        sse_collected_thoughts,
+                    )
                     self._persist_assistant_thoughts(
                         account, assistant_agent_id, conversation, message,
                         collected_thoughts, routing_decision,
@@ -4111,6 +4120,76 @@ class AssistantAgentService(BaseService):
                 )
         except Exception:
             logger.warning("工具调用审计写入失败（不影响主流程）", exc_info=True)
+
+    @staticmethod
+    def _collect_thought_from_frame(frame: str, sink: list) -> None:
+        """把 SSE 帧里的思考/进度事件收进落库列表（与实时展示同源兜底）。
+
+        为什么需要：落库列表原本只来自 executor 的内部 emitter；实测主会话
+        一轮 34 帧含 2 组工具进度，落库只剩 2 条（memory+reasoning）——
+        刷新/换端后进度卡整段消失（用户反馈"完整面板只有用户消息和空白回复"）。
+        SSE 帧是「用户能看到什么」的权威，落库应与之一致。
+        """
+        text = str(frame or "")
+        event = ""
+        data_text = ""
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if line.startswith("event:"):
+                event = line[len("event:"):].strip()
+            elif line.startswith("data:"):
+                piece = line[len("data:"):].strip()
+                data_text = (data_text + "\n" + piece) if data_text else piece
+        if not event or not data_text:
+            return
+        if event not in {
+            QueueEvent.AGENT_PROGRESS.value,
+            QueueEvent.AGENT_ACTION.value,
+            QueueEvent.AGENT_THOUGHT.value,
+            QueueEvent.LONG_TERM_MEMORY_RECALL.value,
+            QueueEvent.DATASET_RETRIEVAL.value,
+            QueueEvent.DEEP_STEP.value,
+        }:
+            return
+        try:
+            data = json.loads(data_text)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        try:
+            from internal.core.agent.entities.queue_entity import AgentThought
+            from internal.core.agent.entities.queue_entity import QueueEvent as _QE
+
+            sink.append(
+                AgentThought(
+                    id=data.get("id") or uuid.uuid4(),
+                    task_id=data.get("task_id") or data.get("id") or uuid.uuid4(),
+                    event=_QE(event),
+                    thought=str(data.get("thought") or ""),
+                    observation=str(data.get("observation") or ""),
+                    tool=str(data.get("tool") or ""),
+                    tool_input=data.get("tool_input") or {},
+                    latency=float(data.get("latency") or 0),
+                )
+            )
+        except Exception:
+            logger.debug("从 SSE 帧收集思考失败 event=%s", event, exc_info=True)
+
+    @staticmethod
+    def _merge_collected_thoughts(*groups) -> list:
+        """按 id 去重合并多组 AgentThought（SSE 兜底 + emitter 收集），后者保序。"""
+        merged: list = []
+        seen: set[str] = set()
+        for group in groups:
+            for item in group or []:
+                key = str(getattr(item, "id", "") or getattr(item, "task_id", ""))
+                if key and key in seen:
+                    continue
+                if key:
+                    seen.add(key)
+                merged.append(item)
+        return merged
 
     @staticmethod
     def _finish_subtasks_for_message(

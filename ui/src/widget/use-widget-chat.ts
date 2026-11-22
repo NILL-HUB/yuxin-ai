@@ -19,6 +19,43 @@ import { connectRunStream } from '@/shared/utils/run-stream'
 import { probeConversationActiveRun } from '@/shared/utils/active-run'
 import { getConversationCredits } from '@/shared/services/conversation'
 
+/**
+ * 组件侧 progress 兜底：确保 agent_progress 进入 message.agent_thoughts。
+ *
+ * 实测（2026-11-23 GUI）：组件收到 SSE 的 agent_progress（6 条）却没有任何进度卡，
+ * 而同一事件在主面板正常渲染——差异出在组件这条流式路径上。这里按 event_id
+ * 幂等补写（存在则合并 tool_input，否则追加），不依赖上游分支行为。
+ */
+const ensureProgressThought = (
+  message: { agent_thoughts?: Record<string, unknown>[] },
+  data: Record<string, unknown>,
+) => {
+  const progress = (data?.tool_input as { progress?: Record<string, unknown> } | undefined)?.progress
+  if (!progress) return
+  const eventId = String(data?.id || progress.event_id || '')
+  if (!eventId) return
+  if (!Array.isArray(message.agent_thoughts)) message.agent_thoughts = []
+  const list = message.agent_thoughts
+  const existing = list.find(
+    (item) => String(item.id || '') === eventId && String(item.event || '') === 'agent_progress',
+  )
+  if (existing) {
+    existing.tool_input = { ...(data?.tool_input as Record<string, unknown>) }
+    return
+  }
+  list.push({
+    id: eventId,
+    position: list.length + 1,
+    event: 'agent_progress',
+    thought: String(data?.thought || ''),
+    observation: String(data?.observation || ''),
+    tool: String(data?.tool || ''),
+    tool_input: { ...(data?.tool_input as Record<string, unknown>) },
+    latency: Number(data?.latency || 0),
+    created_at: 0,
+  })
+}
+
 type WidgetMessage = {
   id: string
   conversation_id?: string
@@ -231,6 +268,13 @@ export const useWidgetChat = () => {
         (event) => {
           const result = applyChatStreamEvent(item as never, event as never, state)
           state = result.state
+          // 组件侧兜底：progress 必须进入卡片数据（见 ensureProgressThought 注释）
+          if (String((event as { event?: string }).event || '') === 'agent_progress') {
+            ensureProgressThought(
+              item as unknown as { agent_thoughts?: Record<string, unknown>[] },
+              ((event as { data?: Record<string, unknown> }).data || {}) as Record<string, unknown>,
+            )
+          }
           if (state.message_id && !item.id) item.id = state.message_id
           if (state.task_id && !taskId) taskId = state.task_id
           if (state.conversation_id && state.conversation_id !== conversationId.value) {
