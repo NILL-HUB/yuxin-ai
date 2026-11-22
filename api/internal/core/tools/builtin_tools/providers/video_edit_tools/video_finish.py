@@ -46,6 +46,14 @@ class VideoFinishInput(BaseModel):
         ),
     )
     name: str = Field("", description="成品名称，可选（默认取 plan.output.name）")
+    force: bool = Field(
+        default=False,
+        description=(
+            "确认再次出片。本工具在同一会话第 2 次及以后调用时默认拦截（返回警告），"
+            "要求先走草稿迭代（video_edit_draft 调整已有草稿）而不是重新剪整条。"
+            "确实需要另一条**不同的**成片时传 true。"
+        ),
+    )
 
 
 class VideoFinishTool(BaseTool):
@@ -63,6 +71,9 @@ class VideoFinishTool(BaseTool):
         "顶部大字带底框）；② BGM（用户没说不要就必须有；可用 video_asset_clean 从素材抽音频）；"
         "③ 需要贴纸/画中画/表情包时用 overlays 叠加（anchor 指定位置、width 指定宽度、"
         "start/end 指定出现时间窗）。"
+        "**剪辑流程纪律**：先建草稿（video_create_draft）→ 调整草稿（video_edit_draft，"
+        "可反复改）→ 用户确认后才出片。不要把本工具当试剪手段——同一会话出第 2 条成片"
+        "会被拦截，引导改草稿。"
     )
     args_schema: type[BaseModel] = VideoFinishInput
     account_id: str = ""
@@ -75,6 +86,7 @@ class VideoFinishTool(BaseTool):
         knowledge_base_id: str = "",
         plan: dict | None = None,
         name: str = "",
+        force: bool = False,
         **kwargs: Any,
     ) -> str:
         account_id = str(kwargs.get("account_id") or self.account_id or "").strip()
@@ -91,6 +103,50 @@ class VideoFinishTool(BaseTool):
             return json.dumps(
                 {"ok": False, "error": "plan 必须是编辑计划对象"}, ensure_ascii=False
             )
+
+        # 出片守卫：剪辑迭代必须走「改草稿」，不是每轮重新剪一条导出一条。
+        # 实测（2026-11-22 会话 5aa4cd6d）：模型把 video_finish 当试剪手段，
+        # 9 次出片塞进知识库 12 条近似成片，烧了 2 小时。第 2 次起默认拦截，
+        # 引导改草稿；确实要另一条不同的成片时传 force=true。
+        conversation_id = str(self.conversation_id or kwargs.get("conversation_id") or "").strip()
+        if conversation_id and not force:
+            try:
+                from app.http.module import injector
+                from pkg.sqlalchemy import SQLAlchemy
+                from sqlalchemy import text as _text
+
+                db = injector.get(SQLAlchemy)
+                prior = int(
+                    db.session.execute(
+                        _text(
+                            "select count(*) from message_agent_thought t"
+                            " join message m on m.id = t.message_id"
+                            " where m.conversation_id = :c and t.tool = 'video_finish'"
+                        ),
+                        {"c": conversation_id},
+                    ).scalar()
+                    or 0
+                )
+            except Exception:  # noqa: BLE001 - 守卫失败不阻断正常出片
+                logger.warning("出片守卫查询失败（放行本次调用）", exc_info=True)
+                prior = 0
+            if prior >= 1:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "blocked_by": "finish_guard",
+                        "error": (
+                            f"本会话已经出过 {prior} 条成片。剪辑调整请走草稿迭代："
+                            "用 video_create_draft / video_edit_draft 在已有草稿上改"
+                            "（改段落取舍、字幕、BGM、时长），确认后再用"
+                            " video_render_draft 渲染同一草稿。不要每轮重新剪一条新成片"
+                            "——那只会烧钱和往知识库塞近似产物。"
+                            "如果你确实要出另一条**内容不同**的成片，传 force=true。"
+                        ),
+                        "prior_finish_count": prior,
+                    },
+                    ensure_ascii=False,
+                )
 
         from internal.service.video_edit_service import VideoEditService
 
