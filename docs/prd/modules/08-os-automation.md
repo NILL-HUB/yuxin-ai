@@ -355,12 +355,19 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
 - **设备操作时限矩阵（哪些上限管什么，2026-11-22）**。`4h` 是**单次设备操作**的硬天花板，
   不是 Agent 的持续工作上限——两者不要混为一谈：
 
-  | 通道 | 默认上限 | env | 说明 |
+  | 通道 | 默认上限 | admin 配置（runtime_limits） | env 兜底（最后防线） |
   | --- | --- | --- | --- |
-  | `/exec`、`/exec_stream`（前台同步命令） | 300s | — | 单次请求；长任务应改走后台 |
-  | `/exec_background`（通用后台任务） | 4h | `OS_AUTOMATION_BACKGROUND_MAX_TIMEOUT_SECONDS` | 视频拆解 / 渲染 / 批处理 |
-  | `/defrag`（磁盘整理，独立端点） | 4h（默认预算 2h） | `OS_DEFRAG_MAX_TIMEOUT_SECONDS`（上限 12h） | 大容量机械盘整盘整理可能更久，按需调高 |
-  | `/mover`（应用/目录搬移，robocopy） | 2h | `OS_MOVER_TIMEOUT_SECONDS`（上限 4h） | 百万级小文件搬移可能超时，按需调高 |
+  | `/exec`、`/exec_stream`（前台同步命令） | 300s | — | — |
+  | `/exec_background`（通用后台任务） | 4h | `device_background_max_timeout_seconds` | `OS_AUTOMATION_BACKGROUND_MAX_TIMEOUT_SECONDS`（默认 24h） |
+  | 后台软预算（只提示不杀） | 30min | `device_background_soft_budget_seconds` | `OS_AUTOMATION_BACKGROUND_SOFT_BUDGET_SECONDS` |
+  | `/defrag`（磁盘整理，独立端点） | 4h | `device_defrag_max_timeout_seconds` | `OS_DEFRAG_MAX_TIMEOUT_SECONDS`（默认 12h） |
+  | `/mover`（应用/目录搬移，robocopy） | 2h | `device_mover_timeout_seconds` | `OS_MOVER_TIMEOUT_SECONDS`（默认 2h，绝对上限 4h） |
+
+  **配置权威与生效链**：管理员在 `/admin/global-control-config` 的「运行时限制」区调整 →
+  `global_control_config.runtime_limits` → 服务端 `host_background_job.resolve_device_timeouts()`
+  读取并随工具请求下发（`job_timeout_seconds` / `timeout_seconds`）→ worker 侧只做
+  **绝对上限夹取**（env 兜底），admin 配错也拖不垮设备进程。**改完立即生效，不必重启
+  客户端、不必重打包安装包**。env 仅在没有 admin 配置（或服务端不可达）时作为首启兜底。
 
   **与主动式 Agent 持续工作的关系（明确边界）**：
   - Agent 单轮执行**默认无绝对硬顶**（`runtime_limits.agent_hard_runtime_seconds=0`，

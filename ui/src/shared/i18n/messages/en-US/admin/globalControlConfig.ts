@@ -138,6 +138,15 @@ export default {
     toolConfirmationWaitSeconds: 'Approval wait window (seconds)',
     midturnRedirectTtlSeconds: 'Redirect message TTL (seconds)',
     scheduleStaleRunHours: 'Stale run threshold (hours)',
+    deviceBackgroundMaxTimeoutSeconds: 'Device background task limit (seconds)',
+    deviceBackgroundMaxTimeoutSecondsHint: 'Max runtime for one long device task (video breakdown / render / batch); default 14400 (4h), takes effect immediately',
+    deviceBackgroundSoftBudgetSeconds: 'Device background soft budget (seconds)',
+    deviceBackgroundSoftBudgetSecondsHint: 'After this, the card only shows "running longer than expected"; the task keeps running. Default 1800 (30 min)',
+    deviceDefragMaxTimeoutSeconds: 'Disk defrag limit (seconds)',
+    deviceDefragMaxTimeoutSecondsHint: 'Full-disk defrag on large HDDs can take hours; default 14400 (4h), can be raised',
+    deviceMoverTimeoutSeconds: 'App mover limit (seconds)',
+    deviceMoverTimeoutSecondsHint: 'Moving millions of small files can exceed the default; default 7200 (2h), max 14400',
+
     appTimezone: 'Scheduling timezone',
     appTimezonePlaceholder: 'e.g. Asia/Shanghai',
     runtimeLimitsHint:

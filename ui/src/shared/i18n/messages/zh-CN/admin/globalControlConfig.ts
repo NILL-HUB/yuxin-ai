@@ -137,6 +137,15 @@ export default {
     toolConfirmationWaitSeconds: '审批等待窗口 (秒)',
     midturnRedirectTtlSeconds: '纠偏消息有效期 (秒)',
     scheduleStaleRunHours: '僵尸任务判定 (小时)',
+    deviceBackgroundMaxTimeoutSeconds: '设备后台任务上限 (秒)',
+    deviceBackgroundMaxTimeoutSecondsHint: '单次设备长任务（视频拆解/渲染/批处理）的最长执行时间；默认 14400（4 小时），改完立即生效',
+    deviceBackgroundSoftBudgetSeconds: '设备后台软预算 (秒)',
+    deviceBackgroundSoftBudgetSecondsHint: '超过后只提示「已超预期、可停止」，不终止任务；默认 1800（30 分钟）',
+    deviceDefragMaxTimeoutSeconds: '磁盘整理上限 (秒)',
+    deviceDefragMaxTimeoutSecondsHint: '大容量机械盘整盘整理可能数小时；默认 14400（4 小时），可调高',
+    deviceMoverTimeoutSeconds: '软件搬移上限 (秒)',
+    deviceMoverTimeoutSecondsHint: '百万级小文件搬移可能超时；默认 7200（2 小时），上限 14400',
+
     appTimezone: '调度时区',
     appTimezonePlaceholder: '如 Asia/Shanghai',
     runtimeLimitsHint:

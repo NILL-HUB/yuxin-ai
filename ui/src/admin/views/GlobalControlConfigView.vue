@@ -111,6 +111,11 @@ const form = reactive({
     midturn_redirect_ttl_seconds: 600,
     schedule_stale_run_hours: 8,
     app_timezone: 'Asia/Shanghai',
+    // 设备侧长任务时限（秒）：服务端读取后随工具请求下发，worker 侧 env 仅兜底
+    device_background_max_timeout_seconds: 14400,
+    device_background_soft_budget_seconds: 1800,
+    device_defrag_max_timeout_seconds: 14400,
+    device_mover_timeout_seconds: 7200,
   },
   recycle_bin: {
     auto_purge_enabled: true,
@@ -260,6 +265,14 @@ const loadConfig = async () => {
     form.runtime_limits.schedule_stale_run_hours =
       configs.runtime_limits?.schedule_stale_run_hours ?? 8
     form.runtime_limits.app_timezone = configs.runtime_limits?.app_timezone || 'Asia/Shanghai'
+    form.runtime_limits.device_background_max_timeout_seconds =
+      configs.runtime_limits?.device_background_max_timeout_seconds ?? 14400
+    form.runtime_limits.device_background_soft_budget_seconds =
+      configs.runtime_limits?.device_background_soft_budget_seconds ?? 1800
+    form.runtime_limits.device_defrag_max_timeout_seconds =
+      configs.runtime_limits?.device_defrag_max_timeout_seconds ?? 14400
+    form.runtime_limits.device_mover_timeout_seconds =
+      configs.runtime_limits?.device_mover_timeout_seconds ?? 7200'
     form.recycle_bin.auto_purge_enabled =
       configs.recycle_bin?.auto_purge_enabled ?? true
     form.recycle_bin.account_cap_percent = configs.recycle_bin?.account_cap_percent ?? 20
@@ -333,6 +346,11 @@ const handleSave = async () => {
     'tool_confirmation_wait_seconds',
     'midturn_redirect_ttl_seconds',
     'schedule_stale_run_hours',
+    // 设备侧长任务时限（秒）：必须为正整数
+    'device_background_max_timeout_seconds',
+    'device_background_soft_budget_seconds',
+    'device_defrag_max_timeout_seconds',
+    'device_mover_timeout_seconds',
   ] as const
   if (runtimeLimitKeys.some((key) => !Number.isFinite(form.runtime_limits[key]) || form.runtime_limits[key] <= 0)) {
     Message.error(t('admin.globalControlConfig.fields.runtimeLimitInvalid'))
@@ -538,6 +556,18 @@ const handleSave = async () => {
         midturn_redirect_ttl_seconds: Math.round(form.runtime_limits.midturn_redirect_ttl_seconds),
         schedule_stale_run_hours: Math.round(form.runtime_limits.schedule_stale_run_hours),
         app_timezone: form.runtime_limits.app_timezone.trim(),
+        device_background_max_timeout_seconds: Math.round(
+          form.runtime_limits.device_background_max_timeout_seconds,
+        ),
+        device_background_soft_budget_seconds: Math.round(
+          form.runtime_limits.device_background_soft_budget_seconds,
+        ),
+        device_defrag_max_timeout_seconds: Math.round(
+          form.runtime_limits.device_defrag_max_timeout_seconds,
+        ),
+        device_mover_timeout_seconds: Math.round(
+          form.runtime_limits.device_mover_timeout_seconds,
+        ),
       }),
       saveGlobalControlSection('recycle_bin', {
         auto_purge_enabled: form.recycle_bin.auto_purge_enabled,
@@ -984,6 +1014,58 @@ onMounted(() => {
                 v-model="form.runtime_limits.app_timezone"
                 :placeholder="t('admin.globalControlConfig.fields.appTimezonePlaceholder')"
                 allow-clear
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.deviceBackgroundMaxTimeoutSeconds')"
+              field="device_background_max_timeout_seconds"
+              :extra="t('admin.globalControlConfig.fields.deviceBackgroundMaxTimeoutSecondsHint')"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.device_background_max_timeout_seconds"
+                :min="60"
+                :max="86400"
+                :step="600"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.deviceBackgroundSoftBudgetSeconds')"
+              field="device_background_soft_budget_seconds"
+              :extra="t('admin.globalControlConfig.fields.deviceBackgroundSoftBudgetSecondsHint')"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.device_background_soft_budget_seconds"
+                :min="60"
+                :max="43200"
+                :step="60"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.deviceDefragMaxTimeoutSeconds')"
+              field="device_defrag_max_timeout_seconds"
+              :extra="t('admin.globalControlConfig.fields.deviceDefragMaxTimeoutSecondsHint')"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.device_defrag_max_timeout_seconds"
+                :min="300"
+                :max="43200"
+                :step="600"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.deviceMoverTimeoutSeconds')"
+              field="device_mover_timeout_seconds"
+              :extra="t('admin.globalControlConfig.fields.deviceMoverTimeoutSecondsHint')"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.device_mover_timeout_seconds"
+                :min="60"
+                :max="14400"
+                :step="600"
+                :precision="0"
               />
             </a-form-item>
           </a-form>
