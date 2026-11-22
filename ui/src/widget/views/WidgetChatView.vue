@@ -15,6 +15,12 @@
           :account="accountStore.account"
           :invoke_from="item.invoke_from"
         />
+        <chat-progress-cards
+          v-if="progressThoughtsOf(item).length > 0"
+          :thoughts="progressThoughtsOf(item)"
+          :conversation-id="item.conversation_id || conversationId || ''"
+          @send="(text: string) => emit('liveVoice', text as never)"
+        />
         <ai-message
           :app="ASSISTANT_APP"
           :message_id="item.id"
@@ -57,6 +63,7 @@
         </button>
       </div>
 
+      
       <div v-if="!displayMessages.length && !historyLoading" class="wc-empty">
         <p class="wc-empty-title">{{ t('widget.chat.emptyTitle') }}</p>
         <p class="wc-empty-hint">{{ t('widget.chat.emptyHint') }}</p>
@@ -108,6 +115,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import AiMessage from '@/shared/components/AiMessage.vue'
+import ChatProgressCards from '@/shared/components/chat/ChatProgressCards.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
 import { ASSISTANT_APP } from '@/shared/config/brand'
@@ -147,6 +155,18 @@ const resolveCredits = (item: { id?: string; credits?: number }) => {
   if (typeof item.credits === 'number') return item.credits
   return -1
 }
+
+/**
+ * 组件内进度卡：由本视图直接渲染（不依赖 AiMessage 内部那一层）。
+ *
+ * 实测（2026-11-23）：组件里 AiMessage 收到了含 agent_progress(tool) 的 thoughts，
+ * 但内部 ChatProgressCards 始终不渲染（主面板同组件正常）。这里按 event 过滤后
+ * 直接渲染一份，绕开该链路，保证用户能看到「在干什么」。
+ */
+const progressThoughtsOf = (item: { agent_thoughts?: unknown[] }) =>
+  (item.agent_thoughts || []).filter(
+    (t) => String((t as { event?: string }).event || '') === 'agent_progress',
+  )
 
 const imageUrls = ref<string[]>([])
 const uploadFileLoading = ref(false)

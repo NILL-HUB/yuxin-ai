@@ -266,15 +266,26 @@ export const useWidgetChat = () => {
         imageUrls,
         conversationId.value,
         (event) => {
-          const result = applyChatStreamEvent(item as never, event as never, state)
-          state = result.state
-          // 组件侧兜底：progress 必须进入卡片数据（见 ensureProgressThought 注释）
+          // 组件侧兜底先行：progress 必须进入卡片数据（见 ensureProgressThought 注释），
+          // 不依赖 apply 内部行为（两者失败互不影响）
           if (String((event as { event?: string }).event || '') === 'agent_progress') {
-            ensureProgressThought(
-              item as unknown as { agent_thoughts?: Record<string, unknown>[] },
-              ((event as { data?: Record<string, unknown> }).data || {}) as Record<string, unknown>,
-            )
+            try {
+              ensureProgressThought(
+                item as unknown as { agent_thoughts?: Record<string, unknown>[] },
+                ((event as { data?: Record<string, unknown> }).data || {}) as Record<string, unknown>,
+              )
+            } catch {
+              // 兜底失败不影响主流程
+            }
           }
+          let result
+          try {
+            result = applyChatStreamEvent(item as never, event as never, state)
+          } catch (err) {
+            console.error('[widget-chat] applyChatStreamEvent failed', err)
+            return
+          }
+          state = result.state
           if (state.message_id && !item.id) item.id = state.message_id
           if (state.task_id && !taskId) taskId = state.task_id
           if (state.conversation_id && state.conversation_id !== conversationId.value) {
