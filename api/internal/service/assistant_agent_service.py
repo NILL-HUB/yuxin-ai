@@ -4785,6 +4785,28 @@ class AssistantAgentService(BaseService):
                     task_id,
                     exc_info=True,
                 )
+            # 同步把该消息对应的 run 标记为取消：run 任务按 run 级
+            # cancel_requested 收口，旧 message 级停止标记只有执行线程的
+            # CancelToken 能看到（实测：组件「停止生成」后 run 仍 running、
+            # cancel_requested=False）。
+            try:
+                from app.http.module import injector
+
+                from internal.service.chat_run_service import ChatRunService
+
+                run_service = injector.get(ChatRunService)
+                active_run = run_service.get_active_for_message(str(task_id))
+                if active_run and active_run.get("run_id"):
+                    run_service.request_cancel(str(active_run["run_id"]))
+                    logger.info(
+                        "stop_chat 已取消对应 run: message=%s run=%s",
+                        str(task_id)[:8],
+                        str(active_run["run_id"])[:8],
+                    )
+            except Exception:
+                logger.warning(
+                    "stop_chat 取消对应 run 失败: task_id=%s", task_id, exc_info=True
+                )
             # 级联取消子任务：主会话停止后，子代理/后台子任务不能继续跑
             # （用户实测：点了终止，视频分析/子代理仍在跑）。
             try:

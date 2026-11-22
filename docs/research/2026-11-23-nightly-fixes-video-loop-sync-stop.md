@@ -51,6 +51,7 @@
 
 | 症状 | 根因 | 修复 |
 | --- | --- | --- |
+| **组件「停止生成」点了没反应，run 仍 running、`cancel_requested=False`** | 组件走旧 message 级停止接口，只设停止标记；run 任务按 **run 级** `cancel_requested` 收口，两者不通 | ① `stop_chat` 里按 message_id 找活跃 run 并 `request_cancel`（新增 `get_active_run_for_message`）；② 组件 stop() 改为**run 级优先**（探测会话活跃 run → `/runs/<id>/stop`），message 级兜底。GUI 复测：停止后任务坞显示「当前没有任务」 |
 | 主会话已停，子代理仍在跑 | 子会话有独立 conversation 与 run，`stop_chat` 只停主 run | `stop_chat` 级联处理父消息下所有非终态 `task_session`：子会话活跃 run `request_cancel`+`force_finish`、注册表 `request_task_cancel`、投影标 `cancelled` |
 | 终止后视频分析仍在跑 | 长工具不响应取消令牌 | `video_analyze` / `video_finish` 增加 `cancel_token` 属性与检出点（入口检查、抽帧后跳过 VLM、渲染前检查） |
 | 停止后任务卡仍显示「等待中」 | 停止路径只停执行、不发收口快照 | 新增 `build_plan_stopped_snapshot` / `cancel_todo_items`：未完成条目→`cancelled`（不再误标 completed）；在 `_llm_node` 两处、`_tools_node` 一处取消出口发布 |
@@ -76,7 +77,9 @@
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
 | 组件 `AiMessage` 内部进度卡不渲染（根因） | **已绕开，未定位** | 组件内直渲 `ChatProgressCards` 已解决用户可见性；底层为什么主面板正常、组件不正常仍未查明（数据、事件名、props 均已排除） |
-| 胶囊在有任务时的显示 | **未验证** | 代码完成；需要在长任务进行中点击验证（本轮测试窗口内任务过短/直答，未捕捉到） |
+| 胶囊在有任务时的显示 | **已验证** | 组件长任务期间 chips 显示「任务 1」；主面板同款（输入框上方） |
+| 停止后前端「忙碌」角标残留 | 未修 | 后端 run 已取消（任务坞不再列出），但组件头部状态指示在 9s 内仍显示忙碌；需接入 running-tasks 失活后即时复位 |
+| 历史僵尸 run（测试遗留） | 未处理 | 本轮测试产生的 running run 超过 30 分钟会被 `cleanup_stale_chat_runs` 收口 |
 | 34 个后端单测失败 | **既有环境问题** | 抽查为缺可选依赖（`ModuleNotFoundError: py_vapid`）等，与本次改动无关 |
 | 子任务结果未汇总进主回答 | 未改 | 主回答仍可能很短（如 15 字），工作过程靠步骤卡与子代理卡呈现；是否需要把子任务摘要并入主回答待定 |
 

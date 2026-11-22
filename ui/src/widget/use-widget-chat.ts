@@ -18,6 +18,7 @@ import type { StreamState } from '@/shared/views/chat-stream'
 import { connectRunStream } from '@/shared/utils/run-stream'
 import { probeConversationActiveRun } from '@/shared/utils/active-run'
 import { getConversationCredits } from '@/shared/services/conversation'
+import { getConversationActiveRun, stopChatRun } from '@/shared/services/assistant-agent'
 
 /**
  * 组件侧 progress 兜底：确保 agent_progress 进入 message.agent_thoughts。
@@ -320,6 +321,19 @@ export const useWidgetChat = () => {
     abortController = null
     streaming.value = false
     if (streamingMessage.value) streamingMessage.value.loading = false
+    // run 级停止是可靠路径（服务端把 cancel_requested 置位，执行线程据此收口）；
+    // taskId 可能为空（agent_start 帧未采纳时），此时按会话探测活跃 run 兜底——
+    // 实测：只依赖旧 message 级 stop 时 run 仍 running、cancel_requested=False。
+    const cid = String(conversationId.value || '').trim()
+    if (cid) {
+      try {
+        const resp = await getConversationActiveRun(cid)
+        const activeRunId = resp.data?.run?.run_id
+        if (activeRunId) await stopChatRun(String(activeRunId), { pauseQueue: false })
+      } catch {
+        /* 探测/停止失败时继续尝试 message 级停止 */
+      }
+    }
     if (taskId) {
       try {
         await handleStopAssistantAgentChat(taskId)

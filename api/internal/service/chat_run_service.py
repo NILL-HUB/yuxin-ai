@@ -224,6 +224,33 @@ class ChatRunService:
             return status
         return None
 
+    def get_active_for_message(self, message_id: str) -> Optional[dict]:
+        """按 message_id 找该消息当前非终态 run（旧 message 级停止接口用）。
+
+        为什么需要：旧停止接口（``/assistant-agent/chat/<task_id>/stop``）只设
+        message 级停止标记，run 任务按 ``is_cancel_requested(run_id)`` 收口——
+        两者不通时用户点停止、run 仍在跑（实测：组件「停止生成」后 9s 仍 running、
+        cancel_requested=False）。
+        """
+        target = str(message_id or "").strip()
+        if not target:
+            return None
+        try:
+            run_ids = self.redis_client.zrange(ACTIVE_RUNS_KEY, 0, -1) or []
+        except Exception:
+            logger.warning("读取活动 run 集合失败（按无活跃处理）", exc_info=True)
+            return None
+        for raw in run_ids:
+            run_id = _decode(raw)
+            status = self.get(run_id)
+            if status is None:
+                continue
+            if str(status.get("status") or "") in TERMINAL_STATUSES:
+                continue
+            if str(status.get("message_id") or "") == target:
+                return status
+        return None
+
     def set_dispatch_info(self, run_id: str, **fields) -> Optional[dict]:
         """记录派发来源（队列项 id / 触发来源），供审计与重复派发排查。"""
         status = self.get(run_id)
