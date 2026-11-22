@@ -67,7 +67,7 @@
 | 阶段 | 状态 | 说明 |
 | --- | --- | --- |
 | P1 工具 | ✅ 已交付 | `video_deconstruct`（`host_os` 四件套注册；设备端执行；未安装返回安装指引；参数转义防注入；单测 7 passed；工具池检索命中） |
-| P1 设备安装验证 | ✅ CLI 跑通 / ⚠️ 工具端到端待修 | 代理就绪后源码安装成功（`rea-video 0.1.0` + onnxruntime + rapidocr）；`decompose` 实测 4.4 秒视频 **15.1 秒**完成，产出 VIDEO.md/report.html/breakdown.json/storyboard.jpg/packaging/stems。**工具端到端**：设备 worker 未监听 8765（当前安装包 `resources/` 缺 `yujianwo-worker.exe`，打包配置指向 `api/scripts/pyinstaller/dist/` 但安装包未含），需重打包安装客户端 |
+| P1 设备安装验证 | ✅ 端到端通过 | 代理就绪后源码安装成功（`rea-video 0.1.0` + onnxruntime + rapidocr）；`decompose` 实测 4.4 秒视频 **15.1 秒**完成；**工具端到端**实测返回 `{"ok": true, "out_dir": "$HOME/yujianwo-rea/1e2275a85491", "video_md": ...}`（服务端工具 → 设备 worker → curl → decompose → VIDEO.md）。途中修复：安装包缺 `yujianwo-worker.exe`（8765 未监听）→ `npm run dist` 重打包 0.1.35 并重装，8765/8766/8767/8768 全部恢复 |
 | P1 模型的网络坑 | ✅ 已解决 | rea-video 自带下载在代理环境下会卡在 30MB；手动用 `curl -x 代理` 下载 UVR（67MB）+ BandIt（149MB）到 `~/.cache/rea-video/models` 并校验 SHA256 后，decompose 正常 |
 | P1 判定质量 | ⚠️ 需 VLM | 未开 VLM 时，4 秒实拍抄经素材被判「AI 100%（置信度 0.609）」，工具自身在 `open_questions` 标注「AI 还是实拍待确认」——未开 VLM 的结论不可直接采信；建议配平台视觉模型（OpenAI 兼容）或让 Agent 走 `review` 逐镜看图复核 |
 | P2 参考视频拆解工作流 | ✅ 已交付 | `templates/reference_study.py`（start → `video_deconstruct` → end）；脚本 `create_video_workflows.py` 已发布 `reference_study`（id `19ae280c`），`wf_reference_study` 可加载（参数 `reference_video` 必填 / `lang` 可选）；单测 4 passed |
