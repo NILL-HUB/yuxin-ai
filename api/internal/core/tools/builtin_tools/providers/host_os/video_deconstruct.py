@@ -312,7 +312,9 @@ class VideoDeconstructTool(BaseTool):
             max_vlm_shots=int(kwargs.get("max_vlm_shots") or 12),
             moments=bool(kwargs.get("moments")),
             packaging=True if kwargs.get("packaging") is None else bool(kwargs.get("packaging")),
-            job_timeout=timeout_seconds,
+            # 内层比外层任务预算少 60s：让 rea-video 先超时并输出可读标记 + 日志尾巴，
+            # 而不是被 worker 的外层超时直接杀进程（那样拿不到任何失败细节）
+            job_timeout=max(60, timeout_seconds - 60),
         )
         identity = self._payload_identity(kwargs)
         payload = {
