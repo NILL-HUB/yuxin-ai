@@ -4,7 +4,7 @@
     PYTHONPATH=/app/api python scripts/create_video_creator_app.py --account NILL
 
 行为：
-1. 找到账号下已发布的 `video_studio` 工作流（没有则提示先跑 create_video_studio_workflow.py）；
+1. 找到账号下已发布的 `video_studio` 工作流（没有则提示先跑 create_video_workflows.py）；
 2. 按名称「视频创作」查重；不存在则创建 agent App；
 3. 写入草稿配置：绑定工作流 + 视频创作人设 prompt + 对话轮数；
 4. 发布草稿配置（用户「我的应用」可见、可对话）。
@@ -63,7 +63,7 @@ def main() -> int:
         .first()
     )
     if workflow is None:
-        print("未找到已发布的 video_studio 工作流，请先执行 create_video_studio_workflow.py")
+        print("未找到已发布的 video_studio 工作流，请先执行 create_video_workflows.py")
         return 1
 
     app_service = injector.get(AppService)

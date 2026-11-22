@@ -186,7 +186,11 @@ class VideoDeconstructTool(BaseTool):
 
 
 def video_deconstruct(**kwargs: Any) -> BaseTool:
+    # 工作流 ToolNode 以 account_id 注入调用方身份（见 _bind_account_for_builtin_tool），
+    # 而本工具的设备通道用 requester 解析设备：这里把 account_id 作为 requester 兜底，
+    # 保证「工作流节点调用」与「Agent 直接调用」都能找到设备。
+    requester = str(kwargs.get("requester") or kwargs.get("account_id") or "")
     return VideoDeconstructTool(
-        requester=str(kwargs.get("requester") or ""),
+        requester=requester,
         device_id=str(kwargs.get("device_id") or ""),
     )

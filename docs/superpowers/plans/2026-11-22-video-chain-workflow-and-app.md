@@ -61,7 +61,7 @@ start（inputs: kb_name?, topic, duration=30, aspect=9:16, requirements）
 | 阶段 | 状态 | 证据 |
 | --- | --- | --- |
 | C1 模板 | **已完成** `21258531` | `templates/video_studio.py` + 模板单测 5 passed；工作流全量 320 passed |
-| C2 落库 | **已完成** `21258531` | `create_video_studio_workflow.py` 实测发布：`video_studio` 8 节点 7 边、`WorkflowToolAdapter` 可加载为 `wf_video_studio`（`kb_name` 必填，其余可选） |
+| C2 落库 | **已完成** `21258531` | `create_video_workflows.py` 实测发布：`video_studio` 8 节点 7 边、`WorkflowToolAdapter` 可加载为 `wf_video_studio`（`kb_name` 必填，其余可选） |
 | C3 应用 | **部分完成** | `create_video_creator_app.py` 已创建并发布 App「视频创作」（id `8819b525`，绑定工作流）；**待决策**：应用商店上架（`share_to_square=True`）后才会出现在用户「我的应用」（该页只显示商店添加的副本） |
 | 实机出片 | **待验证** | 依赖工作流 code 节点沙箱（tencent_scf 已启用）+ 本机渲染设备在线 |
 

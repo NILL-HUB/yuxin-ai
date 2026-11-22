@@ -2170,7 +2170,7 @@ start(kb_name/topic/duration/aspect/requirements)
 | 项 | 值 |
 | --- | --- |
 | 模板构造 | `internal/core/workflow/templates/video_studio.py::build_video_studio_workflow`（`workflow_graph()` 负责多态序列化） |
-| 落库脚本 | `api/scripts/create_video_studio_workflow.py --account <用户名>`（幂等：创建/更新 graph + 发布版本） |
+| 落库脚本 | `api/scripts/create_video_workflows.py --account <用户名>`（幂等：创建/更新 graph + 发布版本） |
 | 工具形态 | `WorkflowToolAdapter` → `wf_video_studio`（start inputs 即工具参数：`kb_name` 必填，`topic/duration/aspect/requirements` 可选） |
 | LLM 节点 | 使用外部传入 `model_config`；为空时 `load_language_model` 回退默认 chat 模型（按模型池 tier） |
 
