@@ -272,7 +272,7 @@ const loadConfig = async () => {
     form.runtime_limits.device_defrag_max_timeout_seconds =
       configs.runtime_limits?.device_defrag_max_timeout_seconds ?? 14400
     form.runtime_limits.device_mover_timeout_seconds =
-      configs.runtime_limits?.device_mover_timeout_seconds ?? 7200'
+      configs.runtime_limits?.device_mover_timeout_seconds ?? 7200
     form.recycle_bin.auto_purge_enabled =
       configs.recycle_bin?.auto_purge_enabled ?? true
     form.recycle_bin.account_cap_percent = configs.recycle_bin?.account_cap_percent ?? 20

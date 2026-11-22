@@ -228,7 +228,7 @@ const batchLabel = computed(() => {
   line-height: 16px;
 }
 
-// 超软预算提示：长任务仍在跑，但已超过预期时长（只提示，不杀任务）
+/* 超软预算提示：长任务仍在跑，但已超过预期时长（只提示，不杀任务） */
 .chat-terminal__badge--warn {
   background: var(--aicss-warning-soft);
   color: var(--aicss-warning);
