@@ -24,6 +24,49 @@ MAX_NESTED_DEPTH = 8
 CALL_STACK_CONFIG_KEY = "_workflow_tool_call_stack"
 
 
+def _annotation_accepts_structured(annotation: Any) -> bool:
+    """字段类型是否接受 dict/list（含 Optional/Union 包裹）。"""
+    import typing
+
+    origin = typing.get_origin(annotation)
+    if origin in (dict, list):
+        return True
+    if origin is typing.Union:
+        return any(_annotation_accepts_structured(arg) for arg in typing.get_args(annotation))
+    return annotation in (dict, list)
+
+
+def coerce_json_inputs(tool: Any, inputs: dict[str, Any]) -> dict[str, Any]:
+    """把「结构化参数以 JSON 字符串传入」的值还原为 dict/list（纯函数，便于单测）。
+
+    背景：工作流变量层只声明标量类型（string/int/float/boolean），LLM 节点输出的
+    剪辑计划（plan）是 JSON 字符串，而 `video_finish` 等工具要求 dict。这里按工具
+    ``args_schema`` 的字段类型做**精确还原**：仅当字段声明为 dict/list（含
+    Optional/Union）且值是 JSON 字符串时才解析，避免误伤普通字符串参数。
+    """
+    schema = getattr(tool, "args_schema", None)
+    fields = getattr(schema, "model_fields", None) if schema is not None else None
+    if not fields:
+        return inputs
+    coerced = dict(inputs)
+    for name, value in list(coerced.items()):
+        field = fields.get(name)
+        if field is None or not isinstance(value, str):
+            continue
+        if not _annotation_accepts_structured(getattr(field, "annotation", None)):
+            continue
+        text = value.strip()
+        if not text or text[0] not in "[{":
+            continue
+        try:
+            parsed = json.loads(text)
+        except Exception:  # noqa: BLE001 - 解析失败保留原值，由工具自行报错
+            continue
+        if isinstance(parsed, (dict, list)):
+            coerced[name] = parsed
+    return coerced
+
+
 class ToolNode(BaseNode):
     """扩展插件节点
 
@@ -153,7 +196,7 @@ class ToolNode(BaseNode):
         # builtin_tool / api_tool: 走构造期初始化的 _tool（原逻辑）
         if tool_type in ("", "builtin_tool", "api_tool"):
             self._bind_account_for_builtin_tool(config)
-            return self._tool.invoke(inputs_dict)
+            return self._tool.invoke(self._coerce_json_inputs(inputs_dict))
 
         # mcp: 延迟加载 McpToolFactory
         if tool_type == "mcp":
@@ -177,6 +220,10 @@ class ToolNode(BaseNode):
 
         # 未知 tool_type 兜底（不应到达，Literal 已约束）
         raise FailException(f"不支持的工具类型: {tool_type}")
+
+    def _coerce_json_inputs(self, inputs: dict[str, Any]) -> dict[str, Any]:
+        """按工具 args_schema 把 JSON 字符串还原为 dict/list（见模块级纯函数）。"""
+        return coerce_json_inputs(self._tool, inputs)
 
     def _bind_account_for_builtin_tool(self, config: Optional[RunnableConfig]) -> None:
         """为产物类内置工具补 account_id（构造期拿不到运行时账号）。

@@ -59,10 +59,16 @@ class WorkflowToolAdapter(BaseTool):
             field_type = VARIABLE_TYPE_MAP.get(input_field.type, str)
             field_required = input_field.required
             field_description = input_field.description
-            fields[field_name] = (
-                field_type if field_required else Optional[field_type],
-                Field(description=field_description),
-            )
+            if field_required:
+                fields[field_name] = (field_type, Field(description=field_description))
+            else:
+                # 非必填必须给 default=None：只写 Optional[T] 而不给默认值，pydantic
+                # 仍视为 required（历史缺陷：工作流工具的可选参数全部强制必填，
+                # 模型每次调用都被迫填齐所有字段）。
+                fields[field_name] = (
+                    Optional[field_type],
+                    Field(default=None, description=field_description),
+                )
         return create_model("DynamicModel", **fields)
 
     def _build_engine(self, inputs: dict[str, Any]) -> GraphEngine:

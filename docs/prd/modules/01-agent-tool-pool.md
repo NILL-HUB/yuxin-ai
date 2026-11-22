@@ -2155,7 +2155,37 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 - 主题变更后的当前页面：前端在每轮回复结束时调用 `refreshThemeFromServer()` 同步
   `/account.theme`，不依赖额外 SSE 事件。
 
+## 11M. 视频创作工作流模板 `video_studio`（2026-11-22）
+
+把「视频精剪」从每轮 ReAct 现场编排（单任务实测 105 万 tokens / 246 条推理记录）沉淀为一条确定性工作流：
+
+```
+start(kb_name/topic/duration/aspect/requirements)
+ → list_knowledge_base_documents → code 筛视频素材
+ → video_batch_analyze（≤12 段批量分析）
+ → llm 生成 video_finish 的 plan JSON
+ → code 校验 plan → video_finish → end
+```
+
+| 项 | 值 |
+| --- | --- |
+| 模板构造 | `internal/core/workflow/templates/video_studio.py::build_video_studio_workflow`（`workflow_graph()` 负责多态序列化） |
+| 落库脚本 | `api/scripts/create_video_studio_workflow.py --account <用户名>`（幂等：创建/更新 graph + 发布版本） |
+| 工具形态 | `WorkflowToolAdapter` → `wf_video_studio`（start inputs 即工具参数：`kb_name` 必填，`topic/duration/aspect/requirements` 可选） |
+| LLM 节点 | 使用外部传入 `model_config`；为空时 `load_language_model` 回退默认 chat 模型（按模型池 tier） |
+
+### 11M.0 为承载该模板而修的三个引擎缺口
+
+| 缺口 | 修复 |
+| --- | --- |
+| LLM 输出的 `plan` 是 JSON 字符串，而 `video_finish(plan: dict)`、`video_batch_analyze(document_ids: list)` 要求结构化参数 | `ToolNode.coerce_json_inputs`：按工具 `args_schema` 字段类型**精确**还原（仅 dict/list 字段、仅 JSON 字符串），普通字符串不误伤 |
+| `_build_args_schema` 对非必填只用 `Optional[T]` 不给默认值 → pydantic 仍视为必填，工具调用被迫填齐所有参数 | 非必填补 `default=None` |
+| `WorkflowConfig.nodes` 声明为 `list[BaseNodeData]`，直接 `model_dump` 按父类序列化，LLM/tool 子类字段丢失（发布报「prompt 缺失」） | 模板提供 `workflow_graph()` 逐节点多态 dump |
+
+测试：工作流全量 320 passed（模板 5、JSON 还原 7、批量分析 6）。
+
 ## 11L. 内置工具：批量素材分析 `video_batch_analyze`（2026-11-22）
+
 
 视频创作任务中，模型此前逐段调用 `video_analyze`：每段一次工具往返 + 一条长结果进入上下文。
 2026-11-22 实测一次 30 秒成片任务里 9 段素材 = 9 轮 LLM + 9 条长观察，整任务 **1,049,331 tokens**。
