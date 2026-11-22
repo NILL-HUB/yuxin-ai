@@ -256,12 +256,14 @@ def _resolve_vlm_env() -> dict[str, str]:
             "REA_VLM_BASE_URL": base,
             "REA_VLM_API_KEY": api_key,
             "REA_VLM_MODEL": model,
-            # rea-video 默认把视频片段当 `image_url` 发（部分网关接受、qwen 会报
-            # 「image format is illegal」）→ 显式指定 video_url；模型不支持时会自动
-            # 回退到「只发关键帧」，不会中断拆解。
-            "REA_VLM_VIDEO_PART": "video_url",
-            # 单次 VLM 判定超时：qwen 处理视频片段较慢，240s 内没结果按失败重试
-            "REA_VLM_TIMEOUT": "240",
+            # 只发关键帧（每个镜头取首帧/中间拼图/尾帧三张 jpeg）：
+            # - rea-video 默认把视频片段按 `image_url` 发，qwen 直接 400
+            #   「The image format is illegal」；
+            # - 改成 video_url 后 qwen 单镜 10 分钟仍未返回（实测 600s 超时被杀）。
+            # 关键帧单次判定实测 33–37s 稳定返回，且判定依据（构图/光线/质感/文字）
+            # 已足够区分实拍与 AI；运动信息由确定性统计（光流/节奏）补齐。
+            "REA_VLM_MEDIA": "frames",
+            "REA_VLM_TIMEOUT": "180",
         }
     except Exception:  # noqa: BLE001 - 未配置 VLM 不应阻断拆解
         logger.warning("读取 vision_analyze 模型/密钥失败，本次拆解不使用 VLM", exc_info=True)
