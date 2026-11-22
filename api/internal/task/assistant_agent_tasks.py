@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import threading
@@ -69,6 +70,71 @@ def _has_pending_confirmation(message_id: str) -> bool:
         return row is not None
     except Exception:
         return False
+
+
+def _resolve_parent_run_for_child(conversation_id: str):
+    """子会话（sub_agent）→ 父 run 的镜像目标；非子会话返回 None。
+
+    返回 ``(parent_run_id, task_id, agent_name)`` 或 None。
+    为什么需要：子代理跑在**独立子会话**里，进度事件只写子会话的 run；用户在
+    主会话（完整面板/组件）只看得到最终汇总，看不到任何工作步骤。
+    """
+    cid = str(conversation_id or "").strip()
+    if not cid:
+        return None
+    try:
+        from uuid import UUID
+
+        from app.http.module import injector
+        from pkg.sqlalchemy import SQLAlchemy
+        from sqlalchemy import text as _text
+
+        from internal.service.chat_run_service import ChatRunService
+
+        db = injector.get(SQLAlchemy)
+        row = db.session.execute(
+            _text(
+                "select parent_message_id::text, root_conversation_id::text, task_id,"
+                " coalesce(agent_name,'') from task_session"
+                " where child_conversation_id = :c order by created_at desc limit 1"
+            ),
+            {"c": UUID(cid)},
+        ).first()
+        if not row:
+            return None
+        parent_message_id, root_conversation_id, task_id, agent_name = row
+        run_service = injector.get(ChatRunService)
+        parent = run_service.get_active_for_conversation(str(root_conversation_id))
+        if not parent or not parent.get("run_id"):
+            return None
+        return (str(parent["run_id"]), str(task_id or ""), str(agent_name or ""))
+    except Exception:
+        logger.debug("解析子会话父 run 失败（跳过镜像）: conv=%s", conversation_id, exc_info=True)
+        return None
+
+
+def _mirror_progress_frame(frame: str, *, agent_id: str, agent_name: str) -> str | None:
+    """给子会话的进度帧打上 agent 归属，返回可写入父 run 的帧（非进度帧返回 None）。"""
+    event, data = _parse_frame(frame)
+    if str(event) != "agent_progress" or not data:
+        return None
+    try:
+        payload = copy.deepcopy(data)
+        progress = dict(payload.get("progress") or {})
+        progress["agent_id"] = str(agent_id)
+        if agent_name:
+            progress["agent_name"] = str(agent_name)
+        payload["progress"] = progress
+        return (
+            "event: "
+            + str(event)
+            + "\ndata:"
+            + json.dumps(payload, ensure_ascii=False)
+            + "\n\n"
+        )
+    except Exception:
+        logger.debug("构造父 run 镜像帧失败", exc_info=True)
+        return None
 
 
 def _parse_frame(frame: str) -> tuple[str, dict[str, Any]]:
@@ -341,11 +407,25 @@ def _execute_chat_run(
             daemon=True,
         ).start()
 
+        # 子会话 run：解析一次镜像目标（父 run），后续进度帧同步到父会话
+        mirror_target = _resolve_parent_run_for_child(conversation_id)
+
         for frame in chat_stream:
             # 真实进展：收到执行帧即刷新 stall 计时（watchdog 自己写状态不算）。
             progress_state["last_frame_at"] = time.monotonic()
             event, data = _parse_frame(frame)
             run_service.append_frame(run_id, frame)
+            if mirror_target is not None:
+                mirrored = _mirror_progress_frame(
+                    frame,
+                    agent_id=mirror_target[1],
+                    agent_name=mirror_target[2],
+                )
+                if mirrored:
+                    try:
+                        run_service.append_frame(mirror_target[0], mirrored)
+                    except Exception:
+                        logger.debug("镜像子会话进度到父 run 失败", exc_info=True)
             now = time.monotonic()
             if now - last_touch >= 30:
                 last_touch = now
