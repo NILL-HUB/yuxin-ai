@@ -120,9 +120,28 @@ export const groupProgressEntries = (entries: ProgressEntry[]): GroupedProgress 
   }
 
   for (const entry of entries.filter(isAgentScoped)) {
-    const card = cards.get(String(entry.payload.agent_id || ''))
-    if (!card) continue
+    const agentId = String(entry.payload.agent_id || '')
+    let card = cards.get(agentId)
+    if (!card) {
+      // 子会话镜像（2026-11-23）：子代理跑在独立子会话里，主会话没有 dispatch
+      // roster；镜像过来的进度带 agent_id 但没有预建卡片——按 id 动态建卡，
+      // 否则这些步骤会被静默丢弃，用户在主会话看不到子代理在干什么。
+      card = {
+        id: agentId,
+        name: String(entry.payload.agent_name || ''),
+        status: String(entry.payload.status || 'running'),
+        text: '',
+        details: [],
+      }
+      cards.set(agentId, card)
+    }
     card.details.push(entry)
+    // 只有「动态建卡」（无 dispatch roster 的子会话镜像）才用明细状态初始化；
+    // roster/agent 事件维护的卡片，状态以 stage=agent 事件为准，不被明细覆盖。
+    if (!card.text && entry.payload.narration && typeof entry.payload.narration === 'object') {
+      const text = String((entry.payload.narration as { text?: string }).text || '')
+      if (text) card.text = text
+    }
   }
 
   return {
