@@ -295,8 +295,13 @@ useExternalRunStream({
   ensureMessage: async ({ runId: externalRunId, messageId }) => {
     const cid = String(conversationId.value || '').trim()
     if (!cid) return null
-    if (messages.value.some((item) => String(item.id || '') === messageId)) {
-      return null
+    const existing = messages.value.find(
+      (item) => String(item.id || '') === messageId,
+    )
+    if (existing) {
+      // 与其它对话入口同一口径：已有消息不清空也不放弃接管，交给 after=0 回放重建
+      ;(existing as { agent_thoughts?: unknown[] }).agent_thoughts = []
+      return existing as unknown as Record<string, unknown>
     }
     let queryText = ''
     try {

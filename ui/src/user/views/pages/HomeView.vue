@@ -52,9 +52,9 @@ import {
   stopChatRun,
   forceStopChatRun,
   getChatRunStatus,
-  getConversationActiveRun,
   resumeAssistantAgentChat,
 } from '@/shared/services/assistant-agent'
+import { probeConversationActiveRun } from '@/shared/utils/active-run'
 import { uploadImage } from '@/shared/services/upload-file'
 import {
   postToolConfirmationConfirm,
@@ -797,7 +797,7 @@ const initializeHomeAfterLogin = async () => {
   try {
     if (selectedConversationId.value) {
       await reloadAssistantMessages(true, selectedConversationId.value)
-      await probeActiveRun(selectedConversationId.value)
+      await externalRunStream.refreshProbe()
       await loadSelectedConversationName(selectedConversationId.value)
       await loadExecutionLocation(selectedConversationId.value)
     } else {
@@ -867,7 +867,7 @@ watch(
 
     try {
       await reloadAssistantMessages(true, selectedConversationId.value)
-      await probeActiveRun(selectedConversationId.value)
+      await externalRunStream.refreshProbe()
       await loadSelectedConversationName(selectedConversationId.value)
       await loadExecutionLocation(selectedConversationId.value)
       await nextTick(() => scrollChatToBottom())
@@ -1934,38 +1934,16 @@ const handleQueueInterrupt = async () => {
 // 运行中创建空占位并 after=0 回放；结束时 reload 历史替换占位。
 let externalRunConversationId = ''
 
-// 进入会话时探测「该会话仍在进行中的 run」：刷新页面/换入口（组件 → 会话页）/
-// 换设备后，本端没有该流的引用，历史接口也看不到进行中的步骤——表现为
-// 「用户消息 + 空助手卡，但状态还在工作」。探测到后并入下面的 activeRunId，
-// 由同一个 useExternalRunStream 以 after=0 回放。
-const detectedRunId = ref('')
-const detectedMessageId = ref('')
-
-const probeActiveRun = async (cid: string) => {
-  detectedRunId.value = ''
-  detectedMessageId.value = ''
-  if (!cid) return
-  try {
-    const resp = await getConversationActiveRun(cid)
-    const run = resp.data?.run
-    if (!run?.run_id) return
-    if (!['queued', 'running', 'paused'].includes(String(run.status || ''))) return
-    // 本端自己的活跃轮次由本地流维护，避免双渲染
-    if (run.run_id === activeRunId) return
-    detectedMessageId.value = String(run.message_id || '')
-    detectedRunId.value = String(run.run_id)
-  } catch {
-    // 探测失败按「无进行中任务」处理
-  }
-}
-
-useExternalRunStream({
+// 进入会话时恢复「进行中的 run」：探测收敛在 useExternalRunStream 的 probeActiveRun，
+// 历史加载完成后调用 refreshProbe（探测早于历史加载会让占位被历史覆盖）。
+const externalRunStream = useExternalRunStream({
   getConversationId: () => selectedConversationId.value,
   isOwnStreaming: () =>
     assistantAgentChatLoading.value &&
     activeStreamConversationId.value === selectedConversationId.value,
-  activeRunId: () => chatQueueActiveRunId.value || detectedRunId.value,
-  activeMessageId: () => chatQueueActiveMessageId.value || detectedMessageId.value,
+  activeRunId: chatQueueActiveRunId,
+  activeMessageId: chatQueueActiveMessageId,
+  probeActiveRun: probeConversationActiveRun,
   ensureMessage: async ({ runId, messageId }) => {
     const cid = String(selectedConversationId.value || '').trim()
     if (!cid) return null

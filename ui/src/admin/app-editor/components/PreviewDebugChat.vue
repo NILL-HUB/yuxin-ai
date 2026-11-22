@@ -15,6 +15,7 @@ import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
+import { probeConversationActiveRun } from '@/shared/utils/active-run'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
 import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
 import { adminChatQueueApi, chatQueueApi, type ChatQueueItem } from '@/shared/services/chat-queue'
@@ -251,6 +252,8 @@ const loadConversationMessages = async (init: boolean = false) => {
     init,
     selectedConversationId.value,
   )
+  // 历史加载完成后恢复「进行中的 run」（与用户端同一机制）
+  await externalRunStream.refreshProbe()
 }
 
 const getRenderedMessageIndex = (targetMessageId: string) => {
@@ -716,16 +719,22 @@ const handleQueueInterrupt = async () => {
 // 服务端派发的排队任务：逐字接管。
 let externalRunConversationId = ''
 
-useExternalRunStream({
+const externalRunStream = useExternalRunStream({
   getConversationId: () => selectedConversationId.value,
   isOwnStreaming: () => debugChatLoading.value,
   activeRunId: chatQueueActiveRunId,
   activeMessageId: chatQueueActiveMessageId,
+  probeActiveRun: probeConversationActiveRun,
   ensureMessage: async ({ runId: externalRunId, messageId }) => {
     const cid = String(selectedConversationId.value || '').trim()
     if (!cid) return null
-    if (messages.value.some((item) => String(item.id || '') === messageId)) {
-      return null
+    const existing = messages.value.find(
+      (item) => String(item.id || '') === messageId,
+    )
+    if (existing) {
+      // 历史里已有这条消息：清空已落库进度，由 after=0 回放重建（否则看不到进行中的步骤）
+      ;(existing as { agent_thoughts?: unknown[] }).agent_thoughts = []
+      return existing as unknown as Record<string, unknown>
     }
     let queryText = ''
     try {

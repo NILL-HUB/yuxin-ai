@@ -11,6 +11,10 @@
  * - 接管时在**运行中**创建空占位（不 reload 历史），从 `after=0` 回放，不会
  *   重复已落库内容；run 结束后由入口 reload 历史替换占位；
  * - 本端已有自己的活跃流时不接管，避免双渲染。
+ *
+ * 进入会话时恢复（2026-11-23）：可选传入 `probeActiveRun`，hook 在会话切换时
+ * 主动查询「该会话是否有进行中的 run」并纳入接管源——刷新/换入口（组件 → 会话页）/
+ * 换端后本端没有内存流引用，只靠队列快照（activeRunId）发现不了。
  */
 import { ref, watch, type Ref } from 'vue'
 import { connectRunStream } from '@/shared/utils/run-stream'
@@ -27,6 +31,11 @@ export interface ExternalRunStreamOptions {
   /** 队列快照里的执行中 run（来自 useChatQueue） */
   activeRunId: Ref<string> | (() => string)
   activeMessageId?: Ref<string> | (() => string)
+  /** 进入/切换会话时探测该会话进行中的 run（刷新与跨入口恢复的数据源） */
+  probeActiveRun?: (conversationId: string) => Promise<{
+    runId: string
+    messageId: string
+  } | null>
   /** 找到/创建占位消息；返回 null 表示本端不展示（如不在该会话） */
   ensureMessage: (info: {
     runId: string
@@ -54,6 +63,40 @@ const readValue = <T,>(source: Ref<T> | (() => T)): T => {
 export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
   const attachedRunId = ref('')
   let controller: AbortController | null = null
+  // 探测到的「该会话进行中 run」：与队列快照合并且以队列优先（队列项有服务端派发语义）。
+  // 探测时机由入口控制（loadHistory 之后调用 refreshProbe）：若探测早于历史加载，
+  // 占位消息会被 init 覆盖（messages = merge(history)），流事件便落在孤立对象上。
+  const probedRunId = ref('')
+  const probedMessageId = ref('')
+  let probeSeq = 0
+
+  const refreshProbe = async () => {
+    if (!options.probeActiveRun) return
+    const conversationId = String(options.getConversationId() || '').trim()
+    const seq = probeSeq + 1
+    probeSeq = seq
+    probedRunId.value = ''
+    probedMessageId.value = ''
+    if (!conversationId) return
+    const found = await options.probeActiveRun(conversationId)
+    // 探测期间用户可能已切走/又探测：只接受最新一次且仍属当前会话的结果
+    if (seq !== probeSeq) return
+    if (String(options.getConversationId() || '').trim() !== conversationId) return
+    if (found?.runId) {
+      probedRunId.value = found.runId
+      probedMessageId.value = found.messageId
+    }
+  }
+
+  // 会话切换即作废旧探测值（新会话的探测由入口在历史加载完后触发）
+  watch(
+    () => String(options.getConversationId() || '').trim(),
+    () => {
+      probeSeq += 1
+      probedRunId.value = ''
+      probedMessageId.value = ''
+    },
+  )
 
   const detach = () => {
     controller?.abort()
@@ -116,24 +159,26 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
     }
   }
 
+  const resolveActiveRunId = () => {
+    const fromQueue = String(readValue(options.activeRunId) || '').trim()
+    return fromQueue || probedRunId.value
+  }
+  const resolveActiveMessageId = () => {
+    const fromQueue = options.activeMessageId
+      ? String(readValue(options.activeMessageId) || '').trim()
+      : ''
+    return fromQueue || probedMessageId.value
+  }
+
   watch(
-    [
-      () => readValue(options.activeRunId),
-      () =>
-        options.activeMessageId
-          ? String(readValue(options.activeMessageId) || '')
-          : '',
-    ],
+    [resolveActiveRunId, resolveActiveMessageId],
     ([runId]) => {
       const current = String(runId || '').trim()
       if (!current || current === attachedRunId.value) return
-      const messageId = options.activeMessageId
-        ? String(readValue(options.activeMessageId) || '').trim()
-        : ''
-      void attach(current, messageId)
+      void attach(current, resolveActiveMessageId())
     },
     { immediate: true },
   )
 
-  return { attachedRunId, detach }
+  return { attachedRunId, detach, refreshProbe }
 }
