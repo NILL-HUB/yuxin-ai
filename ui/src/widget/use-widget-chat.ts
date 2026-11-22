@@ -15,6 +15,8 @@ import {
 import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
 import { createChatRenderId, applyChatStreamEvent } from '@/shared/views/chat-stream'
 import type { StreamState } from '@/shared/views/chat-stream'
+import { connectRunStream } from '@/shared/utils/run-stream'
+import { probeConversationActiveRun } from '@/shared/utils/active-run'
 
 type WidgetMessage = {
   id: string
@@ -51,6 +53,8 @@ export const useWidgetChat = () => {
 
   let abortController: AbortController | null = null
   let taskId = ''
+  // 已恢复过的 run：防止「恢复 → 终态 reload → 再次探测」在同一 run 上循环
+  let resumedRunId = ''
 
   /** 展示顺序：旧 → 新。 */
   const displayMessages = computed<WidgetMessage[]>(() => {
@@ -58,10 +62,88 @@ export const useWidgetChat = () => {
     return streamingMessage.value ? [...history, streamingMessage.value] : history
   })
 
+  /**
+   * 进入会话时恢复「进行中的 run」（刷新/重开组件/切会话后恢复工作步骤）。
+   *
+   * 组件窗口此前只在「本端发送后一直开着」时能看到流；把会话切走再切回、
+   * 或重开组件窗口，历史里只有已落库内容，进行中的步骤无处可查。
+   * 与主对话页同一数据源：会话 active-run 探测 + `/runs/<id>/stream?after=0` 回放。
+   */
+  const resumeActiveRun = async (id: string) => {
+    const found = await probeConversationActiveRun(id)
+    if (!found?.runId || found.runId === resumedRunId) return
+    if (streaming.value) return
+    resumedRunId = found.runId
+
+    const history = historyMessages.value as unknown as WidgetMessage[]
+    let target = history.find((item) => String(item.id || '') === found.messageId)
+    if (target) {
+      // 历史里已有这条消息：清空已落库进度，由 after=0 回放重建（answer 保留）
+      target.agent_thoughts = []
+      target.loading = true
+      streamingMessage.value = null
+    } else {
+      target = {
+        id: found.messageId,
+        conversation_id: id,
+        query: '',
+        image_urls: [],
+        answer: '',
+        answer_parts: [],
+        artifacts: [],
+        agent_thoughts: [],
+        latency: 0,
+        total_token_count: 0,
+        loading: true,
+        render_id: createChatRenderId('widget-resume'),
+      }
+      streamingMessage.value = target
+    }
+
+    let state: StreamState = {
+      position: 0,
+      message_id: found.messageId,
+      task_id: '',
+      conversation_id: id,
+      billingEvents: [],
+    }
+    const controller = new AbortController()
+    abortController = controller
+    streaming.value = true
+    try {
+      await connectRunStream({
+        runId: found.runId,
+        after: 0,
+        signal: controller.signal,
+        onCursor: () => {},
+        onEvent: (event) => {
+          const result = applyChatStreamEvent(
+            target as never,
+            event as never,
+            state,
+          )
+          state = result.state
+          if (String((event as { event?: string }).event || '') === QueueEvent.agentEnd) {
+            target!.loading = false
+          }
+        },
+      })
+    } catch {
+      // 断线/取消：交给 finally 的 reload 兜底
+    } finally {
+      streaming.value = false
+      abortController = null
+      if (target) target.loading = false
+      // 终态/断线后以落库内容为准（reload 不会再触发同一 run 的恢复）
+      await loadHistory(id)
+    }
+  }
+
   const loadHistory = async (id: string) => {
     conversationId.value = id
     streamingMessage.value = null
     error.value = ''
+    resumedRunId = ''
     if (!id) {
       historyMessages.value = []
       return
@@ -70,7 +152,10 @@ export const useWidgetChat = () => {
       await loadConversationMessagesWithPage(id, true)
     } catch {
       error.value = 'historyFailed'
+      return
     }
+    // 历史加载完成后再探测（探测早于加载会让占位被历史覆盖）
+    void resumeActiveRun(id)
   }
 
   const reset = () => {
