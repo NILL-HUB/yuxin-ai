@@ -425,16 +425,6 @@ onBeforeUnmount(() => {
 
             <div class="mt-1.5 flex flex-wrap items-center justify-end gap-1">
               <AppButton
-                v-if="item.suspendable"
-                variant="text"
-                size="mini"
-                :loading="acting === `${item.id}:suspend`"
-                :title="t('taskDock.hints.suspend')"
-                @click="act(item, 'suspend')"
-              >
-                {{ t('taskDock.actions.suspend') }}
-              </AppButton>
-              <AppButton
                 v-if="item.resumable"
                 variant="text"
                 size="mini"
@@ -443,17 +433,6 @@ onBeforeUnmount(() => {
                 @click="act(item, 'resume')"
               >
                 {{ t('taskDock.actions.resume') }}
-              </AppButton>
-              <AppButton
-                v-if="item.cancellable"
-                variant="text"
-                size="mini"
-                status="danger"
-                :loading="acting === `${item.id}:cancel`"
-                :title="t('taskDock.hints.cancel')"
-                @click="act(item, 'cancel')"
-              >
-                {{ t('taskDock.actions.cancel') }}
               </AppButton>
               <AppButton
                 v-if="item.kind === 'subtask' && !ACTIVE_STATUSES.includes(item.status)"
