@@ -1138,6 +1138,7 @@ class FunctionCallAgent(BaseAgent):
 
             def _watch() -> None:
                 from internal.core.tools.builtin_tools.providers.host_background_job import (
+                    background_job_result,
                     kill_background_job,
                 )
                 from internal.core.tools.builtin_tools.providers.worker_client import (
@@ -1247,21 +1248,10 @@ class FunctionCallAgent(BaseAgent):
                             )
                         continue
                     # 终态：优先用 worker 返回的完整结果构造摘要/输出预览（与前台一致）
-                    result_payload = (
-                        status.get("result") if isinstance(status.get("result"), dict) else None
-                    )
-                    result_text = (
-                        json.dumps(result_payload, ensure_ascii=False, default=str)
-                        if result_payload
-                        else json.dumps(
-                            {
-                                "ok": task_status == "success",
-                                "exit_code": status.get("exit_code"),
-                                "stdout": preview,
-                                "error": status.get("error") or "",
-                            },
-                            ensure_ascii=False,
-                        )
+                    # 终态结果的归一只在 host_background_job 一处：worker 带 result 就用它，
+                    # 缺失时用状态字段兜底（与前台结果结构一致）
+                    result_text = json.dumps(
+                        background_job_result(status), ensure_ascii=False, default=str
                     )
                     final_display = build_tool_display_payload(
                         tool_name,
