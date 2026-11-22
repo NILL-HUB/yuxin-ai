@@ -140,10 +140,13 @@ export const useWidgetChat = () => {
   }
 
   const loadHistory = async (id: string) => {
+    // 只有「切换会话」才清空已恢复标记：同一会话的终态 reload 不能清空，
+    // 否则「恢复 → reload → 再探测」会在同一条仍在跑的 run 上反复接管。
+    const switched = id !== conversationId.value
+    if (switched) resumedRunId = ''
     conversationId.value = id
     streamingMessage.value = null
     error.value = ''
-    resumedRunId = ''
     if (!id) {
       historyMessages.value = []
       return
