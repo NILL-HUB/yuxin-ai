@@ -144,6 +144,18 @@ class VideoAnalyzeTool(BaseTool):
         "也可传 http(s) URL。"
     )
     args_schema: type[BaseModel] = VideoAnalyzeInput
+    # 主 run 的停止令牌（FunctionCallAgent 注入）：用户点终止后不再白跑抽帧/VLM 调用
+    cancel_token: Any = None
+
+    def _cancelled(self) -> bool:
+        """用户是否已请求停止（令牌缺失/异常时视为未停止）。"""
+        token = getattr(self, "cancel_token", None)
+        if token is None:
+            return False
+        try:
+            return bool(token.is_cancelled())
+        except Exception:  # noqa: BLE001
+            return False
 
     def _run(
         self,
@@ -166,6 +178,11 @@ class VideoAnalyzeTool(BaseTool):
             return json.dumps({"ok": False, "error": reason}, ensure_ascii=False)
         user_ask = str(prompt or "").strip()
 
+        if self._cancelled():
+            return json.dumps(
+                {"ok": False, "cancelled": True, "error": "已按用户请求停止（未开始分析）"},
+                ensure_ascii=False,
+            )
         video_path = tempfile.mktemp(suffix=os.path.splitext(urlparse(normalized_url).path)[1] or ".mp4")
         frames_dir = tempfile.mkdtemp(prefix="video_frames_")
         try:
@@ -181,6 +198,15 @@ class VideoAnalyzeTool(BaseTool):
             if not extracted:
                 return json.dumps(
                     {"ok": False, "error": "视频抽帧失败（无可分析画面）"}, ensure_ascii=False
+                )
+            if self._cancelled():
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "cancelled": True,
+                        "error": "已按用户请求停止（已完成抽帧，跳过视觉分析）",
+                    },
+                    ensure_ascii=False,
                 )
             timeline = "、".join(
                 f"第{i + 1}帧≈{frame.time_offset:.1f}s" for i, frame in enumerate(extracted)

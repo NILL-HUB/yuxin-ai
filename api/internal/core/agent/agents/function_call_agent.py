@@ -73,6 +73,7 @@ from internal.core.agent.user_progress import (
     build_memory_progress_thought,
     build_narration_cue,
     build_plan_final_snapshot,
+    build_plan_stopped_snapshot,
     build_plan_progress_from_todo_result,
     build_thought_progress_thought,
     build_tool_call_display_payload,
@@ -608,6 +609,7 @@ class FunctionCallAgent(BaseAgent):
                 "LLM 节点调用前已收到停止请求，跳过本轮生成: task_id=%s",
                 state["task_id"],
             )
+            self._publish_plan_stopped(state)
             return {
                 "messages": [AIMessage(content="")],
                 "iteration_count": state["iteration_count"] + 1,
@@ -774,6 +776,7 @@ class FunctionCallAgent(BaseAgent):
                 state["task_id"],
                 len(buffered_text_chunks),
             )
+            self._publish_plan_stopped(state)
             return {
                 "messages": [AIMessage(content="")],
                 "iteration_count": state["iteration_count"] + 1,
@@ -1295,6 +1298,28 @@ class FunctionCallAgent(BaseAgent):
 
         return register
 
+    def _publish_plan_stopped(self, state: AgentState) -> None:
+        """用户停止 → 任务拆解卡收口（未完成条目标记为「已取消」）。
+
+        历史缺陷（2026-11-23 用户截图）：点终止后主会话已停，但任务清单卡仍显示
+        「等待中」，看起来像工具还在跑。停止路径此前只停执行、不发布收口快照。
+        与正常收尾共用同一 event_id（原地更新同一张卡）。
+        """
+        try:
+            snapshot = build_plan_stopped_snapshot(
+                task_id=state["task_id"],
+                todos=state.get("todo_steps") or [],
+            )
+        except Exception:  # noqa: BLE001 - 收口失败不得影响停止本身
+            logger.debug("构造停止时的任务卡快照失败", exc_info=True)
+            return
+        if snapshot is None:
+            return
+        try:
+            self.agent_queue_manager.publish(state["task_id"], snapshot)
+        except Exception:  # noqa: BLE001
+            logger.debug("发布停止时的任务卡快照失败", exc_info=True)
+
     def _persist_background_completion(self, thought: AgentThought) -> None:
         """本轮已结束时，把后台任务终态进度补写到消息（刷新会话仍能看到结果）。
 
@@ -1692,6 +1717,7 @@ class FunctionCallAgent(BaseAgent):
         # 供应商会拒收）。历史缺陷：停止只在 LLM 流里检查，已进入工具执行的浏览器
         # 动作仍会跑满 30 秒，用户看到「中断了但浏览器还在跑」。
         if cancel_token is not None and cancel_token.is_cancelled():
+            self._publish_plan_stopped(state)
             return {
                 "messages": self._cancelled_tool_messages(tool_calls),
                 "pending_skill_prompts": self._deduplicate_pending_skill_prompts(

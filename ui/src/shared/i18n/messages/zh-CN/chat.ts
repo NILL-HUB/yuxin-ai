@@ -169,6 +169,7 @@ export default  {
         running: '进行中',
         success: '已完成',
         error: '未完成',
+        cancelled: '已取消',
       },
       reason: {
         error: '执行时出错了',

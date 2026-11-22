@@ -25,6 +25,8 @@ const STATUS_KEYS: Record<string, string> = {
   running: 'chat.progress.status.running',
   success: 'chat.progress.status.success',
   error: 'chat.progress.status.error',
+  // 用户停止时未执行的步骤：显式显示「已取消」，不再停在「待执行」
+  cancelled: 'chat.progress.status.cancelled',
 }
 
 const normalizedSteps = computed(() =>
@@ -105,6 +107,11 @@ const cardStatus = computed(() => {
 
 .chat-todo-card__dot--success {
   background: var(--aicss-success);
+}
+
+.chat-todo-card__dot--cancelled {
+  background: var(--aicss-muted);
+  opacity: 0.5;
 }
 
 .chat-todo-card__dot--error {

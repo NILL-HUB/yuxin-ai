@@ -162,7 +162,8 @@ _TODO_STATUS_MAP: dict[str, str] = {
     "in_progress": ProgressStatus.RUNNING.value,
     "error": ProgressStatus.ERROR.value,
     "pending": ProgressStatus.PENDING.value,
-    "cancelled": ProgressStatus.PENDING.value,
+    # 用户停止时未完成的步骤：显示「已取消」，不能落成「待执行」（会被误读成还在等）
+    "cancelled": "cancelled",
 }
 
 
@@ -611,8 +612,8 @@ def build_tool_display_payload(
 def normalize_plan_steps(todos: Any) -> list[dict[str, Any]]:
     """待办列表 → 用户进度步骤（[] 表示无有效步骤）。
 
-    取消项（cancelled）不进步骤清单：它已不属于当前计划，而卡片状态机只有
-    待执行/进行中/已完成/失败四态，落成「待执行」会误导用户。
+    取消项保留为 cancelled 态：用户停止后需要看到「哪些没做」；此前直接丢弃
+    会让卡片只剩已完成项，看起来像全部做完（2026-11-23 用户截图反馈）。
     """
     steps: list[dict[str, Any]] = []
     if not isinstance(todos, list):
@@ -623,8 +624,6 @@ def normalize_plan_steps(todos: Any) -> list[dict[str, Any]]:
                 item.get("title") or item.get("content") or item.get("description") or ""
             ).strip()
             canonical_status = normalize_todo_status(item.get("status"))
-            if canonical_status == "cancelled":
-                continue
             status = _TODO_STATUS_MAP[canonical_status]
         else:
             text = str(item or "").strip()
@@ -1076,6 +1075,45 @@ def build_plan_final_snapshot(*, task_id: UUID, todos: Any) -> Optional[AgentTho
     返回 None 表示无有效待办，调用方不发布事件（空载荷会清空已有卡片）。
     """
     steps = normalize_plan_steps(finalize_todo_items(todos))
+    if not steps:
+        return None
+    return build_plan_progress_thought(
+        task_id=task_id,
+        event_id=resolve_plan_event_id(task_id),
+        status=ProgressStatus.SUCCESS,
+        steps=steps,
+    )
+
+
+def cancel_todo_items(todos: Any) -> list[dict[str, Any]]:
+    """用户停止时的待办收尾：已完成/失败/已取消保留原状态，其余（排队中/执行中）→ 已取消。
+
+    与 ``finalize_todo_items`` 的区别：正常收尾把未完成条目当「已完成」（模型普遍
+    不回写状态），但**用户主动停止**时把未做的标成「已完成」是错的——用户会以为
+    那些步骤真的做完了。停止场景必须显式标「已取消」。
+    """
+    if not isinstance(todos, list):
+        return []
+    finalized: list[dict[str, Any]] = []
+    for item in todos:
+        if not isinstance(item, dict):
+            continue
+        status = normalize_todo_status(item.get("status"))
+        if status in {"completed", "error", "cancelled"}:
+            next_status = status
+        else:
+            next_status = "cancelled"
+        finalized.append({**item, "status": next_status})
+    return finalized
+
+
+def build_plan_stopped_snapshot(*, task_id: UUID, todos: Any) -> Optional[AgentThought]:
+    """用户停止 → 任务拆解卡收口快照：未完成条目标记「已取消」。
+
+    历史缺陷（2026-11-23 用户截图）：点终止后主会话已停，但任务清单卡仍停在
+    「等待中」，看起来像还在工作。停止路径此前只停执行、不发布收口快照。
+    """
+    steps = normalize_plan_steps(cancel_todo_items(todos))
     if not steps:
         return None
     return build_plan_progress_thought(

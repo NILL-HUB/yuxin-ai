@@ -198,6 +198,7 @@ export default  {
         running: 'Running',
         success: 'Done',
         error: 'Unfinished',
+        cancelled: 'Cancelled',
       },
       reason: {
         error: 'failed while running',

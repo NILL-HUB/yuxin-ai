@@ -333,11 +333,12 @@ class TestPlanCardAuthority:
             "not json",
             json.dumps({"ok": False, "error": "board_id 不能为空"}),
             json.dumps({"ok": True, "todos": []}),
-            json.dumps({"ok": True, "todos": [{"content": "已取消", "status": "cancelled"}]}),
+            json.dumps({"ok": True, "todos": []}),
         ):
             assert build_plan_progress_from_todo_result(task_id=task_id, result=payload) is None
 
-    def test_cancelled_items_dropped_from_steps(self):
+    def test_cancelled_items_kept_as_cancelled(self):
+        """取消项保留为 cancelled 态：用户停止后要能看到「哪些没做」。"""
         thought = build_plan_progress_from_todo_result(
             task_id=uuid.uuid4(),
             result={
@@ -348,10 +349,13 @@ class TestPlanCardAuthority:
                 ],
             },
         )
-        assert _progress(thought)["steps"] == [{"text": "保留", "status": "pending"}]
+        assert _progress(thought)["steps"] == [
+            {"text": "保留", "status": "pending"},
+            {"text": "取消", "status": "cancelled"},
+        ]
 
     def test_final_snapshot_keeps_error_and_cancelled(self):
-        """收尾：error/cancelled 保留，其余一律已完成（两条路径共用语义）。"""
+        """收尾：error/cancelled 保留原语义，其余一律已完成。"""
         thought = build_plan_final_snapshot(
             task_id=uuid.uuid4(),
             todos=[
@@ -363,6 +367,7 @@ class TestPlanCardAuthority:
         assert _progress(thought)["steps"] == [
             {"text": "完成", "status": "success"},
             {"text": "失败", "status": "error"},
+            {"text": "取消", "status": "cancelled"},
         ]
 
     def test_empty_steps_are_never_published(self):
@@ -588,6 +593,35 @@ class TestPartialProgress:
         )
         assert "partial" not in _progress(thought)
 
+
+class TestPlanStoppedSnapshot:
+    """用户停止时的任务卡收口：未完成 → 已取消（不能标成已完成）。"""
+
+    def test_stopped_snapshot_marks_pending_as_cancelled(self):
+        from internal.core.agent.user_progress import build_plan_stopped_snapshot
+
+        thought = build_plan_stopped_snapshot(
+            task_id=uuid.uuid4(),
+            todos=[
+                {"content": "检索素材", "status": "completed"},
+                {"content": "找 BGM", "status": "pending"},
+                {"content": "剪辑成片", "status": "running"},
+                {"content": "上传", "status": "error"},
+            ],
+        )
+        assert thought is not None
+        progress = _progress(thought)
+        steps = progress.get("steps") or progress.get("plan", {}).get("steps") or []
+        statuses = [str(step.get("status") or "") for step in steps]
+        assert "cancelled" in statuses
+        assert "success" in statuses
+        # 未完成的不能变成 success（旧 finalize 语义会这样，停止场景是错的）
+        assert statuses.count("success") == 1
+
+    def test_stopped_snapshot_none_for_empty_todos(self):
+        from internal.core.agent.user_progress import build_plan_stopped_snapshot
+
+        assert build_plan_stopped_snapshot(task_id=uuid.uuid4(), todos=[]) is None
 
 class TestBackgroundProgress:
     """后台任务进度：卡片需要 background 徽标与 task_id（停止/查询入口）。"""

@@ -80,6 +80,8 @@ class VideoFinishTool(BaseTool):
     # 会话上下文：产物回填到原对话消息（与其它剪辑工具一致）
     message_id: str = ""
     conversation_id: str = ""
+    # 主 run 的停止令牌（FunctionCallAgent 注入）：用户已终止就不再白跑一次渲染
+    cancel_token: Any = None
 
     def _run(
         self,
@@ -99,6 +101,20 @@ class VideoFinishTool(BaseTool):
         account, account_err = _load_account(account_id)
         if account_err is not None:
             return account_err
+        token = getattr(self, "cancel_token", None)
+        if token is not None:
+            try:
+                if token.is_cancelled():
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "cancelled": True,
+                            "error": "已按用户请求停止（未启动渲染）",
+                        },
+                        ensure_ascii=False,
+                    )
+            except Exception:  # noqa: BLE001 - 令牌异常不阻断正常出片
+                logger.debug("读取停止令牌失败（继续出片）", exc_info=True)
         if not isinstance(plan, dict):
             return json.dumps(
                 {"ok": False, "error": "plan 必须是编辑计划对象"}, ensure_ascii=False
