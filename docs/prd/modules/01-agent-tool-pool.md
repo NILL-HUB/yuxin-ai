@@ -2209,6 +2209,31 @@ start(kb_name/topic/duration/aspect/requirements)
 | 组合 | 拆解摘要可作为 `wf_video_studio` 的 topic/requirements 实现「照同款」；周期性学习用 `scripts/create_reference_study_schedule.py` 创建定时任务，拆解后更新 `video_style_learn` 风格画像 |
 | 依赖 | 设备端安装 rea-video（Apache-2.0，源码 `pip install -e ".[ocr]"`）；未安装时工具返回可读安装指引 |
 
+### 11M.3 笔记直链解析 `platform_note_video` 与拆解参数边界（2026-11-22）
+
+用户给一条对标笔记链接（`xhslink.cn/o/...` 短链或笔记页）时，「先拿到可下载的视频」这一步单独成工具，不与拆解耦合：
+
+| 项 | 值 |
+| --- | --- |
+| 工具 | `platform_note_video(url, platform="xhs")` → `{ok, video_url, title, source_url, page_text}` |
+| 执行位置 | 桌面端 `/platform` bridge 的 `note_video` action：隐藏 BrowserWindow 用 `persist:platform-xhs` 分区打开链接，`executeJavaScript` 取直链；服务端只收结果 |
+| 直链解析顺序 | `<video>.currentSrc`（过滤 `blob:`）→ `__INITIAL_STATE__.noteDetailMap[].note.video.media.stream.h264/h265/av1[].masterUrl` → `consumer.originVideoUrl` / `masterUrl` / `url` → `og:video` |
+| 登录边界 | **打开笔记页需登录态**（登录态在桌面端持久分区里）；**拿到 CDN 直链后 `curl` 下载不再需要登录** |
+| 失败语义 | 图文笔记 / 登录失效 → `error=video_not_found` + 可读 hint；桌面端未开 → `unavailable=true`；不编造直链 |
+| 下游 | `video_deconstruct`（逐镜头拆解）/ `video_style_learn`（学风格）；助手纪律 4c 规定这条路径，禁止用 `web_extract` / `browser_action` / `os_terminal` 抓笔记页或猜直链 |
+
+`video_deconstruct` 的默认参数按实测耗时收口（52.9 秒 / 7 镜头视频实测 decompose 103.2s）：
+
+| 参数 | 默认 | 原因 |
+| --- | --- | --- |
+| `use_vlm` | `true` | 无 VLM 时实拍素材会被误判为 AI（置信度仅 0.4–0.6）；VLM 从 `vision_analyze` + 模型池取（`_resolve_vlm_env`），未配置自动降级 |
+| `max_vlm_shots` | `4` | VLM 每次 10–60s，是长尾耗时主因；镜头多时先看最不确定的 |
+| `packaging` | `false` | 逐句字幕 OCR 在长视频上多花约 100s（首版因此超 240s 被杀），需要字幕样式时再开 |
+| `moments` | `false` | 特殊时刻额外 3–5 次 VLM 调用 |
+| 内层超时 | `timeout 280` | 设备 `/exec` 硬上限 300s；超时回传 `__REA_TIMEOUT__` 给可读错误，避免 worker 静默杀进程 |
+
+**已知边界（未实现）**：带 VLM 且视觉模型较慢、或长视频（>2 分钟）时，拆解会超过 `/exec` 300s 窗口。当前靠可读超时 + `hint` 引导降级（关 VLM / 降镜头数 / 切片）；正式方案是把拆解放到设备后台任务（`/exec_background` + `/exec_status`，`os_terminal` 已用同一机制），需要同时放宽后台上限（worker 当前对后台任务同样裁剪到 300s）。
+
 ## 11L. 内置工具：批量素材分析 `video_batch_analyze`（2026-11-22）
 
 
