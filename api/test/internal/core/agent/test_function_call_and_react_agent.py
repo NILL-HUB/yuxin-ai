@@ -2167,30 +2167,30 @@ def test_tool_output_emitter_publishes_partial_terminal_progress(monkeypatch):
     ) is None
 
 
-def test_tool_background_registrar_only_for_os_terminal():
-    """后台任务注册器只对 os_terminal 生效；其它工具返回 None（不启动 watcher）。"""
+def test_tool_background_registrar_is_available_for_any_tool():
+    """后台任务注册器是通用能力：任何工具都能注册长任务（不再按工具名白名单）。
+
+    长任务（视频拆解/批量渲染）需要与 os_terminal 同等的进度与终态回投；
+    白名单会让新增长任务工具「启动了后台任务却没人观察」。
+    """
     config = _build_agent_config(tools=[])
     agent = _new_function_call_agent(_NodeLLM(features=[]), config)
     task_id = uuid4()
 
-    registrar = agent._build_tool_background_registrar(
-        {"task_id": task_id},
-        uuid4(),
-        {"id": "1", "name": "os_terminal", "args": {"command": "sleep 1"}},
-        batch_group="msg-1",
-        parallel_index=1,
-        parallel_total=1,
-    )
-    assert callable(registrar)
-
-    assert agent._build_tool_background_registrar(
-        {"task_id": task_id},
-        uuid4(),
-        {"id": "2", "name": "web_search", "args": {"q": "x"}},
-        batch_group="msg-1",
-        parallel_index=1,
-        parallel_total=1,
-    ) is None
+    for tool_name, args in (
+        ("os_terminal", {"command": "sleep 1"}),
+        ("video_deconstruct", {"video": "https://example.com/a.mp4"}),
+        ("web_search", {"q": "x"}),
+    ):
+        registrar = agent._build_tool_background_registrar(
+            {"task_id": task_id},
+            uuid4(),
+            {"id": "1", "name": tool_name, "args": args},
+            batch_group="msg-1",
+            parallel_index=1,
+            parallel_total=1,
+        )
+        assert callable(registrar), tool_name
 
 
 def test_parallel_safe_tools_run_concurrently_and_keep_order():

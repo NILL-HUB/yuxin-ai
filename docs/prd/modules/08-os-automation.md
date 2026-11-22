@@ -296,8 +296,7 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
   非 Windows 平台两者统一映射到 `sh -c`。`working_dir` 限安全根内、`timeout_seconds`
   默认 60／上限 300。**执行前自动对工作目录做增量写前快照**（见安全模型第 9 条），
   返回结果含 `snapshot`（快照报告）与 `changes`（本次改动文件清单）；命令改坏文件时
-  用 `os_snapshot` 的 `rollback_file` / `rollback_turn` 回滚。
-  **工具分工（写进工具描述与系统提示词规则 10/11/12）**：执行命令 → `os_terminal`；
+  用 `os_snapshot` 的 `rollback_file` / `rollback_turn` 回滚。  **工具分工（写进工具描述与系统提示词规则 10/11/12）**：执行命令 → `os_terminal`；
   改写文件内容 → `os_file_task`（写前快照、可回滚，避免终端改写丢失快照兜底）；
   删除 → `os_recycle_bin`。删除类命令被硬阻断（见安全模型第 8 条），返回结构化
   `{ok:false, blocked:true, reason}` 引导改用删除工具。
@@ -319,6 +318,39 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
   撞上工具迭代上限中断，自检未完成——成片质量无法自我确认。子进程环境由
   `_build_child_env()` 构造（只剥离平台 token、保留 PATH），故 gitbash 与 cmd 两种
   shell 均可见。
+
+- **执行时限分层：请求时长 ≠ 任务时长（2026-11-22 重构）**。历史缺陷：`/exec` 与
+  `/exec_background` 共用 `min(timeout, 300s)`，把「单次 HTTP 请求的生命周期」当成了
+  「任务的执行窗口」——视频拆解、批量渲染、大批量文件处理只要超过 5 分钟必死，
+  且 `os_terminal` 工具层还各自复制了一遍 300s 上限（两处权威）。
+
+  现在按三级预算管理，**唯一权威在 worker**（`os_automation_worker.py` 常量 +
+  `postgres` 无关的 env 覆盖）：
+
+  | 层级 | 默认 | env | 语义与越界行为 |
+  | --- | --- | --- | --- |
+  | 前台请求 | 300s | — | `/exec`、`/exec_stream` 的同步上限；越界杀进程树并返回超时 |
+  | 任务软预算 | 30min | `OS_AUTOMATION_BACKGROUND_SOFT_BUDGET_SECONDS` | `/exec_status` 返回 `over_budget=true`，**只提示不杀**（前端显示「已超预期，可停止」） |
+  | 任务硬天花板 | 4h | `OS_AUTOMATION_BACKGROUND_MAX_TIMEOUT_SECONDS` | 后台任务总上限；越界 kill 进程树 + 终态 `error=timeout` |
+
+  配套能力：
+
+  - **统一入口** `api/internal/core/tools/builtin_tools/providers/host_background_job.py`
+    （`start_background_job` / `query_background_job` / `kill_background_job` /
+    `clamp_foreground_timeout` / `clamp_job_timeout`）。工具不得再自拼
+    `/exec_background|status|kill` 的 payload，也不得各自复制「启动后注册 watcher」。
+  - **watcher 通用化**：`FunctionCallAgent._build_tool_background_registrar` 不再按
+    工具名白名单（原先只认 `os_terminal`），任何工具启动后台任务并调用
+    `registrar(task_id, payload)` 都会获得进度/终态回投；轮询按已运行时长指数退避
+    （1.5s→15s），长任务不会把设备与服务端打成轮询热点。
+  - **可中断**：用户停止本轮时 watcher 调 `/exec_kill`（杀整棵进程树）并推「已停止」
+    终态；本轮已结束的任务保留 30 分钟，可用 `os_terminal(task_id=...)` 查询/停止。
+  - **状态可观测**：`/exec_status` 返回 `duration_ms`、`output_preview/lines`、
+    `last_output_at`（区分「在跑」与「卡住无输出」）、`over_budget`。
+  - **预检先行**：长任务工具在启动后台任务前做秒级环境预检（如 rea-video/ffmpeg
+    是否可用），环境不满足直接给可读指引，不在后台空跑十几分钟才报错。
+  - **部署提示**：worker 是预构建 exe，上述改动需 `python -m PyInstaller --clean
+    --noconfirm worker.spec` 重编并重打桌面端安装包；只重启容器不会更新设备侧 worker。
 
 - 2026-09-24 契约扩展（observe-act 回路）：`computer_action` 动作集声明扩至 15
   （前台 7 + cua 8：`capture/list_apps/list_windows/launch_app/double_click/right_click/drag/set_value`），

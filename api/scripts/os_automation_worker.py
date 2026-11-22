@@ -103,6 +103,17 @@ def _env(key: str, default: str = "") -> str:
     return str(os.environ.get(key, default) or "").strip()
 
 
+def _env_int(key: str, default: int) -> int:
+    """读取整数型环境变量；非法值回退默认（不让配置笔误拖垮 worker 启动）。"""
+    raw = _env(key, "")
+    if not raw:
+        return default
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return default
+
+
 def _resolve_safe_root(requested_root: str) -> str:
     """确定文件操作允许的根目录。
 
@@ -1843,7 +1854,18 @@ def _snapshot_operation(payload: dict[str, Any]) -> dict[str, Any]:
 # 形式化沙箱保证（已知绕过面见 docs/prd/modules/08-os-automation.md）。
 # ---------------------------------------------------------------------------
 TERMINAL_DEFAULT_TIMEOUT_SECONDS = 60
+# 前台 /exec / /exec_stream：单次同步请求上限。请求时长 ≠ 任务时长——长任务走后台。
 TERMINAL_MAX_TIMEOUT_SECONDS = 300
+# 后台任务（/exec_background）：请求只负责启动/查询/停止，任务本身按下面两级预算管理。
+#   软预算：超过只标记 over_budget（不杀），供前端提示「已超预期，可停止」；
+#   硬天花板：超过即 kill 整棵进程树并给可读超时终态，防永久挂死占资源。
+BACKGROUND_SOFT_BUDGET_SECONDS = max(
+    60, _env_int("OS_AUTOMATION_BACKGROUND_SOFT_BUDGET_SECONDS", 30 * 60)
+)
+BACKGROUND_MAX_TIMEOUT_SECONDS = max(
+    TERMINAL_MAX_TIMEOUT_SECONDS,
+    _env_int("OS_AUTOMATION_BACKGROUND_MAX_TIMEOUT_SECONDS", 4 * 3600),
+)
 TERMINAL_MAX_COMMAND_CHARS = 8000
 TERMINAL_MAX_OUTPUT_CHARS = 200_000
 TERMINAL_SCRIPT_SCAN_MAX_BYTES = 256 * 1024
@@ -2761,6 +2783,7 @@ def _exec_operation(
     payload: dict[str, Any],
     stream_callback: Any = None,
     on_started: Any = None,
+    max_timeout: int | None = None,
 ) -> dict[str, Any]:
     """/exec 端点：在本机以 cmd / GitBash 执行单条命令（删除命令硬阻断）。
 
@@ -2772,6 +2795,10 @@ def _exec_operation(
     改动清单）两种路径完全一致。
     ``on_started``：可选 ``(proc)`` 回调，Popen 成功后立即调用（后台任务据此登记
     进程句柄并在需要时立刻终止，见 _exec_background_*）。
+    ``max_timeout``：本次执行的时长上限（秒）。前台请求默认
+    ``TERMINAL_MAX_TIMEOUT_SECONDS``（300s，防同步请求挂死）；后台任务由
+    ``_exec_background_start`` 传 ``BACKGROUND_MAX_TIMEOUT_SECONDS``，使任务时长
+    不再被单次 HTTP 请求时长封顶。
     """
     command = str(payload.get("command") or "").strip()
     # 默认 gitbash（Unix 语法对模型更友好）；不可用时返回可读错误并提示改用 cmd
@@ -2788,7 +2815,8 @@ def _exec_operation(
         )
     except (TypeError, ValueError):
         timeout_seconds = TERMINAL_DEFAULT_TIMEOUT_SECONDS
-    timeout_seconds = max(1, min(timeout_seconds, TERMINAL_MAX_TIMEOUT_SECONDS))
+    limit = int(max_timeout) if max_timeout else TERMINAL_MAX_TIMEOUT_SECONDS
+    timeout_seconds = max(1, min(timeout_seconds, limit))
 
     if not command:
         return {"ok": False, "error": "命令不能为空"}
@@ -3042,6 +3070,7 @@ def _exec_background_start(payload: dict[str, Any]) -> dict[str, Any]:
         "error": "",
         "started_at": time.time(),
         "finished_at": None,
+        "last_output_at": None,
         "proc": None,
         "kill_requested": False,
     }
@@ -3055,6 +3084,7 @@ def _exec_background_start(payload: dict[str, Any]) -> dict[str, Any]:
         with _BACKGROUND_EXEC_LOCK:
             task["output"].append(text)
             task["output_chars"] = int(task.get("output_chars") or 0) + len(text)
+            task["last_output_at"] = time.time()
             # 有界缓冲：保留末尾 2× 上限字符（约 400k），避免长任务吃满内存
             if task["output_chars"] > TERMINAL_MAX_OUTPUT_CHARS * 2:
                 joined = "".join(task["output"])[-TERMINAL_MAX_OUTPUT_CHARS:]
@@ -3071,7 +3101,14 @@ def _exec_background_start(payload: dict[str, Any]) -> dict[str, Any]:
 
     def _runner() -> None:
         try:
-            result = _exec_operation(payload, stream_callback=_on_output, on_started=_on_started)
+            # 后台任务用任务级上限（默认 4h，env 可配），不再被前台请求的 300s 封顶：
+            # 请求只负责启动/查询/停止，任务时长由软预算 + 硬天花板管理。
+            result = _exec_operation(
+                {**payload, "background": True},
+                stream_callback=_on_output,
+                on_started=_on_started,
+                max_timeout=BACKGROUND_MAX_TIMEOUT_SECONDS,
+            )
         except Exception as exc:  # noqa: BLE001 - 后台线程异常必须收敛成任务结果
             logger.exception("后台命令执行异常 task_id=%s", task_id)
             result = {"ok": False, "error": f"后台命令执行异常: {exc}"}
@@ -3112,6 +3149,9 @@ def _exec_background_status(payload: dict[str, Any]) -> dict[str, Any]:
     status = str(task.get("status") or "running")
     if status == "running" and task.get("suspended"):
         status = "suspended"
+    started_at = float(task.get("started_at") or 0)
+    finished_at = float(task.get("finished_at") or 0)
+    elapsed = (finished_at or time.time()) - started_at if started_at else 0.0
     response: dict[str, Any] = {
         "ok": True,
         "task_id": task_id,
@@ -3125,6 +3165,11 @@ def _exec_background_status(payload: dict[str, Any]) -> dict[str, Any]:
         "output_preview": preview,
         "output_lines": total_lines,
         "output_truncated": truncated,
+        # 软预算：超过只提示、不杀任务（长任务正常跑，前端可据此显示「可停止」）
+        "over_budget": bool(status in ("running", "suspended") and elapsed > BACKGROUND_SOFT_BUDGET_SECONDS),
+        "soft_budget_seconds": BACKGROUND_SOFT_BUDGET_SECONDS,
+        # 最近一次有输出的时间：用于区分「在跑」与「卡住无输出」
+        "last_output_at": task.get("last_output_at"),
     }
     if status != "running":
         response["exit_code"] = task.get("exit_code")

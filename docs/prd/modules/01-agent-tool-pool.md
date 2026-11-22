@@ -2222,17 +2222,19 @@ start(kb_name/topic/duration/aspect/requirements)
 | 失败语义 | 图文笔记 / 登录失效 → `error=video_not_found` + 可读 hint；桌面端未开 → `unavailable=true`；不编造直链 |
 | 下游 | `video_deconstruct`（逐镜头拆解）/ `video_style_learn`（学风格）；助手纪律 4c 规定这条路径，禁止用 `web_extract` / `browser_action` / `os_terminal` 抓笔记页或猜直链 |
 
-`video_deconstruct` 的默认参数按实测耗时收口（52.9 秒 / 7 镜头视频，默认路径 129.8s 完成）：
+`video_deconstruct` 默认按**精准优先**配置，并作为**设备后台任务**执行（2026-11-22 执行模型重构后，任务时长不再被单次请求 300s 封顶，见 [08-os-automation.md](./08-os-automation.md)）：
 
 | 参数 | 默认 | 原因 |
 | --- | --- | --- |
-| `use_vlm` | `false` | 无 VLM 时实拍素材可能被判为 AI（置信度仅 0.4–0.6）；但当前 `vision_analyze` 绑定的 `qwen3.8-omni-flash` 单次画面判定实测 read timeout >4 分钟，开 VLM 必然超 300s。**默认关**，管理员确认 `vision_analyze` 换成快速视觉模型后再开；VLM 从 `vision_analyze` + 模型池取（`_resolve_vlm_env`），未配置自动降级 |
-| `max_vlm_shots` | `4` | VLM 每次 10–60s，是长尾耗时主因；镜头多时先看最不确定的 |
-| `packaging` | `false` | 逐句字幕 OCR 在长视频上多花约 100s（首版因此超 240s 被杀），需要字幕样式时再开 |
-| `moments` | `false` | 特殊时刻额外 3–5 次 VLM 调用 |
-| `timeout_seconds` | `280`（钳到 ≤290） | 设备 `/exec` 硬上限 300s；工具内层再包 `timeout 280`，超时回传 `__REA_TIMEOUT__` 给可读错误 + 降级建议，避免 worker 静默杀进程。传更大值无意义 |
+| `background` | `true` | 开 VLM 逐镜判定 + 包装层 OCR 后常需十几分钟；后台任务秒级返回 `task_id`，进度/终态由 watcher 回投，停止本轮会 kill 设备任务 |
+| `use_vlm` | `true` | 无 VLM 时实拍素材可能被判为 AI（置信度 0.4–0.6）；模型取 `vision_analyze`（qwen 系列）+ 模型池解密 key，未配置自动降级 |
+| `max_vlm_shots` | `12` | 精度优先：52.9s/7 镜头全部交给 VLM；镜头更多时先看最不确定的 |
+| `packaging` | `true` | 逐句字幕时间轴/花字是拆解结论的一部分（OCR +100s 可接受）；只要节奏可设 false |
+| `moments` | `false` | 特殊时刻额外 3–5 次 VLM 调用，仅在用户问「揭秘/反转」时开 |
+| `timeout_seconds` | `3600`（钳到 ≤4h−60s） | 任务级预算；前台模式（`background=false`）会被钳到 ≤290s |
+| 预检 | — | 启动后台任务前秒级检查 `rea-video` / `ffmpeg`，缺任一直接返回安装/路径指引，不在后台空跑 |
 
-**已知边界（未实现）**：带 VLM 且视觉模型较慢、或长视频（>2 分钟）时，拆解会超过 `/exec` 300s 窗口。当前靠可读超时 + `hint` 引导降级（关 VLM / 降镜头数 / 切片）；正式方案是把拆解放到设备后台任务（`/exec_background` + `/exec_status`，`os_terminal` 已用同一机制），需要同时放宽后台上限（worker 当前对后台任务同样裁剪到 300s）。
+**前台模式**（`background=false`）保留给短素材快速试跑：`/exec` 300s 上限，内层 `timeout` 钳到 290s，超时返回可读错误并提示改用后台。
 
 ## 11L. 内置工具：批量素材分析 `video_batch_analyze`（2026-11-22）
 

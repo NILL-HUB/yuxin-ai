@@ -212,15 +212,17 @@ def test_os_terminal_falls_back_when_streaming_unsupported(monkeypatch):
 def test_os_terminal_background_registers_with_agent(monkeypatch):
     """background=True：走 /exec_background 并注册 watcher（Agent 上下文存在时）。"""
     from internal.core.agent import tool_output_stream
+    from internal.core.tools.builtin_tools.providers import host_background_job
 
     captured = {}
 
-    def fake_call_worker(payload, *, timeout=60, purpose="/exec"):
+    def fake_call_worker(payload, *, timeout=60, purpose="/exec", error_prefix="", **kwargs):
         captured.update(payload)
         captured["purpose"] = purpose
         return {"ok": True, "background": True, "task_id": "bg-1", "status": "running"}
 
-    monkeypatch.setattr(module, "_call_worker", fake_call_worker)
+    # 后台任务统一走 host_background_job（唯一权威入口），不再经由本模块 _call_worker
+    monkeypatch.setattr(host_background_job, "call_host_worker", fake_call_worker)
     registered = []
     token = tool_output_stream.set_background_task_registrar(
         lambda task_id, payload: registered.append((task_id, payload))
@@ -240,13 +242,15 @@ def test_os_terminal_background_registers_with_agent(monkeypatch):
 
 def test_os_terminal_task_id_queries_and_kills(monkeypatch):
     """task_id 查询/停止：分别走 /exec_status 与 /exec_kill，与 command 互斥。"""
+    from internal.core.tools.builtin_tools.providers import host_background_job
+
     calls = []
 
-    def fake_call_worker(payload, *, timeout=60, purpose="/exec"):
+    def fake_call_worker(payload, *, timeout=60, purpose="/exec", error_prefix="", **kwargs):
         calls.append((purpose, payload))
         return {"ok": True, "status": "running"}
 
-    monkeypatch.setattr(module, "_call_worker", fake_call_worker)
+    monkeypatch.setattr(host_background_job, "call_host_worker", fake_call_worker)
 
     json.loads(OsTerminalTool()._run(task_id="bg-1"))
     json.loads(OsTerminalTool()._run(task_id="bg-1", kill=True))

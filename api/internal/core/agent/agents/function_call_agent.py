@@ -1115,26 +1115,71 @@ class FunctionCallAgent(BaseAgent):
 
         阶段 3a 边界：watcher 在本轮存活期间把增量输出与终态写回 SSE；本轮已结束时
         事件无人消费，任务结果仍保留在 worker 注册表（30 分钟），Agent 可用
-        ``os_terminal(task_id=...)`` 查询。「完成后自动唤醒父会话」属阶段 3b。
+        ``os_terminal(task_id=...)`` 查询。
+
+        **能力判定而非工具名白名单**：任何工具只要启动后台任务并调用
+        ``registrar(task_id, payload)`` 就会被观察（视频拆解、批量渲染等长任务
+        无需再改 agent 代码）。轮询按已运行时长指数退避（1.5s→15s），避免长任务
+        把设备与服务端打成轮询热点。用户停止本轮时 watcher 会 kill 设备任务
+        （可中断），并推「已停止」终态。
         """
         tool_name = str(tool_call.get("name") or "")
-        if tool_name != "os_terminal":
-            return None
         base_display = build_tool_call_display_payload(tool_name, tool_call.get("args"))
-        poll_interval = 1.5
-        # 命令上限 300s + 宽限：watcher 不会永久常驻
-        max_watch_seconds = 300 + 600
+        cancel_token = getattr(self.agent_config, "cancel_token", None)
+        # 默认观察窗口按后台任务硬天花板（4h）+ 宽限；工具可用 payload.watch_seconds 覆盖
+        default_watch_seconds = 4 * 3600 + 600
 
         def register(task_id: str, payload: dict) -> None:
+            try:
+                max_watch_seconds = int(payload.get("watch_seconds") or 0)
+            except (TypeError, ValueError):
+                max_watch_seconds = 0
+            max_watch_seconds = max_watch_seconds or default_watch_seconds
+
             def _watch() -> None:
+                from internal.core.tools.builtin_tools.providers.host_background_job import (
+                    kill_background_job,
+                )
                 from internal.core.tools.builtin_tools.providers.worker_client import (
                     call_host_worker,
                 )
 
                 deadline = time.monotonic() + max_watch_seconds
+                started_at = time.monotonic()
                 last_preview: str | None = None
                 while time.monotonic() < deadline:
-                    time.sleep(poll_interval)
+                    # 1.5s 起，按已运行分钟数指数退避，封顶 15s：短任务仍近实时，
+                    # 长任务（视频拆解/渲染）不会产生 2400 次/小时的无效查询
+                    elapsed = time.monotonic() - started_at
+                    time.sleep(min(1.5 * (2 ** int(elapsed // 60)), 15.0))
+                    # 用户停止本轮 → 杀掉设备上的后台任务（杀进程树），推「已停止」
+                    if cancel_token is not None and cancel_token.is_cancelled():
+                        stop_result = kill_background_job(task_id, payload=payload)
+                        stop_thought = build_tool_progress_thought(
+                            task_id=state["task_id"],
+                            event_id=event_id,
+                            tool_name=tool_name,
+                            tool=None,
+                            status=ProgressStatus.ERROR,
+                            reason="cancelled",
+                            display={
+                                **base_display,
+                                "background": True,
+                                "task_id": task_id,
+                                "summary": (
+                                    "已按用户请求停止后台任务"
+                                    if isinstance(stop_result, dict)
+                                    and (stop_result.get("ok") or stop_result.get("cancelled"))
+                                    else "本轮已停止；后台任务停止指令未确认，可稍后按 task_id 查询"
+                                ),
+                            },
+                            parallel_group=batch_group,
+                            parallel_index=parallel_index,
+                            parallel_total=parallel_total,
+                        )
+                        self.agent_queue_manager.publish(state["task_id"], stop_thought)
+                        self._persist_background_completion(stop_thought)
+                        return
                     status = call_host_worker(
                         {
                             "task_id": task_id,
@@ -1178,6 +1223,8 @@ class FunctionCallAgent(BaseAgent):
                         "output_preview": preview,
                         "output_lines": int(status.get("output_lines") or 0),
                         "output_truncated": bool(status.get("output_truncated")),
+                        # 超过软预算只提示（不杀任务）：前端据此显示「已超预期，可停止」
+                        "over_budget": bool(status.get("over_budget")),
                     }
                     if task_status == "running":
                         if preview != last_preview:

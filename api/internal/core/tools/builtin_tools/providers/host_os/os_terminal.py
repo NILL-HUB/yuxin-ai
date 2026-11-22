@@ -20,10 +20,13 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
 from ..worker_client import call_host_worker, stream_host_worker
-from internal.core.agent.tool_output_stream import (
-    current_background_task_registrar,
-    current_tool_output_emitter,
+from ..host_background_job import (
+    clamp_foreground_timeout,
+    kill_background_job,
+    query_background_job,
+    start_background_job,
 )
+from internal.core.agent.tool_output_stream import current_tool_output_emitter
 
 
 logger = logging.getLogger(__name__)
@@ -132,25 +135,21 @@ class OsTerminalTool(BaseTool):
     conversation_turn: str = ""
 
     def _run(self, **kwargs: Any) -> str:
-        try:
-            timeout_seconds = int(kwargs.get("timeout_seconds") or 60)
-        except (TypeError, ValueError):
-            timeout_seconds = 60
-        timeout_seconds = max(1, min(timeout_seconds, 300))
+        # 前台命令超时上限的唯一权威在 host_background_job（与 worker 侧 300s 对齐）
+        timeout_seconds = clamp_foreground_timeout(kwargs.get("timeout_seconds"))
+
+        identity = {
+            "requester": _normalize_text(self.requester or kwargs.get("requester")),
+            "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
+        }
 
         # 后台任务查询/停止：与 command 互斥，走独立端点（启动路径见下）
         task_id = _normalize_text(kwargs.get("task_id"))
         if task_id:
-            purpose = "/exec_kill" if bool(kwargs.get("kill")) else "/exec_status"
-            result = _call_worker(
-                {
-                    "task_id": task_id,
-                    "requester": _normalize_text(self.requester or kwargs.get("requester")),
-                    "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
-                },
-                purpose=purpose,
-                timeout=60,
-            )
+            if bool(kwargs.get("kill")):
+                result = kill_background_job(task_id, payload=identity)
+            else:
+                result = query_background_job(task_id, payload=identity)
             return json.dumps(result, ensure_ascii=False, default=str)
 
         payload = {
@@ -158,8 +157,7 @@ class OsTerminalTool(BaseTool):
             "shell": _normalize_text(kwargs.get("shell") or "gitbash").lower() or "gitbash",
             "working_dir": _normalize_text(kwargs.get("working_dir")),
             "timeout_seconds": timeout_seconds,
-            "requester": _normalize_text(self.requester or kwargs.get("requester")),
-            "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
+            **identity,
             # 写前快照按会话/轮次分组：os_snapshot rollback_turn 可回滚本轮全部终端改动
             "session_id": _normalize_text(self.session_id or kwargs.get("session_id")),
             "conversation_turn": _normalize_text(
@@ -168,16 +166,10 @@ class OsTerminalTool(BaseTool):
         }
 
         # 后台任务：启动即返回 task_id；Agent 上下文存在时注册 watcher（实时进度 +
-        # 终态回投），不存在时任务照跑、调用方用 task_id 查询。
+        # 终态回投），不存在时任务照跑、调用方用 task_id 查询。长任务请务必用
+        # background —— 前台请求上限 300s，与任务时长无关。
         if bool(kwargs.get("background")):
-            result = _call_worker(payload, purpose="/exec_background", timeout=60)
-            if isinstance(result, dict) and result.get("ok") and result.get("task_id"):
-                registrar = current_background_task_registrar()
-                if registrar is not None:
-                    try:
-                        registrar(str(result["task_id"]), payload)
-                    except Exception:  # noqa: BLE001 - 注册失败不影响任务执行
-                        logger.warning("后台任务注册 watcher 失败", exc_info=True)
+            result = start_background_job(payload)
             return json.dumps(result, ensure_ascii=False, default=str)
 
         # 增量输出：Agent 在调用前注入了 emitter（见 tool_output_stream），走
