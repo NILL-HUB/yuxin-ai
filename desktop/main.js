@@ -1094,6 +1094,103 @@ async function fetchPlatformWorks(payload) {
   }
 }
 
+/**
+ * 笔记视频直链解析脚本：优先 <video> 的 currentSrc，其次 __INITIAL_STATE__ 的 masterUrl
+ * （小红书视频常以 blob/HLS 播放，currentSrc 可能不可下载，masterUrl 才是 CDN mp4）。
+ */
+function buildNoteVideoScript() {
+  return `(() => {
+    try {
+      const v = document.querySelector('video');
+      let src = v ? (v.currentSrc || v.src || '') : '';
+      // blob:/HLS 播放地址不可下载，必须走 __INITIAL_STATE__ 的 CDN masterUrl
+      if (src.indexOf('blob:') === 0) src = '';
+      const out = {
+        video_url: src,
+        title: document.title || '',
+        page_text: ((document.body && document.body.innerText) || '').slice(0, 2000),
+      };
+      if (!out.video_url) {
+        try {
+          const s = window.__INITIAL_STATE__;
+          const key = s && s.noteDetailMap ? Object.keys(s.noteDetailMap)[0] : '';
+          const note = key ? s.noteDetailMap[key] : null;
+          const n = (note && note.note) || null;
+          const video = n && n.video;
+          const stream = video && video.media && video.media.stream;
+          const candidates = [
+            stream && stream.h264 && stream.h264[0] && stream.h264[0].masterUrl,
+            stream && stream.h265 && stream.h265[0] && stream.h265[0].masterUrl,
+            stream && stream.av1 && stream.av1[0] && stream.av1[0].masterUrl,
+            video && video.consumer && video.consumer.originVideoUrl,
+            video && video.masterUrl,
+            video && video.url,
+          ].filter(Boolean);
+          out.video_url = candidates[0] || '';
+          if (!out.video_url) {
+            const meta = document.querySelector('meta[property="og:video"]');
+            if (meta) out.video_url = meta.getAttribute('content') || '';
+          }
+          if (n && n.title) out.title = n.title;
+        } catch (e) {}
+      }
+      return JSON.stringify(out);
+    } catch (e) {
+      return JSON.stringify({ video_url: '', error: String(e) });
+    }
+  })()`;
+}
+
+/**
+ * 解析单条笔记/视频链接为可下载的视频直链（带平台登录态分区）。
+ *
+ * 用户场景：给一条对标笔记链接（xhslink 短链或笔记页），不依赖「我的作品」列表。
+ * 浏览仍在用户电脑上带登录态执行（平台风控拦截数据中心 IP），解析结果只回视频直链。
+ */
+async function fetchPlatformNoteVideo(payload) {
+  const platform = String((payload && payload.platform) || 'xhs').trim().toLowerCase()
+  const url = String((payload && payload.url) || '').trim()
+  if (!url) return { ok: false, error: 'url_required' }
+  const partition = resolvePlatformPartition(platform)
+  const win = new BrowserWindow({
+    show: false,
+    width: 1280,
+    height: 900,
+    webPreferences: {
+      partition,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+  try {
+    await win.loadURL(url)
+    // 等 SPA 拉数据与视频元信息（笔记详情异步渲染）
+    await new Promise((resolve) => setTimeout(resolve, 4500))
+    const raw = await win.webContents.executeJavaScript(buildNoteVideoScript(), true)
+    const data = JSON.parse(raw || '{}')
+    if (!data.video_url) {
+      return {
+        ok: false,
+        error: 'video_not_found',
+        page_text: String(data.page_text || '').slice(0, 500),
+      }
+    }
+    return {
+      ok: true,
+      platform,
+      source_url: win.webContents.getURL(),
+      video_url: String(data.video_url),
+      title: String(data.title || ''),
+      page_text: String(data.page_text || '').slice(0, 2000),
+    }
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) }
+  } finally {
+    if (!win.isDestroyed()) win.destroy()
+  }
+}
+
 async function uploadPlatformQr(platform, qrImage) {
   const accessToken = credentialStore ? credentialStore.load() : null
   const cfg = syncConfig()
@@ -1712,6 +1809,7 @@ app.whenReady().then(async () => {
     platformHandler: (payload) => {
       const action = String((payload && payload.action) || 'my_works').trim().toLowerCase()
       if (action === 'publish') return publishToPlatform(payload)
+      if (action === 'note_video') return fetchPlatformNoteVideo(payload)
       return fetchPlatformWorks(payload)
     },
     // 本地知识库文件（产物落到稳定目录 / 解析时按需读取 / 删除移入回收站）

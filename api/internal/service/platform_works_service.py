@@ -25,7 +25,7 @@ from internal.service.platform_session_service import get_platform_spec
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["fetch_platform_works", "parse_works_payload"]
+__all__ = ["fetch_platform_note_video", "fetch_platform_works", "parse_works_payload"]
 
 # 抓取是「打开页面 + 等渲染」的秒级～十秒级任务，给足超时但不需要渲染级的长超时
 _WORKS_TIMEOUT_SEC = 120
@@ -148,3 +148,52 @@ def fetch_platform_works(*, account_id: Any, platform: str) -> dict[str, Any]:
             "之后按画像剪片。"
         ),
     }
+
+
+def fetch_platform_note_video(
+    *, account_id: Any, url: str, platform: str = "xhs"
+) -> dict[str, Any]:
+    """把单条笔记/视频链接解析为可下载的视频直链（桌面端带登录态执行）。
+
+    与 ``fetch_platform_works`` 同一通道（``/platform`` bridge），只是 action 换成
+    ``note_video``：用户给一条对标笔记链接时，不需要先进入「我的作品」列表。
+
+    Returns:
+        ``{ok, video_url, title, source_url, page_text}``；失败时
+        ``unavailable=True``（桌面通道不可用）或 ``error=video_not_found``。
+    """
+    spec = get_platform_spec(platform)
+    normalized = str(url or "").strip()
+    if not normalized:
+        return {"ok": False, "error": "链接不能为空"}
+    resolved = resolve_desktop_bridge(account_id, purpose="/platform")
+    if not resolved:
+        return {
+            "ok": False,
+            "unavailable": True,
+            "error": "未找到可用的桌面设备：解析笔记需要在你自己的电脑上带登录态打开平台页面"
+            "（请打开桌面客户端后重试）",
+        }
+    bridge_url, bridge_token = resolved
+    endpoint = str(bridge_url).rstrip("/") + "/platform"
+    payload = {"action": "note_video", "platform": spec.key, "url": normalized}
+    try:
+        result = _post_bridge(endpoint=endpoint, token=bridge_token, payload=payload)
+    except urllib.error.HTTPError as exc:
+        try:
+            error_payload = json.loads(exc.read().decode("utf-8", errors="replace"))
+        except Exception:  # noqa: BLE001
+            error_payload = {"error": str(exc)}
+        if exc.code in {401, 502, 503, 504}:
+            return {
+                "ok": False,
+                "unavailable": True,
+                "error": f"本机通道不可用（HTTP {exc.code}）：{error_payload.get('error', '')}",
+            }
+        return {"ok": False, "error": error_payload.get("error", str(exc))}
+    except Exception as exc:  # noqa: BLE001
+        logger.info("调用本机 /platform（note_video）失败: %s", exc)
+        return {"ok": False, "unavailable": True, "error": f"无法连接本机服务：{exc}"}
+    if not isinstance(result, dict):
+        return {"ok": False, "error": "解析返回格式异常"}
+    return result

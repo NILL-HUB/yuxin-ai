@@ -1,0 +1,13 @@
+name: platform_note_video
+label: 笔记视频直链解析
+description: 把一条平台笔记链接（小红书 xhslink 短链或笔记页）在用户电脑上带登录态解析为可下载的视频直链，供后续拆解或复刻。
+params: []
+task_keywords:
+  - 笔记链接
+  - 视频直链
+  - 小红书链接
+  - xhslink
+  - 解析视频
+  - 下载笔记视频
+  - 参考笔记
+  - 对标笔记
