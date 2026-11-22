@@ -17,6 +17,7 @@ import { createChatRenderId, applyChatStreamEvent } from '@/shared/views/chat-st
 import type { StreamState } from '@/shared/views/chat-stream'
 import { connectRunStream } from '@/shared/utils/run-stream'
 import { probeConversationActiveRun } from '@/shared/utils/active-run'
+import { getConversationCredits } from '@/shared/services/conversation'
 
 type WidgetMessage = {
   id: string
@@ -46,6 +47,24 @@ export const useWidgetChat = () => {
   } = useGetConversationMessagesWithPage()
 
   const conversationId = ref('')
+  // 消息级算力消耗回填（与完整面板同一接口）：组件此前没有计费显示，用户看不到花销
+  const messageCreditsById = ref<Record<string, number>>({})
+  const sessionCredits = ref(0)
+
+  const loadCredits = async (id: string) => {
+    if (!id) {
+      messageCreditsById.value = {}
+      sessionCredits.value = 0
+      return
+    }
+    try {
+      const resp = await getConversationCredits(id)
+      messageCreditsById.value = resp.data?.message_credits || {}
+      sessionCredits.value = Number(resp.data?.total_credits || 0)
+    } catch {
+      // 回显失败不影响对话
+    }
+  }
   /** 流式占位（在历史消息之前，前端统一按"新在前"存放，展示时反转）。 */
   const streamingMessage = ref<WidgetMessage | null>(null)
   const streaming = ref(false)
@@ -157,6 +176,7 @@ export const useWidgetChat = () => {
       error.value = 'historyFailed'
       return
     }
+    void loadCredits(id)
     // 历史加载完成后再探测（探测早于加载会让占位被历史覆盖）
     void resumeActiveRun(id)
   }
@@ -235,6 +255,8 @@ export const useWidgetChat = () => {
     } finally {
       streaming.value = false
       abortController = null
+      // 本轮结束（含用户停止）：重新拉一次消息级消耗，让卡片显示实扣值
+      if (conversationId.value) void loadCredits(conversationId.value)
     }
   }
 
@@ -260,6 +282,8 @@ export const useWidgetChat = () => {
     streaming,
     error,
     loadHistory,
+    messageCreditsById,
+    sessionCredits,
     reset,
     send,
     stop,

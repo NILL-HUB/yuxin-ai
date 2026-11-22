@@ -23,7 +23,7 @@
           :agent_thoughts="item.agent_thoughts || []"
           :answer="item.answer || ''"
           :answer_parts="item.answer_parts || []"
-          :credits="typeof item.credits === 'number' ? item.credits : -1"
+          :credits="resolveCredits(item)"
           :artifacts="item.artifacts || []"
           :latency="item.latency || 0"
           :total_token_count="item.total_token_count || 0"
@@ -140,6 +140,14 @@ const { loading: audioToTextLoading, text: audioText, handleAudioToText } = useA
 // 桌面客户端默认在本机执行（与完整面板同一权威来源）；Web 构建为空 → 云端。
 const localDeviceId = getDesktopDeviceId() || undefined
 
+/** 单条消息消耗：服务端回填优先；实时 item.credits 兜底；未知为 -1（不显示）。 */
+const resolveCredits = (item: { id?: string; credits?: number }) => {
+  const persisted = messageCreditsById.value[String(item.id || '')]
+  if (typeof persisted === 'number') return persisted
+  if (typeof item.credits === 'number') return item.credits
+  return -1
+}
+
 const imageUrls = ref<string[]>([])
 const uploadFileLoading = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -167,6 +175,8 @@ const {
   displayMessages,
   streaming,
   loadHistory,
+  messageCreditsById,
+  sessionCredits,
   reset,
   send,
   stop,

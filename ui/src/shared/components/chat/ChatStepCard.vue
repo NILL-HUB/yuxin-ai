@@ -15,8 +15,10 @@ const props = withDefaults(
     technical?: boolean
     /** 是否允许在终端卡内停止后台任务（仅主进度流提供 send 通道） */
     showStop?: boolean
+    /** 连续同类步骤的重复次数（>1 时卡片显示 ×N，避免刷屏） */
+    repeat?: number
   }>(),
-  { technical: false, showStop: false },
+  { technical: false, showStop: false, repeat: 1 },
 )
 
 const emit = defineEmits<{ (e: 'send', text: string): void }>()
@@ -32,12 +34,14 @@ const isTerminalLike = computed(() =>
     :payload="payload"
     :technical="technical"
     :show-stop="showStop"
+    :repeat="repeat"
     @send="(text: string) => emit('send', text)"
   />
   <ChatToolCallCard
     v-else
     :payload="payload"
     :technical="technical"
+    :repeat="repeat"
     @send="(text: string) => emit('send', text)"
   />
 </template>

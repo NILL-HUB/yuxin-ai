@@ -24,6 +24,7 @@ import {
 import {
   collectProgressEntries,
   groupProgressEntries,
+  mergeConsecutiveSteps,
   type ProgressEntry,
 } from '@/shared/views/chat-progress'
 import type { TaskProgressPayload } from '@/shared/views/chat-stream'
@@ -98,6 +99,11 @@ const taskMeta = computed(
 
 const entries = computed(() => collectProgressEntries(props.thoughts))
 const grouped = computed(() => groupProgressEntries(entries.value))
+
+// 连续同类工具归并（30 次「查看知识库素材」→ 一张「×30」卡），解决刷屏看不明白
+const mergedMainSteps = computed(() =>
+  mergeConsecutiveSteps(grouped.value.mainStepEntries),
+)
 
 // 记忆召回的用户面表达**只有一处**：ChatNarration 的 memory 叙述行
 // （带真实条目时才显示）。这里不再有「已回忆相关信息」的通用回退文案——
@@ -230,17 +236,18 @@ onUnmounted(() => {
 
     <!-- 磁盘作业卡：工具声明 disk_card 时，用带现状数据与操作按钮的卡片替代通用工具卡
          （清理/搬家/整理三形态，见 ChatDiskToolCard）；按钮点击把用户选择变成一条对话指令发回。 -->
-    <template v-for="entry in grouped.mainStepEntries" :key="entry.key">
+    <template v-for="group in mergedMainSteps" :key="group.key">
       <ChatDiskToolCard
-        v-if="entry.payload.disk_card"
-        :payload="entry.payload"
+        v-if="group.payload.disk_card"
+        :payload="group.payload"
         @send="(text: string) => emit('send', text)"
       />
       <ChatStepCard
         v-else
-        :payload="effectivePayload(entry)"
+        :payload="effectivePayload({ key: group.key, position: 0, payload: group.payload })"
         :technical="props.technical"
         :show-stop="true"
+        :repeat="group.repeat"
         @send="(text: string) => emit('send', text)"
       />
     </template>

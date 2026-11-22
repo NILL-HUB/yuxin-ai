@@ -20,11 +20,14 @@ const props = withDefaults(
     toolInput?: Record<string, unknown>
     /** 工具原始结果（technical 时显示） */
     toolResult?: string
+    /** 连续同类步骤的重复次数（>1 时标题显示 ×N，避免刷屏） */
+    repeat?: number
   }>(),
   {
     technical: false,
     toolInput: () => ({}),
     toolResult: '',
+    repeat: 1,
   },
 )
 
@@ -54,9 +57,11 @@ const status = computed(() => {
 
 // 标题只显示工具名，状态交给卡片左侧状态点与摘要，避免每张卡都重复
 // 「已完成 / 我正在用…」的播报腔（机械感来源）。
-const title = computed(() =>
-  String(props.payload.tool_label || t('chat.progress.fallbackTool')),
-)
+const title = computed(() => {
+  const base = String(props.payload.tool_label || t('chat.progress.fallbackTool'))
+  const repeat = Number(props.repeat || 1)
+  return repeat > 1 ? `${base} ×${repeat}` : base
+})
 
 const hasTechnicalBody = computed(
   () => props.technical && (Object.keys(props.toolInput || {}).length > 0 || !!props.toolResult),

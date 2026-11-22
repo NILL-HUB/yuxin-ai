@@ -20,8 +20,10 @@ const props = withDefaults(
     technical?: boolean
     /** 是否允许在卡内停止后台任务（子代理卡内不提供，避免无 send 通道时按钮失效） */
     showStop?: boolean
+    /** 连续同类步骤的重复次数（>1 时标题显示 ×N） */
+    repeat?: number
   }>(),
-  { technical: false, showStop: false },
+  { technical: false, showStop: false, repeat: 1 },
 )
 
 const emit = defineEmits<{ (e: 'send', text: string): void }>()
@@ -56,7 +58,9 @@ const TITLE_KEYS: Record<string, string> = {
 
 const title = computed(() => {
   const prefix = isBackground.value ? 'background' : kind.value
-  return t(TITLE_KEYS[`${prefix}:${status.value}`] || TITLE_KEYS['terminal:running'])
+  const base = t(TITLE_KEYS[`${prefix}:${status.value}`] || TITLE_KEYS['terminal:running'])
+  const repeat = Number(props.repeat || 1)
+  return repeat > 1 ? `${base} ×${repeat}` : base
 })
 
 const canStop = computed(

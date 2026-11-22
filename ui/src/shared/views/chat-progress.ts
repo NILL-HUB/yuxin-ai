@@ -131,3 +131,47 @@ export const groupProgressEntries = (entries: ProgressEntry[]): GroupedProgress 
     agentCards: [...cards.values()],
   }
 }
+
+/**
+ * 连续同类步骤归并（可读性，2026-11-23 用户反馈）。
+ *
+ * 问题：一次剪辑任务会连续产生 30 次「查看知识库素材」、9 次「视频分析」，
+ * 逐条渲染会刷屏，用户完全看不出小钰在干什么、进度到哪。
+ *
+ * 规则：只有**紧邻**且同一工具（tool_label/工具名相同）的步骤才合并；
+ * 合并组用最后一条的状态与摘要（它代表该批次的最终结果），并记录次数。
+ * 不跨工具合并——否则「查素材 → 剪辑 → 再查素材」会被压成一条，看不懂顺序。
+ */
+export type MergedMainStep = {
+  key: string
+  payload: TaskProgressPayload
+  entries: ProgressEntry[]
+  repeat: number
+}
+
+const stepIdentity = (payload: TaskProgressPayload): string => {
+  const label = String(payload.tool_label || '').trim()
+  if (label) return `label:${label}`
+  const name = String((payload as { tool?: string }).tool || '').trim()
+  return name ? `tool:${name}` : `key:${String(payload.event_id || '')}`
+}
+
+export const mergeConsecutiveSteps = (
+  entries: ProgressEntry[],
+): MergedMainStep[] => {
+  const merged: MergedMainStep[] = []
+  for (const entry of entries) {
+    const identity = stepIdentity(entry.payload)
+    const last = merged[merged.length - 1]
+    if (last && stepIdentity(last.payload) === identity) {
+      last.entries.push(entry)
+      last.repeat += 1
+      // 以最后一条的状态/摘要为准（该批次最新进展）
+      last.payload = { ...last.payload, ...entry.payload }
+      last.key = entry.key
+      continue
+    }
+    merged.push({ key: entry.key, payload: entry.payload, entries: [entry], repeat: 1 })
+  }
+  return merged
+}
