@@ -114,6 +114,14 @@ class VideoDeconstructInput(BaseModel):
         default=False,
         description="是否额外找特殊时刻（魔术揭秘/反转/高潮；多花 3-5 次 VLM 调用，默认关）",
     )
+    whole: bool = Field(
+        default=False,
+        description=(
+            "是否额外做「整片」视觉判定（镜头间衔接/整体节奏）。默认关：该判定把整段视频发给"
+            "视觉模型，当前 qwen 兼容模式对视频片段返回 400，失败后要等重试；逐镜判定已覆盖"
+            "制作方式，需要整片结论时再开"
+        ),
+    )
     packaging: bool = Field(
         default=True,
         description=(
@@ -146,6 +154,7 @@ def _build_command(
     max_vlm_shots: int = 12,
     moments: bool = False,
     packaging: bool = True,
+    whole: bool = False,
     job_timeout: int = 3600,
 ) -> tuple[str, str]:
     """构造设备端执行脚本，返回 (script, 输入说明)。纯函数便于单测。"""
@@ -187,9 +196,12 @@ def _build_command(
     # 内层 timeout 是「任务预算」：后台模式由 host_background_job 钳到硬天花板内，
     # 前台模式调用方已钳到请求上限（290s）。超时给可读标记而不是让 worker 静默杀进程。
     packaging_arg = "" if packaging else " --no-packaging"
+    # 整片判定（whole）把整段视频发给视觉模型：qwen 兼容模式对视频片段返回 400，
+    # 默认关掉避免无谓的编码 + 重试等待（逐镜判定已覆盖制作方式）。
+    whole_arg = "" if whole else " --no-whole"
     job_timeout = max(60, int(job_timeout or 3600))
     decompose_line = (
-        f"timeout {job_timeout} rea-video{vlm_flag} decompose {input_arg} -o . --lang {lang_value}{vlm_arg}{packaging_arg}"
+        f"timeout {job_timeout} rea-video{vlm_flag} decompose {input_arg} -o . --lang {lang_value}{vlm_arg}{packaging_arg}{whole_arg}"
         ' > decompose.log 2>&1'
         ' || { rc=$?; echo __REA_FAILED__; tail -n 20 decompose.log;'
         ' if [ "$rc" = "124" ]; then echo __REA_TIMEOUT__; fi; exit 4; }'
@@ -218,8 +230,9 @@ def _resolve_vlm_env() -> dict[str, str]:
     provider+model 从 ``model_key_config`` 解密（与
     ``LanguageModelService._try_load_key_overrides_for_config`` 同一权威链）。
 
-    返回 ``{REA_VLM_BASE_URL, REA_VLM_API_KEY, REA_VLM_MODEL}``；任一项缺失返回空
-    dict（拆解继续跑，结果里会标注「未开 VLM」）。
+    返回 ``{REA_VLM_BASE_URL, REA_VLM_API_KEY, REA_VLM_MODEL, REA_VLM_MEDIA,
+    REA_VLM_TIMEOUT}``；任一项关键项缺失返回空 dict（拆解继续跑，结果里会标注
+    「未开 VLM」）。
     """
     try:
         from app.http.module import injector
@@ -320,6 +333,7 @@ class VideoDeconstructTool(BaseTool):
             max_vlm_shots=int(kwargs.get("max_vlm_shots") or 12),
             moments=bool(kwargs.get("moments")),
             packaging=True if kwargs.get("packaging") is None else bool(kwargs.get("packaging")),
+            whole=bool(kwargs.get("whole")),
             # 内层比外层任务预算少 60s：让 rea-video 先超时并输出可读标记 + 日志尾巴，
             # 而不是被 worker 的外层超时直接杀进程（那样拿不到任何失败细节）
             job_timeout=max(60, timeout_seconds - 60),

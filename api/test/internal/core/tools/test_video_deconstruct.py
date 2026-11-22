@@ -54,6 +54,17 @@ def test_build_command_defaults_enable_packaging_and_job_timeout():
     assert "timeout 1800 rea-video" in script
 
 
+def test_build_command_defaults_to_no_whole_video():
+    """整片判定默认关：它把整段视频发给 VLM（qwen 对视频片段 400 并按次重试）。"""
+    script, _ = _build_command(video="/d/videos/ref.mp4", run_dir="$HOME/x", lang="zh")
+    assert "--no-whole" in script
+
+    script2, _ = _build_command(
+        video="/d/videos/ref.mp4", run_dir="$HOME/x", lang="zh", whole=True
+    )
+    assert "--no-whole" not in script2
+
+
 def test_build_command_can_disable_packaging():
     script, _ = _build_command(
         video="/d/videos/ref.mp4", run_dir="$HOME/x", lang="zh", packaging=False
