@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from internal.entity.app_entity import AppStatus
 from internal.lib.runtime_context import session_scope
 from internal.model import App, Workflow
+from sqlalchemy import or_
 from pkg.sqlalchemy import SQLAlchemy
 
 from .base_service import BaseService
@@ -39,20 +40,29 @@ class PublicAgentRegistryService(BaseService):
         return f"/public/apps/{app_id}/a2a/messages"
 
     def sync_public_app(self, app_id: UUID) -> None:
-        """根据当前应用状态同步索引。"""
+        """根据当前应用状态同步索引。
+
+        索引是**增强通道**（向量召回），embedding 模型未配置/不可用时不得阻断
+        应用发布与路由——检索侧有 DB 兜底（``_search_public_apps_from_db``）。
+        """
         app = self.get(App, app_id)
-        if not app or app.status != AppStatus.PUBLISHED.value or not app.is_public:
+        if not app or app.status != AppStatus.PUBLISHED.value or not (
+            app.is_public or app.is_routable
+        ):
             self.remove_public_app(app_id)
             return
 
-        self.upsert_public_app(app_id)
+        try:
+            self.upsert_public_app(app_id)
+        except Exception as exc:  # noqa: BLE001 - 索引失败降级为 DB 兜底
+            self._log_vector_search_fallback("sync", str(app_id), exc)
 
     def upsert_public_app(self, app_id: UUID) -> None:
         """将公开且已发布的应用写入向量索引。"""
         app = self.db.session.query(App).filter(
             App.id == app_id,
             App.status == AppStatus.PUBLISHED.value,
-            App.is_public == True,
+            or_(App.is_public == True, App.is_routable == True),
         ).one_or_none()
         if not app or not app.app_config:
             self.remove_public_app(app_id)
@@ -69,7 +79,7 @@ class PublicAgentRegistryService(BaseService):
         """重建公共Agent向量索引。"""
         apps = self.db.session.query(App).filter(
             App.status == AppStatus.PUBLISHED.value,
-            App.is_public == True,
+            or_(App.is_public == True, App.is_routable == True),
         ).all()
 
         self.faiss_service.recreate_public_agent_store()
@@ -97,7 +107,9 @@ class PublicAgentRegistryService(BaseService):
                 top_k=normalized_limit,
                 metadata_filter=normalized_filter,
             )
-        except (APIConnectionError, httpx.TransportError) as exc:
+        except Exception as exc:  # noqa: BLE001
+            # embedding 未配置（RuntimeError）/网络异常都降级到 DB 兜底：
+            # 向量召回是增强通道，不能让「没配 embedding」把指挥官路由打 500。
             vector_search_available = False
             self._log_vector_search_fallback("search", query, exc)
 
@@ -109,7 +121,7 @@ class PublicAgentRegistryService(BaseService):
                     top_k=normalized_limit,
                     metadata_filter=normalized_filter,
                 )
-            except (APIConnectionError, httpx.TransportError) as exc:
+            except Exception as exc:  # noqa: BLE001 - 重建/检索失败同样降级 DB 兜底
                 self._log_vector_search_fallback("rebuild", query, exc)
         if not documents:
             return self._search_public_apps_from_db(
@@ -146,7 +158,7 @@ class PublicAgentRegistryService(BaseService):
         app_rows = self.db.session.query(App).filter(
             App.id.in_(valid_uuid_ids),
             App.status == AppStatus.PUBLISHED.value,
-            App.is_public == True,
+            or_(App.is_public == True, App.is_routable == True),
         ).all()
         app_map = {str(app.id): app for app in app_rows}
 
@@ -230,7 +242,7 @@ class PublicAgentRegistryService(BaseService):
         """检测数据库中是否存在公开且已发布的应用。"""
         apps = self.db.session.query(App).filter(
             App.status == AppStatus.PUBLISHED.value,
-            App.is_public == True,
+            or_(App.is_public == True, App.is_routable == True),
         ).all()
         return len(apps) > 0
 
@@ -248,7 +260,7 @@ class PublicAgentRegistryService(BaseService):
 
         app_rows = self.db.session.query(App).filter(
             App.status == AppStatus.PUBLISHED.value,
-            App.is_public == True,
+            or_(App.is_public == True, App.is_routable == True),
         ).all()
 
         scored_results = []

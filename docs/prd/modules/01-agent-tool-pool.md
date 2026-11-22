@@ -2184,6 +2184,19 @@ start(kb_name/topic/duration/aspect/requirements)
 
 测试：工作流全量 320 passed（模板 5、JSON 还原 7、批量分析 6）。
 
+### 11M.1 应用可见性：`is_public` vs `is_routable`（2026-11-22）
+
+`is_public` 同时是「应用广场展示」与「指挥官路由候选」的硬条件。需要「只给指挥官调用、不在商店露出」的专用 Agent（如刚封装好、尚未上架的视频创作）时，使用新增字段 `is_routable`：
+
+| 字段 | 广场列表 | 路由/公开 Agent 检索 | 子代理身份解析 |
+| --- | --- | --- | --- |
+| `is_public=true` | 展示 | 可见 | 可见 |
+| `is_routable=true`（新增） | **不展示** | 可见（DB 兜底通道） | 可见 |
+| 两者都 false | 不展示 | 不可见 | 不可见 |
+
+实现：`App.is_routable`（迁移 `f3c4d5e6a7b8`）；`public_agent_registry_service` 与 `subagent_identity_service` 的过滤统一为 `is_public OR is_routable`；广场 `get_public_apps_with_page` 仍只看 `is_public`。
+另：向量索引不可用（如未配置 embedding）时，检索自动降级 DB 兜底，不再 500。
+
 ## 11L. 内置工具：批量素材分析 `video_batch_analyze`（2026-11-22）
 
 

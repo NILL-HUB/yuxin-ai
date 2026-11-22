@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from injector import inject
 
 from internal.model import App, AppConfig
+from sqlalchemy import or_
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
@@ -98,7 +99,7 @@ class SubAgentIdentityService(BaseService):
                 .filter(
                     App.id == raw,
                     App.status == "published",
-                    App.is_public.is_(True),
+                    or_(App.is_public.is_(True), App.is_routable.is_(True)),
                 )
                 .first()
             )

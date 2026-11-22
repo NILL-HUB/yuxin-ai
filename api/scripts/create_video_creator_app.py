@@ -99,6 +99,9 @@ def main() -> int:
     published = app_service.publish_draft_app_config(
         app_record.id, account, share_to_square=False
     )
+    # 只给指挥官调度，不在应用广场展示（is_public 同时控制广场与路由，
+    # 这里改用 is_routable：可被 route_public_agents 检索，但商店不出现）。
+    app_service.update(published, is_public=False, is_routable=True)
     print(
         "发布完成：app=%s name=%s status=%s workflows=%s"
         % (

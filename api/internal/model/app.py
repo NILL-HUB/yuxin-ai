@@ -57,6 +57,9 @@ class App(Base):
     status = Column(String(255), nullable=False, server_default=text("''::character varying"))  # 应用状态
     app_type = Column(String(32), nullable=False, server_default=text("'chatbot'::character varying"))  # 应用类型
     is_public = Column(Boolean, nullable=False, server_default=text("false"))  # 是否公开到广场
+    # 仅可被指挥官/公开 Agent 检索调度、但**不在应用广场展示**（is_public 同时控制
+    # 广场与路由；本字段把「可路由」从「公开」中拆出来，用于未上架的专用 Agent）。
+    is_routable = Column(Boolean, nullable=False, server_default=text("false"))
     # 系统内置应用（如首页助手「小钰」的身份锚点）：禁止管理员修改/删除，
     # 解除保护须由超级管理员显式操作并写审计（admin_app_service）。
     is_system = Column(Boolean, nullable=False, server_default=text("false"))
