@@ -141,6 +141,13 @@ const batchLabel = computed(() => {
       <span v-if="isBackground" class="chat-terminal__badge" data-test="chat-terminal-background">
         {{ t('chat.progress.terminal.backgroundBadge') }}
       </span>
+      <span
+        v-if="payload.over_budget && status === 'running'"
+        class="chat-terminal__badge chat-terminal__badge--warn"
+        data-test="chat-terminal-over-budget"
+      >
+        {{ t('chat.progress.terminal.overBudget') }}
+      </span>
       <span v-if="batchLabel" class="chat-terminal__batch">{{ batchLabel }}</span>
     </template>
     <div
@@ -219,6 +226,12 @@ const batchLabel = computed(() => {
   color: var(--aicss-muted);
   font-size: 11px;
   line-height: 16px;
+}
+
+// 超软预算提示：长任务仍在跑，但已超过预期时长（只提示，不杀任务）
+.chat-terminal__badge--warn {
+  background: var(--aicss-warning-soft);
+  color: var(--aicss-warning);
 }
 
 .chat-terminal__actions {

@@ -191,6 +191,7 @@ export default  {
         output: 'Output',
         live: 'Live output',
         outputTruncated: 'Output is long; showing the tail',
+        overBudget: 'Running longer than expected; you can stop it anytime',
       },
       status: {
         pending: 'Pending',

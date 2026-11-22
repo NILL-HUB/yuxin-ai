@@ -214,6 +214,7 @@ export default  {
         output: '输出',
         live: '实时输出',
         outputTruncated: '输出较长，仅显示末尾预览',
+        overBudget: '已超预期时长，可随时停止',
       },
       clarifyFreeText: '也可以直接在下方输入你的答案。',
       agentSummary: {
