@@ -31,6 +31,21 @@ MANIFEST_NAME = "runs.jsonl"
 DEFAULT_TIMEOUT_SECONDS = 7200
 MAX_TIMEOUT_SECONDS = 14400
 
+
+def _max_timeout_seconds() -> int:
+    """整理时长上限（秒）：`OS_DEFRAG_MAX_TIMEOUT_SECONDS` 可配（默认 4h，上限 12h）。
+
+    大容量机械盘整盘整理可能数小时；默认值与设备后台任务硬天花板对齐，
+    需要更久时不改代码、只调 env。
+    """
+    try:
+        value = int(
+            os.environ.get("OS_DEFRAG_MAX_TIMEOUT_SECONDS", "") or MAX_TIMEOUT_SECONDS
+        )
+    except (TypeError, ValueError):
+        value = MAX_TIMEOUT_SECONDS
+    return max(300, min(value, 12 * 3600))
+
 _MODES = {
     "auto": "/O",        # 由系统按介质类型选择优化方式
     "defrag": "/D",      # 传统碎片整理（HDD）
@@ -318,7 +333,9 @@ def optimize(
             "error": "需要管理员权限：请以管理员身份运行桌面客户端后重试",
         }
 
-    timeout_seconds = max(60, min(int(timeout_seconds or DEFAULT_TIMEOUT_SECONDS), MAX_TIMEOUT_SECONDS))
+    timeout_seconds = max(
+        60, min(int(timeout_seconds or DEFAULT_TIMEOUT_SECONDS), _max_timeout_seconds())
+    )
     started = time.time()
     result = _run_defrag(drive, _MODES[mode], timeout_seconds=timeout_seconds)
     entry = {

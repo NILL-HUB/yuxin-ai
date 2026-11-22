@@ -352,6 +352,27 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
   - **部署提示**：worker 是预构建 exe，上述改动需 `python -m PyInstaller --clean
     --noconfirm worker.spec` 重编并重打桌面端安装包；只重启容器不会更新设备侧 worker。
 
+- **设备操作时限矩阵（哪些上限管什么，2026-11-22）**。`4h` 是**单次设备操作**的硬天花板，
+  不是 Agent 的持续工作上限——两者不要混为一谈：
+
+  | 通道 | 默认上限 | env | 说明 |
+  | --- | --- | --- | --- |
+  | `/exec`、`/exec_stream`（前台同步命令） | 300s | — | 单次请求；长任务应改走后台 |
+  | `/exec_background`（通用后台任务） | 4h | `OS_AUTOMATION_BACKGROUND_MAX_TIMEOUT_SECONDS` | 视频拆解 / 渲染 / 批处理 |
+  | `/defrag`（磁盘整理，独立端点） | 4h（默认预算 2h） | `OS_DEFRAG_MAX_TIMEOUT_SECONDS`（上限 12h） | 大容量机械盘整盘整理可能更久，按需调高 |
+  | `/mover`（应用/目录搬移，robocopy） | 2h | `OS_MOVER_TIMEOUT_SECONDS`（上限 4h） | 百万级小文件搬移可能超时，按需调高 |
+
+  **与主动式 Agent 持续工作的关系（明确边界）**：
+  - Agent 单轮执行**默认无绝对硬顶**（`runtime_limits.agent_hard_runtime_seconds=0`，
+    仅 15 分钟无进展提醒）；Celery 任务无 time limit；子代理按 `stalled/lost` 判定，
+    不按总时长杀。
+  - 主动式 Agent 的「持续工作」来自**调度 + 多轮**（定时任务每周期一个新 run、消息排队、
+    子任务续跑），不依赖任何单个超长命令。
+  - 因此 4h 只影响「**单个不可分割的设备操作**」；这类操作（defrag / 搬移 / 批量渲染）
+    都是可重跑的幂等操作，超时后 Agent 重试或切片即可，不会让主动性停摆。
+  - 若将来出现「>4h 且不可重跑」的操作，才需要引入任务分段与断点续跑（当前**未实现**，
+    也不建议提前做——现有场景没有这个需求）。
+
 - 2026-09-24 契约扩展（observe-act 回路）：`computer_action` 动作集声明扩至 15
   （前台 7 + cua 8：`capture/list_apps/list_windows/launch_app/double_click/right_click/drag/set_value`），
   支持 `pid/window_id/element_index/element_token` 元素寻址与 `capture` 元素树观察；

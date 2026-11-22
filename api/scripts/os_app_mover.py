@@ -39,6 +39,19 @@ MOVES_DIR_NAME = "yujianwo-mover"
 MANIFEST_NAME = "moves.jsonl"
 DEFAULT_MAX_MOVE_BYTES = 500 * 1024 * 1024 * 1024
 SPACE_HEADROOM_RATIO = 1.1
+# robocopy 单次搬移时长上限：原来硬编码 7200s（2h），大目录/慢盘搬不完只能失败重来。
+# 改为 env 可配（默认 2h、上限 4h，与设备后台任务硬天花板对齐）。
+DEFAULT_COPY_TIMEOUT_SECONDS = 7200
+MAX_COPY_TIMEOUT_SECONDS = 4 * 3600
+
+
+def _copy_timeout_seconds() -> int:
+    """robocopy 超时（秒）：`OS_MOVER_TIMEOUT_SECONDS` 可配，非法值回退默认。"""
+    try:
+        value = int(os.environ.get("OS_MOVER_TIMEOUT_SECONDS", "") or DEFAULT_COPY_TIMEOUT_SECONDS)
+    except (TypeError, ValueError):
+        value = DEFAULT_COPY_TIMEOUT_SECONDS
+    return max(60, min(value, MAX_COPY_TIMEOUT_SECONDS))
 
 # 路径段黑名单：命中即拒绝（小写、不含盘符）
 DENY_PATH_SEGMENTS: tuple[str, ...] = (
@@ -505,7 +518,8 @@ def _robocopy(source: str, target: str, *, move: bool = False) -> dict[str, Any]
         args.append("/MOVE")
     try:
         completed = subprocess.run(
-            args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=7200,
+            args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=_copy_timeout_seconds(),
         )
     except FileNotFoundError:
         return {"ok": False, "returncode": -1, "output_tail": "robocopy 不可用"}
