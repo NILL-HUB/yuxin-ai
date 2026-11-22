@@ -2227,7 +2227,7 @@ start(kb_name/topic/duration/aspect/requirements)
 | 参数 | 默认 | 原因 |
 | --- | --- | --- |
 | `background` | `true` | 开 VLM 逐镜判定 + 包装层 OCR 后常需十几分钟；后台任务秒级返回 `task_id`，进度/终态由 watcher 回投，停止本轮会 kill 设备任务 |
-| `use_vlm` | `true` | 无 VLM 时实拍素材可能被判为 AI（置信度 0.4–0.6）；模型取 `vision_analyze`（qwen 系列）+ 模型池解密 key，未配置自动降级 |
+| `use_vlm` | `true` | 无 VLM 时实拍素材可能被判为 AI（置信度 0.4–0.6）。模型取 `vision_analyze`（qwen 系列）+ 模型池解密 key；**只发关键帧**（`REA_VLM_MEDIA=frames`）——实测把视频片段按 `image_url` 发会被 qwen 以 400 拒绝、按 `video_url` 发单镜 10 分钟不返回，而三张关键帧 33–37s 稳定返回；运动信息由确定性统计补齐 |
 | `max_vlm_shots` | `12` | 精度优先：52.9s/7 镜头全部交给 VLM；镜头更多时先看最不确定的 |
 | `packaging` | `true` | 逐句字幕时间轴/花字是拆解结论的一部分（OCR +100s 可接受）；只要节奏可设 false |
 | `moments` | `false` | 特殊时刻额外 3–5 次 VLM 调用，仅在用户问「揭秘/反转」时开 |
