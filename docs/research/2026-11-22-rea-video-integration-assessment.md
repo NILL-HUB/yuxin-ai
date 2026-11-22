@@ -76,7 +76,7 @@
 | 耗时与参数边界 | ✅ 已收口为默认值 | ① **包装层（`packaging`）默认关**：OCR 逐句字幕在长视频上多花约 100s，首版因此超时被杀，需要字幕样式时再开；② `max_vlm_shots` 默认 **4**（原 12），VLM 每次 10–60s，是长尾耗时主因；③ 设备 `/exec` 硬上限 300s → 工具内层 `timeout 280` 并回传可读超时标记（`__REA_TIMEOUT__`），不会被 worker 静默杀掉 |
 | 笔记直链解析 | ✅ 新增 `platform_note_video` | 单条笔记链接（xhslink 短链）在桌面端 `persist:platform-xhs` 分区**带登录态**打开，解析 `<video>.currentSrc` → `__INITIAL_STATE__.noteDetailMap[].note.video.media.stream.h264/h265/av1[].masterUrl` → og:video 逐级兜底（过滤 `blob:`）；返回 `video_url/title/page_text`。实测直链可直接 `curl` 下载——**首次访问笔记页需登录态，拿到 CDN 直链后下载不再需要登录** |
 | VLM 模型来源 | ✅ 从模型池取 | `_resolve_vlm_env()` 走 `LanguageModelService.get_feature_model("vision_analyze")` 取 base/model，再按模型名查 `model_pool_config` 经 `RuntimeModelPoolService.select_key()` + `decrypt_key_value()` 解密真实 key；key 以 base64 写临时 `.rea_env`（`trap` 退出即删），不出现在命令行明文。未配置时自动降级为无 VLM，不中断拆解 |
-| VLM 实测边界 | ⚠️ 当前视觉模型不可用于 300s 窗口 | 实测 `vision_analyze` 绑定的 `qwen3.8-omni-flash` 在一次画面判定上 **read timeout 超过 4 分钟**（`VLM qwen3.8-omni-flash attempt 1 failed: The read operation timed out`），4 镜头必然超过设备 `/exec` 上限，被内层 280s 拦截并回传可读超时 + 处置建议。**要开 VLM 需在 `/admin/public-ai-features` 把 `vision_analyze` 换成更快的视觉模型**（配置项，不改代码）；长视频/多镜头带 VLM 的正式方案是把拆解放后台任务（`/exec_background`），本工具当前仍走 `/exec`——**已知边界，未实现** |
+| VLM 实测边界 | ✅ 已修复（2026-11-22 晚） | 原报「read timeout >4 分钟」，实际根因是 **rea-video 默认把视频片段当 `image_url` 发送**，qwen 兼容模式返回 `HTTP 400 The image format is illegal and cannot be opened`。修复：显式 `REA_VLM_VIDEO_PART=video_url`（模型不支持时 rea-video 自带「只发关键帧」回退）+ `REA_VLM_TIMEOUT=240`。直连实测 qwen3.8-omni-flash 单次判定 **33–37 秒**返回合法 JSON；配合任务上限 4h，7 镜头整片拆解在后台任务里可完整跑完 |
 
 ### 工作流组合（已可用）
 
