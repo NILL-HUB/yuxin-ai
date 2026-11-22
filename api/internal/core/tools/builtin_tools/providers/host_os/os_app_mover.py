@@ -154,6 +154,21 @@ def _call_worker(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _device_mover_timeout() -> int:
+    """搬移时长上限：读 admin runtime_limits（worker 侧 env 会再夹一次硬上限）。
+
+    百万级小文件 + 慢盘可能超过默认 2 小时；管理员在
+    `/admin/global-control-config` 的 runtime_limits 里调
+    device_mover_timeout_seconds，改完立即生效。
+    """
+    try:
+        from ..host_background_job import resolve_device_timeouts
+
+        return int(resolve_device_timeouts()["device_mover_timeout_seconds"])
+    except Exception:  # noqa: BLE001 - 读配置失败时回退 worker 默认
+        return 2 * 3600
+
+
 class OsAppMoverTool(BaseTool):
     """本机软件搬家工具（扫描只读、搬家高风险）。"""
 
@@ -191,6 +206,9 @@ class OsAppMoverTool(BaseTool):
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
             "session_id": _normalize_text(self.session_id or kwargs.get("session_id")),
         }
+        # 搬移时长上限：admin runtime_limits 为权威（worker 侧 env 只作硬上限保护）
+        if op in {"move", "rollback"}:
+            payload["timeout_seconds"] = _device_mover_timeout()
         result = _call_worker(payload)
         card = _build_disk_card(op, payload, result)
         if card is not None:

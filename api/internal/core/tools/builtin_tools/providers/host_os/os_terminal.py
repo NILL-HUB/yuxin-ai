@@ -24,6 +24,7 @@ from ..host_background_job import (
     clamp_foreground_timeout,
     kill_background_job,
     query_background_job,
+    resolve_device_timeouts,
     start_background_job,
 )
 from internal.core.agent.tool_output_stream import current_tool_output_emitter
@@ -169,7 +170,15 @@ class OsTerminalTool(BaseTool):
         # 终态回投），不存在时任务照跑、调用方用 task_id 查询。长任务请务必用
         # background —— 前台请求上限 300s，与任务时长无关。
         if bool(kwargs.get("background")):
-            result = start_background_job(payload)
+            # 任务级时限以 admin runtime_limits 为权威（worker 侧 env 只作硬上限保护）
+            result = start_background_job(
+                {
+                    **payload,
+                    "job_timeout_seconds": resolve_device_timeouts()[
+                        "device_background_max_timeout_seconds"
+                    ],
+                }
+            )
             return json.dumps(result, ensure_ascii=False, default=str)
 
         # 增量输出：Agent 在调用前注入了 emitter（见 tool_output_stream），走

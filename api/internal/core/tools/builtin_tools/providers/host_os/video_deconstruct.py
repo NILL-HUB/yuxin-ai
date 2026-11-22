@@ -46,6 +46,7 @@ from pydantic import BaseModel, Field
 from ..host_background_job import (
     clamp_foreground_timeout,
     clamp_job_timeout,
+    resolve_device_timeouts,
     start_background_job,
 )
 from ..worker_client import call_host_worker
@@ -310,8 +311,14 @@ class VideoDeconstructTool(BaseTool):
 
         background = kwargs.get("background")
         background = True if background is None else bool(background)
+        device_timeouts = resolve_device_timeouts()
         if background:
-            timeout_seconds = clamp_job_timeout(kwargs.get("timeout_seconds"), default=3600)
+            # 任务预算上限以 admin runtime_limits 为权威（env 只是 worker 侧最后防线）
+            timeout_seconds = clamp_job_timeout(
+                kwargs.get("timeout_seconds"),
+                default=3600,
+                ceiling=device_timeouts["device_background_max_timeout_seconds"],
+            )
         else:
             # 前台：请求上限 300s，留 10s 收尾余量给可读超时输出
             timeout_seconds = clamp_foreground_timeout(
@@ -343,6 +350,8 @@ class VideoDeconstructTool(BaseTool):
             "command": script,
             "shell": "gitbash",
             "timeout_seconds": timeout_seconds,
+            # 后台任务预算（worker 用它，而不是自己 env 的默认 4h）
+            "job_timeout_seconds": timeout_seconds,
             **identity,
         }
 

@@ -29,14 +29,16 @@ from typing import Any
 RUNS_DIR_NAME = "yujianwo-defrag"
 MANIFEST_NAME = "runs.jsonl"
 DEFAULT_TIMEOUT_SECONDS = 7200
-MAX_TIMEOUT_SECONDS = 14400
+# env 兜底的绝对上限（默认 12h）；实际任务预算由服务端按 admin 配置下发
+MAX_TIMEOUT_SECONDS = 12 * 3600
 
 
 def _max_timeout_seconds() -> int:
-    """整理时长上限（秒）：`OS_DEFRAG_MAX_TIMEOUT_SECONDS` 可配（默认 4h，上限 12h）。
+    """整理时长绝对上限（秒）：`OS_DEFRAG_MAX_TIMEOUT_SECONDS` 可配（默认 12h）。
 
-    大容量机械盘整盘整理可能数小时；默认值与设备后台任务硬天花板对齐，
-    需要更久时不改代码、只调 env。
+    实际任务预算由服务端下发（admin runtime_limits 的
+    `device_defrag_max_timeout_seconds`，默认 4h）；这里是 env 兜底的最后防线，
+    默认比 admin 上限宽松，管理员在 admin 调高时不需要再改环境变量。
     """
     try:
         value = int(
@@ -44,7 +46,7 @@ def _max_timeout_seconds() -> int:
         )
     except (TypeError, ValueError):
         value = MAX_TIMEOUT_SECONDS
-    return max(300, min(value, 12 * 3600))
+    return max(300, min(value, 24 * 3600))
 
 _MODES = {
     "auto": "/O",        # 由系统按介质类型选择优化方式

@@ -125,6 +125,20 @@ def _call_worker(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _device_defrag_timeout() -> int:
+    """整理时长上限：读 admin runtime_limits（worker 侧 env 会再夹一次硬上限）。
+
+    大容量机械盘整盘整理可能数小时；管理员在 `/admin/global-control-config`
+    的 runtime_limits 里调 device_defrag_max_timeout_seconds，改完立即生效。
+    """
+    try:
+        from ..host_background_job import resolve_device_timeouts
+
+        return int(resolve_device_timeouts()["device_defrag_max_timeout_seconds"])
+    except Exception:  # noqa: BLE001 - 读配置失败时回退 worker 默认
+        return 4 * 3600
+
+
 class OsDiskDefragTool(BaseTool):
     """本机磁盘碎片整理工具（分析只读、整理高风险）。"""
 
@@ -158,6 +172,9 @@ class OsDiskDefragTool(BaseTool):
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
             "session_id": _normalize_text(self.session_id or kwargs.get("session_id")),
         }
+        # 整理时长上限：admin runtime_limits 为权威（worker 侧 env 只作硬上限保护）
+        if op in {"analyze", "optimize"}:
+            payload["timeout_seconds"] = _device_defrag_timeout()
         result = _call_worker(payload)
         card = _build_disk_card(op, payload, result)
         if card is not None:

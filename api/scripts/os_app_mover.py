@@ -45,10 +45,17 @@ DEFAULT_COPY_TIMEOUT_SECONDS = 7200
 MAX_COPY_TIMEOUT_SECONDS = 4 * 3600
 
 
-def _copy_timeout_seconds() -> int:
-    """robocopy 超时（秒）：`OS_MOVER_TIMEOUT_SECONDS` 可配，非法值回退默认。"""
+def _copy_timeout_seconds(payload: dict[str, Any] | None = None) -> int:
+    """robocopy 超时（秒）：服务端下发（admin runtime_limits）优先。
+
+    缺省用 `OS_MOVER_TIMEOUT_SECONDS`（默认 2h），最终夹到绝对上限 4h——
+    admin 配错也不会让搬移跑到失控。
+    """
+    raw = (payload or {}).get("timeout_seconds")
+    if raw is None:
+        raw = os.environ.get("OS_MOVER_TIMEOUT_SECONDS", "") or DEFAULT_COPY_TIMEOUT_SECONDS
     try:
-        value = int(os.environ.get("OS_MOVER_TIMEOUT_SECONDS", "") or DEFAULT_COPY_TIMEOUT_SECONDS)
+        value = int(raw)
     except (TypeError, ValueError):
         value = DEFAULT_COPY_TIMEOUT_SECONDS
     return max(60, min(value, MAX_COPY_TIMEOUT_SECONDS))
@@ -508,7 +515,13 @@ def _validate_move(install_dir: str, target_root: str, *, size_bytes: int = 0) -
     return {"ok": not errors, "errors": errors, "warnings": warnings, "dst": dst, "size_bytes": size_bytes}
 
 
-def _robocopy(source: str, target: str, *, move: bool = False) -> dict[str, Any]:
+def _robocopy(
+    source: str,
+    target: str,
+    *,
+    move: bool = False,
+    timeout_seconds: int | None = None,
+) -> dict[str, Any]:
     """执行 robocopy（保留 ACL）。返回 {ok, returncode, output_tail}。"""
     args = [
         "robocopy", source, target, "/E", "/COPYALL", "/R:2", "/W:2",
@@ -519,7 +532,7 @@ def _robocopy(source: str, target: str, *, move: bool = False) -> dict[str, Any]
     try:
         completed = subprocess.run(
             args, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=_copy_timeout_seconds(),
+            timeout=int(timeout_seconds or _copy_timeout_seconds()),
         )
     except FileNotFoundError:
         return {"ok": False, "returncode": -1, "output_tail": "robocopy 不可用"}
@@ -569,6 +582,7 @@ def move_app(
     confirm: bool = False,
     requester: str = "",
     task_id: str = "",
+    timeout_seconds: int | None = None,
     link_factory: Callable[[str, str], dict[str, Any]] | None = None,
     copier: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -595,7 +609,11 @@ def move_app(
     link_factory = link_factory or _create_junction
 
     dst.parent.mkdir(parents=True, exist_ok=True)
-    copy_result = copier(str(source), str(dst))
+    copy_result = (
+        copier(str(source), str(dst), timeout_seconds=timeout_seconds)
+        if timeout_seconds
+        else copier(str(source), str(dst))
+    )
     if not copy_result.get("ok"):
         # 复制失败：清理半成品目标，源目录保持原样
         try:
@@ -770,6 +788,7 @@ def move_operation(payload: dict[str, Any]) -> dict[str, Any]:
             confirm=bool(payload.get("confirm")),
             requester=str(payload.get("requester") or ""),
             task_id=str(payload.get("task_id") or ""),
+            timeout_seconds=_copy_timeout_seconds(payload),
         )
     if op == "rollback":
         return rollback_move(str(payload.get("move_id") or ""), confirm=bool(payload.get("confirm")))

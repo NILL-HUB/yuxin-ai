@@ -4,6 +4,7 @@ from internal.core.tools.builtin_tools.providers.host_background_job import (
     background_job_result,
     clamp_foreground_timeout,
     clamp_job_timeout,
+    resolve_device_timeouts,
 )
 
 
@@ -48,3 +49,43 @@ def test_background_job_result_falls_back_to_status_fields():
     assert result["exit_code"] == 4
     assert result["error"] == "boom"
     assert result["stdout"] == "partial"
+
+
+def test_resolve_device_timeouts_prefers_admin_config(monkeypatch):
+    """设备时限以 admin runtime_limits 为权威（env 只是 worker 侧兜底）。"""
+    from internal.service import global_control_config_service as gcc
+
+    class _Fake:
+        def get_config(self, section):
+            assert section == "runtime_limits"
+            return {"device_mover_timeout_seconds": 10800}
+
+    monkeypatch.setattr(gcc, "GlobalControlConfigService", lambda: _Fake())
+    resolved = resolve_device_timeouts()
+    assert resolved["device_mover_timeout_seconds"] == 10800
+    # 未配置的键回退默认
+    assert resolved["device_background_max_timeout_seconds"] == 4 * 3600
+
+
+def test_resolve_device_timeouts_clamps_absurd_values(monkeypatch):
+    """admin 配成天文数字也不能突破绝对上限（否则设备进程可能跑到天荒地老）。"""
+    from internal.service import global_control_config_service as gcc
+
+    class _Fake:
+        def get_config(self, section):
+            return {
+                "device_background_max_timeout_seconds": 10**9,
+                "device_defrag_max_timeout_seconds": 10**9,
+                "device_mover_timeout_seconds": 10**9,
+            }
+
+    monkeypatch.setattr(gcc, "GlobalControlConfigService", lambda: _Fake())
+    resolved = resolve_device_timeouts()
+    assert resolved["device_background_max_timeout_seconds"] == 24 * 3600
+    assert resolved["device_defrag_max_timeout_seconds"] == 12 * 3600
+    assert resolved["device_mover_timeout_seconds"] == 4 * 3600
+
+
+def test_clamp_job_timeout_honours_ceiling():
+    assert clamp_job_timeout(10**9, ceiling=2 * 3600) == 2 * 3600 - 60
+    assert clamp_job_timeout(600, ceiling=2 * 3600) == 600

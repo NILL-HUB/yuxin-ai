@@ -1856,15 +1856,18 @@ def _snapshot_operation(payload: dict[str, Any]) -> dict[str, Any]:
 TERMINAL_DEFAULT_TIMEOUT_SECONDS = 60
 # 前台 /exec / /exec_stream：单次同步请求上限。请求时长 ≠ 任务时长——长任务走后台。
 TERMINAL_MAX_TIMEOUT_SECONDS = 300
-# 后台任务（/exec_background）：请求只负责启动/查询/停止，任务本身按下面两级预算管理。
+# 后台任务（/exec_background）：请求只负责启动/查询/停止，任务本身按下面三级管理。
+#   任务预算：优先用服务端下发的 `job_timeout_seconds`（admin runtime_limits 权威），
+#             缺省用 BACKGROUND_DEFAULT_TIMEOUT_SECONDS；
 #   软预算：超过只标记 over_budget（不杀），供前端提示「已超预期，可停止」；
-#   硬天花板：超过即 kill 整棵进程树并给可读超时终态，防永久挂死占资源。
+#   绝对上限：env 兜底的最后防线（admin 配错也不会让设备进程跑到天荒地老）。
 BACKGROUND_SOFT_BUDGET_SECONDS = max(
     60, _env_int("OS_AUTOMATION_BACKGROUND_SOFT_BUDGET_SECONDS", 30 * 60)
 )
+BACKGROUND_DEFAULT_TIMEOUT_SECONDS = 4 * 3600
 BACKGROUND_MAX_TIMEOUT_SECONDS = max(
     TERMINAL_MAX_TIMEOUT_SECONDS,
-    _env_int("OS_AUTOMATION_BACKGROUND_MAX_TIMEOUT_SECONDS", 4 * 3600),
+    _env_int("OS_AUTOMATION_BACKGROUND_MAX_TIMEOUT_SECONDS", 24 * 3600),
 )
 TERMINAL_MAX_COMMAND_CHARS = 8000
 TERMINAL_MAX_OUTPUT_CHARS = 200_000
@@ -3101,13 +3104,20 @@ def _exec_background_start(payload: dict[str, Any]) -> dict[str, Any]:
 
     def _runner() -> None:
         try:
-            # 后台任务用任务级上限（默认 4h，env 可配），不再被前台请求的 300s 封顶：
-            # 请求只负责启动/查询/停止，任务时长由软预算 + 硬天花板管理。
+            # 任务预算：服务端下发（admin runtime_limits）优先，缺省 4h；
+            # 再夹到 env 绝对上限（默认 24h），admin 配错也不会拖垮设备进程。
+            try:
+                requested = int(
+                    payload.get("job_timeout_seconds") or BACKGROUND_DEFAULT_TIMEOUT_SECONDS
+                )
+            except (TypeError, ValueError):
+                requested = BACKGROUND_DEFAULT_TIMEOUT_SECONDS
+            max_timeout = max(60, min(requested, BACKGROUND_MAX_TIMEOUT_SECONDS))
             result = _exec_operation(
                 {**payload, "background": True},
                 stream_callback=_on_output,
                 on_started=_on_started,
-                max_timeout=BACKGROUND_MAX_TIMEOUT_SECONDS,
+                max_timeout=max_timeout,
             )
         except Exception as exc:  # noqa: BLE001 - 后台线程异常必须收敛成任务结果
             logger.exception("后台命令执行异常 task_id=%s", task_id)

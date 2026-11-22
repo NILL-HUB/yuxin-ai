@@ -80,6 +80,15 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "midturn_redirect_ttl_seconds": 600,
         "schedule_stale_run_hours": 8,
         "app_timezone": "Asia/Shanghai",
+        # 设备侧长任务时限（秒）。语义与 worker 侧 env 一致，但这里可在线调整：
+        # - background_max：单次设备后台任务的硬天花板（默认 4h）
+        # - background_soft：软预算，超过只提示不杀（默认 30min）
+        # - defrag_max：磁盘整理上限（默认 4h；大容量机械盘可调高）
+        # - mover：应用/目录搬移（robocopy）上限（默认 2h）
+        "device_background_max_timeout_seconds": 4 * 3600,
+        "device_background_soft_budget_seconds": 30 * 60,
+        "device_defrag_max_timeout_seconds": 4 * 3600,
+        "device_mover_timeout_seconds": 2 * 3600,
     },
     # 路由日志治理：留存天数与敏感字段脱敏。此前二者分别散落在
     # orchestration_feature_flag（只写不执行）与未被调用的 RedactionService；
@@ -236,6 +245,12 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "midturn_redirect_ttl_seconds": int,
         "schedule_stale_run_hours": int,
         "app_timezone": str,
+        # 设备侧长任务时限（2026-11-22 收编）：服务端读这里并随工具请求下发，
+        # worker 侧 env 只作硬上限保护（防配错把设备进程拖死）。
+        "device_background_max_timeout_seconds": int,
+        "device_background_soft_budget_seconds": int,
+        "device_defrag_max_timeout_seconds": int,
+        "device_mover_timeout_seconds": int,
     },
     "routing_log": {
         "retention_days": int,

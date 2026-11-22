@@ -264,6 +264,11 @@ def test_runtime_limits_section_registered_with_defaults():
         "midturn_redirect_ttl_seconds": 600,
         "schedule_stale_run_hours": 8,
         "app_timezone": "Asia/Shanghai",
+        # 设备侧长任务时限（2026-11-22 收编 admin；worker env 仅作绝对上限兜底）
+        "device_background_max_timeout_seconds": 14400,
+        "device_background_soft_budget_seconds": 1800,
+        "device_defrag_max_timeout_seconds": 14400,
+        "device_mover_timeout_seconds": 7200,
     }
     assert _service().get_config("runtime_limits")["app_timezone"] == "Asia/Shanghai"
 

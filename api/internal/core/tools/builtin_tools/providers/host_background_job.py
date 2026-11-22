@@ -49,13 +49,60 @@ def clamp_foreground_timeout(
     return max(1, min(seconds, limit))
 
 
-def clamp_job_timeout(value: Any, *, default: int = 3600) -> int:
-    """后台任务超时裁剪：最长按硬天花板（4h）留 60s 收尾余量。"""
+def clamp_job_timeout(value: Any, *, default: int = 3600, ceiling: int | None = None) -> int:
+    """后台任务超时裁剪：默认 1h；上限 = admin 配置（缺省按硬天花板 4h，留 60s 收尾）。"""
     try:
         seconds = int(value or default)
     except (TypeError, ValueError):
         seconds = default
-    return max(60, min(seconds, 4 * 3600 - 60))
+    limit = int(ceiling) if ceiling else (4 * 3600)
+    limit = max(60, min(limit, 24 * 3600)) - 60
+    return max(60, min(seconds, max(60, limit)))
+
+
+# ── 设备侧时限：admin runtime_limits 是权威，env 只是 worker 侧保护 ──────────────
+# 键名前缀 `device_` 统一收在本 section；worker 侧对应 env 仅作硬上限兜底
+# （admin 配成 30 天也突破不了 worker 的 env 上限，避免把设备进程拖死）。
+_DEVICE_TIMEOUT_DEFAULTS: dict[str, int] = {
+    "device_background_max_timeout_seconds": 4 * 3600,
+    "device_background_soft_budget_seconds": 30 * 60,
+    "device_defrag_max_timeout_seconds": 4 * 3600,
+    "device_mover_timeout_seconds": 2 * 3600,
+}
+_DEVICE_TIMEOUT_CEILINGS: dict[str, int] = {
+    "device_background_max_timeout_seconds": 24 * 3600,
+    "device_background_soft_budget_seconds": 12 * 3600,
+    "device_defrag_max_timeout_seconds": 12 * 3600,
+    "device_mover_timeout_seconds": 4 * 3600,
+}
+
+
+def resolve_device_timeouts() -> dict[str, int]:
+    """读取设备侧时限（管理员在 `/admin/global-control-config` 的 runtime_limits 调整）。
+
+    返回四个键（见 `_DEVICE_TIMEOUT_DEFAULTS`）。DB 不可用/未配置时回退默认值；
+    任何值都会被夹到 `_DEVICE_TIMEOUT_CEILINGS`，保证 admin 笔误不会让设备进程
+    跑成僵尸。
+    """
+    raw: dict[str, Any] = {}
+    try:
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        raw = GlobalControlConfigService().get_config("runtime_limits") or {}
+    except Exception:  # noqa: BLE001 - 配置不可读写时按默认值工作
+        logger.warning("读取 runtime_limits 失败，设备时限使用默认值", exc_info=True)
+        raw = {}
+    resolved: dict[str, int] = {}
+    for key, default in _DEVICE_TIMEOUT_DEFAULTS.items():
+        ceiling = _DEVICE_TIMEOUT_CEILINGS[key]
+        try:
+            value = int(raw.get(key, default))
+        except (TypeError, ValueError):
+            value = default
+        resolved[key] = max(60, min(value, ceiling))
+    return resolved
 
 
 def _identity(payload: dict[str, Any]) -> dict[str, Any]:
