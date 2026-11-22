@@ -64,6 +64,36 @@
 
 ## 5. 落地状态（2026-11-22）
 
-- ✅ `video_deconstruct` 工具已封装（`host_os` 四件套注册，设备端执行；未安装时返回可读安装指引）；
-- ⏳ 设备端安装验证：需在用户电脑执行一次 `pip install` + 跑真实对标视频（待用户确认后执行）；
-- ⏳ P2 工作流「参考视频」输入与 P3 主动性定时拆解，待 P1 验证通过后接入。
+| 阶段 | 状态 | 说明 |
+| --- | --- | --- |
+| P1 工具 | ✅ 已交付 | `video_deconstruct`（`host_os` 四件套注册；设备端执行；未安装返回安装指引；参数转义防注入；单测 7 passed；工具池检索命中） |
+| P1 设备安装验证 | ❌ 未完成 | 当前网络无法访问 GitHub：`git clone` RPC reset、codeload zip 240s 仅 14MB、`gh-proxy` 返回错误页；PyPI 无 `rea-video` 包（README 要求源码 `pip install -e`）。离线安装步骤见 §6 |
+| P2 参考视频拆解工作流 | ✅ 已交付 | `templates/reference_study.py`（start → `video_deconstruct` → end）；脚本 `create_video_workflows.py` 已发布 `reference_study`（id `19ae280c`），`wf_reference_study` 可加载（参数 `reference_video` 必填 / `lang` 可选）；单测 4 passed |
+| P3 主动性入口 | ✅ 脚本就绪 | `scripts/create_reference_study_schedule.py`：按对标账号链接创建周期性「拆解 → 更新风格画像」任务（默认每周一 09:00，6 段 cron）；`--dry-run` 已验证；真实任务待用户提供账号链接 |
+
+### 工作流组合（已可用）
+
+```
+用户: 拆解这条对标视频 → 指挥官调 wf_reference_study → VIDEO.md 摘要 + 报告目录
+用户: 照这条节奏做个同款 → 先 wf_reference_study 拿摘要 → 再把摘要作为
+      wf_video_studio 的 topic/requirements → 出片
+主动: 每周一 → create_reference_study_schedule 创建的任务 → 拆解最新 3 条 →
+      video_style_learn 更新风格画像
+```
+
+## 6. 离线安装步骤（设备网络恢复后执行）
+
+```bash
+# 1) 在能访问 GitHub 的机器下载源码 zip，拷贝到设备后解压
+git clone https://github.com/JuneYaooo/rea-video && cd rea-video
+# 2) 安装（Python ≥3.10；ffmpeg 已在 PATH，见下）
+pip install -e ".[ocr]"
+# 3) 验证
+rea-video --help
+rea-video decompose /path/to/ref.mp4 -o out/ref --lang zh
+# 4) 在「小钰」里直接说：拆解这条对标视频 <链接或路径>
+```
+
+ffmpeg 说明：本机原 PATH 无 ffmpeg，已把项目自带静态 ffmpeg/ffprobe 复制到
+`%APPDATA%\Python\Python313\Scripts`（需该目录进 PATH，或设备 worker 启动时注入）。
+首次运行会下载约 216MB 音轨分离模型到 `~/.cache/rea-video/models`。

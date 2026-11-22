@@ -2197,6 +2197,18 @@ start(kb_name/topic/duration/aspect/requirements)
 实现：`App.is_routable`（迁移 `f3c4d5e6a7b8`）；`public_agent_registry_service` 与 `subagent_identity_service` 的过滤统一为 `is_public OR is_routable`；广场 `get_public_apps_with_page` 仍只看 `is_public`。
 另：向量索引不可用（如未配置 embedding）时，检索自动降级 DB 兜底，不再 500。
 
+### 11M.2 参考视频拆解工作流 `reference_study`（2026-11-22）
+
+对标视频学习路径：`start(reference_video, lang)` → `host_os/video_deconstruct`（设备端 rea-video 拆解）→ `end`。
+
+| 项 | 值 |
+| --- | --- |
+| 模板 | `internal/core/workflow/templates/reference_study.py` |
+| 落库 | `scripts/create_video_workflows.py --template reference_study`（幂等发布） |
+| 工具 | `wf_reference_study`（参数 `reference_video` 必填、`lang` 可选） |
+| 组合 | 拆解摘要可作为 `wf_video_studio` 的 topic/requirements 实现「照同款」；周期性学习用 `scripts/create_reference_study_schedule.py` 创建定时任务，拆解后更新 `video_style_learn` 风格画像 |
+| 依赖 | 设备端安装 rea-video（Apache-2.0，源码 `pip install -e ".[ocr]"`）；未安装时工具返回可读安装指引 |
+
 ## 11L. 内置工具：批量素材分析 `video_batch_analyze`（2026-11-22）
 
 
