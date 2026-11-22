@@ -1111,6 +1111,40 @@ def register_routes(quart_app):
             status=202,
         )
 
+    @quart_app.get("/assistant-agent/conversations/<uuid:conversation_id>/active-run")
+    async def async_assistant_agent_conversation_active_run(conversation_id) -> Response:
+        """查询该会话当前进行中的 run（跨端/重新进入会话时恢复工作步骤）。
+
+        为什么需要：本端发起的流只存在前端内存（SSE 连接）里，刷新页面、切到
+        另一个入口（组件 → 会话页）、换设备打开同一会话时，历史接口只返回
+        已落库消息，进行中的步骤无处可查——表现就是「用户消息 + 空助手卡，
+        但状态显示还在工作」。前端拿到 run_id 后用
+        ``/assistant-agent/chat/runs/<run_id>/stream?after=0`` 回放即可看到步骤。
+
+        归属校验失败一律按「无活跃」处理（不泄漏他人 run）。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        run = await _to_thread(_active_run_for_conversation, str(conversation_id))
+        if not run or str(run.get("account_id") or "") != str(account.id):
+            return _ok({"run": None})
+        return _ok(
+            {
+                "run": {
+                    "run_id": str(run.get("run_id") or ""),
+                    "message_id": str(run.get("message_id") or ""),
+                    "status": str(run.get("status") or ""),
+                    "conversation_id": str(run.get("conversation_id") or ""),
+                    "entry_kind": str(run.get("entry_kind") or ""),
+                    "query": str(run.get("query") or "")[:200],
+                    "frame_count": int(run.get("frame_count") or 0),
+                    "answer_preview": str(run.get("answer_preview") or "")[:200],
+                }
+            }
+        )
+
     @quart_app.get("/assistant-agent/chat/runs/<uuid:run_id>")
     async def async_assistant_agent_chat_run_status(run_id) -> Response:
         """查询对话 run 的运行态（移动端轮询/重连用）。"""

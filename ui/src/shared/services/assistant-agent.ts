@@ -178,6 +178,24 @@ export const getChatRunStatus = (run_id: string) => {
   )
 }
 
+/** 会话当前进行中的 run（进入会话时恢复工作步骤的数据源）。 */
+export interface ConversationActiveRun {
+  run_id: string
+  message_id: string
+  status: string
+  conversation_id: string
+  entry_kind: string
+  query: string
+  frame_count: number
+  answer_preview: string
+}
+
+export const getConversationActiveRun = (conversation_id: string) => {
+  return get<BaseResponse<{ run: ConversationActiveRun | null }>>(
+    `/assistant-agent/conversations/${encodeURIComponent(conversation_id)}/active-run`,
+  )
+}
+
 /** 停止 run。pauseQueue=false 用于「立即发送（打断）」：队列继续在下一轮消费。 */
 export const stopChatRun = (
   run_id: string,

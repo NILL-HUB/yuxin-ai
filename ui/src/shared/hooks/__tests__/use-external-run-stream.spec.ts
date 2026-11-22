@@ -84,6 +84,23 @@ describe('useExternalRunStream', () => {
     expect(state).toMatchObject({ message_id: 'msg-1', conversation_id: 'conv-1' })
   })
 
+  it('activeRunId 支持函数源（进入会话时探测到的活跃 run 合并进来）', async () => {
+    const detected = ref('')
+    createHarness({
+      activeRunId: () => detected.value,
+      activeMessageId: () => 'msg-9',
+    })
+
+    detected.value = 'run-detected'
+    await nextTick()
+    await flushPromises()
+
+    expect(sseGetMock).toHaveBeenCalledTimes(1)
+    expect(String(sseGetMock.mock.calls[0]![0])).toContain(
+      '/assistant-agent/chat/runs/run-detected/stream',
+    )
+  })
+
   it('同一 run 的快照更新不重复订阅', async () => {
     const { activeRunId, activeMessageId } = createHarness()
     activeRunId.value = 'run-1'

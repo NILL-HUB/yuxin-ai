@@ -52,6 +52,7 @@ import {
   stopChatRun,
   forceStopChatRun,
   getChatRunStatus,
+  getConversationActiveRun,
   resumeAssistantAgentChat,
 } from '@/shared/services/assistant-agent'
 import { uploadImage } from '@/shared/services/upload-file'
@@ -796,6 +797,7 @@ const initializeHomeAfterLogin = async () => {
   try {
     if (selectedConversationId.value) {
       await reloadAssistantMessages(true, selectedConversationId.value)
+      await probeActiveRun(selectedConversationId.value)
       await loadSelectedConversationName(selectedConversationId.value)
       await loadExecutionLocation(selectedConversationId.value)
     } else {
@@ -1931,20 +1933,50 @@ const handleQueueInterrupt = async () => {
 // 运行中创建空占位并 after=0 回放；结束时 reload 历史替换占位。
 let externalRunConversationId = ''
 
+// 进入会话时探测「该会话仍在进行中的 run」：刷新页面/换入口（组件 → 会话页）/
+// 换设备后，本端没有该流的引用，历史接口也看不到进行中的步骤——表现为
+// 「用户消息 + 空助手卡，但状态还在工作」。探测到后并入下面的 activeRunId，
+// 由同一个 useExternalRunStream 以 after=0 回放。
+const detectedRunId = ref('')
+const detectedMessageId = ref('')
+
+const probeActiveRun = async (cid: string) => {
+  detectedRunId.value = ''
+  detectedMessageId.value = ''
+  if (!cid) return
+  try {
+    const resp = await getConversationActiveRun(cid)
+    const run = resp.data?.run
+    if (!run?.run_id) return
+    if (!['queued', 'running', 'paused'].includes(String(run.status || ''))) return
+    // 本端自己的活跃轮次由本地流维护，避免双渲染
+    if (run.run_id === activeRunId) return
+    detectedMessageId.value = String(run.message_id || '')
+    detectedRunId.value = String(run.run_id)
+  } catch {
+    // 探测失败按「无进行中任务」处理
+  }
+}
+
 useExternalRunStream({
   getConversationId: () => selectedConversationId.value,
   isOwnStreaming: () =>
     assistantAgentChatLoading.value &&
     activeStreamConversationId.value === selectedConversationId.value,
-  activeRunId: chatQueueActiveRunId,
-  activeMessageId: chatQueueActiveMessageId,
+  activeRunId: () => chatQueueActiveRunId.value || detectedRunId.value,
+  activeMessageId: () => chatQueueActiveMessageId.value || detectedMessageId.value,
   ensureMessage: async ({ runId, messageId }) => {
     const cid = String(selectedConversationId.value || '').trim()
     if (!cid) return null
     const existing = messages.value.find(
       (item) => String(item.id || '') === messageId,
     )
-    if (existing) return null
+    if (existing) {
+      // 历史里已有这条消息：清空已落库的进度列表，由 after=0 回放重建。
+      // 直接返回 null 会让「进行中的步骤」永远看不到（刷新/换入口实测）。
+      existing.agent_thoughts = []
+      return existing as unknown as Record<string, unknown>
+    }
     let queryText = ''
     try {
       const status = (await getChatRunStatus(runId)).data as

@@ -154,7 +154,12 @@ import {
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
-import { forceStopChatRun, getChatRunStatus, stopChatRun } from '@/shared/services/assistant-agent'
+import {
+  forceStopChatRun,
+  getChatRunStatus,
+  getConversationActiveRun,
+  stopChatRun,
+} from '@/shared/services/assistant-agent'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
 import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
 import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
@@ -338,6 +343,7 @@ const openSession = async () => {
   conversationId.value = param
   await loadConversationName(param)
   await loadConversationMessagesWithPage(param, true)
+  await probeActiveRun(param)
   await scrollToBottom()
 }
 
@@ -650,18 +656,48 @@ const handleQueueInterrupt = async () => {
 // 服务端派发的排队任务：逐字接管（与手动发送同一套事件处理）。
 let externalRunConversationId = ''
 
+// 进入会话时探测「该会话仍在进行中的 run」（刷新/换入口/换端后本端没有流引用，
+// 只靠历史接口看不到进行中的工作步骤）。探测到后并入下面的 activeRunId，
+// 由同一个 useExternalRunStream 以 after=0 回放并创建占位。
+const detectedRunId = ref('')
+const detectedMessageId = ref('')
+
+const probeActiveRun = async (cid: string) => {
+  detectedRunId.value = ''
+  detectedMessageId.value = ''
+  if (!cid) return
+  try {
+    const resp = await getConversationActiveRun(cid)
+    const run = resp.data?.run
+    if (!run?.run_id) return
+    if (!['queued', 'running', 'paused'].includes(String(run.status || ''))) return
+    // 本端自己发起的 run 由本地流/轮询负责，避免双渲染
+    if (run.run_id === runId.value) return
+    detectedMessageId.value = String(run.message_id || '')
+    detectedRunId.value = String(run.run_id)
+  } catch {
+    // 探测失败按「无进行中任务」处理，不影响历史展示
+  }
+}
+
 useExternalRunStream({
   getConversationId: () => conversationId.value,
   isOwnStreaming: () => chatLoading.value || runPolling.value,
-  activeRunId: chatQueueActiveRunId,
-  activeMessageId: chatQueueActiveMessageId,
+  activeRunId: () => chatQueueActiveRunId.value || detectedRunId.value,
+  activeMessageId: () => chatQueueActiveMessageId.value || detectedMessageId.value,
   ensureMessage: async ({ runId: externalRunId, messageId }) => {
     const cid = String(conversationId.value || '').trim()
     if (!cid) return null
     const existing = (messages.value as Array<Record<string, unknown>>).find(
       (item) => String(item.id || '') === messageId,
     )
-    if (existing) return null
+    if (existing) {
+      // 历史里已有这条消息（刷新/换入口/换端进入）：不能因为「找到了」就放弃接管，
+      // 否则进行中的步骤永远看不到。清空已落库的进度列表，由 after=0 回放重建
+      // （避免与历史 steps 重复）；answer 保留，终态 reload 会覆盖为完整答案。
+      existing.agent_thoughts = []
+      return existing
+    }
     let queryText = ''
     try {
       const status = (await getChatRunStatus(externalRunId)).data as
@@ -715,6 +751,8 @@ useExternalRunStream({
       // 保留当前内容
     }
     externalRunConversationId = ''
+    detectedRunId.value = ''
+    detectedMessageId.value = ''
   },
 })
 
