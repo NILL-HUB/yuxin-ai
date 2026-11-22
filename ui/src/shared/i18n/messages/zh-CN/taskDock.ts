@@ -9,6 +9,10 @@ export default {
     terminal: '终端',
     confirmation: '待审批',
   },
+  chips: {
+    tasks: '任务',
+    terminal: '终端',
+  },
   status: {
     queued: '排队中',
     running: '运行中',

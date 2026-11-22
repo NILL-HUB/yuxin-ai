@@ -46,6 +46,8 @@ export default  {
         rerank: '重排',
         audio: '音频',
         web_search: '联网搜索',
+        api_tool: 'API 工具',
+        digital_human: '数字人',
       },
       featureKeyLabel: '功能键',
       columns: {

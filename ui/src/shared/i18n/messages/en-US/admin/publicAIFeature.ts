@@ -50,6 +50,8 @@ export default  {
         rerank: 'Rerank',
         audio: 'Audio',
         web_search: 'Web Search',
+        api_tool: 'API Tool',
+        digital_human: 'Digital Human',
       },
       featureKeyLabel: 'Feature Key',
       columns: {

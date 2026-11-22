@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import AppButton from '@/shared/components/AppButton.vue'
 import AppEmpty from '@/shared/components/AppEmpty.vue'
+import TaskDockChips from '@/shared/components/chat/TaskDockChips.vue'
 import {
   listRunningTasks,
   operateRunningTask,
@@ -50,12 +51,10 @@ const ACTIVE_STATUSES = [
   'killing',
   'stalled',
 ]
-// 运行中（用于触发按钮/自动弹出）；终态子代理保留在面板里可回看（ZCode 式胶囊）。
+// 运行中（用于自动弹出）；终态子代理保留在面板里可回看（ZCode 式胶囊）。
 const runningItems = computed(() =>
   items.value.filter((item) => ACTIVE_STATUSES.includes(item.status)),
 )
-const primaryTask = computed(() => runningItems.value[0] || null)
-const extraCount = computed(() => Math.max(0, runningItems.value.length - 1))
 const taskSignature = computed(() =>
   runningItems.value
     .map((item) => `${item.kind}:${item.id}`)
@@ -221,14 +220,24 @@ const updatePanelPosition = () => {
   const rect = element.getBoundingClientRect()
   const width = Math.min(380, Math.max(240, window.innerWidth - 24))
   const right = Math.max(12, window.innerWidth - rect.right)
-  const top = Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - 160))
-  panelStyle.value = {
-    position: 'fixed',
-    top: `${top}px`,
-    right: `${right}px`,
-    width: `${width}px`,
-    zIndex: '2147483000',
-  }
+  // 胶囊已挪到输入框上方：优先向上弹出（避免盖住输入区），上方不够再向下
+  const spaceAbove = rect.top
+  const placeAbove = spaceAbove > 320
+  panelStyle.value = placeAbove
+    ? {
+        position: 'fixed',
+        bottom: `${Math.max(12, window.innerHeight - rect.top + 8)}px`,
+        right: `${right}px`,
+        width: `${width}px`,
+        zIndex: '2147483000',
+      }
+    : {
+        position: 'fixed',
+        top: `${Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - 160))}px`,
+        right: `${right}px`,
+        width: `${width}px`,
+        zIndex: '2147483000',
+      }
 }
 
 const onDocumentKeydown = (event: KeyboardEvent) => {
@@ -314,29 +323,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" class="relative">
-    <button
-      ref="triggerRef"
-      type="button"
-      class="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-c/60 bg-surface/80 px-2.5 text-xs font-medium text-muted transition hover:bg-surface-2"
-      :aria-expanded="open"
-      :aria-label="t('taskDock.title')"
-      @click.stop="toggle"
-    >
-      <template v-if="primaryTask">
-        <span
-          class="h-2 w-2 shrink-0 rounded-full"
-          :class="statusClass(primaryTask.status)"
-        />
-        <span class="max-w-[150px] truncate">{{ primaryTask.title }}</span>
-        <span v-if="extraCount" class="shrink-0 text-[10px] text-subtle">+{{ extraCount }}</span>
-      </template>
-      <template v-else>
-        <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8">
-          <path d="M4 6h16M4 12h10M4 18h7" stroke-linecap="round" />
-        </svg>
-        <span v-if="count" class="tabular-nums">{{ count }}</span>
-      </template>
-    </button>
+    <span ref="triggerRef" class="inline-flex">
+      <TaskDockChips :items="items" :expanded="open" @toggle="toggle" />
+    </span>
 
     <Teleport to="body">
       <div

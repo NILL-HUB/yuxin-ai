@@ -9,6 +9,10 @@ export default {
     terminal: 'Terminal',
     confirmation: 'Approval',
   },
+  chips: {
+    tasks: 'Tasks',
+    terminal: 'Terminal',
+  },
   status: {
     queued: 'Queued',
     running: 'Running',

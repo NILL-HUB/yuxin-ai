@@ -2523,12 +2523,7 @@ onUnmounted(() => {
               }}
             </div>
           </div>
-          <div class="flex w-16 shrink-0 justify-end">
-            <TaskDock
-              v-if="selectedConversationId"
-              :conversation-id="selectedConversationId"
-            />
-          </div>
+          <div class="flex w-16 shrink-0 justify-end" />
         </div>
         <div
           ref="scroller"
@@ -2745,6 +2740,10 @@ onUnmounted(() => {
               @select="handleExecutionLocationSelect"
             />
           </div>
+          <TaskDock
+            v-if="selectedConversationId"
+            :conversation-id="selectedConversationId"
+          />
           <DesktopDevicePanel />
           <RunFailureBanner
             v-if="runFailureHint"
