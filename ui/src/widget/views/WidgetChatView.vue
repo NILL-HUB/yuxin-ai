@@ -71,6 +71,7 @@
     </div>
 
     <div class="wc-composer">
+      <TaskDock v-if="conversationId" :conversation-id="conversationId" />
       <ChatComposer
         v-model="query"
         :placeholder="t('widget.chat.placeholder')"
@@ -116,6 +117,7 @@ import { useI18n } from 'vue-i18n'
 
 import AiMessage from '@/shared/components/AiMessage.vue'
 import ChatProgressCards from '@/shared/components/chat/ChatProgressCards.vue'
+import TaskDock from '@/user/components/TaskDock.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
 import { ASSISTANT_APP } from '@/shared/config/brand'

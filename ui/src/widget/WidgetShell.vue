@@ -1020,18 +1020,27 @@ onUnmounted(() => {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-/* 收起态胶囊：自带玻璃底 + 主题薄纱 + 柔和投影（窗口加高时也不会变成整块黑边） */
+/* 收起态胶囊：玻璃底 = 主题薄纱（accent 12%）+ 低 alpha 主题底渐变；
+   立体感（边框/内高光/内暗影）保持原样，窗口加高时也不会变成整块黑边。
+   注 1：纯色只能出现在 background 简写的**最后一层**——把 color-mix(...) 放在图层
+   列表开头会让整条声明被丢弃（历史 bug：胶囊长期无玻璃底、纯透明，桌面直接透出）。
+   注 2：透明窗口在 Windows 上采样不到窗口背后的桌面像素，backdrop-filter 无法真正
+   模糊桌面（部分版本还会输出暗色矩形），观感由低 alpha 底色柔化呈现。 */
 .wv-root:not(.is-expanded) .wv-head {
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 72%, transparent);
   background:
-    color-mix(in srgb, var(--aicss-accent) 12%, transparent),
+    /* 主题薄纱（纯色层用渐变表达，保证位于 surface 渐变之上、随主题变色） */
+    linear-gradient(
+      color-mix(in srgb, var(--aicss-accent) 12%, transparent),
+      color-mix(in srgb, var(--aicss-accent) 12%, transparent)
+    ),
+    /* 玻璃底：上亮下暗的低 alpha 渐变，桌面内容压暗柔化后隐约透出 */
     linear-gradient(
       180deg,
       color-mix(in srgb, var(--aicss-surface) 84%, transparent),
       color-mix(in srgb, var(--aicss-surface) 64%, transparent)
     );
-  /* 透明窗口不启用 backdrop-filter：采样不到背后内容，部分版本会输出暗色矩形 */
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--color-white) 55%, transparent),
     inset 0 0 0 1px color-mix(in srgb, var(--color-white) 12%, transparent),
