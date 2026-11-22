@@ -1,0 +1,192 @@
+"""参考视频逆向拆解工具（rea-video CLI，设备端执行）。
+
+用途
+----
+对标账号 / 参考视频的**逐镜头制作方式反解**：镜头切分、实拍/AI/3D/代码判定、
+相机与调光、字幕时间轴、音效与卡拍、以及按目标模型排的复刻方案。与
+`video_analyze`（多帧描述）互补：后者看「画面里有什么」，本工具看「这条片子
+是怎么做出来的、怎么复刻」。
+
+为什么在设备端跑
+----------------
+rea-video 依赖 ffmpeg + onnxruntime + 首次下载约 216MB 音轨分离模型；放服务端
+容器会显著增重并抢 CPU。用户电脑本就承担渲染类重任务（与 `video_finish` 同
+一策略）。设备未安装时返回可读安装指引，不静默失败。
+
+输出
+----
+- `VIDEO.md` 前 4000 字符（Agent 分层读格式，卡片+概览，约 2k token）；
+- 设备侧输出目录（含 report.html/report.md、breakdown.json、storyboard.jpg、
+  packaging/ 字幕包、stems/ 分离音轨）。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import shlex
+from typing import Any
+from uuid import uuid4
+
+from langchain_core.tools import BaseTool
+from pydantic import BaseModel, Field
+
+from ..worker_client import call_host_worker
+
+logger = logging.getLogger(__name__)
+
+_INSTALL_HINT = (
+    "设备上未安装 rea-video。请先在桌面端终端执行一次：\n"
+    "  pip install \"rea-video[ocr]\"\n"
+    "（需要 Python ≥3.10 与 ffmpeg；首次运行会自动下载约 216MB 音轨分离模型）\n"
+    "然后重试。"
+)
+
+
+class VideoDeconstructInput(BaseModel):
+    video: str = Field(
+        ...,
+        description=(
+            "参考视频：http(s) URL，或设备本机可访问的文件路径。"
+            "知识库素材请先通过 file_center/os_file_task 落到设备后再传路径。"
+        ),
+    )
+    lang: str = Field(default="zh", description="报告语言：zh / en")
+    timeout_seconds: int = Field(
+        default=600, description="拆解超时秒数（30 秒视频约 1 分钟；长视频建议 900+）"
+    )
+
+
+def _build_command(*, video: str, run_dir: str, lang: str) -> tuple[str, str]:
+    """构造设备端执行脚本，返回 (script, 输入说明)。纯函数便于单测。"""
+    lang_value = "en" if str(lang or "").strip().lower() == "en" else "zh"
+    quoted_dir = shlex.quote(run_dir)
+    is_url = video.lower().startswith(("http://", "https://"))
+    if is_url:
+        quoted_url = shlex.quote(video)
+        input_path = f"{run_dir}/input." + (
+            "mov" if ".mov" in video.lower().split("?")[0] else "mp4"
+        )
+        prep = f'curl -L --fail --silent --show-error -o {shlex.quote(input_path)} {quoted_url}'
+        note = "url"
+    else:
+        input_path = video
+        prep = ":"
+        note = "path"
+    decompose_line = (
+        f"rea-video decompose {shlex.quote(input_path)} -o \"$DIR\" --lang {lang_value}"
+        ' > "$DIR/decompose.log" 2>&1'
+        ' || { echo __REA_FAILED__; tail -n 20 "$DIR/decompose.log"; exit 4; }'
+    )
+    script = "\n".join(
+        [
+            "set -e",
+            f"DIR={quoted_dir}",
+            'mkdir -p "$DIR"',
+            "command -v rea-video >/dev/null 2>&1 || { echo __REA_VIDEO_MISSING__; exit 3; }",
+            prep,
+            decompose_line,
+            'head -c 4000 "$DIR/VIDEO.md"',
+        ]
+    )
+    return script, note
+
+
+class VideoDeconstructTool(BaseTool):
+    name: str = "video_deconstruct"
+    description: str = (
+        "逆向拆解一条参考视频是怎么做出来的（逐镜头）：镜头切分、实拍/AI/3D/代码判定、"
+        "相机与打光、字幕时间轴与样式、音效与卡拍、以及可执行的复刻方案。"
+        "用户给出对标视频/参考视频，问「这条怎么做的 / 是不是 AI / 怎么复刻 / 做一条同款」时用它。"
+        "在用户桌面端执行（需已安装 rea-video CLI）；返回拆片包 VIDEO.md 摘要与报告目录。"
+        "只做拆解、不出片；复刻仍用 video_finish 等创作工具。"
+    )
+    args_schema: type[BaseModel] = VideoDeconstructInput
+    requester: str = ""
+    device_id: str = ""
+
+    def _run(self, **kwargs: Any) -> str:
+        video = str(kwargs.get("video") or "").strip()
+        if not video:
+            return json.dumps({"ok": False, "error": "video 不能为空"}, ensure_ascii=False)
+        try:
+            timeout_seconds = int(kwargs.get("timeout_seconds") or 600)
+        except (TypeError, ValueError):
+            timeout_seconds = 600
+        timeout_seconds = max(60, min(timeout_seconds, 1800))
+
+        run_dir = f"$HOME/yujianwo-rea/{uuid4().hex[:12]}"
+        script, note = _build_command(
+            video=video, run_dir=run_dir, lang=str(kwargs.get("lang") or "zh")
+        )
+
+        payload = {
+            "command": script,
+            "shell": "gitbash",
+            "timeout_seconds": timeout_seconds,
+            "requester": self.requester or str(kwargs.get("requester") or ""),
+            "device_id": self.device_id or str(kwargs.get("device_id") or ""),
+        }
+        try:
+            result = call_host_worker(
+                payload,
+                purpose="/exec",
+                error_prefix="拆解参考视频失败",
+                timeout=max(90, timeout_seconds + 60),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("video_deconstruct 调用设备失败", exc_info=True)
+            return json.dumps(
+                {"ok": False, "error": f"调用桌面端失败：{exc}"}, ensure_ascii=False
+            )
+
+        stdout = str(result.get("stdout") or "")
+        exit_code = result.get("exit_code")
+        if "__REA_VIDEO_MISSING__" in stdout:
+            return json.dumps(
+                {"ok": False, "error": _INSTALL_HINT, "needs_install": True},
+                ensure_ascii=False,
+            )
+        if "__REA_FAILED__" in stdout:
+            detail = stdout.split("__REA_FAILED__", 1)[-1].strip()
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": "rea-video 拆解失败，请查看日志",
+                    "detail": detail[:1500],
+                    "out_dir": run_dir,
+                },
+                ensure_ascii=False,
+            )
+        if not result.get("ok") or (exit_code not in (None, 0)):
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": str(result.get("error") or "拆解未完成")[:300],
+                    "detail": stdout[-800:],
+                    "out_dir": run_dir,
+                },
+                ensure_ascii=False,
+            )
+
+        text = stdout.strip()
+        return json.dumps(
+            {
+                "ok": True,
+                "input_kind": note,
+                "out_dir": run_dir,
+                "video_md": text[:4000],
+                "truncated": len(text) >= 4000,
+            },
+            ensure_ascii=False,
+        )
+
+    async def _arun(self, **kwargs: Any) -> str:
+        return self._run(**kwargs)
+
+
+def video_deconstruct(**kwargs: Any) -> BaseTool:
+    return VideoDeconstructTool(
+        requester=str(kwargs.get("requester") or ""),
+        device_id=str(kwargs.get("device_id") or ""),
+    )

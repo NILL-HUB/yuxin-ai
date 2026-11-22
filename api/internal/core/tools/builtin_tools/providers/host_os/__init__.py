@@ -10,6 +10,7 @@ from .os_notify import os_notify
 from .os_disk_cleanup import os_disk_cleanup
 from .os_app_mover import os_app_mover
 from .os_disk_defrag import os_disk_defrag
+from .video_deconstruct import video_deconstruct
 
 __all__ = [
     "os_file_task",
@@ -24,4 +25,5 @@ __all__ = [
     "os_disk_cleanup",
     "os_app_mover",
     "os_disk_defrag",
+    "video_deconstruct",
 ]
