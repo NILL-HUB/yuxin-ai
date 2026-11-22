@@ -1269,7 +1269,15 @@ class FunctionCallAgent(BaseAgent):
                         tool_args=tool_call.get("args"),
                         duration_ms=int(status.get("duration_ms") or 0),
                     )
-                    final_display.update({"background": True, "task_id": task_id})
+                    final_display.update(
+                        {
+                            "background": True,
+                            "task_id": task_id,
+                            # 后台任务统一用终端卡渲染（输出预览 + 任务 ID + 继续/停止），
+                            # 否则非 os_terminal 的长任务终态会退化成无输出的通用卡
+                            "tool_kind": "terminal",
+                        }
+                    )
                     final_thought = build_tool_progress_thought(
                         task_id=state["task_id"],
                         event_id=event_id,

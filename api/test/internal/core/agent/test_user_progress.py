@@ -611,6 +611,28 @@ class TestBackgroundProgress:
         assert payload["task_id"] == "bg-123"
         assert payload["partial"] is True
 
+    def test_any_tool_background_result_renders_as_background_card(self):
+        """非终端工具（如视频拆解）返回 background+task_id 也要走后台卡。
+
+        否则长任务的启动/终态卡片会丢掉 task_id 与输出预览 —— 用户既看不到
+        进度，也无法在卡片上停止任务。
+        """
+        payload = build_tool_display_payload(
+            "video_deconstruct",
+            json.dumps(
+                {
+                    "ok": True,
+                    "background": True,
+                    "task_id": "t-777",
+                    "status": "running",
+                },
+                ensure_ascii=False,
+            ),
+        )
+        assert payload["tool_kind"] == "terminal"
+        assert payload["background"] is True
+        assert payload["task_id"] == "t-777"
+
 
 class TestNarrationPayload:
     """第一人称叙述载荷：思考/记忆/计划/执行的结构化事实。"""

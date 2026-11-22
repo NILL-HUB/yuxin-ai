@@ -256,6 +256,12 @@ def _resolve_vlm_env() -> dict[str, str]:
             "REA_VLM_BASE_URL": base,
             "REA_VLM_API_KEY": api_key,
             "REA_VLM_MODEL": model,
+            # rea-video 默认把视频片段当 `image_url` 发（部分网关接受、qwen 会报
+            # 「image format is illegal」）→ 显式指定 video_url；模型不支持时会自动
+            # 回退到「只发关键帧」，不会中断拆解。
+            "REA_VLM_VIDEO_PART": "video_url",
+            # 单次 VLM 判定超时：qwen 处理视频片段较慢，240s 内没结果按失败重试
+            "REA_VLM_TIMEOUT": "240",
         }
     except Exception:  # noqa: BLE001 - 未配置 VLM 不应阻断拆解
         logger.warning("读取 vision_analyze 模型/密钥失败，本次拆解不使用 VLM", exc_info=True)

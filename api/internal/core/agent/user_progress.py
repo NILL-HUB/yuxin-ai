@@ -500,18 +500,21 @@ def build_tool_display_payload(
     cwd = str(payload.get("working_dir") or payload.get("cwd") or args.get("working_dir") or "")
     shell = str(payload.get("shell") or args.get("shell") or "")
 
+    # 后台任务「启动成功」：任何工具（不只终端类）返回 background+task_id 都走后台渲染
+    # （任务 ID + 输出预览 + 停止按钮）。若按工具名过滤，视频拆解/批量渲染这类长任务的
+    # 启动卡片会丢掉 task_id —— 用户既看不到进度，也无法在卡片上停止任务。
+    if payload.get("background") and str(payload.get("status") or "") == "running":
+        return _display_fields(
+            tool_kind="terminal",
+            background=True,
+            task_id=str(payload.get("task_id") or ""),
+            command=_truncate_text(_redact_command(command), _COMMAND_PREVIEW_MAX_CHARS),
+            cwd=_truncate_text(cwd, 300),
+            shell=_truncate_text(shell, 40),
+            summary="后台任务已启动",
+        )
+
     if kind in {"terminal", "sandbox"}:
-        # 后台任务「启动成功」的结果体：命令还没跑完，不能按终态渲染成「命令执行完成」。
-        if payload.get("background") and str(payload.get("status") or "") == "running":
-            return _display_fields(
-                tool_kind=kind,
-                background=True,
-                task_id=str(payload.get("task_id") or ""),
-                command=_truncate_text(_redact_command(command), _COMMAND_PREVIEW_MAX_CHARS),
-                cwd=_truncate_text(cwd, 300),
-                shell=_truncate_text(shell, 40),
-                summary="后台任务已启动",
-            )
         stdout = payload.get("stdout") or payload.get("output") or ""
         stderr = payload.get("stderr") or ""
         preview, output_lines, truncated = _tail_output(
