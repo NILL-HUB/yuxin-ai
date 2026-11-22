@@ -867,6 +867,7 @@ watch(
 
     try {
       await reloadAssistantMessages(true, selectedConversationId.value)
+      await probeActiveRun(selectedConversationId.value)
       await loadSelectedConversationName(selectedConversationId.value)
       await loadExecutionLocation(selectedConversationId.value)
       await nextTick(() => scrollChatToBottom())
