@@ -2222,7 +2222,7 @@ start(kb_name/topic/duration/aspect/requirements)
 | 失败语义 | 图文笔记 / 登录失效 → `error=video_not_found` + 可读 hint；桌面端未开 → `unavailable=true`；不编造直链 |
 | 下游 | `video_deconstruct`（逐镜头拆解）/ `video_style_learn`（学风格）；助手纪律 4c 规定这条路径，禁止用 `web_extract` / `browser_action` / `os_terminal` 抓笔记页或猜直链 |
 
-`video_deconstruct` 的默认参数按实测耗时收口（52.9 秒 / 7 镜头视频实测 decompose 103.2s）：
+`video_deconstruct` 的默认参数按实测耗时收口（52.9 秒 / 7 镜头视频，默认路径 129.8s 完成）：
 
 | 参数 | 默认 | 原因 |
 | --- | --- | --- |
