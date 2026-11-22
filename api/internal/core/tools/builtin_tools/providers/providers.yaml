@@ -224,7 +224,7 @@
   created_at: 1789000000
 - name: platform_tools
   label: 内容平台
-  description: 内容平台（小红书等）登录态：查状态、引导扫码登录
+  description: 内容平台（小红书等）登录态：扫码登录与状态、我的作品、草稿保存与发布、以及把单条笔记链接解析成可下载的视频直链
   icon: icon.png
   background: "#FDE68A"
   category: other
