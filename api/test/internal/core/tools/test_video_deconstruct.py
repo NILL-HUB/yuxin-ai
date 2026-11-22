@@ -121,9 +121,27 @@ def test_run_uses_vlm_env_when_available():
         MODULE + "._resolve_vlm_env",
         return_value={"REA_VLM_BASE_URL": "u", "REA_VLM_API_KEY": "k", "REA_VLM_MODEL": "m"},
     ):
-        data = json.loads(tool._run(video="/d/videos/ref.mp4"))
+        data = json.loads(tool._run(video="/d/videos/ref.mp4", use_vlm=True))
     assert data["ok"] is True
     assert "--vlm" in captured["command"]
+
+
+def test_run_skips_vlm_by_default():
+    """默认关 VLM：当前 vision_analyze 模型慢，多镜头会超设备端 300s 上限。"""
+    tool = VideoDeconstructTool(requester="acc-1")
+    captured = {}
+
+    def fake_worker(payload, **kwargs):
+        captured["command"] = payload.get("command") or ""
+        return {"ok": True, "stdout": "# VIDEO.md", "exit_code": 0}
+
+    with patch(MODULE + ".call_host_worker", side_effect=fake_worker), patch(
+        MODULE + "._resolve_vlm_env"
+    ) as resolver:
+        data = json.loads(tool._run(video="/d/videos/ref.mp4"))
+    assert data["ok"] is True
+    assert "--vlm" not in captured["command"]
+    resolver.assert_not_called()
 
 
 def test_build_command_defaults_to_no_packaging():

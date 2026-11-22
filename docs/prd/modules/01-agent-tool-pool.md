@@ -2226,7 +2226,7 @@ start(kb_name/topic/duration/aspect/requirements)
 
 | 参数 | 默认 | 原因 |
 | --- | --- | --- |
-| `use_vlm` | `true` | 无 VLM 时实拍素材会被误判为 AI（置信度仅 0.4–0.6）；VLM 从 `vision_analyze` + 模型池取（`_resolve_vlm_env`），未配置自动降级 |
+| `use_vlm` | `false` | 无 VLM 时实拍素材可能被判为 AI（置信度仅 0.4–0.6）；但当前 `vision_analyze` 绑定的 `qwen3.8-omni-flash` 单次画面判定实测 read timeout >4 分钟，开 VLM 必然超 300s。**默认关**，管理员确认 `vision_analyze` 换成快速视觉模型后再开；VLM 从 `vision_analyze` + 模型池取（`_resolve_vlm_env`），未配置自动降级 |
 | `max_vlm_shots` | `4` | VLM 每次 10–60s，是长尾耗时主因；镜头多时先看最不确定的 |
 | `packaging` | `false` | 逐句字幕 OCR 在长视频上多花约 100s（首版因此超 240s 被杀），需要字幕样式时再开 |
 | `moments` | `false` | 特殊时刻额外 3–5 次 VLM 调用 |

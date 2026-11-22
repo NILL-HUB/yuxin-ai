@@ -33,7 +33,7 @@
 ### P1 工具层：`video_deconstruct`（本轮已封装）
 
 - 位置：`host_os` provider（设备执行），新增 `video_deconstruct` 工具；
-- 入参：`video`（http URL 或设备本地路径）、`lang`（zh/en）、`use_vlm`（默认 true，从公共 AI 配置 `vision_analyze` + 模型池解密 key）、`max_vlm_shots`（默认 4）、`moments`（默认 false）、`packaging`（默认 false，OCR 慢）、`timeout_seconds`；
+- 入参：`video`（http URL 或设备本地路径）、`lang`（zh/en）、`use_vlm`（**默认 false**；确认 `vision_analyze` 已绑定快速视觉模型后再开，开启后从模型池解密 key）、`max_vlm_shots`（默认 4）、`moments`（默认 false）、`packaging`（默认 false，OCR 慢）、`timeout_seconds`；
 - 执行（设备端 gitbash）：
   1. 检查 `rea-video` 是否安装（未装返回可读错误 + 安装命令）；
   2. URL 素材先 `curl -L` 落到设备 `~/yujianwo-rea/<uuid>/input.mp4`；

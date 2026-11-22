@@ -53,8 +53,13 @@ class VideoDeconstructInput(BaseModel):
     )
     lang: str = Field(default="zh", description="报告语言：zh / en")
     use_vlm: bool = Field(
-        default=True,
-        description="是否启用平台视觉模型做画面判定（从公共 AI 配置的 vision_analyze 取；关闭则只用像素统计，准确率明显下降）",
+        default=False,
+        description=(
+            "是否启用平台视觉模型做画面判定。默认关：从公共 AI 配置的 vision_analyze "
+            "取模型时，若当前视觉模型较慢（单次画面判定 >1 分钟），多镜头会超过设备端 "
+            "300 秒执行上限而超时；确认 vision_analyze 已绑定快速视觉模型后再开启，"
+            "可显著提升实拍/AI 判定准确率"
+        ),
     )
     max_vlm_shots: int = Field(
         default=4,
@@ -228,7 +233,8 @@ class VideoDeconstructTool(BaseTool):
         run_dir = f"/yujianwo-rea/{run_id}"
         display_dir = f"$HOME/yujianwo-rea/{run_id}"
         use_vlm = kwargs.get("use_vlm")
-        use_vlm = True if use_vlm is None else bool(use_vlm)
+        # 默认关：当前 vision_analyze 模型较慢，多镜头 VLM 判定会超过设备端 300s 上限
+        use_vlm = False if use_vlm is None else bool(use_vlm)
         vlm_env = _resolve_vlm_env() if use_vlm else {}
         script, note = _build_command(
             video=video,
