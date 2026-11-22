@@ -78,9 +78,22 @@ def _build_command(*, video: str, run_dir: str, lang: str) -> tuple[str, str]:
         ' > "$DIR/decompose.log" 2>&1'
         ' || { echo __REA_FAILED__; tail -n 20 "$DIR/decompose.log"; exit 4; }'
     )
+    # 设备 worker 的 PATH 通常不含用户级 Python Scripts（pip --user 安装位置）：
+    # 幂等注入常见目录，避免「明明装了却报未安装」。
+    path_probe = "\n".join(
+        [
+            'for d in "$HOME/AppData/Roaming/Python/Python313/Scripts" '
+            '"$HOME/AppData/Roaming/Python/Python312/Scripts" '
+            '"/c/Python313/Scripts" "$HOME/.local/bin" "$HOME/bin"; do',
+            '  if [ -d "$d" ]; then case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH";; esac; fi',
+            "done",
+            "export PATH",
+        ]
+    )
     script = "\n".join(
         [
             "set -e",
+            path_probe,
             f"DIR={quoted_dir}",
             'mkdir -p "$DIR"',
             "command -v rea-video >/dev/null 2>&1 || { echo __REA_VIDEO_MISSING__; exit 3; }",
