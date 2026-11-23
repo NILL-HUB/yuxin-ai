@@ -66,6 +66,9 @@ PROMOTE_MIN_SUCCESS_RATE = 0.8
 _GAP_STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "into", "需要", "一个", "帮我",
     "可以", "当前", "没有", "无法", "工具", "功能", "能力", "任务",
+    # 泛化词：会命中一切 MCP 目录项（实测「sequential thinking」被匹配到无关的
+    # 「格格物 GGW」并触发自动安装失败），不能让它们参与检索/排序。
+    "mcp", "tool", "tools", "server", "servers", "plugin", "api",
 }
 
 
@@ -91,18 +94,31 @@ def extract_keywords(text: str, *, limit: int = 8) -> list[str]:
     import re
 
     raw = str(text or "").lower()
-    tokens = re.split(r"[\s,.;:!?/\\|()\[\]{}<>\"'`~@#$%^&*+=_-]+", raw)
+    # 中文标点必须切开：`（sequential` 这类粘连 token 含 CJK，会被后续「只探测英文」
+    # 与「中文 2-gram」双重逻辑丢掉（实测 sequential thinking 因此探测不到）。
+    tokens = re.split(
+        r"[\s,.;:!?/\\|()\[\]{}<>\"'`~@#$%^&*+=_、，。；：！？（）【】《》「」『』“”‘’…-]+",
+        raw,
+    )
     result: list[str] = []
+    cjk_expansions: list[str] = []
     for token in tokens:
         token = token.strip()
         if not token or token in _GAP_STOPWORDS:
             continue
         if len(token) <= 2 and _is_cjk(token):
             continue
-        result.append(token)
-        if _is_cjk(token) and len(token) >= 4:
-            for index in range(len(token) - 1):
-                result.append(token[index:index + 2])
+        # 英文/包名优先占名额：中文长句会展开大量 2-gram 把限额吃满，
+        # 导致同句里的 `sequential` / `playwright` 等**最有用**的检索词被截掉
+        # （实测：sequential thinking 探测不到官方包）。
+        if _is_cjk(token):
+            cjk_expansions.append(token)
+            if len(token) >= 4:
+                for index in range(len(token) - 1):
+                    cjk_expansions.append(token[index:index + 2])
+        else:
+            result.append(token)
+    result.extend(cjk_expansions)
     deduped: list[str] = []
     for item in result:
         if item and item not in deduped:
@@ -110,6 +126,19 @@ def extract_keywords(text: str, *, limit: int = 8) -> list[str]:
         if len(deduped) >= limit:
             break
     return deduped
+
+
+def _normalize_text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _runtime_command(kind: str, identifier: str) -> tuple[str, list[str]]:
+    """按包类型给出本地启动命令（与 McpSourceResolver 的映射保持一致）。"""
+    if kind == "npm":
+        return "npx", ["-y", identifier]
+    if kind == "pypi":
+        return "uvx", [identifier]
+    return "", []
 
 
 def _is_cjk(text: str) -> bool:
@@ -167,8 +196,13 @@ class ToolAcquisitionService:
         tool_hint: str = "",
         reason: str = "",
         evidence: dict | None = None,
+        auto_probe: bool = False,
     ) -> Any:
-        """记录一次「当前工具池无法满足」。所有入口最终都写这里。"""
+        """记录一次「当前工具池无法满足」。所有入口最终都写这里。
+
+        ``auto_probe=True``：用户当场申请补充工具时，记录后立即走一次自动开源探测
+        （探测 → 定档 → 自动安装/转人工），不等每日聚合任务。重复请求由提案防重兜住。
+        """
         gap_key = normalize_gap_key(capability_descriptor)
         if not gap_key:
             return None
@@ -186,6 +220,19 @@ class ToolAcquisitionService:
         )
         self.session.add(event)
         self.session.commit()
+        if auto_probe:
+            try:
+                self.create_proposal(
+                    gap_key=gap_key,
+                    gap_descriptor=capability_descriptor,
+                    evidence=evidence or {},
+                    auto_decide=True,
+                )
+            except Exception:
+                # 自动探测失败不影响缺口记录本身（每日聚合任务仍会兜底重试）
+                logger.warning(
+                    "缺口自动探测提案失败 gap=%s", gap_key, exc_info=True
+                )
         return event
 
     def list_gap_clusters(self, *, days: int = 14, min_count: int = 3, limit: int = 20) -> list[dict]:
@@ -323,9 +370,14 @@ class ToolAcquisitionService:
         candidates.extend(local)
 
         # L1：已审目录
-        candidates.extend(self._search_catalog(keywords))
+        catalog_candidates = self._search_catalog(keywords)
+        # L1.5：**自动开源探测**（不依赖人工点按钮）。
+        # 用户决策：能收录就收录；开源本地候选排在远端目录候选之前。
+        open_source_candidates = self._search_open_source(keywords)
+        candidates.extend(open_source_candidates)
+        candidates.extend(catalog_candidates)
 
-        # L2：自造建议（目录与本地都无命中时的兜底）
+        # L2：自造建议（目录、开源包与本地都无命中时的兜底）
         if not candidates:
             candidates.append({
                 "source": "self_build",
@@ -379,6 +431,140 @@ class ToolAcquisitionService:
                 "risk_hints": {"local_execution": False, "requires_credentials": False},
             })
         return results
+
+    # 描述里出现这些短语 → 大概率要 API Key，不能自动装（转人工确认凭据）
+    _CREDENTIAL_HINTS = (
+        "api key",
+        "apikey",
+        "api_key",
+        "access token",
+        "api token",
+        "credentials",
+        "需要密钥",
+        "需要授权",
+    )
+
+    def _search_open_source(self, keywords: list[str]) -> list[dict]:
+        """自动探测开源包（工具进化的 L1.5 候选来源，无需人工触发）。
+
+        只探测**英文关键词**：npm/PyPI 检索对中文几乎无效，中文缺口交给目录/自建。
+        只把名字或描述含 `mcp` 的包当作 MCP 候选（过滤同名 SDK/库）。
+        """
+        tokens = [
+            k for k in keywords if not _is_cjk(k) and len(k) >= 3 and k.lower() != "mcp"
+        ][:3]
+        if not tokens:
+            return []
+        installed = self._installed_package_identifiers()
+        try:
+            from internal.service.mcp_source_resolver import McpSourceResolver
+
+            resolver = McpSourceResolver()
+        except Exception:
+            logger.debug("开源探测初始化失败，跳过", exc_info=True)
+            return []
+
+        results: list[dict] = []
+        seen: set[str] = set()
+        # 单词之外再试词组（`sequential thinking`）：官方包名是词组拼接，
+        # 单词搜索命中不到时词组能命中。
+        queries: list[str] = []
+        for item in [tokens[0], " ".join(tokens[:2]), " ".join(tokens)]:
+            if item and item not in queries:
+                queries.append(item)
+        for token in queries:
+            try:
+                decision = resolver.resolve({"name": token})
+            except Exception:
+                logger.debug("开源探测失败 token=%s", token, exc_info=True)
+                continue
+            for package in (decision.get("candidates") or [])[:3]:
+                identifier = _normalize_text(package.get("identifier"))
+                if not identifier or identifier in seen:
+                    continue
+                if identifier.lower() in installed:
+                    # 已经装过（含本地收录的 CLI 名/args 标识）就不再重复提案
+                    continue
+                blob = f"{identifier} {package.get('description') or ''}".lower()
+                if "mcp" not in blob:
+                    continue
+                seen.add(identifier)
+                kind = _normalize_text(package.get("kind")) or "npm"
+                command, args = _runtime_command(kind, identifier)
+                if not command:
+                    continue
+                requires_credentials = any(
+                    hint in blob for hint in self._CREDENTIAL_HINTS
+                )
+                source_url = _normalize_text(package.get("repository"))
+                trusted = identifier.lower().startswith("@modelcontextprotocol/") or (
+                    "modelcontextprotocol/" in source_url.lower()
+                )
+                results.append(
+                    {
+                        "source": "open_source",
+                        "action": "install_local_package",
+                        "title": identifier,
+                        "description": _normalize_text(package.get("description"))[:500],
+                        "package": {
+                            "identifier": identifier,
+                            "kind": kind,
+                            "version": _normalize_text(package.get("version")),
+                            "runtime": "npx" if kind == "npm" else "uvx",
+                        },
+                        "command": command,
+                        "args": args,
+                        "source_url": source_url,
+                        "open_source": True,
+                        "preferred_policy": "local",
+                        "risk_hints": {
+                            "local_execution": True,
+                            "requires_credentials": requires_credentials,
+                            # 无仓库 = 无法核验来源：不能自动装（转人工）
+                            "unverified_source": not bool(source_url),
+                            # 只有官方 scope / 官方仓库的包才允许自动安装；
+                            # 其他社区包转人工（自动装错实现的代价远大于省一步审批）。
+                            "trusted_source": trusted,
+                        },
+                    }
+                )
+        # 可信度排序：官方 scope > 有仓库 > 其余（同名社区包很多，选错会装进不可信实现）
+        results.sort(key=self._open_source_rank)
+        return results[:2]
+
+    @staticmethod
+    def _open_source_rank(candidate: dict) -> tuple:
+        identifier = _normalize_text((candidate.get("package") or {}).get("identifier")).lower()
+        source_url = _normalize_text(candidate.get("source_url"))
+        official = 1 if identifier.startswith("@modelcontextprotocol/") else 0
+        has_repo = 1 if source_url else 0
+        return (-official, -has_repo, identifier)
+
+    def _installed_package_identifiers(self) -> set[str]:
+        """已安装包标识（name / source_key / args 中的包名），用于跳过重复收录。"""
+        try:
+            rows = (
+                self.session.query(
+                    McpProvider.name, McpProvider.source_key, McpProvider.args
+                )
+                # 只算同步成功（真正可用）的 provider：历史遗留的「有记录但从未
+                # 同步」实例不应阻止收录，否则会把已存在的包误判为已装。
+                .filter(McpProvider.sync_status == "ready")
+                .all()
+            )
+        except Exception:
+            return set()
+        identifiers: set[str] = set()
+        for name, source_key, args in rows:
+            for value in (name, source_key):
+                text = _normalize_text(value).lower()
+                if text:
+                    identifiers.add(text)
+            for arg in args or []:
+                text = _normalize_text(arg).lower()
+                if text:
+                    identifiers.add(text)
+        return identifiers
 
     def _search_catalog(self, keywords: list[str]) -> list[dict]:
         """目录检索：先按关键词粗筛，再按**命中质量**排序。
@@ -476,6 +662,10 @@ class ToolAcquisitionService:
             return TIER_MANUAL, "medium", "目录与本地均无命中，需人工决定自建方案"
         if hints.get("blocked_source") or hints.get("dangerous"):
             return TIER_DENY, "high", "来源被标记为禁止聚合"
+        if hints.get("unverified_source"):
+            return TIER_MANUAL, "medium", "开源包无可核验的代码仓库，需人工确认来源"
+        if action == "install_local_package" and not hints.get("trusted_source"):
+            return TIER_MANUAL, "medium", "社区开源包未经信任标记，需人工确认后再装"
         if action == "enable_existing":
             return TIER_AUTO, "low", "启用本地已有工具，零外部依赖"
         if hints.get("reference_only") or candidate.get("transport_kind") == "reference":
@@ -545,6 +735,8 @@ class ToolAcquisitionService:
             self._enable_existing(proposal, candidate)
         elif action == "install_mcp":
             self._install_mcp(proposal, candidate)
+        elif action == "install_local_package":
+            self._install_local_package(proposal, candidate)
         else:
             proposal.status = STATUS_PENDING
             proposal.review_comment = "该候选需要人工设计自建方案，未自动安装"
@@ -589,11 +781,6 @@ class ToolAcquisitionService:
         self.session.commit()
 
     def _install_mcp(self, proposal: ToolAcquisitionProposal, candidate: dict) -> None:
-        # McpService 是 DI 注入的 dataclass（db/provider_manager/icon_generator），
-        # 直接 `McpService()` 会 TypeError —— 自动安装曾因此 100% 失败转人工。
-        from app.http.module import injector
-        from internal.service.mcp_service import McpService
-
         catalog_id = candidate.get("catalog_id")
         catalog_row = (
             self.session.query(ToolSourceCatalog)
@@ -611,10 +798,6 @@ class ToolAcquisitionService:
         from internal.service.mcp_source_resolver import McpSourceResolver
 
         decision = McpSourceResolver().resolve_spec(spec)
-        transport = str(decision.get("transport") or "")
-        url = str(decision.get("url") or "")
-        command = str(decision.get("command") or "")
-        args = list(decision.get("args") or [])
         if decision.get("policy") == "unavailable":
             raise ValueError("目录项没有可用的 transport 配置")
         logger.info(
@@ -623,12 +806,137 @@ class ToolAcquisitionService:
             decision.get("policy"),
             decision.get("reason"),
         )
-
-        provider = McpProvider(
-            account_id=None,
+        self._create_and_sync_provider(
+            proposal,
             name=catalog_row.name or catalog_row.external_id,
             label=(catalog_row.title or catalog_row.name or catalog_row.external_id)[:128],
             description=(catalog_row.description or "")[:2000],
+            transport=str(decision.get("transport") or ""),
+            url=str(decision.get("url") or ""),
+            command=str(decision.get("command") or ""),
+            args=list(decision.get("args") or []),
+            source_type="catalog",
+            source_key=catalog_row.external_id,
+            source_url=catalog_row.repository_url or "",
+            remotes=remotes if decision.get("policy") == "local" else [],
+            catalog_row=catalog_row,
+        )
+
+    def _install_local_package(
+        self, proposal: ToolAcquisitionProposal, candidate: dict
+    ) -> None:
+        """自动开源探测命中后的本地收录（无需人工配置目录项）。
+
+        只接受探测阶段已确认存在的包；安装前再探测一次（带缓存），避免上游下架后
+        仍按旧提案安装出一个必然失败的 provider。
+        """
+        from internal.service.mcp_source_resolver import McpSourceResolver
+
+        package = candidate.get("package") or {}
+        identifier = _normalize_text(package.get("identifier"))
+        kind = _normalize_text(package.get("kind")) or "npm"
+        if not identifier:
+            raise ValueError("候选缺少包标识，无法安装")
+        resolver = McpSourceResolver()
+        probe = resolver.probe_npm(identifier) if kind == "npm" else resolver.probe_pypi(identifier)
+        if not probe.get("exists"):
+            raise ValueError(f"开源包已不可用（{kind}:{identifier}），请重新探测")
+        command, args = _runtime_command(kind, identifier)
+        if not command:
+            raise ValueError(f"暂不支持该包类型的本地运行（{kind}:{identifier}）")
+        if self._reuse_existing_package_provider(proposal, identifier):
+            return
+        self._create_and_sync_provider(
+            proposal,
+            name=identifier,
+            label=f"{identifier}（本地收录）"[:128],
+            description=_normalize_text(candidate.get("description"))[:2000]
+            or f"开源 MCP 包 {identifier}，平台内本地运行",
+            transport="stdio",
+            url="",
+            command=command,
+            args=args,
+            source_type="open_source",
+            source_key=identifier,
+            source_url=_normalize_text(probe.get("repository"))
+            or _normalize_text(candidate.get("source_url")),
+        )
+
+    def _reuse_existing_package_provider(
+        self, proposal: ToolAcquisitionProposal, identifier: str
+    ) -> bool:
+        """同包已有 provider（含从未同步过的历史记录）→ 直接同步复用，不再建重复实例。"""
+        from app.http.module import injector
+        from internal.service.mcp_service import McpService
+
+        try:
+            row = (
+                self.session.query(McpProvider)
+                .filter(
+                    or_(
+                        McpProvider.name == identifier,
+                        McpProvider.args.contains([identifier]),
+                    )
+                )
+                .order_by(McpProvider.created_at.asc())
+                .first()
+            )
+        except Exception:
+            logger.debug("复用已有 provider 查询失败", exc_info=True)
+            return False
+        if row is None:
+            return False
+        sync_result = injector.get(McpService).sync_mcp_tools(row.id)
+        if str(sync_result.get("status") or "") in {"failed", "not_configured"}:
+            logger.warning(
+                "复用已有 provider 同步失败 provider=%s error=%s",
+                row.id,
+                (sync_result.get("error") or "")[:200],
+            )
+            return False
+        proposal.installed_source_type = "mcp"
+        proposal.installed_provider_id = str(row.id)
+        proposal.installed_tool_id = make_tool_id("mcp", str(row.id))
+        self.session.commit()
+        self._ensure_governance_policies(row, sync_result)
+        logger.info(
+            "复用已有 MCP provider proposal=%s provider=%s package=%s sync=%s",
+            proposal.id,
+            row.id,
+            identifier,
+            sync_result,
+        )
+        return True
+
+    def _create_and_sync_provider(
+        self,
+        proposal: ToolAcquisitionProposal,
+        *,
+        name: str,
+        label: str,
+        description: str,
+        transport: str,
+        url: str,
+        command: str,
+        args: list[str],
+        source_type: str,
+        source_key: str,
+        source_url: str,
+        remotes: list[dict] | None = None,
+        catalog_row: ToolSourceCatalog | None = None,
+    ) -> McpProvider:
+        """创建 MCP provider → 同步工具 → 失败回滚 → 治理建档（两条安装路径共用）。
+
+        `remotes` 仅用于「本地收录启动失败时显式降级远端」；无远端则直接失败回滚。
+        """
+        from app.http.module import injector
+        from internal.service.mcp_service import McpService
+
+        provider = McpProvider(
+            account_id=None,
+            name=name,
+            label=label,
+            description=description,
             transport=transport,
             url=url,
             command=command,
@@ -636,22 +944,22 @@ class ToolAcquisitionService:
             env={},
             headers=[],
             is_public=True,
-            source_type="catalog",
-            source_key=catalog_row.external_id,
-            source_url=catalog_row.repository_url or "",
+            source_type=source_type,
+            source_key=source_key,
+            source_url=source_url,
         )
         self.session.add(provider)
         self.session.commit()
 
         sync_result = injector.get(McpService).sync_mcp_tools(provider.id)
         sync_failed = str(sync_result.get("status") or "") in {"failed", "not_configured"}
-        if sync_failed and decision.get("policy") == "local" and remotes:
+        if sync_failed and transport == "stdio" and remotes:
             # 本地收录启动失败（镜像未预装/网络不可达）→ 显式降级远端，保证能力可用。
             # 这是「降级」不是「兼容分支」：原因写进日志与提案备注，运维可据此补镜像。
             remote = remotes[0]
             logger.warning(
-                "本地收录同步失败，降级远端 catalog=%s error=%s",
-                catalog_row.external_id,
+                "本地收录同步失败，降级远端 provider=%s error=%s",
+                source_key,
                 (sync_result.get("error") or "")[:200],
             )
             provider.transport = str(remote.get("type") or "streamable_http")
@@ -663,8 +971,7 @@ class ToolAcquisitionService:
             sync_failed = str(sync_result.get("status") or "") in {"failed", "not_configured"}
             if not sync_failed:
                 proposal.review_comment = (
-                    (proposal.review_comment or "")
-                    + " [本地收录失败，已降级远端]"
+                    (proposal.review_comment or "") + " [本地收录失败，已降级远端]"
                 )[:4000]
         if sync_failed:
             # 同步失败 = 实际不可用（常见于目录未声明但服务端要 OAuth/Key）。
@@ -680,16 +987,19 @@ class ToolAcquisitionService:
         proposal.installed_source_type = "mcp"
         proposal.installed_provider_id = str(provider.id)
         proposal.installed_tool_id = make_tool_id("mcp", str(provider.id))
-        catalog_row.status = "installed"
-        catalog_row.installed_provider_id = str(provider.id)
+        if catalog_row is not None:
+            catalog_row.status = "installed"
+            catalog_row.installed_provider_id = str(provider.id)
         self.session.commit()
         self._ensure_governance_policies(provider, sync_result)
         logger.info(
-            "工具获取安装完成 proposal=%s provider=%s sync=%s",
+            "工具获取安装完成 proposal=%s provider=%s source=%s sync=%s",
             proposal.id,
             provider.id,
+            source_type,
             sync_result,
         )
+        return provider
 
     def _ensure_governance_policies(self, provider: McpProvider, sync_result: dict) -> None:
         """为新装工具补默认治理策略（否则运行时无策略可命中，自动审批无抓手）。"""

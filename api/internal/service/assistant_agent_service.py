@@ -2648,6 +2648,9 @@ class AssistantAgentService(BaseService):
                             "tool_context": tool_context or {},
                             "selected_count": 0,
                         },
+                        # 用户当场申请补充工具：立即自动探测开源包并按档位安装，
+                        # 不等每日聚合任务（每日任务仍作为兜底）。
+                        auto_probe=True,
                     )
                 except Exception:
                     logger.warning("记录能力缺口失败", exc_info=True)

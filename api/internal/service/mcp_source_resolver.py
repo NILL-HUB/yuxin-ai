@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 from urllib.parse import quote
@@ -300,12 +301,48 @@ class McpSourceResolver:
                 if probe.get("exists"):
                     candidates.append(probe)
         elif name:
-            candidates.extend(self.search_npm(name))
+            # 先按原名搜，再补一次 `<name> mcp`：npm 搜索对「MCP server」类包，
+            # 原名常被同名库/SDK 占满（实测 pdf/sqlite/time 均如此）。
+            seen: set[str] = set()
+            # 官方 scope 精确探测：搜索排序不稳定（同一关键词可能返回社区包），
+            # 自动安装不能靠运气。`sequential thinking` → server-sequential-thinking。
+            slug = "-".join(
+                part
+                for part in re.split(r"[^a-z0-9]+", name.lower())
+                if part
+            )
+            if slug:
+                for identifier in (
+                    f"@modelcontextprotocol/server-{slug}",
+                    f"@modelcontextprotocol/{slug}",
+                ):
+                    probe = self.probe_npm(identifier)
+                    if probe.get("exists") and identifier not in seen:
+                        seen.add(identifier)
+                        # 放最前：调用方可能只取前 N 个候选，官方包不能被截掉
+                        candidates.insert(0, probe)
+            # 第三路显式带上官方 scope：npm 搜索排序不稳定（实测同一关键词
+            # 有时返回社区包、有时返回官方包），自动安装不能靠运气。
+            for query in (name, f"{name} mcp", f"modelcontextprotocol {name}"):
+                for item in self.search_npm(query, size=6):
+                    identifier = str(item.get("identifier") or "")
+                    if identifier and identifier not in seen:
+                        seen.add(identifier)
+                        candidates.append(item)
             # PyPI 无搜索 API：按常见命名变体精确探测
             for variant in (name, f"mcp-server-{name}", f"{name}-mcp", f"mcp-{name}"):
                 probe = self.probe_pypi(variant)
-                if probe.get("exists"):
+                if probe.get("exists") and probe.get("identifier") not in seen:
+                    seen.add(str(probe.get("identifier") or ""))
                     candidates.append(probe)
+            # 只保留像 MCP server 的候选（名字/描述含 mcp），避免把普通 npm 库当工具
+            mcp_like = [
+                item
+                for item in candidates
+                if "mcp" in f"{item.get('identifier') or ''} {item.get('description') or ''}".lower()
+            ]
+            if mcp_like:
+                candidates = mcp_like
 
         if candidates:
             first = candidates[0]

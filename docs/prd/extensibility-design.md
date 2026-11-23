@@ -119,6 +119,17 @@ CLI 是与 `builtin` / `api_tool` / `mcp` / `skill` 并列的**独立工具来�
 
 **落地实现（2026-11-23）**：
 
+- **自动化（不靠人工点按钮）**：`ToolAcquisitionService._search_candidates` 新增 L1.5
+  「自动开源探测」——缺口收集时用英文关键词（含词组）自动查 npm/PyPI，本地候选排在
+  远端目录候选之前；用户当场 `request_more_tools` 时 `record_gap(auto_probe=True)`
+  立即起草提案（每日聚合任务仍兜底）。探测、排序、定档、安装全链路自动。
+- **信任门禁**：自动安装只允许官方 scope（`@modelcontextprotocol/*`）或官方仓库的包；
+  社区包即使有仓库也转人工；无仓库视为来源不可核验，一律转人工。安装前再探测一次，
+  上游下架则拒绝；同包已有 provider（含历史未同步实例）优先**同步复用**，不建重复实例。
+- **关键词切分修正**：中文标点（`（）` 等）纳入切分，英文/包名 token 优先占位
+  （避免中文长句的 2-gram 把 `sequential` 等检索词挤出限额）。
+
+
 - **单一权威**：`api/internal/service/mcp_source_resolver.py` 的 `McpSourceResolver`
   —— `probe_npm` / `probe_pypi` / `search_npm` / `resolve_spec` / `resolve`。
   返回 `policy=local|remote|unavailable`，调用方不得自行判断包是否存在。

@@ -230,7 +230,35 @@ UI 侧已通过「规划进度帧 + 实时耗时 + 任务胶囊」覆盖等待�
 **已知短暂现象**：MCP 自动发现失败后有 60s 冷却；若 App 发布瞬间 prewarm 失败，
 首轮对话可能暂时少这几个 MCP 工具，冷却到期后自愈（不是持久断链）。
 
-## 12. 交付物
+## 12. 自进化 × 开源探测：全自动链路（2026-11-23 晚）
+
+用户要求「工具自进化联动一键探测应该是自动的」——现在探测嵌在进化流程里：
+
+| 环节 | 自动行为 |
+| --- | --- |
+| 缺口候选收集（`_search_candidates`） | L1.5 自动探测 npm/PyPI（中英文关键词/词组），本地候选优先于远端目录 |
+| 用户当场申请补充工具 | `record_gap(auto_probe=True)` 立即起草提案，不等每日聚合 |
+| 定档 | 官方 scope/官方仓库 → B 档（自动通过+14 天观察）；社区包/无仓库 → 人工 |
+| 安装 | 安装前复探；同包已有 provider（含从未同步的）优先同步复用，不建重复实例；失败回滚 |
+| 归属 | 安装后自动补治理策略、发布到公共池（进入小钰候选） |
+
+**端到端实测**（容器内 `record_gap(auto_probe=True)`，无任何人工步骤）：
+
+- 提案：`applied` / `B` 档 / 候选 `@modelcontextprotocol/server-sequential-thinking`
+  （自动识别官方包，未被同名社区包误导）；
+- 安装：识别到已有同名 provider `sequential-thinking`（历史未同步）→ **同步复用**，
+  `sync_status=ready`、1 个工具 `sequentialthinking`；
+- 真实调用该工具返回结构化 JSON。
+
+**过程中修掉的 4 个自动化缺陷**：
+
+1. `extract_keywords` 不切中文括号 → `（sequential` 粘连 token 被丢弃，探测不到包；
+2. 中文 2-gram 先占满 8 个限额 → 英文关键词被挤掉；改为英文/包名优先；
+3. 泛化词 `mcp/tool/server` 参与目录检索 → 把「sequential thinking」匹配到无关的
+   「格格物 GGW」并自动安装失败；已加入停用词；
+4. `[0]` 候选可能被同名社区包抢占 → 增加官方 scope 精确探测（`server-<slug>`）并置前。
+
+## 13. 交付物
 
 - 版本：桌面客户端 **0.1.48**（含本轮全部前端修复；`resources/ui-dist` 与 docker `llmops-ui` 同步）
 - 后端：`llmops-api` / `llmops-celery` 已重启加载新代码（MCP 握手修复需重启才生效，`DEV_RELOAD=0`）
