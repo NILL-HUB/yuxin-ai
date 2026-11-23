@@ -117,6 +117,24 @@ CLI 是与 `builtin` / `api_tool` / `mcp` / `skill` 并列的**独立工具来�
 - **来源可审计**：provider 记录保留 `source_key` / `source_url`（开源仓库地址）与 `transport`，一眼能看出「本地收录」还是「远端托管」。
 - **Agent 收录边界**：魔搭等平台的托管 Agent 通常不提供可导出的运行时代码/权重；能收录的是其**提示词 + 工具组合 + 知识**，做法是在平台内以 App 形式重建（走 `POST /admin/agent-proposals` → 审批 → 发布），不直连其运行时。
 
+**落地实现（2026-11-23）**：
+
+- **单一权威**：`api/internal/service/mcp_source_resolver.py` 的 `McpSourceResolver`
+  —— `probe_npm` / `probe_pypi` / `search_npm` / `resolve_spec` / `resolve`。
+  返回 `policy=local|remote|unavailable`，调用方不得自行判断包是否存在。
+- **工具自动进化接入**：`ToolAcquisitionService._install_mcp` 改为走
+  `resolve_spec`（包优先）；目录打分（`_search_catalog`）改为「可本地收录优先于可直连」，
+  并把 `open_source` / `preferred_policy` / `local_execution` 带入候选与档位评估
+  （本地执行 → B 档观察期）。本地启动失败且目录同时声明远端时，显式降级远端并写日志/提案备注。
+- **admin 入口**：`POST /admin/mcp/resolve-source`
+  （`{spec} | {identifier} | {name} | {url}`，只读探测），供收录前判断「本地还是远端」。
+- **镜像预装**：`api/Dockerfile` 构建期安装 `@upstash/context7-mcp`、
+  `deepwiki-mcp`、`@antv/mcp-server-chart`；Python 包写 `api/requirements.txt`
+  （`mcp-server-fetch`）。运行时禁止依赖 `npx -y` 首次下载。
+- **收敛结果**：本地收录 4 个（context7 / deepwiki / chart / fetch），
+  远端保留 3 个且有明确理由（edgeone 需自有部署凭据、fdp_basic 无公开包、
+  jsonDiff 上游未发布同源安装包）；无同源包且低价值的 claude-think 已下线。
+
 ### 3.3 典型项目集成示例
 
 **OpenClaw（AI Agent 执行框架，25 万 star）**：

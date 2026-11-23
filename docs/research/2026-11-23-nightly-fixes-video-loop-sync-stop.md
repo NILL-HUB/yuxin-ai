@@ -201,7 +201,32 @@ UI 侧已通过「规划进度帧 + 实时耗时 + 任务胶囊」覆盖等待�
 | `context7` | `upstash/context7`（开源，托管版免部署） | 可自托管；先用远端 |
 | `fdp_basic` | 魔搭 `@dongkitchen/fdp_basic` | 先确认仓库；未开源则保留远端 |
 
-## 11. 交付物
+## 11. 远端收敛与开源探测落地（2026-11-23 下午）
+
+**开源探测单一权威**：`McpSourceResolver`（`probe_npm` / `probe_pypi` / `search_npm` /
+`resolve_spec` / `resolve`），admin 接口 `POST /admin/mcp/resolve-source`；
+工具自动进化的 `_install_mcp` 已改为「包优先」，目录打分改为「可本地收录优先」，
+本地执行候选自动进 B 档观察期。测试 `test_mcp_source_resolver.py` 7 例。
+
+**收敛结果（mcp_provider 7 个）**：
+
+| provider | 方式 | 验证 |
+| --- | --- | --- |
+| context7-local | 本地 stdio（镜像预装 `context7-mcp`） | sync 2 工具；真实调用 `resolve-library-id(vue)` 返回库信息 |
+| deepwiki-local | 本地 stdio（`deepwiki-mcp`） | sync 2 工具；真实调用返回文档索引结果 |
+| chart-local | 本地 stdio（`mcp-server-chart`） | sync 27 工具；真实调用 `generate_pie_chart` 返回图片 URL |
+| mcp-server-fetch-local | 本地 stdio（`mcp-server-fetch`） | 真实抓取 example.com |
+| edgeone-pages-mcp | 远端 | 本地包需自有 EDGEONE token，暂无凭据 |
+| fdp_basic | 远端 | 无公开包 |
+| jsonDiffMcp | 远端 | 上游未发布同源安装包 |
+
+下线：远端 context7 / mcp-deepwiki（被本地版取代）、claude-think（无包且低价值）。
+镜像：`api/Dockerfile` 预装 3 个 npm 包，`api/requirements.txt` 增加 `mcp-server-fetch`。
+
+**Agent 重建（提案→审批→发布）**：小红书爆款文案师、短视频脚本分镜师、
+电商详情页文案师、数据图表分析师（已绑定本地 chart MCP 的 4 个图表工具）。
+
+## 12. 交付物
 
 - 版本：桌面客户端 **0.1.48**（含本轮全部前端修复；`resources/ui-dist` 与 docker `llmops-ui` 同步）
 - 后端：`llmops-api` / `llmops-celery` 已重启加载新代码（MCP 握手修复需重启才生效，`DEV_RELOAD=0`）
