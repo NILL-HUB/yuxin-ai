@@ -32,6 +32,7 @@
           agent_thought_variant="inline"
           :agent_thought_default_visible="false"
           message_class=""
+          :artifact-preview="openArtifactPreview"
         />
       </div>
 
@@ -112,6 +113,13 @@
         <span class="wc-meta-hint">{{ chatHint }}</span>
       </div>
     </div>
+
+    <!-- 产物预览：组件窗口没有右侧工作台，点「预览」会空转（AiMessage 默认走
+         openWorkbench）。这里复用移动端同一套 FilePreviewPanel 弹窗。 -->
+    <MobileArtifactPreview
+      v-model:visible="artifactPreviewVisible"
+      :artifact="artifactPreview"
+    />
   </div>
 </template>
 
@@ -144,6 +152,7 @@ import {
   updateConversationExecutionTarget,
 } from '@/shared/services/conversation'
 import type { HomeRouteCandidate } from '@/shared/services/assistant-agent'
+import MobileArtifactPreview, { type MobileArtifact } from '@/mobile/MobileArtifactPreview.vue'
 import { Message } from '@arco-design/web-vue'
 
 const props = withDefaults(defineProps<{ initialConversationId?: string }>(), {
@@ -162,6 +171,22 @@ const { loading: audioToTextLoading, text: audioText, handleAudioToText } = useA
 
 // 桌面客户端默认在本机执行（与完整面板同一权威来源）；Web 构建为空 → 云端。
 const localDeviceId = getDesktopDeviceId() || undefined
+
+// 产物预览：组件窗口没有右侧工作台（AiMessage 默认调 openWorkbench，状态变了
+// 但无组件渲染 → 点「预览」空转）。改为复用移动端弹窗预览（同一 FilePreviewPanel）。
+const artifactPreview = ref<MobileArtifact | null>(null)
+const artifactPreviewVisible = ref(false)
+const openArtifactPreview = (part: { name?: string; url?: string; extension?: string }) => {
+  const url = String(part.url || '').trim()
+  // 与 AiMessage 同一安全边界：只接受 http(s) 或站内路径
+  if (!/^https?:\/\//i.test(url) && !url.startsWith('/')) return
+  artifactPreview.value = {
+    name: String(part.name || ''),
+    url,
+    extension: String(part.extension || ''),
+  }
+  artifactPreviewVisible.value = true
+}
 
 // 执行位置可切换（本机 / 其他设备 / 云端）：默认当前这台机器；已有会话以服务端
 // 绑定为准（续聊云端会话不会被静默改绑）。写入仍由后端 ExecutionTarget 校验，
