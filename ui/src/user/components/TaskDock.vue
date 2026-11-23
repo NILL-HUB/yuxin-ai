@@ -39,8 +39,11 @@ const taskPoller = createAdaptivePolling({
   idleAfter: 3,
 })
 let offRealtimeSignal: (() => void) | null = null
-// 运行时长文本的刷新节拍：只更新文本节点，不替换 items 引用（避免整列表重渲染闪烁）
+// 运行时长文本的刷新节拍：只更新文本节点，不替换 items 引用（避免整列表重渲染闪烁）。
+// 独立 1s 定时器：轮询在「无变化」时退避到 60s，若耗时只靠轮询 tick 会冻结
+// （实测：任务坞「运行中 0:06」连续 60 秒不动，用户以为任务卡死）。
 const clockTick = ref(0)
+let clockTimer: ReturnType<typeof setInterval> | null = null
 
 const count = computed(() => items.value.length)
 const ACTIVE_STATUSES = [
@@ -284,6 +287,9 @@ const act = async (item: RunningTaskItem, action: RunningTaskAction) => {  if (a
 watch(
   () => props.conversationId,
   () => {
+    // 新会话首轮由服务端建会话后立即拉取任务（否则轮询处于 60s 退避，任务坞长时间空白）
+    void load()
+    taskPoller.wake()
     if (open.value) startPolling()
   },
 )
@@ -310,6 +316,10 @@ onMounted(() => {
   offRealtimeSignal = subscribeRealtimeSignal(({ signal }) => {
     if (signal === 'running_tasks' || signal === 'conversations') taskPoller.wake()
   })
+  // 秒表与数据轮询解耦：耗时每秒刷新，不受退避影响
+  clockTimer = setInterval(() => {
+    clockTick.value += 1
+  }, 1000)
 })
 
 onBeforeUnmount(() => {
@@ -317,6 +327,8 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onDocumentKeydown)
   offRealtimeSignal?.()
   offRealtimeSignal = null
+  if (clockTimer) clearInterval(clockTimer)
+  clockTimer = null
   stopPolling()
 })
 </script>

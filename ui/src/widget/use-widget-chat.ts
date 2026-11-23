@@ -6,7 +6,7 @@
  * 复用：useAssistantAgentChat、useGetConversationMessagesWithPage、
  * applyChatStreamEvent、ChatComposer/AiMessage —— 不新建第二套对话链路。
  */
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
 import { QueueEvent } from '@/shared/config'
 import {
   useAssistantAgentChat,
@@ -140,7 +140,7 @@ export const useWidgetChat = () => {
       target.loading = true
       streamingMessage.value = null
     } else {
-      target = {
+      target = reactive({
         id: found.messageId,
         conversation_id: id,
         query: '',
@@ -153,7 +153,7 @@ export const useWidgetChat = () => {
         total_token_count: 0,
         loading: true,
         render_id: createChatRenderId('widget-resume'),
-      }
+      })
       streamingMessage.value = target
     }
 
@@ -235,7 +235,10 @@ export const useWidgetChat = () => {
     streaming.value = true
     taskId = ''
 
-    const item: WidgetMessage = {
+    // 必须 reactive：applyChatStreamEvent 直接修改该对象；若用普通对象，
+    // 修改绕过 ref 的 reactive proxy，流式期间的 thoughts/answer 不会触发渲染
+    // （实测：进行中 cards=0、完成后 reload 历史才显示）。
+    const item: WidgetMessage = reactive({
       id: '',
       conversation_id: conversationId.value,
       query,
@@ -248,7 +251,7 @@ export const useWidgetChat = () => {
       total_token_count: 0,
       loading: true,
       render_id: createChatRenderId('widget'),
-    }
+    })
     streamingMessage.value = item
 
     let state: StreamState = {
