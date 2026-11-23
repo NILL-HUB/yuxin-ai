@@ -299,8 +299,9 @@ GUI 实测：时间线 children 中 `chat-narration` 与步骤卡交错出现（
 
 ### 15.2 会话消耗小胶囊
 
-组件输入框上方：`BillingUsageIndicator`（与完整面板同款）**居中** + 呼吸动画
-（`wc-credits-breathe`，执行中 1.6s 加快并加高亮边框）；实测「会话累计消耗 2 算力值」。
+组件输入框上方：`BillingUsageIndicator`（与完整面板同款）**居中静态展示**
+（2026-11-24 用户反馈呼吸动画太丑，已移除；实测 `animation=none`、`justify=center`）。
+实时秒表只在消息底部保留一处：思考角标不再重复计时。
 
 ### 15.3 记忆召回：按信息类型分级（不是寒暄词表）
 
