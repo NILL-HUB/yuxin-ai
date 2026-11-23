@@ -133,6 +133,21 @@ def start_user_memory_recall(
         return _started_noop_handle()
     if not query or not str(query).strip():
         return _started_noop_handle()
+    # 规则快路径：纯确认/寒暄/时间天气直接不检索（毫秒级，不花 embed/LLM）。
+    # 语义判定（自我披露/连续性/个性化）在 recall_gate 里统一维护。
+    try:
+        from internal.service.memory.recall_gate import rule_need
+
+        ruled = rule_need(str(query))
+        if ruled is not None and ruled.skip:
+            logger.info(
+                "召回规则判定 none，跳过检索 query=%r reason=%s",
+                str(query)[:30],
+                ruled.reason,
+            )
+            return _started_noop_handle()
+    except Exception:
+        logger.debug("召回规则判定失败，继续正常召回", exc_info=True)
 
     from internal.entity.memory_owner_entity import MemoryOwnerKey
     from internal.service.memory.recall_policy import MemoryRecallPolicy

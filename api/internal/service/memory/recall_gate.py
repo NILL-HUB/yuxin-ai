@@ -73,12 +73,103 @@ class RecallNeed:
         return self.need == NEED_NONE
 
 
-def is_trivial(query: str) -> bool:
-    """规则快路径：明确不需要记忆的输入（毫秒级）。"""
+# 社交外壳：问候与确认常常包在真正内容前面（「你好，我不开心」）。
+# 判定必须**剥壳看内容**，否则问候会把情绪自述误判成 none（2026-11-24 用户指出）。
+_GREETING_SHELL_RE = re.compile(
+    r"^\s*(你好|您好|嗨|哈喽|hello|hi|hey|早上好|中午好|下午好|晚上好|早安|晚安|在吗|在么)"
+    r"[\s,，.。!！?？~～、]*",
+    re.IGNORECASE,
+)
+_ACK_SHELL_RE = re.compile(
+    r"^\s*(收到|好的|好嘞|好滴|好|嗯嗯|嗯|哦哦|哦|okay|ok|明白|了解|知道了|行的|行|可以|谢谢|多谢|辛苦了|thanks|thank\s+you)"
+    r"[\s,，.。!！?？~～、]*",
+    re.IGNORECASE,
+)
+# 自我披露：第一人称/近期 + 情绪·状态·经历。命中即 full（情绪需要历史语境，
+# 且这类信息本身值得写入记忆），不能被「只是闲聊」误判成 none。
+_SELF_DISCLOSURE_RE = re.compile(
+    r"(我|俺|自己|最近|这几天|这周|今天)[^。！？!?]{0,12}"
+    r"(不开心|难过|郁闷|焦虑|压力|很累|太累|疲惫|失眠|睡不着|生气|委屈|孤单|寂寞|崩溃|"
+    r"开心|高兴|兴奋|生病|发烧|感冒|辞职|换工作|面试|考试|搬家|生日|结婚|怀孕|分手|吵架|"
+    r"失恋|升职|加薪|出差|加班|被裁|失業|失业)"
+)
+# 连续性/个性化/显式回忆：必须翻具体记忆
+_CONTINUITY_RE = re.compile(
+    r"(上次|之前|继续|接着说|还是那个|那个方案|那个项目|你记得|还记得|记不记得|刚才说|前面说|"
+    r"按你说的|我们的约定|老样子|接着上次)"
+)
+_PERSONALIZATION_RE = re.compile(
+    r"(适合我|推荐给我|根据我|了解我|我这种|我的情况|我的偏好|对我有用|为我定制)"
+)
+# 纯外部事实（时间/天气/新闻）：系统或工具能答，不需要个人记忆；
+# 除非句中还有个人指涉/情绪（前面已优先判 full）。
+_EXTERNAL_ONLY_RE = re.compile(
+    r"^(今天|明天|现在|当前)?[^。！？!?]{0,8}"
+    r"(几点|几号|星期几|周几|天气|气温|下雨|下雪|股价|汇率|比分|限行)"
+    r"[^。！？!?]{0,8}[\s。.!！?？]*$"
+)
+_NEWS_ONLY_RE = re.compile(r"^(看看|查一下|搜一下|搜索)?[^。！？!?]{0,6}(新闻|资讯|头条|热搜|快讯)")
+
+
+def strip_social_shells(query: str) -> tuple[str, bool, bool]:
+    """剥掉开头的问候/确认外壳，返回 (剩余内容, 是否问候, 是否确认)。
+
+    循环剥离最多 3 层（「好的，收到，谢谢」）；只剥**开头连续**的外壳，
+    句中出现的「好」「行」不会被误删（如「我不太好」）。
+    """
+    text = str(query or "").strip()
+    greeting = ack = False
+    for _ in range(3):
+        stripped = _GREETING_SHELL_RE.sub("", text, count=1)
+        if stripped != text:
+            greeting = True
+            text = stripped
+            continue
+        stripped = _ACK_SHELL_RE.sub("", text, count=1)
+        if stripped != text:
+            ack = True
+            text = stripped
+            continue
+        break
+    return text.strip(), greeting, ack
+
+
+def rule_need(query: str) -> RecallNeed | None:
+    """规则快路径：只判**确定**的档位；不确定返回 None 交 LLM（毫秒级）。
+
+    判定顺序（先内容、后类型）：
+    1. 剥掉问候/确认外壳后为空 → none（纯社交，无新信息）；
+    2. 含自我披露（情绪/状态/经历）→ full（即使开头是「你好」）；
+    3. 含连续指代/个性化/显式回忆 → full；
+    4. 纯外部事实（时间/天气/新闻）且无个人指涉 → none；
+    5. 其余返回 None（通用任务/知识问答，由 LLM 判 profile/full）。
+    """
     text = str(query or "").strip().lower()
     if not text:
-        return True
-    return any(re.search(p, text, re.IGNORECASE) for p in _TRIVIAL_PATTERNS)
+        return RecallNeed(NEED_NONE, "空消息", source="rule")
+
+    content, greeting, ack = strip_social_shells(text)
+    if not content:
+        reason = "寒暄，无新信息" if greeting else ("确认/礼貌收尾，无新信息" if ack else "纯符号")
+        return RecallNeed(NEED_NONE, reason, source="rule")
+
+    # 原句也参与情绪/连续性判定：剥壳后的「我不开心」同样命中；仅问候时不会误判
+    haystack = content
+    if _SELF_DISCLOSURE_RE.search(haystack):
+        return RecallNeed(NEED_FULL, "用户自述情绪/状态，需要历史语境", source="rule")
+    if _CONTINUITY_RE.search(haystack):
+        return RecallNeed(NEED_FULL, "指代/延续历史", source="rule")
+    if _PERSONALIZATION_RE.search(haystack):
+        return RecallNeed(NEED_FULL, "要求个性化", source="rule")
+    if _EXTERNAL_ONLY_RE.search(content) or _NEWS_ONLY_RE.search(content):
+        return RecallNeed(NEED_NONE, "纯外部事实，无需个人记忆", source="rule")
+    return None
+
+
+def is_trivial(query: str) -> bool:
+    """规则快路径：明确不需要记忆的输入（毫秒级）。"""
+    need = rule_need(query)
+    return bool(need and need.skip)
 
 
 def parse_need(raw: str) -> tuple[str, str]:
@@ -117,8 +208,9 @@ class MemoryRecallGate:
     def judge(self, query: str, *, history: list[str] | None = None) -> RecallNeed:
         """判定召回需求；任何异常都 fail-open 到 `full`（绝不因判定失败而失忆）。"""
         text = str(query or "").strip()
-        if is_trivial(text):
-            return RecallNeed(NEED_NONE, "寒暄/时间类，无需记忆", source="rule")
+        ruled = rule_need(text)
+        if ruled is not None:
+            return ruled
 
         cached = self._cache_get(text)
         if cached is not None:

@@ -3701,6 +3701,17 @@ class AssistantAgentService(BaseService):
         )
         history = bundle.recent_messages
         distant_summary = bundle.distant_summary
+        # 规则判定 none（纯确认/寒暄/时间天气）时连历史摘要也不注入：
+        # 否则 agent 的记忆节点仍会用摘要发出「翻了翻之前的记录」，
+        # 用户看到「收到」也在回忆（2026-11-24 实测）。判定收敛在 recall_gate。
+        try:
+            from internal.service.memory.recall_gate import rule_need
+
+            ruled = rule_need(str(req.query.data or ""))
+            if ruled is not None and ruled.skip:
+                distant_summary = ""
+        except Exception:
+            logger.debug("召回规则判定失败，保留历史摘要", exc_info=True)
         # 模块级纯函数（不是 ContextOrchestrator 的静态方法）：格式化不依赖实例，
         # 也不应被入口处的构造替身牵连。
         from internal.core.context.orchestrator import format_history_text

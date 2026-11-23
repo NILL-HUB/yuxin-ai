@@ -115,7 +115,7 @@ def test_judge_fails_open_to_full(monkeypatch):
     monkeypatch.setattr(mod.MemoryRecallGate, "_cache_get", lambda self, q: None)
     monkeypatch.setattr(mod.MemoryRecallGate, "_cache_set", lambda self, q, r: None)
 
-    out = mod.MemoryRecallGate().judge("我上次说的那个项目怎么样了")
+    out = mod.MemoryRecallGate().judge("解释一下 TCP 三次握手")
 
     assert out.need == "full"
     assert out.source == "fallback"
@@ -136,6 +136,47 @@ def test_cache_hit_skips_llm(monkeypatch):
 
     monkeypatch.setattr(mod.MemoryRecallGate, "_ask_llm", _boom)
 
-    out = mod.MemoryRecallGate().judge("我上次说的那个项目怎么样了")
+    out = mod.MemoryRecallGate().judge("解释一下 TCP 三次握手")
     assert out.need == "none"
     assert out.source == "cache"
+
+
+@pytest.mark.parametrize(
+    ("query", "expected", "reason_fragment"),
+    [
+        # 外壳必须剥掉、按内容判：问候不代表不需要记忆（2026-11-24 用户反例）
+        ("你好，我不开心", "full", "情绪"),
+        ("hello，今天天气很好", "none", "外部事实"),
+        ("收到，谢谢", "none", "确认"),
+        ("好的，收到，辛苦了", "none", "确认"),
+        ("今天上海天气怎么样", "none", "外部事实"),
+        ("上次那个方案继续改", "full", "指代"),
+        ("适合我这种油皮的推荐", "full", "个性化"),
+        ("你记得我上次说的吗", "full", "指代"),
+    ],
+)
+def test_rule_need_strips_social_shells_and_judges_content(query, expected, reason_fragment):
+    """规则快路径：剥壳看内容；情绪自述升级 full，纯外部事实 none。"""
+    from internal.service.memory.recall_gate import rule_need
+
+    ruled = rule_need(query)
+
+    assert ruled is not None, f"{query} 应命中规则快路径"
+    assert ruled.need == expected
+    assert reason_fragment in ruled.reason
+
+
+@pytest.mark.parametrize("query", ["帮我写个快速排序", "什么是量子纠缠", "解释一下 TCP"])
+def test_rule_need_defers_general_tasks_to_llm(query):
+    """通用任务/知识问答不在规则层拍板（交 LLM 判 profile/full）。"""
+    from internal.service.memory.recall_gate import rule_need
+
+    assert rule_need(query) is None
+
+
+def test_strip_social_shells_keeps_inner_content():
+    from internal.service.memory.recall_gate import strip_social_shells
+
+    assert strip_social_shells("你好，我不开心") == ("我不开心", True, False)
+    assert strip_social_shells("收到，谢谢") == ("", False, True)
+    assert strip_social_shells("好的，收到，谢谢") == ("", False, True)
