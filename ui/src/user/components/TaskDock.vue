@@ -121,9 +121,26 @@ const toggleExpand = (item: RunningTaskItem) => {
   else next.add(itemKey(item))
   expanded.value = next
 }
+/**
+ * 任务结果预览：后端存的是 Markdown 原文，胶囊面板空间小且不渲染格式，
+ * 直接展示会出现 `##`、`|---|`、`**加粗**` 等纯文本符号。
+ * 这里做**纯文本归一**（去标题/加粗/表格分隔/列表符号），只保留可读内容。
+ */
+const toPlainPreview = (text: string) =>
+  text
+    .replace(/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/gm, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/`{1,3}/g, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/\|/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{2,}/g, '\n')
+    .trim()
+
 const resultPreview = (item: RunningTaskItem) => {
   const value = item.detail?.result_preview
-  return typeof value === 'string' ? value.trim() : ''
+  return typeof value === 'string' ? toPlainPreview(value) : ''
 }
 const childConversationId = (item: RunningTaskItem) => {
   const value = item.detail?.child_conversation_id

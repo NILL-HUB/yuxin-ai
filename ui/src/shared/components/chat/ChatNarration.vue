@@ -239,7 +239,17 @@ const mergeToolRuns = (items: NarrationLine[]): NarrationLine[] => {
     if (run.length === 1) {
       out.push(run[0])
     } else if (run.length > 1) {
-      const names = run.map((line) => line.toolName || '').filter(Boolean)
+      // 同名工具去重后计数：此前直接把 30 个「查看知识库素材」拼成一句话，
+      // 读起来像刷屏的纯文本（2026-11-24 截图）。同一工具只出现一次并标 ×N。
+      const counts = new Map<string, number>()
+      for (const line of run) {
+        const name = line.toolName || ''
+        if (!name) continue
+        counts.set(name, (counts.get(name) || 0) + 1)
+      }
+      const names = [...counts.entries()].map(([name, count]) =>
+        count > 1 ? `${name} ×${count}` : name,
+      )
       out.push({
         key: `toolgroup:${run.map((line) => line.key).join(',')}`,
         kind: 'tool',
@@ -265,18 +275,21 @@ const mergeToolRuns = (items: NarrationLine[]): NarrationLine[] => {
   return out
 }
 
+// 合并一次、两种状态共用：展开时也不能把 30 条同名工具原样铺开（ZCode 的
+// 展开是「更多步骤」而不是「重复明细」）。
+const mergedLines = computed(() => mergeToolRuns(lines.value))
+
 const visibleLines = computed(() => {
-  if (expanded.value) return lines.value
-  const merged = mergeToolRuns(lines.value)
+  if (expanded.value) return mergedLines.value
   // 默认视图优先保留「思考/记忆/计划/分工/帮手」这条叙事主线，
   // 工具执行只取最近 3 条，避免连续 10 次「网页内容提取」把记忆和思考挤掉。
   const narrativeKinds = new Set(['thought', 'memory', 'plan', 'dispatch', 'agent', 'ask'])
-  const narrative = merged.filter((line) => narrativeKinds.has(line.kind)).slice(-4)
-  const tools = merged.filter((line) => line.kind === 'tool').slice(-3)
+  const narrative = mergedLines.value.filter((line) => narrativeKinds.has(line.kind)).slice(-4)
+  const tools = mergedLines.value.filter((line) => line.kind === 'tool').slice(-3)
   const keep = new Set([...narrative, ...tools].map((line) => line.key))
-  return merged.filter((line) => keep.has(line.key))
+  return mergedLines.value.filter((line) => keep.has(line.key))
 })
-const canExpand = computed(() => lines.value.length > visibleLines.value.length)
+const canExpand = computed(() => mergedLines.value.length > visibleLines.value.length)
 </script>
 
 <template>

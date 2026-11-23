@@ -65,6 +65,10 @@
     </div>
 
     <div class="wc-composer">
+      <!-- 与完整面板同款：会话累计消耗（组件里此前只有单条消息消耗，看不到总账） -->
+      <div v-if="sessionCredits > 0" class="wc-credits" data-test="widget-session-credits">
+        <BillingUsageIndicator :events="[]" :session-total="sessionCredits" />
+      </div>
       <TaskDock v-if="conversationId" :conversation-id="conversationId" />
       <ChatComposer
         v-model="query"
@@ -111,6 +115,7 @@ import { useI18n } from 'vue-i18n'
 
 import AiMessage from '@/shared/components/AiMessage.vue'
 import TaskDock from '@/user/components/TaskDock.vue'
+import BillingUsageIndicator from '@/user/components/BillingUsageIndicator.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
 import { ASSISTANT_APP } from '@/shared/config/brand'
@@ -482,6 +487,11 @@ onUnmounted(() => {
   flex: 0 0 auto;
   padding: 6px 12px 12px;
   border-top: 1px solid var(--aicss-border);
+}
+
+.wc-credits {
+  display: flex;
+  padding: 0 2px 6px;
 }
 .wc-meta {
   display: flex;
