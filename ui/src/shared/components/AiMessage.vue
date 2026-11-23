@@ -392,6 +392,22 @@ const safeLatency = computed(() => {
 /** 进行中实时秒表（loading 期间每秒走表）；完成后展示切回服务端权威 latency。 */
 const liveElapsedSeconds = useLiveElapsedSeconds(() => props.loading)
 
+/**
+ * 思考角标文案：阶段标签 + 实时耗时。
+ *
+ * 为什么加耗时：首轮规划（指挥官选路、装配上下文）可能持续数十秒，此阶段
+ * 还没有 message_id / 步骤事件，角标是唯一可见反馈——只写「正在思考」会让用户
+ * 怀疑卡死。耗时用 `formatDuration` 与底部一致（单一格式实现）。
+ */
+const thinkingLabel = computed(() => {
+  const base = latestProgressLabel.value
+    ? `${t('chat.progress.thinking')} · ${latestProgressLabel.value}`
+    : t('chat.progress.thinking')
+  if (liveElapsedSeconds.value <= 1) return base
+  return `${base} · ${formatDuration(liveElapsedSeconds.value, t)}`
+})
+
+
 const handlePlayAudio = async () => {
   if (props.message_id) {
     await startAudioStream(props.message_id)
@@ -479,12 +495,7 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
           v-if="props.loading && !hasRenderableAnswer"
           class="aicss-message-thinking self-start"
         >
-          <ai-thinking-state
-            :label="latestProgressLabel
-              ? `${t('chat.progress.thinking')} · ${latestProgressLabel}`
-              : t('chat.progress.thinking')"
-            compact
-          />
+          <ai-thinking-state :label="thinkingLabel" compact />
         </div>
         <!-- 任务进度：用户面唯一进度面（ZCode 风格内联折叠卡：任务清单 / 工具步骤 /
              子代理卡片）。不随 show_technical_details 隐藏——技术细节是给管理端的，
@@ -583,7 +594,7 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
               <a-divider direction="vertical" class="m-0" />
             </template>
             <div
-              v-if="props.message_id && (props.loading || safeLatency > 0)"
+              v-if="props.loading || safeLatency > 0"
               class="flex items-center gap-1 text-gray-500"
             >
               <icon-clock-circle v-if="props.loading" />

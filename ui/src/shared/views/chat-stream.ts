@@ -540,6 +540,14 @@ export const applyChatStreamEvent = (
     message.conversation_id = nextState.conversation_id
   }
 
+  // 会话 id 早于 message_id 就绪：新会话一创建，服务端就补发合成 ping 带上
+  // conversation_id（规划阶段可能持续几十秒）。这里独立采纳，任务胶囊/「工作中」
+  // 状态与会话定位立刻有目标，不必等 agent_start。
+  if (!nextState.conversation_id && data.conversation_id) {
+    nextState.conversation_id = String(data.conversation_id)
+    message.conversation_id = nextState.conversation_id
+  }
+
   if (event === '' || event === QueueEvent.ping) {
     return { state: nextState, didUpdate: false }
   }

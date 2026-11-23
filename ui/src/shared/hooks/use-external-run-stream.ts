@@ -68,6 +68,9 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
   // 占位消息会被 init 覆盖（messages = merge(history)），流事件便落在孤立对象上。
   const probedRunId = ref('')
   const probedMessageId = ref('')
+  // 已收口的 run：终态后队列快照/探测可能仍短暂指向它，重复订阅会从头回放、
+  // 造成步骤与答案重复。每个 run 只接管一次。
+  const finishedRunIds = new Set<string>()
   let probeSeq = 0
 
   const refreshProbe = async () => {
@@ -95,6 +98,7 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
       probeSeq += 1
       probedRunId.value = ''
       probedMessageId.value = ''
+      finishedRunIds.clear()
     },
   )
 
@@ -105,13 +109,21 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
   }
 
   const attach = async (runId: string, messageId: string) => {
-    if (!runId || !messageId) return
+    if (!runId || finishedRunIds.has(runId)) return
     if (attachedRunId.value === runId) return
     if (options.isOwnStreaming()) return
     const conversationId = String(options.getConversationId() || '').trim()
     if (!conversationId) return
 
-    const message = await options.ensureMessage({ runId, messageId })
+    // 消息行可能尚未落库（规划阶段 probe 到 run 但 message_id 为空）：
+    // 用 run 级占位 id 建消息，否则 attach 直接 return 且不会重探，
+    // 表现就是「主面板看不到进行中的步骤」。真实 message_id 由 agent_start
+    // 帧经 applyChatStreamEvent 采纳（state.message_id 仍为空以允许覆盖）。
+    const placeholderMessageId = messageId || `external-run:${runId}`
+    const message = await options.ensureMessage({
+      runId,
+      messageId: placeholderMessageId,
+    })
     if (!message) return
     if (options.isOwnStreaming()) return
 
@@ -147,9 +159,18 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
     } catch {
       // 主动 detach/网络断开：由 finally 统一收尾
     } finally {
+      // 本次订阅已结束（终态或被更新的 run 接管）：都不该再自动回到这个 run。
+      finishedRunIds.add(runId)
       if (attachedRunId.value === runId) {
         attachedRunId.value = ''
         controller = null
+        // 该 run 已收口：清掉探测值，避免后续新 run 被旧值遮蔽（等入口重新 probe）。
+        // 只在「收口的正是当前探测值」时清：若探测已指向更新的 run（接管切换的
+        // 竞态），清掉会把来源退回队列里的旧 run，重新订阅一个已完成的任务。
+        if (probedRunId.value === runId) {
+          probedRunId.value = ''
+          probedMessageId.value = ''
+        }
         try {
           await options.onFinished?.()
         } catch {
@@ -159,15 +180,16 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
     }
   }
 
-  const resolveActiveRunId = () => {
-    const fromQueue = String(readValue(options.activeRunId) || '').trim()
-    return fromQueue || probedRunId.value
-  }
+  // 探测值是「服务端此刻的权威答案」，队列快照可能残留上一轮已完成的 run：
+  // 两者冲突时以探测值为准（实测 2026-11-23：主面板接管到已完成的旧 run，
+  // 新 run 的步骤看不到）。队列值只在探测为空时兜底（如 queued 尚未落会话）。
+  const resolveActiveRunId = () =>
+    probedRunId.value || String(readValue(options.activeRunId) || '').trim()
   const resolveActiveMessageId = () => {
-    const fromQueue = options.activeMessageId
+    if (probedRunId.value) return probedMessageId.value
+    return options.activeMessageId
       ? String(readValue(options.activeMessageId) || '').trim()
       : ''
-    return fromQueue || probedMessageId.value
   }
 
   watch(

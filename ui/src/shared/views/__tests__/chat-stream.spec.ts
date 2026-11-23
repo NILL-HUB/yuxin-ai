@@ -89,6 +89,31 @@ describe('chat-stream', () => {
     expect(message.answer).toBe('')
   })
 
+  it('adopts conversation_id from a ping frame before message_id exists', () => {
+    // 新会话的规划阶段（指挥官选路/装配上下文）可持续几十秒：服务端在会话创建
+    // 后补发合成 ping 带上 conversation_id，前端据此立刻显示任务胶囊与工作中状态，
+    // 不必等 agent_start。
+    const message = createMessage()
+
+    const result = applyChatStreamEvent(
+      message,
+      {
+        event: QueueEvent.ping,
+        data: {
+          run_id: 'run-1',
+          conversation_id: 'conversation-early',
+          synthetic: true,
+        },
+      },
+      createState(),
+    )
+
+    expect(result.state.conversation_id).toBe('conversation-early')
+    expect(message.conversation_id).toBe('conversation-early')
+    expect(result.state.message_id).toBe('')
+    expect(result.didUpdate).toBe(false)
+  })
+
   it('falls back to message_id when the frame does not carry task_id', () => {
     const result = applyChatStreamEvent(
       createMessage(),

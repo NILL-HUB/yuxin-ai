@@ -101,6 +101,69 @@ describe('useExternalRunStream', () => {
     )
   })
 
+  it('探测到的 run 尚无 message_id 时用 run 级占位继续订阅（规划阶段打开会话）', async () => {
+    const ensureMessage = vi.fn(() => ({ id: 'placeholder' }))
+    let refreshProbe: (() => Promise<void>) | null = null
+    mount(
+      defineComponent({
+        setup() {
+          const stream = useExternalRunStream({
+            getConversationId: () => 'conv-1',
+            isOwnStreaming: () => false,
+            activeRunId: () => '',
+            probeActiveRun: async () => ({ runId: 'run-early', messageId: '' }),
+            ensureMessage,
+            onEvent: () => undefined,
+          })
+          refreshProbe = stream.refreshProbe
+          return {}
+        },
+        template: '<div />',
+      }),
+    )
+    await refreshProbe!()
+    await nextTick()
+    await flushPromises()
+
+    expect(ensureMessage).toHaveBeenCalledWith({
+      runId: 'run-early',
+      messageId: 'external-run:run-early',
+    })
+    expect(sseGetMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('队列快照的旧 run 与探测到的活跃 run 冲突时以探测为准', async () => {
+    // 实测 2026-11-23：队列里残留上一轮已完成 run，新 run 已在跑；旧实现队列优先，
+    // 主面板接管到已完成的旧 run，新 run 的工作步骤看不到。
+    const ensureMessage = vi.fn(() => ({ id: 'placeholder' }))
+    let refreshProbe: (() => Promise<void>) | null = null
+    mount(
+      defineComponent({
+        setup() {
+          const stream = useExternalRunStream({
+            getConversationId: () => 'conv-1',
+            isOwnStreaming: () => false,
+            activeRunId: () => 'run-old',
+            activeMessageId: () => 'msg-old',
+            probeActiveRun: async () => ({ runId: 'run-new', messageId: 'msg-new' }),
+            ensureMessage,
+            onEvent: () => undefined,
+          })
+          refreshProbe = stream.refreshProbe
+          return {}
+        },
+        template: '<div />',
+      }),
+    )
+    await refreshProbe!()
+    await nextTick()
+    await flushPromises()
+
+    expect(ensureMessage).toHaveBeenCalledWith({ runId: 'run-new', messageId: 'msg-new' })
+    const [url] = sseGetMock.mock.calls.at(-1)!
+    expect(String(url)).toContain('/runs/run-new/stream')
+  })
+
   it('同一 run 的快照更新不重复订阅', async () => {
     const { activeRunId, activeMessageId } = createHarness()
     activeRunId.value = 'run-1'
