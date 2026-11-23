@@ -33,7 +33,7 @@ export default {
   start: 'Get started',
   tutorial1Title: 'Your entry lives at the top',
   tutorial1Desc:
-    'The capsule is always there — click it or press ⌘⇧Space. A bell with a badge means something needs you.',
+    'The capsule is always there — click it to summon me. A bell with a badge means something needs you.',
   tutorial2Title: 'It sits at the top of the screen',
   tutorial2Desc:
     'Drag the capsule anywhere you like; the position is remembered. Use the arrow to expand or collapse.',

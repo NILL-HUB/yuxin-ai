@@ -32,7 +32,7 @@ export default {
   next: '下一步',
   start: '开始使用',
   tutorial1Title: '你的入口在屏幕顶部',
-  tutorial1Desc: '顶部这颗胶囊一直在：点它或按 ⌘⇧空格 随时唤起小钰；铃铛亮起 = 有事等你确认。',
+  tutorial1Desc: '顶部这颗胶囊一直在：点它随时唤起小钰；铃铛亮起 = 有事等你确认。',
   tutorial2Title: '它就挂在屏幕顶部',
   tutorial2Desc: '按住胶囊任意位置就能拖到顺手的地方，位置会记住；点右侧箭头展开或收起。',
   tutorial3Title: '开口就行，不用找按钮',
