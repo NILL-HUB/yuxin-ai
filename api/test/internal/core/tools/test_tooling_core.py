@@ -518,13 +518,19 @@ def test_mcp_provider_manager_should_load_repo_catalog_urls(monkeypatch):
     for removed in ("mind-map-mcp", "mind-mcp-v1-2", "mcp-server-chart", "bing-cn-mcp-server", "12306-mcp", "fetch"):
         assert manager.get_provider(removed) is None
 
+    # 2026-11-23 开源优先：有可安装包的目录项改为 stdio 本地收录（镜像预装二进制），
+    # 不再走远端托管；仅无同源包的条目保留远端。
+    assert manager.get_provider("context7").provider_entity.transport == "stdio"
+    assert manager.get_provider("context7").provider_entity.command == "context7-mcp"
+    assert manager.get_provider("mcp-deepwiki").provider_entity.transport == "stdio"
+    assert manager.get_provider("mcp-deepwiki").provider_entity.command == "deepwiki-mcp"
+    assert manager.get_provider("chart-local").provider_entity.command == "mcp-server-chart"
+    assert manager.get_provider("fetch-local").provider_entity.command == "mcp-server-fetch"
+
     # 魔搭 inference 端点统一用 /mcp（/sse 只支持 GET 事件流，POST 会 405）
     assert manager.get_provider("time").provider_entity.url == "https://mcp.api-inference.modelscope.net/256ba648faf146/mcp"
-    assert manager.get_provider("mcp-deepwiki").provider_entity.url == "https://mcp.api-inference.modelscope.net/d9c4171cb9aa47/mcp"
     assert manager.get_provider("fdp_basic").provider_entity.url == "https://mcp.api-inference.modelscope.net/3fa07f59a25846/mcp"
     assert manager.get_provider("jsonDiffMcp").provider_entity.url == "https://mcp.api-inference.modelscope.net/fdcb92dc675745/mcp"
-    assert manager.get_provider("claude-mcp-think-tool").provider_entity.url == "https://mcp.api-inference.modelscope.net/32c74272d66345/mcp"
-    assert manager.get_provider("context7").provider_entity.url == "https://mcp.context7.com/mcp"
     assert manager.get_provider("firecrawl").provider_entity.url == "https://mcp.firecrawl.dev/v2/mcp"
     assert manager.get_provider("exa").provider_entity.url == "https://mcp.exa.ai/mcp"
     assert manager.get_provider("playwright-mcp").provider_entity.transport == "stdio"

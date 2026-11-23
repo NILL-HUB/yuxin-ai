@@ -81,6 +81,13 @@ RUN set -eux; \
 RUN npm install -g bailian-cli@2.0.1 --registry=https://registry.npmmirror.com \
     && bl --version
 
+# ---- 开源 MCP 本地收录（mcp_provider.transport=stdio，平台内执行）----
+# 策略见 docs/prd/extensibility-design.md §3.2.2：有开源包就本地收录，不依赖远端托管。
+# 必须在构建期预装：运行时 `npx -y` 首次下载会撞 MCP 握手超时（2026-11-23 实测）。
+RUN npm install -g @upstash/context7-mcp@4.7.3 deepwiki-mcp@0.0.6 \
+        @antv/mcp-server-chart@0.9.10 --registry=https://registry.npmmirror.com \
+    && node --version
+
 # 设置镜像级固定环境变量（业务配置通过 env_file/.env 注入）
 ENV NLTK_DATA=/app/api/internal/core/unstructured/nltk_data \
     TZ=Asia/Shanghai

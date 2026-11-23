@@ -96,14 +96,14 @@
   created_at: 1744900003
   is_public: true
 - name: mcp-deepwiki
-  label: GitHub DeepWiki MCP
-  description: 免费直连的 GitHub DeepWiki MCP，适合检索 deepwiki.com 的知识。
+  label: GitHub DeepWiki MCP（本地收录）
+  description: 开源 deepwiki-mcp，在平台容器内本地运行：读取 deepwiki.com 的仓库文档索引与页面。
   icon: ""
   background: "#E0E7FF"
   category: coding
-  transport: sse
-  command: ""
-  url: https://mcp.api-inference.modelscope.net/d9c4171cb9aa47/mcp
+  transport: stdio
+  command: deepwiki-mcp
+  url: ""
   headers: []
   tool_names: []
   args: []
@@ -191,14 +191,14 @@
   created_at: 1779177600
   is_public: true
 - name: context7
-  label: Context7 文档检索 MCP
-  description: 官方托管的 Context7 MCP，适合检索最新代码文档与库知识，覆盖主流框架与语言。
+  label: Context7 文档检索 MCP（本地收录）
+  description: 开源 upstash/context7 实现，在平台容器内本地运行：按库名检索最新官方文档与代码示例。
   icon: ""
   background: "#E0E7FF"
   category: coding
-  transport: streamable_http
-  command: ""
-  url: https://mcp.context7.com/mcp
+  transport: stdio
+  command: context7-mcp
+  url: ""
   headers: []
   tool_names: []
   args: []
@@ -466,14 +466,8 @@
   background: "#EEF2FF"
   category: data_analysis
   transport: stdio
-  command: npx
+  command: mcp-server-chart
   url: ""
   headers: []
   tool_names: []
-  args:
-    - -y
-    - "@antv/mcp-server-chart"
-  env: {}
-  timeout_seconds: 120
-  created_at: 0
-  is_public: true
+  args: []
