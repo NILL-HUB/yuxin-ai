@@ -460,6 +460,24 @@ def register_routes(quart_app):
         )
         return a._ok(result)
 
+    @quart_app.post("/admin/mcp/resolve-source")
+    async def admin_resolve_mcp_source():
+        """开源探测：判断一个 MCP 应「本地收录」还是「远端直连」。
+
+        入参 ``{spec} | {identifier} | {name} | {url}``；只读探测，不落库。
+        决策逻辑在 ``McpSourceResolver``（单一权威），admin 与工具自动进化共用。
+        """
+        from app.http import asgi_app as a
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        from internal.service.mcp_source_resolver import McpSourceResolver
+
+        data = await request.get_json(force=True, silent=True) or {}
+        result = await a._to_thread(McpSourceResolver().resolve, data)
+        return a._ok(result)
+
     @quart_app.post("/admin/mcp/import-url")
     async def admin_import_mcp_url():
         from app.http import asgi_app as a

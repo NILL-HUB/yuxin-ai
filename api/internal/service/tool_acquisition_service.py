@@ -422,9 +422,12 @@ class ToolAcquisitionService:
             title_hits = sum(1 for keyword in lowered if keyword in title)
             body_hits = sum(1 for keyword in lowered if keyword in description)
             hints = row.risk_hints or {}
-            remote = 1 if hints.get("has_remote") else 0
-            # 强→弱：engine_id 命中 > 标题命中 > 描述命中 > 可直连 > 最近同步
-            return (external_hits, title_hits, body_hits, remote, row.last_seen_at)
+            spec = row.transport_spec or {}
+            has_package = bool(spec.get("packages"))
+            # 开源优先（2026-11-23 用户决策）：有可安装包 → 本地收录，优先于远端直连
+            prefers_local = 1 if has_package else 0
+            # 强→弱：engine_id 命中 > 标题命中 > 描述命中 > 可本地收录 > 最近同步
+            return (external_hits, title_hits, body_hits, prefers_local, row.last_seen_at)
 
         scored = [(row, _score(row)) for row in rows]
         scored = [item for item in scored if item[1][0] + item[1][1] + item[1][2] > 0]
@@ -439,7 +442,16 @@ class ToolAcquisitionService:
                 "description": row.description or "",
                 "transport_kind": row.transport_kind,
                 "transport_spec": row.transport_spec or {},
-                "risk_hints": row.risk_hints or {},
+                "open_source": bool((row.transport_spec or {}).get("packages"))
+                or bool(row.repository_url),
+                "preferred_policy": (
+                    "local" if (row.transport_spec or {}).get("packages") else "remote"
+                ),
+                "risk_hints": {
+                    **(row.risk_hints or {}),
+                    # 本地收录=平台内执行：档位评估必须知道（决定 B 档观察期）
+                    "local_execution": bool((row.transport_spec or {}).get("packages")),
+                },
             }
             for row, _score_value in scored[:8]
         ]
@@ -591,26 +603,26 @@ class ToolAcquisitionService:
         if catalog_row is None:
             raise ValueError("目录项不存在")
         spec = catalog_row.transport_spec or {}
-        remotes = spec.get("remotes") or []
-        packages = spec.get("packages") or []
+        remotes = [item for item in (spec.get("remotes") or []) if isinstance(item, dict)]
 
-        transport = ""
-        url = ""
-        command = ""
-        args: list[str] = []
-        if remotes:
-            remote = remotes[0] if isinstance(remotes[0], dict) else {}
-            transport = str(remote.get("type") or "streamable_http")
-            url = str(remote.get("url") or "")
-        elif packages:
-            package = packages[0] if isinstance(packages[0], dict) else {}
-            runtime = str(package.get("runtimeHint") or "npx")
-            identifier = str(package.get("identifier") or "")
-            transport = "stdio"
-            command = runtime
-            args = ["-y", identifier] if identifier else []
-        else:
+        # 开源优先（2026-11-23 用户决策）：目录里有可安装包就本地收录，
+        # 只有无包可用时才远端直连。决策收敛在 McpSourceResolver（单一权威），
+        # 这里不再各写一套 packages/remotes 选择规则。
+        from internal.service.mcp_source_resolver import McpSourceResolver
+
+        decision = McpSourceResolver().resolve_spec(spec)
+        transport = str(decision.get("transport") or "")
+        url = str(decision.get("url") or "")
+        command = str(decision.get("command") or "")
+        args = list(decision.get("args") or [])
+        if decision.get("policy") == "unavailable":
             raise ValueError("目录项没有可用的 transport 配置")
+        logger.info(
+            "工具获取安装决策 catalog=%s policy=%s reason=%s",
+            catalog_row.external_id,
+            decision.get("policy"),
+            decision.get("reason"),
+        )
 
         provider = McpProvider(
             account_id=None,
@@ -632,7 +644,29 @@ class ToolAcquisitionService:
         self.session.commit()
 
         sync_result = injector.get(McpService).sync_mcp_tools(provider.id)
-        if str(sync_result.get("status") or "") in {"failed", "not_configured"}:
+        sync_failed = str(sync_result.get("status") or "") in {"failed", "not_configured"}
+        if sync_failed and decision.get("policy") == "local" and remotes:
+            # 本地收录启动失败（镜像未预装/网络不可达）→ 显式降级远端，保证能力可用。
+            # 这是「降级」不是「兼容分支」：原因写进日志与提案备注，运维可据此补镜像。
+            remote = remotes[0]
+            logger.warning(
+                "本地收录同步失败，降级远端 catalog=%s error=%s",
+                catalog_row.external_id,
+                (sync_result.get("error") or "")[:200],
+            )
+            provider.transport = str(remote.get("type") or "streamable_http")
+            provider.url = str(remote.get("url") or "")
+            provider.command = ""
+            provider.args = []
+            self.session.commit()
+            sync_result = injector.get(McpService).sync_mcp_tools(provider.id)
+            sync_failed = str(sync_result.get("status") or "") in {"failed", "not_configured"}
+            if not sync_failed:
+                proposal.review_comment = (
+                    (proposal.review_comment or "")
+                    + " [本地收录失败，已降级远端]"
+                )[:4000]
+        if sync_failed:
             # 同步失败 = 实际不可用（常见于目录未声明但服务端要 OAuth/Key）。
             # 必须回滚已创建的 provider，否则会留下「已安装但不可用」的脏实例。
             self.session.delete(provider)
