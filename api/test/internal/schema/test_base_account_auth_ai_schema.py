@@ -146,6 +146,74 @@ def test_get_account_sessions_resp_should_dump_expected_fields():
     assert payload["sessions"][0]["last_active_at"] == int(utc_dt(2024, 1, 2, 3, 4, 5).timestamp())
 
 
+def test_account_session_resp_should_keep_structured_device_fields():
+    """结构化设备字段必须透传到响应（marshmallow 是白名单，漏声明即静默丢字段）。
+
+    2026-11-24 实测：后端已解析出 client_kind/browser/os，但登录设备页只显示
+    拼好的 device_name，根因就是这两个响应 schema 的字段白名单没有声明新字段。
+    """
+    payload = GetAccountSessionsResp().dump(
+        {
+            "session_capable": True,
+            "current_session_id": None,
+            "sessions": [
+                {
+                    "id": uuid4(),
+                    "current": True,
+                    "device_name": "Edge 141.0.3537.71 · Windows",
+                    "client_kind": "web",
+                    "browser": {"name": "Edge", "version": "141.0.3537.71"},
+                    "os": {"name": "Windows", "version": ""},
+                    "device_model": "",
+                    "user_agent": "Mozilla/5.0",
+                    "ip": "127.0.0.1",
+                    "created_at": utc_dt(2024, 1, 1, 0, 0, 0),
+                    "last_active_at": utc_dt(2024, 1, 2, 3, 4, 5),
+                    "expires_at": utc_dt(2024, 1, 31, 0, 0, 0),
+                }
+            ],
+        }
+    )
+
+    item = payload["sessions"][0]
+    assert item["client_kind"] == "web"
+    assert item["browser"] == {"name": "Edge", "version": "141.0.3537.71"}
+    assert item["os"] == {"name": "Windows", "version": ""}
+    assert item["device_model"] == ""
+
+
+def test_account_login_history_resp_should_keep_structured_device_fields():
+    payload = GetAccountLoginHistoryResp().dump(
+        {
+            "total": 1,
+            "current_page": 1,
+            "page_size": 5,
+            "history": [
+                {
+                    "id": uuid4(),
+                    "device_name": "Chrome 141.0.0.0 · Android · Pixel 8 Pro",
+                    "client_kind": "mobile",
+                    "browser": {"name": "Chrome", "version": "141.0.0.0"},
+                    "os": {"name": "Android", "version": "14"},
+                    "device_model": "Pixel 8 Pro",
+                    "user_agent": "Mozilla/5.0",
+                    "ip": "127.0.0.1",
+                    "status": "active",
+                    "created_at": utc_dt(2024, 1, 1, 0, 0, 0),
+                    "last_active_at": utc_dt(2024, 1, 2, 0, 0, 0),
+                    "expires_at": utc_dt(2024, 1, 31, 0, 0, 0),
+                    "revoked_at": None,
+                }
+            ],
+        }
+    )
+
+    item = payload["history"][0]
+    assert item["client_kind"] == "mobile"
+    assert item["os"]["name"] == "Android"
+    assert item["device_model"] == "Pixel 8 Pro"
+
+
 def test_get_account_login_history_resp_should_dump_expected_fields():
     session_id = uuid4()
     payload = GetAccountLoginHistoryResp().dump(

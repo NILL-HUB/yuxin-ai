@@ -93,6 +93,10 @@ class AccountSessionResp(Schema):
     current = fields.Boolean(dump_default=False)
     legacy = fields.Boolean(dump_default=False)
     device_name = fields.String(dump_default="")
+    client_kind = fields.String(dump_default="")
+    browser = fields.Dict(dump_default={})
+    os = fields.Dict(dump_default={})
+    device_model = fields.String(dump_default="")
     user_agent = fields.String(dump_default="")
     ip = fields.String(dump_default="")
     location = fields.String(dump_default="")
@@ -107,6 +111,10 @@ class AccountSessionResp(Schema):
             "current": bool(data.get("current", False)),
             "legacy": bool(data.get("legacy", False)),
             "device_name": data.get("device_name", ""),
+            "client_kind": data.get("client_kind", ""),
+            "browser": data.get("browser", {}),
+            "os": data.get("os", {}),
+            "device_model": data.get("device_model", ""),
             "user_agent": data.get("user_agent", ""),
             "ip": data.get("ip", ""),
             "location": data.get("location", ""),
@@ -129,6 +137,10 @@ class AccountLoginHistoryResp(Schema):
     current = fields.Boolean(dump_default=False)
     legacy = fields.Boolean(dump_default=False)
     device_name = fields.String(dump_default="")
+    client_kind = fields.String(dump_default="")
+    browser = fields.Dict(dump_default={})
+    os = fields.Dict(dump_default={})
+    device_model = fields.String(dump_default="")
     user_agent = fields.String(dump_default="")
     ip = fields.String(dump_default="")
     location = fields.String(dump_default="")
@@ -146,6 +158,10 @@ class AccountLoginHistoryResp(Schema):
             "current": bool(data.get("current", False)),
             "legacy": bool(data.get("legacy", False)),
             "device_name": data.get("device_name", ""),
+            "client_kind": data.get("client_kind", ""),
+            "browser": data.get("browser", {}),
+            "os": data.get("os", {}),
+            "device_model": data.get("device_model", ""),
             "user_agent": data.get("user_agent", ""),
             "ip": data.get("ip", ""),
             "location": data.get("location", ""),

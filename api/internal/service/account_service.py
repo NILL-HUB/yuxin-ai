@@ -306,37 +306,18 @@ class AccountService(BaseService):
         return cache_map[normalized_ip]
 
     @classmethod
-    def _describe_device(cls, user_agent: str) -> str:
-        normalized = (user_agent or "").lower()
-        if not normalized or normalized == "unknown":
-            return "未知设备"
+    def _device_fields(cls, user_agent: str) -> dict[str, Any]:
+        """会话/登录记录的结构化设备字段（展示层用它做细粒度渲染）。"""
+        from internal.service.user_agent_parser import parse_user_agent
 
-        platform = "设备"
-        browser = "浏览器"
-
-        if "iphone" in normalized:
-            platform = "iPhone"
-        elif "ipad" in normalized:
-            platform = "iPad"
-        elif "android" in normalized:
-            platform = "Android"
-        elif "macintosh" in normalized or "mac os" in normalized:
-            platform = "macOS"
-        elif "windows" in normalized:
-            platform = "Windows"
-        elif "linux" in normalized:
-            platform = "Linux"
-
-        if "edg/" in normalized:
-            browser = "Edge"
-        elif "chrome/" in normalized and "edg/" not in normalized:
-            browser = "Chrome"
-        elif "firefox/" in normalized:
-            browser = "Firefox"
-        elif "safari/" in normalized and "chrome/" not in normalized:
-            browser = "Safari"
-
-        return f"{platform} · {browser}"
+        parsed = parse_user_agent(user_agent)
+        return {
+            "device_name": parsed["device_label"],
+            "client_kind": parsed["client_kind"],
+            "browser": parsed["browser"],
+            "os": parsed["os"],
+            "device_model": parsed["device_model"],
+        }
 
     def resolve_ip_location(self, client_ip: str) -> str:
         normalized_ip = self._normalize_ip(client_ip)
@@ -409,7 +390,7 @@ class AccountService(BaseService):
             "id": self._build_legacy_session_id(account.id),
             "current": True,
             "legacy": True,
-            "device_name": self._describe_device(user_agent),
+            **self._device_fields(user_agent),
             "user_agent": user_agent,
             "ip": legacy_ip,
             "location": self.resolve_ip_location(legacy_ip),
@@ -427,7 +408,7 @@ class AccountService(BaseService):
             "id": self._build_legacy_session_id(account.id),
             "current": True,
             "legacy": True,
-            "device_name": self._describe_device(user_agent),
+            **self._device_fields(user_agent),
             "user_agent": user_agent,
             "ip": legacy_ip,
             "location": self.resolve_ip_location(legacy_ip),
@@ -1050,7 +1031,7 @@ class AccountService(BaseService):
                 "id": account_session.id,
                 "current": bool(current_session_id) and str(account_session.id) == str(current_session_id),
                 "legacy": False,
-                "device_name": self._describe_device(account_session.user_agent),
+                **self._device_fields(account_session.user_agent),
                 "user_agent": account_session.user_agent or "unknown",
                 "ip": account_session.last_login_ip or "",
                 "location": self._get_cached_ip_location(account_session.last_login_ip, ip_location_cache),
@@ -1123,7 +1104,7 @@ class AccountService(BaseService):
                 "id": account_session.id,
                 "current": bool(current_session_id) and str(account_session.id) == str(current_session_id),
                 "legacy": False,
-                "device_name": self._describe_device(account_session.user_agent),
+                **self._device_fields(account_session.user_agent),
                 "user_agent": account_session.user_agent or "unknown",
                 "ip": account_session.last_login_ip or "",
                 "location": self._get_cached_ip_location(account_session.last_login_ip, ip_location_cache),
