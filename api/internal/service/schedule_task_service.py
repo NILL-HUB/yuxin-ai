@@ -235,30 +235,44 @@ class ScheduleTaskService(BaseService):
     # ---------------------------------------------------------------- once 单次触发
 
     def _normalize_run_at(self, run_at) -> datetime | None:
-        """把执行时刻归一化为 UTC naive datetime；无法识别时返回 None。"""
+        """把执行时刻归一化为 UTC naive datetime；无法识别时返回 None。
+
+        时区约定（2026-11-24 实测修正）：
+        - **ISO 字符串且无时区**（用户/模型输入，工具契约示例 ``2026-10-12T09:00:00``
+          即用户本地时刻）：按**业务时区**解释后再转 UTC。原样当 UTC 会让单次任务整体
+          偏移时区差（实测「3 分钟后提醒」晚 8 小时）。
+        - **datetime / 数字时间戳**（内部已归一化的 UTC naive，如 describe_once 入参）：
+          保持原语义，不再二次转换。
+        """
         if isinstance(run_at, datetime):
             dt = run_at
+            naive_is_internal_utc = True
         elif isinstance(run_at, (int, float)):
             try:
                 dt = datetime.fromtimestamp(float(run_at), tz=UTC)
             except (OverflowError, OSError, ValueError):
                 return None
+            naive_is_internal_utc = True
         elif isinstance(run_at, str):
             raw = run_at.strip()
             if not raw:
                 return None
             try:
                 dt = datetime.fromtimestamp(float(raw), tz=UTC)
+                naive_is_internal_utc = True
             except (OverflowError, OSError, ValueError):
                 try:
                     dt = datetime.fromisoformat(raw)
                 except ValueError:
                     return None
+                naive_is_internal_utc = False
         else:
             return None
         if dt.tzinfo is not None:
             return dt.astimezone(UTC).replace(tzinfo=None)
-        return dt
+        if naive_is_internal_utc:
+            return dt
+        return dt.replace(tzinfo=_app_timezone()).astimezone(UTC).replace(tzinfo=None)
 
     def validate_once_run_at(self, run_at) -> datetime:
         """校验单次任务的执行时刻，返回用于存储的 UTC naive datetime。"""

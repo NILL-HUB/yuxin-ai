@@ -169,11 +169,14 @@ class TestGuessHumanizedCron:
         assert service._guess_humanized("*/1 * * * * *") == "每1秒"
         assert service._guess_humanized("0 0 0 * * *") == "每天 00:00:00"
 
-    def test_complex_expression_falls_back_to_next_runs(self, service):
-        """形态识别不了的表达式不再原样返回裸 cron，而是给出接下来 3 次执行时间。"""
+    def test_complex_expression_falls_back_to_custom_label(self, service):
+        """形态识别不了的表达式不再原样返回裸 cron，而是标为「自定义周期」（不含时间快照）。
+
+        历史：曾在这里算出「接下来 3 次执行时间」并写进 cron_humanized，但那会把
+        时间快照固化进任务描述（显示过去的时刻）；58db18d1 收敛为纯形态标签。
+        """
         described = service._guess_humanized("0 30 8 1-15 * *")
-        assert described.startswith("下次执行：")
-        assert described.count("、") == 2
+        assert described == "自定义周期（0 30 8 1-15 * *）"
 
     def test_invalid_expression_returned_as_is(self, service):
         """表达式非法时原样返回（不臆测、不抛错中断创建流程）。"""
@@ -212,3 +215,28 @@ class TestAppTimezoneFromAdminConfig:
         )
         monkeypatch.setenv("APP_TIMEZONE", "Not/AZone")
         assert str(mod._app_timezone()) == mod.APP_DEFAULT_TIMEZONE
+
+
+class TestNormalizeOnceRunAtTimezone:
+    """单次任务 run_at 归一化：无时区字符串 = 业务时区本地时间（工具契约示例）。
+
+    历史 bug（2026-11-24 实测）：`_normalize_run_at` 对 naive 时间原样返回，
+    被当作 UTC 存储 —— 用户「3 分钟后提醒」实际晚 8 小时（北京时区）才触发。
+    """
+
+    def test_naive_local_time_is_converted_to_utc(self, service):
+        """本地 07:29（无时区）→ UTC 前日 23:29。"""
+        result = service._normalize_run_at("2026-11-24T07:29:00")
+        assert result == datetime(2026, 11, 23, 23, 29, 0), result
+
+    def test_aware_time_is_converted_to_utc(self, service):
+        """带 +08:00 的时间同样归一化为 UTC naive。"""
+        from datetime import timedelta, timezone
+
+        aware = datetime(2026, 11, 24, 7, 29, 0, tzinfo=timezone(timedelta(hours=8)))
+        assert service._normalize_run_at(aware) == datetime(2026, 11, 23, 23, 29, 0)
+
+    def test_utc_naive_internal_value_roundtrips_via_describe(self, service):
+        """describe_once 的反向展示与写入对称：UTC 23:29 展示为本地 07:29。"""
+        normalized = service._normalize_run_at("2026-11-24T07:29:00")
+        assert "07:29" in service.describe_once(normalized)
