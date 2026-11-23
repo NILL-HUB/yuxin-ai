@@ -72,7 +72,69 @@
 - TaskDock 从标题栏移到输入框上方；按用户要求**移除挂起/终止按钮**（与执行脱钩、
   增加理解成本），保留只读状态、查看子会话、继续任务。
 
-## 6. 已知问题（诚实清单）
+## 6. 魔搭 MCP 接入：握手缺失根因与工具目录清理
+
+**症状**：`POST /admin/mcp/import-url` 对魔搭 MCP 广场地址一律返回
+`400 Client Error: Bad Request`；同一 URL 手动 `curl initialize` 却是 200。
+
+**根因**（服务端原文佐证）：工厂的远端调用直接发 `tools/list`，不做 MCP
+Streamable HTTP 的 `initialize` 握手，也不带会话头。规范严格的服务端（魔搭
+MCP 网关）明确拒绝：
+
+```
+400 {"Code":"InvalidArgument",
+     "Message":"request without mcp-session-id header should be mcp initialize request"}
+```
+
+**修复**（单一权威入口 `McpToolFactory._jsonrpc_request`，所有远端 MCP 调用共用）：
+
+1. HTTP transport 先 `initialize`（`protocolVersion=2025-06-18`），从响应头取
+   `Mcp-Session-Id`，再发 `notifications/initialized`；
+2. 会话按 binding hash 缓存 30 分钟，后续 `tools/list`/`tools/call` 复用并带
+   `Mcp-Session-Id` + `MCP-Protocol-Version`；
+3. 服务端不返回 session 时缓存「不支持握手」判定并回退裸 JSON-RPC（兼容早期实现）；
+4. 会话过期（400/404 且响应提示 session）时失效缓存、重新握手并重试一次。
+
+测试：`api/test/internal/core/tools/test_mcp_http_handshake.py`（3 例，覆盖握手复用 /
+无会话回退 / 过期重握），连同既有 MCP 测试 28 passed。
+
+**真实链路验证**（非单测）：
+
+| 步骤 | 结果 |
+| --- | --- |
+| `/admin/mcp/import-url` 导入 7 个魔搭/公开 MCP | 全部 200 |
+| `/admin/mcp/<id>/sync` 同步工具 | 17 个工具落 `mcp_tool` |
+| 运行时真实调用 `jsonDiff` | 返回结构化差异 `is_identical=false` |
+| 工具候选池（NILL 账号） | 173 候选，其中 MCP 19 个（含本轮 17 个） |
+
+**目录清理**（`mcp_tools/providers/providers.yaml`）：
+
+- 移除 6 个已不可用条目：`mcp-server-chart` / `bing-cn-mcp-server` / `12306-mcp` /
+  `fetch`（initialize 返回 `record not found`，服务端已下架）、`mind-map-mcp` /
+  `mind-mcp-v1-2`（工具可列出，但 `tools/call` 返回 401，上游凭据不对外开放）。
+- 5 个 `/sse` 端点改为 `/mcp`（实测 `/sse` 仅支持 GET，POST 返回 405；同 hash 的
+  `/mcp` 端点握手正常）。
+
+**已知阻塞（平台侧，非代码可解）**：本账号的 `ms-` 管理员 key 可列出模型，但所有
+`/v1/chat/completions` 返回 `has no provider supported`（含其自身列出的 4 个 DeepSeek
+模型），即该账号未开通推理服务；需在魔搭控制台绑定推理供应商或换有推理权限的 key。
+
+## 7. 补充垂类 Agent（提案 → 审批 → 发布 → 可路由）
+
+按「Agent 归平台、首建需管理员审批」的既有链路补充 3 个垂类 Agent，均通过
+`POST /admin/agent-proposals` 创建、管理员审批后由系统发布（不是绕过审批直接建 App）：
+
+| Agent | 工具面 | 路由优先级 |
+| --- | --- | --- |
+| 对标账号拆解助手 | video_deconstruct / video_analyze / web_search / web_extract / browser_action / list_knowledge_base_documents | 88 |
+| 小红书笔记工厂 | platform_login / list_drafts / save_draft / note_video / publish / my_works + web_search / web_extract | 90 |
+| 素材库管家 | create_knowledge_base / list_knowledge_base_documents / upload_to_knowledge_base / list_recycle_bin_items / purge_recycle_bin_item / video_asset_clean | 75 |
+
+三个均为 `published + is_public`，进入指挥官 `_build_agent_summary`（按 updated_at 倒序取
+30 条）的实体清单，可按 `agent_id` 派活。
+
+## 8. 已知问题（诚实清单）
+
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
@@ -83,8 +145,8 @@
 | 34 个后端单测失败 | **既有环境问题** | 抽查为缺可选依赖（`ModuleNotFoundError: py_vapid`）等，与本次改动无关 |
 | 子任务结果未汇总进主回答 | 未改 | 主回答仍可能很短（如 15 字），工作过程靠步骤卡与子代理卡呈现；是否需要把子任务摘要并入主回答待定 |
 
-## 7. 交付物
+## 9. 交付物
 
-- 版本：桌面客户端 **0.1.46**（含本轮全部前端修复；`resources/ui-dist` 与 docker `llmops-ui` 同步）
-- 后端：`llmops-api` / `llmops-celery` 已重启加载新代码
+- 版本：桌面客户端 **0.1.48**（含本轮全部前端修复；`resources/ui-dist` 与 docker `llmops-ui` 同步）
+- 后端：`llmops-api` / `llmops-celery` 已重启加载新代码（MCP 握手修复需重启才生效，`DEV_RELOAD=0`）
 - 验证方式：Playwright `connectOverCDP('http://127.0.0.1:9222')` 真实点击组件窗口与主面板
