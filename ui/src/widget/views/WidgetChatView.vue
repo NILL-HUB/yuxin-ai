@@ -99,9 +99,15 @@
       />
       <input ref="fileInput" type="file" accept="image/*" class="wc-file" @change="onFileChange" />
       <div class="wc-meta">
-        <span class="wc-chip brand">
-          {{ localDeviceId ? t('widget.sessions.device') : t('widget.sessions.cloud') }}
-        </span>
+        <ExecutionLocationChip
+          variant="chip"
+          :scope="executionScope"
+          :device-id="executionDeviceId"
+          :local-device-id="localDeviceId"
+          :local-label="t('widget.sessions.device')"
+          :disabled="streaming || chatLoading || routing"
+          @select="handleExecutionSelect"
+        />
         <span class="wc-chip">小钰</span>
         <span class="wc-meta-hint">{{ chatHint }}</span>
       </div>
@@ -122,6 +128,7 @@ import TaskDock from '@/user/components/TaskDock.vue'
 import BillingUsageIndicator from '@/user/components/BillingUsageIndicator.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
+import ExecutionLocationChip from '@/shared/components/ExecutionLocationChip.vue'
 import { ASSISTANT_APP } from '@/shared/config/brand'
 import { getDesktopDeviceId } from '@/shared/config'
 import { useAccountStore } from '@/shared/stores/account'
@@ -132,6 +139,10 @@ import type { AudioRecorderLike } from '@/shared/utils/audio-recorder'
 import { uploadImage } from '@/shared/services/upload-file'
 import { useWidgetChat } from '../use-widget-chat'
 import { homeRoute } from '@/shared/services/assistant-agent'
+import {
+  getConversationExecutionTarget,
+  updateConversationExecutionTarget,
+} from '@/shared/services/conversation'
 import type { HomeRouteCandidate } from '@/shared/services/assistant-agent'
 import { Message } from '@arco-design/web-vue'
 
@@ -151,6 +162,73 @@ const { loading: audioToTextLoading, text: audioText, handleAudioToText } = useA
 
 // 桌面客户端默认在本机执行（与完整面板同一权威来源）；Web 构建为空 → 云端。
 const localDeviceId = getDesktopDeviceId() || undefined
+
+// 执行位置可切换（本机 / 其他设备 / 云端）：默认当前这台机器；已有会话以服务端
+// 绑定为准（续聊云端会话不会被静默改绑）。写入仍由后端 ExecutionTarget 校验，
+// 本组件只做选择与展示（与完整面板共用 ExecutionLocationChip）。
+type ExecutionScope = 'cloud' | 'device'
+const executionScope = ref<ExecutionScope>(localDeviceId ? 'device' : 'cloud')
+const executionDeviceId = ref<string>(localDeviceId || '')
+const deviceForSend = computed(() =>
+  executionScope.value === 'device' ? executionDeviceId.value : '',
+)
+
+const applyExecutionTarget = (target?: {
+  scope?: string
+  device_id?: string
+} | null) => {
+  const scope: ExecutionScope = target?.scope === 'device' ? 'device' : 'cloud'
+  executionScope.value = scope
+  executionDeviceId.value = scope === 'device' ? String(target?.device_id || '') : ''
+}
+
+const resetExecutionLocation = () => {
+  executionScope.value = localDeviceId ? 'device' : 'cloud'
+  executionDeviceId.value = localDeviceId || ''
+}
+
+const loadExecutionLocation = async (conversationIdValue: string) => {
+  if (!conversationIdValue) {
+    resetExecutionLocation()
+    return
+  }
+  try {
+    const resp = await getConversationExecutionTarget(conversationIdValue)
+    applyExecutionTarget(resp.data)
+  } catch {
+    // 读取失败保留当前展示；下一次进入会话会重试
+  }
+}
+
+const handleExecutionSelect = async (payload: {
+  scope: ExecutionScope
+  deviceId: string
+}) => {
+  if (streaming.value || chatLoading.value || routing.value) {
+    Message.warning(t('home.execution.streamingDisabled'))
+    return
+  }
+  const nextScope: ExecutionScope = payload.scope === 'device' ? 'device' : 'cloud'
+  const nextDeviceId = nextScope === 'device' ? String(payload.deviceId || '') : ''
+  if (nextScope === 'device' && !nextDeviceId) return
+  const previous = { scope: executionScope.value, deviceId: executionDeviceId.value }
+  executionScope.value = nextScope
+  executionDeviceId.value = nextDeviceId
+  // 新会话尚未落库：选择先留在本地，第一条消息携带 device_id 完成绑定。
+  if (!conversationId.value) return
+  try {
+    const resp = await updateConversationExecutionTarget(conversationId.value, {
+      scope: nextScope,
+      device_id: nextDeviceId,
+    })
+    applyExecutionTarget(resp.data)
+    Message.success(t('home.execution.updateSuccess'))
+  } catch {
+    executionScope.value = previous.scope
+    executionDeviceId.value = previous.deviceId
+    Message.error(t('home.execution.updateFailed'))
+  }
+}
 
 /** 单条消息消耗：服务端回填优先；实时 item.credits 兜底；未知为 -1（不显示）。 */
 const resolveCredits = (item: { id?: string; credits?: number }) => {
@@ -203,6 +281,11 @@ watch(conversationId, (id) => {
 const query = ref('')
 const isRecording = ref(false)
 const routing = ref(false)
+
+// 会话切换后以服务端绑定为准（放在 conversationId/routing 初始化之后，避免 setup TDZ）
+watch(conversationId, (id) => void loadExecutionLocation(String(id || '')), {
+  immediate: true,
+})
 const candidates = ref<HomeRouteCandidate[]>([])
 const pendingText = ref('')
 const streamEl = ref<HTMLElement | null>(null)
@@ -234,7 +317,7 @@ const submit = async () => {
       const data = resp.data
       if (data.decision === 'resume' && data.conversation_id) {
         await loadHistory(data.conversation_id)
-        await send(text, localDeviceId, images)
+        await send(text, deviceForSend.value, images)
         emit('sent', conversationId.value)
         return
       }
@@ -251,7 +334,7 @@ const submit = async () => {
   }
 
   try {
-    await send(text, localDeviceId, images)
+    await send(text, deviceForSend.value, images)
     emit('sent', conversationId.value)
   } catch {
     /* 错误已在 hook 内标记 */
@@ -266,7 +349,7 @@ const pickCandidate = async (item: HomeRouteCandidate) => {
   pendingText.value = ''
   await loadHistory(item.conversation_id)
   if (!text) return
-  await send(text, localDeviceId)
+  await send(text, deviceForSend.value)
   emit('sent', conversationId.value)
 }
 
@@ -275,7 +358,7 @@ const startNewFromClarify = async () => {
   candidates.value = []
   pendingText.value = ''
   if (!text) return
-  await send(text, localDeviceId)
+  await send(text, deviceForSend.value)
   emit('sent', conversationId.value)
 }
 

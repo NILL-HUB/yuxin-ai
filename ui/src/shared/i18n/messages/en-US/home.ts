@@ -45,6 +45,7 @@ export default  {
       online: 'Online',
       offline: 'Offline',
       unknownDevice: 'Unknown device',
+      thisDevice: 'This device',
       loadFailed: 'Failed to read execution location',
       updateFailed: 'Failed to switch execution location',
       updateSuccess: 'Execution location updated',

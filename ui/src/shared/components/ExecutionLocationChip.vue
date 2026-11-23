@@ -23,8 +23,13 @@ const props = withDefaults(
     scope: ExecutionScope
     deviceId: string
     disabled?: boolean
+    /** button=完整面板的描边按钮；chip=组件底部的紧凑胶囊 */
+    variant?: 'button' | 'chip'
+    /** 当前这台机器（桌面客户端）的设备 id：命中时显示 localLabel（「我的电脑」） */
+    localDeviceId?: string
+    localLabel?: string
   }>(),
-  { disabled: false },
+  { disabled: false, variant: 'button', localDeviceId: '', localLabel: '' },
 )
 
 const emit = defineEmits<{
@@ -45,6 +50,9 @@ const currentDevice = computed(() =>
 
 const currentLabel = computed(() => {
   if (props.scope === 'cloud') return t('home.execution.cloud')
+  if (props.localLabel && props.deviceId && props.deviceId === props.localDeviceId) {
+    return props.localLabel
+  }
   return currentDevice.value?.name || t('home.execution.unknownDevice')
 })
 
@@ -84,6 +92,25 @@ watch(visible, (isOpen) => {
   if (isOpen) void loadDevices()
 })
 
+const isLocalDevice = (device: DesktopDeviceItem) =>
+  !!props.localDeviceId && device.device_id === props.localDeviceId
+
+const deviceLabel = (device: DesktopDeviceItem) =>
+  isLocalDevice(device) && props.localLabel ? props.localLabel : device.name || device.device_id
+
+// 本机排最前：设备列表里可能有重装留下的同名历史设备，先保证「这台机器」一眼可见
+const sortedDevices = computed(() =>
+  [...devices.value].sort((left, right) => {
+    const leftLocal = isLocalDevice(left) ? 0 : 1
+    const rightLocal = isLocalDevice(right) ? 0 : 1
+    if (leftLocal !== rightLocal) return leftLocal - rightLocal
+    const leftDefault = left.is_default ? 0 : 1
+    const rightDefault = right.is_default ? 0 : 1
+    if (leftDefault !== rightDefault) return leftDefault - rightDefault
+    return String(left.name || '').localeCompare(String(right.name || ''))
+  }),
+)
+
 const statusLabel = (status: string) =>
   status === 'online'
     ? t('home.execution.online')
@@ -93,6 +120,7 @@ const statusLabel = (status: string) =>
 <template>
   <div class="exec-location">
     <AppButton
+      v-if="variant === 'button'"
       variant="outline"
       size="small"
       :disabled="disabled"
@@ -105,6 +133,19 @@ const statusLabel = (status: string) =>
       </template>
       {{ currentLabel }}
     </AppButton>
+    <button
+      v-else
+      type="button"
+      class="exec-location__chip"
+      :disabled="disabled"
+      :title="disabled ? t('home.execution.streamingDisabled') : t('home.execution.title')"
+      data-test="execution-location-chip"
+      @click="open"
+    >
+      <icon-cloud v-if="scope === 'cloud'" />
+      <icon-computer v-else />
+      <span class="exec-location__chip-label">{{ currentLabel }}</span>
+    </button>
 
     <AppModal
       :visible="visible"
@@ -137,7 +178,7 @@ const statusLabel = (status: string) =>
         </button>
 
         <button
-          v-for="device in devices"
+          v-for="device in sortedDevices"
           :key="device.device_id"
           type="button"
           class="exec-location__option"
@@ -148,7 +189,10 @@ const statusLabel = (status: string) =>
           <span class="exec-location__icon"><icon-computer /></span>
           <span class="exec-location__main">
             <span class="exec-location__name">
-              {{ device.name || device.device_id }}
+              {{ deviceLabel(device) }}
+              <AppTag v-if="isLocalDevice(device)" variant="neutral">
+                {{ t('home.execution.thisDevice') }}
+              </AppTag>
               <AppTag
                 v-if="scope === 'device' && deviceId === device.device_id"
                 variant="brand"
@@ -178,6 +222,34 @@ const statusLabel = (status: string) =>
 </template>
 
 <style scoped>
+.exec-location__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-accent-soft);
+  color: var(--aicss-accent);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.exec-location__chip:hover {
+  border-color: var(--aicss-accent);
+}
+.exec-location__chip:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.exec-location__chip-label {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .exec-location__hint {
   margin: 0;
   color: var(--aicss-muted);

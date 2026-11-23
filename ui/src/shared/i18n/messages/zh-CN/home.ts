@@ -45,6 +45,7 @@ export default  {
       online: '在线',
       offline: '离线',
       unknownDevice: '未知设备',
+      thisDevice: '这台电脑',
       loadFailed: '读取执行位置失败',
       updateFailed: '切换执行位置失败',
       updateSuccess: '执行位置已切换',
