@@ -39,6 +39,12 @@ class DesktopDevice(Base):
     # 设备展示名 / 平台（win32 / darwin / linux）
     name = Column(String(128), nullable=False, server_default=text("''::character varying"))
     platform = Column(String(32), nullable=False, server_default=text("''::character varying"))
+    # 系统明细（桌面端注册时上报；展示成「Windows 11 25H2 · x64 · v0.1.50」）：
+    # platform 是 Node 的 process.platform（win32），不是位数也不是系统版本。
+    os_name = Column(String(64), nullable=False, server_default=text("''::character varying"))
+    os_version = Column(String(64), nullable=False, server_default=text("''::character varying"))
+    arch = Column(String(32), nullable=False, server_default=text("''::character varying"))
+    client_version = Column(String(32), nullable=False, server_default=text("''::character varying"))
     # 宿主机 bridge 地址：服务端容器内的可达地址（如 http://host.docker.internal:9876）
     bridge_origin = Column(String(255), nullable=False, server_default=text("''::character varying"))
     # bridge 访问令牌密文（Fernet 加密，复用工具凭证密钥）

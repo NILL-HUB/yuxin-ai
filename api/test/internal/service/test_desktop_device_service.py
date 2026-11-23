@@ -160,6 +160,77 @@ def test_register_updates_existing_device_idempotently():
     assert session.added == [existing]
 
 
+def test_register_new_device_persists_system_details():
+    """系统明细（Windows 11/Build/架构/客户端版本）在首次注册时落库。
+
+    2026-11-24 用户反馈：桌面端只显示 `win32`，分不清 Windows 10/11 与位数。
+    精确信息只能由主进程上报（UA 只到 NT 10.0），因此注册必须接收并持久化。
+    """
+    session = _SessionStub([_QueryStub(one_or_none_result=None)])
+
+    _service(session).register(
+        account_id=uuid4(),
+        device_id="dev-1",
+        bridge_origin="http://host.docker.internal:9876",
+        bridge_token="secret-token",
+        name="我的电脑",
+        platform="win32",
+        os_name="Windows 11",
+        os_version="25H2",
+        arch="x64",
+        client_version="0.1.49",
+    )
+
+    created = session.added[0]
+    assert (created.os_name, created.os_version) == ("Windows 11", "25H2")
+    assert (created.arch, created.client_version) == ("x64", "0.1.49")
+
+
+def test_register_heartbeat_preserves_system_details_and_accepts_updates():
+    """心跳不带系统字段时必须保留原值；升级客户端后能刷新为新值。"""
+    existing = DesktopDevice(
+        device_id="dev-1",
+        account_id=uuid4(),
+        name="旧名",
+        platform="win32",
+        os_name="Windows 11",
+        os_version="25H2",
+        arch="x64",
+        client_version="0.1.48",
+        bridge_origin="http://old:1",
+        bridge_token_encrypted=encrypt_value("old-token"),
+        is_default=True,
+        status="online",
+    )
+    session = _SessionStub([_QueryStub(one_or_none_result=existing)])
+
+    _service(session).register(
+        account_id=existing.account_id,
+        device_id="dev-1",
+        bridge_origin="http://host.docker.internal:9876",
+        bridge_token="new-token",
+    )
+    assert (existing.os_name, existing.os_version, existing.arch) == (
+        "Windows 11",
+        "25H2",
+        "x64",
+    )
+    assert existing.client_version == "0.1.48"
+
+    _service(_SessionStub([_QueryStub(one_or_none_result=existing)])).register(
+        account_id=existing.account_id,
+        device_id="dev-1",
+        bridge_origin="http://host.docker.internal:9876",
+        bridge_token="new-token",
+        os_name="Windows 11",
+        os_version="25H2",
+        arch="arm64",
+        client_version="0.1.49",
+    )
+    assert existing.arch == "arm64"
+    assert existing.client_version == "0.1.49"
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [

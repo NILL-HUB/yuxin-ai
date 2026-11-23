@@ -94,6 +94,10 @@ def register_routes(quart_app):
                 bridge_token=str(payload.get("bridge_token") or ""),
                 name=str(payload.get("name") or ""),
                 platform=str(payload.get("platform") or ""),
+                os_name=str(payload.get("os_name") or ""),
+                os_version=str(payload.get("os_version") or ""),
+                arch=str(payload.get("arch") or ""),
+                client_version=str(payload.get("client_version") or ""),
             )
         except Exception as exc:
             from internal.exception import CustomException
