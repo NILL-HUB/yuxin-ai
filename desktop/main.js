@@ -12,6 +12,7 @@ const {
   loadOrCreateDeviceId,
   resolveBridgePublicOrigin,
   resolveDeviceName,
+  resolveSystemInfo,
   registerDevice,
   revokeDevice,
 } = require('./device-registry')
@@ -1498,6 +1499,7 @@ async function registerThisDevice({ silent = false } = {}) {
     bridgeToken: bridgeAccessInfo.token,
     name: resolveDeviceName(),
     platform: process.platform,
+    ...resolveSystemInfo({ appVersion: app.getVersion() }),
   })
   if (!result.ok) {
     console.warn(`[desktop] 设备注册失败: ${result.reason}`)
