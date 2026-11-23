@@ -393,19 +393,16 @@ const safeLatency = computed(() => {
 const liveElapsedSeconds = useLiveElapsedSeconds(() => props.loading)
 
 /**
- * 思考角标文案：阶段标签 + 实时耗时。
+ * 思考角标文案：只显示阶段标签（「正在思考 · 查看知识库素材」）。
  *
- * 为什么加耗时：首轮规划（指挥官选路、装配上下文）可能持续数十秒，此阶段
- * 还没有 message_id / 步骤事件，角标是唯一可见反馈——只写「正在思考」会让用户
- * 怀疑卡死。耗时用 `formatDuration` 与底部一致（单一格式实现）。
+ * 不在这里重复计时：消息底部已有同一个实时秒表（loading 时走表、完成后切服务端
+ * 权威耗时），角标再放一个会同时出现两个计时器（2026-11-24 用户反馈）。
  */
-const thinkingLabel = computed(() => {
-  const base = latestProgressLabel.value
+const thinkingLabel = computed(() =>
+  latestProgressLabel.value
     ? `${t('chat.progress.thinking')} · ${latestProgressLabel.value}`
-    : t('chat.progress.thinking')
-  if (liveElapsedSeconds.value <= 1) return base
-  return `${base} · ${formatDuration(liveElapsedSeconds.value, t)}`
-})
+    : t('chat.progress.thinking'),
+)
 
 
 const handlePlayAudio = async () => {
