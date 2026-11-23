@@ -232,6 +232,8 @@ export default  {
         empty: '暂无任务记录',
         messages: '任务消息',
         trace: '执行过程',
+        result: '任务结果',
+        noDetail: '该任务没有更多记录',
       },
     },
     thought: {

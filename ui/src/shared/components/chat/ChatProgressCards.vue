@@ -14,6 +14,7 @@ import ChatStepCard from './ChatStepCard.vue'
 import ChatAgentCard from './ChatAgentCard.vue'
 import ChatDiskToolCard from './ChatDiskToolCard.vue'
 import ChatNarration from './ChatNarration.vue'
+import ChatTaskDetail from './ChatTaskDetail.vue'
 import ChatTaskOverview from './ChatTaskOverview.vue'
 import AppEmpty from '@/shared/components/AppEmpty.vue'
 import {
@@ -54,10 +55,20 @@ const taskDrawerOpen = ref(false)
 const taskLoading = ref(false)
 const taskError = ref('')
 const taskDetail = ref<Record<string, unknown> | null>(null)
+/** 抽屉宽度按视口收敛：组件窗口（约 616px）里固定 560 会贴边，长内容也挤 */
+const taskDrawerWidth = ref<number | string>(560)
 
 const openTaskDetail = async (taskId: string) => {
   if (!props.conversationId) return
   taskDrawerOpen.value = true
+  if (typeof props.drawerWidth === 'number') {
+    taskDrawerWidth.value = Math.max(
+      320,
+      Math.min(props.drawerWidth, window.innerWidth - 16),
+    )
+  } else {
+    taskDrawerWidth.value = props.drawerWidth
+  }
   taskLoading.value = true
   taskError.value = ''
   taskDetail.value = null
@@ -82,33 +93,18 @@ const openTaskDetail = async (taskId: string) => {
   }
 }
 
-const taskTrace = computed(() => {
-  const rows = (taskDetail.value?.trace as Array<Record<string, unknown>>) || []
-  return rows
-    .filter((row) => row.thought || row.observation)
-    .slice(-100)
-})
-
-const taskMessages = computed(
-  () => (taskDetail.value?.messages as Array<Record<string, unknown>>) || [],
-)
-
-const taskMeta = computed(
-  () => (taskDetail.value?.task as Record<string, unknown>) || {},
-)
-
-const entries = computed(() => collectProgressEntries(props.thoughts))
-const grouped = computed(() => groupProgressEntries(entries.value))
-
-// 连续同类工具归并（30 次「查看知识库素材」→ 一张「×30」卡），解决刷屏看不明白
-const mergedMainSteps = computed(() =>
-  mergeConsecutiveSteps(grouped.value.mainStepEntries),
-)
 
 // 记忆召回的用户面表达**只有一处**：ChatNarration 的 memory 叙述行
 // （带真实条目时才显示）。这里不再有「已回忆相关信息」的通用回退文案——
 // 2026-11-15 NILL 实测：后端无内容时也发过一个空 memory 帧，前端据此显示
 // 「已回忆相关信息」，而正文根本没用到记忆，读起来像人机复读。
+
+const entries = computed(() => collectProgressEntries(props.thoughts))
+const grouped = computed(() => groupProgressEntries(entries.value))
+
+const mergedMainSteps = computed(() =>
+  mergeConsecutiveSteps(grouped.value.mainStepEntries),
+)
 
 const narrationEntries = computed(() =>
   entries.value.filter((entry) => String(entry.payload.narration?.kind || '')),
@@ -262,42 +258,16 @@ onUnmounted(() => {
 
     <a-drawer
       v-model:visible="taskDrawerOpen"
-      :width="drawerWidth"
+      :width="taskDrawerWidth"
       :footer="false"
       :title="t('chat.progress.tasks.title')"
       unmount-on-close
     >
-      <div v-if="taskLoading" class="chat-task-detail__hint">
-        {{ t('chat.progress.tasks.loading') }}
-      </div>
-      <AppEmpty v-else-if="taskError" variant="inline" :title="taskError" />
-      <div v-else-if="taskDetail" class="chat-task-detail">
-        <div class="chat-task-detail__meta">
-          <strong>{{ taskMeta.agent_name || taskMeta.task_id }}</strong>
-          <span>{{ taskMeta.status }} · {{ taskMeta.summary }}</span>
-        </div>
-        <section v-if="taskMessages.length">
-          <h4>{{ t('chat.progress.tasks.messages') }}</h4>
-          <article
-            v-for="item in taskMessages"
-            :key="String(item.id)"
-            class="chat-task-detail__message"
-          >
-            <p v-if="item.query">{{ item.query }}</p>
-            <p v-if="item.answer">{{ item.answer }}</p>
-          </article>
-        </section>
-        <section v-if="taskTrace.length">
-          <h4>{{ t('chat.progress.tasks.trace') }}</h4>
-          <p
-            v-for="(row, index) in taskTrace"
-            :key="index"
-            class="chat-task-detail__trace"
-          >
-            {{ row.thought || row.observation }}
-          </p>
-        </section>
-      </div>
+      <ChatTaskDetail
+        :detail="taskDetail"
+        :loading="taskLoading"
+        :error="taskError"
+      />
     </a-drawer>
   </div>
 </template>
@@ -310,34 +280,4 @@ onUnmounted(() => {
   width: 100%;
 }
 
-.chat-task-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  font-size: 13px;
-  line-height: 1.65;
-}
-
-.chat-task-detail__hint {
-  color: var(--aicss-muted);
-}
-
-.chat-task-detail__meta {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--aicss-border);
-}
-
-.chat-task-detail__message,
-.chat-task-detail__trace {
-  margin: 6px 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--aicss-surface-2);
-  color: var(--aicss-text);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
 </style>

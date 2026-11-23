@@ -221,23 +221,28 @@ const updatePanelPosition = () => {
   const element = triggerRef.value
   if (!element) return
   const rect = element.getBoundingClientRect()
-  const width = Math.min(380, Math.max(240, window.innerWidth - 24))
-  const right = Math.max(12, window.innerWidth - rect.right)
+  const width = Math.min(420, Math.max(240, window.innerWidth - 24))
+  // 以触发胶囊的**左边缘**对齐并夹在视口内：旧实现用 right 偏移，胶囊在左侧时
+  // 会把面板推到屏幕外，组件里只露出窄窄一条（2026-11-24 截图：点开只看得到一点点）。
+  const left = Math.min(
+    Math.max(12, rect.left),
+    Math.max(12, window.innerWidth - width - 12),
+  )
   // 胶囊已挪到输入框上方：优先向上弹出（避免盖住输入区），上方不够再向下
   const spaceAbove = rect.top
   const placeAbove = spaceAbove > 320
   panelStyle.value = placeAbove
     ? {
         position: 'fixed',
+        left: `${left}px`,
         bottom: `${Math.max(12, window.innerHeight - rect.top + 8)}px`,
-        right: `${right}px`,
         width: `${width}px`,
         zIndex: '2147483000',
       }
     : {
         position: 'fixed',
+        left: `${left}px`,
         top: `${Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - 160))}px`,
-        right: `${right}px`,
         width: `${width}px`,
         zIndex: '2147483000',
       }

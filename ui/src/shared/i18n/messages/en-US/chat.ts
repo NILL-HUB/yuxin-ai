@@ -230,6 +230,8 @@ export default  {
         empty: 'No task records',
         messages: 'Task messages',
         trace: 'Execution trace',
+        result: 'Task result',
+        noDetail: 'No further records for this task',
       },
     },
     thought: {
