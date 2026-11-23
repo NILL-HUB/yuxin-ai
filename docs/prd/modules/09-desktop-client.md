@@ -89,12 +89,14 @@ Electron 主进程（desktop/main.js，唯一入口）
 - `desktop/device-registry.js`：
   - `loadOrCreateDeviceId({filePath})`：`userData/device-id` 持久化稳定设备标识（首启生成 UUID）。
   - `resolveBridgePublicOrigin`：桥的对外地址；默认 `http://host.docker.internal:9876`（Bridge 仅监听 `127.0.0.1`，容器经 `host.docker.internal` 可达宿主回环，已实测），可用 `DESKTOP_BRIDGE_PUBLIC_ORIGIN` 覆盖。
-  - `registerDevice(...)`：`POST {apiBase}/desktop/devices/register`，Bearer = 登录 access_token，body `{device_id, bridge_origin, bridge_token, name, platform}`。
+  - `registerDevice(...)`：`POST {apiBase}/desktop/devices/register`，Bearer = 登录 access_token，body `{device_id, bridge_origin, bridge_token, name, platform, os_name, os_version, arch, client_version}`。
+  - `resolveSystemInfo({appVersion})`：主进程上报系统明细。`process.platform` 只是 `win32/darwin/linux`，**不是**位数或系统版本；Windows 看构建号（≥22000 为 11），并按发布版本映射成用户认得的 **22H2/23H2/24H2/25H2**（不展示内核构建号），输出 `os_name/os_version/arch/client_version`。注册入参与 HTTP 载荷统一使用 camelCase，由 `registerDevice` 在请求边界转 snake_case（两处混用命名曾导致 `arch` 落库、其余三项静默为空，2026-11-24 实测修复）。
 - `main.js`：`app.whenReady` 内记录 `bridgeAccessInfo` 并尝试注册；`desktop:set-credential`（登录同步）与新增 `desktop:register-device` IPC 均触发注册（凭证落盘后再注册，避免竞态）。
 - **设备心跳（2026-09-30，2026-11-22 补自愈）**：`main.js` 启动 `setInterval`，每 60s（`DEVICE_HEARTBEAT_INTERVAL_MS`）复用 `registerDevice` 上报一次以刷新服务端 `last_seen_at`；登出（`desktop:clear-credential`）与退出（`before-quit`）时停止。心跳是「设备在线」的唯一凭据——没有心跳，服务端无法区分设备是在线还是已关机。
   **首次注册失败也启动心跳（2026-11-22 实测缺口）**：原实现只在注册**成功**后启动定时器，若客户端恰好在服务端重启窗口内启动（首次注册 5xx/超时/桥未绑定/server-config 未就绪），之后**再无任何重试**——设备 `last_seen_at` 永久停在旧值，本机能力持续不可用，只能靠用户手动重启客户端恢复。现在除「无登录凭证 / 凭证失效（需用户重新登录）」外，所有失败路径都启动心跳由 60s 定时器接手重试。
 - UI：`desktop-credential-sync.ts` 在 `setCredential` 成功后调用 `registerDevice()`（可选桥方法）。
 - 服务端：`desktop_device` 表 + `DesktopDeviceService`（幂等 UPSERT / 按账号解析默认在线设备 / list / revoke）+ `resolve_desktop_bridge(account_id, purpose)`；工具层（os_* / computer_action / 渲染 / 浏览器自动化）统一经该解析器取 bridge，静态配置回退。详见 [08-os-automation.md](./08-os-automation.md) 与 [product-vision.md §4.1](../product-vision.md)。
+- **设备/登录明细（2026-11-24）**：`desktop_device` 增加 `os_name/os_version/arch/client_version`（迁移 `06497bce2b9b`，注册与心跳合并写入，空值保留旧值）；展示层 `desktopDeviceSummary()` 组合为「Windows 11 25H2 · x64 · v0.1.50」，`last_seen_at` 按 naive UTC 解析后本地化展示。账号会话/登录历史由 `internal/service/user_agent_parser.py` 单权威解析 UA（浏览器 Edge/Chrome/Safari/Firefox、系统 Windows/macOS/Android/iOS、Android 机型），`AccountService` 注入 `client_kind/browser/os/device_model`，两个响应 schema 显式声明这四个字段（marshmallow 是白名单，漏声明即静默丢字段）。Windows UA 只有 `NT 10.0`，浏览器会话不臆测 10/11 与发布版本，精确信息仅由桌面端主进程上报。
 - **设备租约（2026-09-30）**：`resolve_bridge` 在 `status = online` 之外，还要求 `last_seen_at` 落在 `DEVICE_ONLINE_TTL_SECONDS`（**300s**）内；`list_devices` 返回的 `status` 为**读时计算**（`_effective_status`，心跳超期显示 `offline`，不写库）。修复「`status` 由注册直接置位、无心跳维持」导致设备关机后仍被判在线、任务被派给死设备的主链路缺陷。约束：TTL 必须显著大于客户端心跳间隔（心跳 60s，当前取 5 倍），改动需两端同步核对。
 
 - **兼容性**：旧版客户端（无心跳）在服务端升级后，注册满 TTL 即被判离线，本机操作将回退静态配置或返回明确错误；服务端与客户端需同批升级。

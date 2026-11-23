@@ -331,4 +331,43 @@ GUI 实测：时间线 children 中 `chat-narration` 与步骤卡交错出现（
   用户误以为 32 位系统。新增 `platformI18nKey`（单一映射）：
   `win32/win64 → Windows 64 位`、`darwin → macOS`、`linux → Linux`、未知 → 未知平台；
   执行位置弹窗 / 组件设备页 / 完整面板设备页 / 移动端统一使用。
-  桌面客户端仅发布 64 位构建，因此 win32 标 64 位；未来若有 32 位端需上报 arch。
+  桌面客户端仅发布 64 位构建，因此 win32 标 64 位；位数改由桌面端上报 `arch`
+  精确展示（见 §17），该标签仅作缺字段时的兜底。
+
+## 17. 设备/登录明细细化（2026-11-24 第五轮）
+
+用户诉求：设备管理不要只显示 `win32`，要能看出系统与位数（如「Windows 11 25H2 x64」）；
+手机端读出机型、浏览器端显示浏览器与宿主系统；登录记录与设备管理都要更细致。
+明确约束：**不要内核构建号**（「Build 26200」用户看不懂）。
+
+- **桌面端上报（精确信息系统唯一来源）**
+  - `desktop/device-registry.js` 新增 `resolveSystemInfo({appVersion})`：
+    `process.platform` 只到 win32/darwin/linux，Windows 用构建号判定 10/11，
+    再映射为用户认得的发布版本（22000→21H2、22621→22H2、22631→23H2、26100→24H2、26200→25H2；
+    未登记构建只给大版本，不回退内核号）；`arch=os.arch()`、`client_version=app.getVersion()`。
+  - 注册载荷扩展 `os_name/os_version/arch/client_version`，心跳复用同一注册接口持续刷新。
+  - **两处命名混用导致静默丢字段**（实测）：`resolveSystemInfo` 原返回 snake_case，
+    `registerDevice` 入参是 camelCase，展开后只有同名的 `arch` 落库，其余三项恒空。
+    现统一 camelCase（HTTP 边界由 `registerDevice` 转 snake_case），并补单测。
+  - 迁移 `06497bce2b9b`：`desktop_device` 增加四列；注册的 insert / 并发收敛 / 心跳更新
+    三条路径都写入，空值保留旧值。**revision id 撞车教训**：初版复用已有 id 导致
+    alembic 多 head 静默不升级，改为全仓扫描后的唯一 id 才落库。
+- **浏览器/移动端 UA 解析（单一权威）**
+  - 新增 `internal/service/user_agent_parser.py`：Edge/Opera/Samsung/WeChat/Chrome/Firefox/Safari、
+    Windows/macOS/iOS/iPadOS/Android/HarmonyOS/Linux/ChromeOS、Android 机型；
+    桌面客户端 UA（`yujianwo-desktop/<ver>`）识别为 `desktop`。
+  - Windows UA 只有 `NT 10.0`，**不臆测** 10/11 与发布版本：浏览器会话只显示「Windows」。
+  - `AccountService._device_fields()` 注入 `client_kind/browser/os/device_model`，
+    会话与登录历史响应 schema **显式声明**这四个字段——marshmallow 是白名单，
+    实测漏声明导致后端有值、前端只显示旧 `device_name`（中间层丢字段的又一例）。
+- **前端展示**
+  - 登录设备 / 登录历史卡片展示「客户端 / 浏览器 / 系统 / 机型」明细（zh/en 字典同步）。
+  - 设备管理、执行位置弹窗、组件设备页、移动端设备页统一 `desktopDeviceSummary()`：
+    「Windows 11 25H2 · x64 · v0.1.50」，缺失系统明细时回退平台语义标签。
+  - 设备「最后在线」原样展示 naive UTC ISO（`2026-11-23T21:21:25`），
+    新增 `formatNaiveUtcIso()` 统一按 UTC 解析再本地化展示。
+- **GUI 实测**（桌面端 0.1.50，CDP + Playwright）：
+  首页执行位置弹窗显示「Windows 11 25H2 · x64 · v0.1.50」；
+  登录设备页显示「客户端：桌面客户端 / 浏览器：Desktop 0.1.50 / 系统：Windows」；
+  登录历史同样带明细；我的设备显示「平台: Windows 11 25H2 · x64 · v0.1.50 / 最后在线: 2026-11-24 05:24:25」；
+  数据库心跳落库 `Windows 11 | 25H2 | x64 | 0.1.50`。
