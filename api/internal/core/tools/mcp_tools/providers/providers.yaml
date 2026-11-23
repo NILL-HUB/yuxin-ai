@@ -443,3 +443,37 @@
   source_url: https://github.com/D4Vinci/Scrapling
   created_at: 1790400000
   is_public: true
+- name: fetch-local
+  label: 网页抓取 MCP（本地收录）
+  description: 开源 fetch MCP（modelcontextprotocol/servers），在平台容器内本地运行：抓取网页并转 Markdown。不依赖远端托管。
+  icon: ""
+  background: "#ECFDF5"
+  category: general
+  transport: stdio
+  command: mcp-server-fetch
+  url: ""
+  headers: []
+  tool_names: []
+  args: []
+  env: {}
+  timeout_seconds: 60
+  created_at: 0
+  is_public: true
+- name: chart-local
+  label: 图表生成 MCP（本地收录）
+  description: 开源 mcp-server-chart（antvis），在平台容器内本地运行 npx（首次需下载包，建议镜像预装）：按数据生成折线/柱状/饼图等。
+  icon: ""
+  background: "#EEF2FF"
+  category: data_analysis
+  transport: stdio
+  command: npx
+  url: ""
+  headers: []
+  tool_names: []
+  args:
+    - -y
+    - "@antv/mcp-server-chart"
+  env: {}
+  timeout_seconds: 120
+  created_at: 0
+  is_public: true

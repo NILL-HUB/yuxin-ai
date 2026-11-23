@@ -97,6 +97,26 @@ CLI 是与 `builtin` / `api_tool` / `mcp` / `skill` 并列的**独立工具来�
 - **`args` 模板替换规则**：字符串原样、`None`→空串、非标量按 JSON 序列化；占位符名按长度倒序替换（避免 `{text}` 抢占 `{text_long}`）。**缺失占位符不再静默传字面量**：整 token 即 `{name}` 且未提供时，连同其前置 `--flag` 一起丢弃（适配可选参数，让 CLI 走自身默认值）；内联出现且未提供时抛 `ValueError` 转结构化错误。占位符名以 `tool_schema` 声明的参数名为准，避免把 CLI 自身的花括号字面量误判为占位符。
 - **admin 入口**：系统配置 → CLI 管理（`/admin/cli`，权限 `cli:*`）；运行时读取点为 `CliService.build_selected_tools → McpToolFactory.get_tools → McpStdioClient(protocol=raw)`。
 
+### 3.2.2 开源优先：本地收录 vs 远端直连（2026-11-23 用户决策）
+
+**原则：能收录就收录，只有「只存在于远端、代码不可得」时才直连远端。**
+
+判定顺序（自上而下，命中即停）：
+
+| 顺序 | 条件 | 策略 | 运行位置 |
+| --- | --- | --- | --- |
+| 1 | 工具有开源仓库 / 可安装包（npm、PyPI、单文件二进制） | **本地收录**：`mcp_provider.transport=stdio`（`command`+`args`+`env`），或纯 CLI 走 `source_type=cli` | 平台容器内（与 API 同生命周期） |
+| 2 | 只有托管端点（MCP URL / REST），代码不开源 | **远端直连**：`transport=http/streamable_http`，凭证走 `headers`（加密落库） | 远端服务 |
+| 3 | 只有 SDK / 库 | 实现 ToolProvider 协议 | 平台进程内 |
+| 4 | 只有 GUI 应用 | 不托管；仅当其暴露 MCP/CLI 时按 1/2 接入 | — |
+
+落地要求：
+
+- **依赖必须固化到镜像**：`stdio` 型 MCP 的可执行文件要在镜像构建期装好（Python 包进 `api/requirements.txt`，Node 包在 Dockerfile `npm i -g`）。运行时 `npx -y` 首次下载会撞 stdio 握手超时（实测 2026-11-23：`@antv/mcp-server-chart` 包存在但未预装 → `sync_status=failed`；`mcp-server-fetch` 装入后 `sync=ready` 且真实调用返回 example.com 内容）。
+- **死包必须清理**：官方旧包会下架（`@modelcontextprotocol/server-time` / `server-fetch` 已 404），目录与 DB 里指向它们的记录应立即移除，避免管理员导入到必然失败的工具。
+- **来源可审计**：provider 记录保留 `source_key` / `source_url`（开源仓库地址）与 `transport`，一眼能看出「本地收录」还是「远端托管」。
+- **Agent 收录边界**：魔搭等平台的托管 Agent 通常不提供可导出的运行时代码/权重；能收录的是其**提示词 + 工具组合 + 知识**，做法是在平台内以 App 形式重建（走 `POST /admin/agent-proposals` → 审批 → 发布），不直连其运行时。
+
 ### 3.3 典型项目集成示例
 
 **OpenClaw（AI Agent 执行框架，25 万 star）**：

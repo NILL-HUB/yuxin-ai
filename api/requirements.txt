@@ -238,6 +238,7 @@ python-pptx
 reportlab>=4.0
 networkx
 mcp>=2.0.0,<3
+mcp-server-fetch>=2025.4.7  # 开源 MCP 本地收录示例（stdio，平台内执行）
 croniter>=2.0.0
 yt-dlp==2026.8.19
 scrapling[ai]==0.4.15

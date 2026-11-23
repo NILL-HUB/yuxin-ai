@@ -175,7 +175,22 @@ UI 侧已通过「规划进度帧 + 实时耗时 + 任务胶囊」覆盖等待�
 | 子代理创建的草稿缺 `source_conversation_id` | **未修（已定位证据）** | 本轮 GUI 草稿 `翡翠15s竖屏草稿-v1`（6 段，15.1s，未渲染）`source_conversation_id` 为空；历史 29 条草稿中 19 条有值，说明字段本身没坏，而是「子代理执行路径下工具实例拿不到会话上下文」。影响：从会话重开时工作台草稿列表按会话过滤看不到该草稿（创建当次由工具返回的 workbench 载荷可直接打开）。需继续追工具上下文注入点 |
 | 子任务结果未汇总进主回答 | 未改 | 主回答仍可能很短（如 15 字），工作过程靠步骤卡与子代理卡呈现；是否需要把子任务摘要并入主回答待定 |
 
-## 10. 交付物
+## 10. 工具收录：本地执行实测（回应「能不能收录到平台内执行」）
+
+结论：**能**。平台已有 stdio 本地执行通道（`mcp_provider.transport=stdio` + `McpStdioClient`），
+此前的问题是历史记录指向已从 npm 下架的包（`@modelcontextprotocol/server-time` /
+`server-fetch` 均 404），所以从未真正跑通。
+
+实测（2026-11-23）：
+
+| 项 | 结果 |
+| --- | --- |
+| 容器运行条件 | node / npm / npx / python / pip 均可用；`mcp` SDK 已装 |
+| `mcp-server-fetch`（开源，PyPI） | `pip install` 后建 stdio provider → `sync=ready`（1 个工具）→ **真实调用** `fetch(https://example.com)` 返回正文 |
+| `@antv/mcp-server-chart`（开源，npm 0.9.10） | 包存在，但容器未预装、运行时 npx 首次下载超时 → `sync=failed`；已删除该试验记录，目录保留 `chart-local` 条目（需镜像构建期 `npm i -g`） |
+| 收录策略 | 已写入 `docs/prd/extensibility-design.md` §3.2.2：开源优先本地收录，仅闭源托管才远端直连 |
+
+## 11. 交付物
 
 - 版本：桌面客户端 **0.1.48**（含本轮全部前端修复；`resources/ui-dist` 与 docker `llmops-ui` 同步）
 - 后端：`llmops-api` / `llmops-celery` 已重启加载新代码（MCP 握手修复需重启才生效，`DEV_RELOAD=0`）
