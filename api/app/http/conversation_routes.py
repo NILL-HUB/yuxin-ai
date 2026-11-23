@@ -418,8 +418,18 @@ def register_routes(quart_app):
                     for row in rows
                 ]
             detail = [item for item in task_service.list_tasks(conversation_id) if item["id"] == str(task.id)]
+            # 完整结果：列表里的 result_preview 只保留 500 字，详情必须给全文，
+            # 否则 completed 任务只能看到被截断的一段，用户无从判断到底做成了什么
+            # （2026-11-24 截图：出片草稿任务详情被截断）。
+            payload = getattr(task, "result_payload", None) or {}
+            full_result = ""
+            if isinstance(payload, dict):
+                full_result = str(
+                    payload.get("answer") or payload.get("result") or ""
+                ).strip()
             return {
                 "task": detail[0] if detail else None,
+                "result": full_result,
                 "messages": messages,
                 "trace": [
                     {

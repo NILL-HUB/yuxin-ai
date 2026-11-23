@@ -3990,8 +3990,12 @@ class AssistantAgentService(BaseService):
                     execution_mode,
                     len((routing_decision.get("task_plan_summary") or {}).get("agents") or []),
                 )
+                # 多智能体同样要从 SSE 帧收集思考：此前的 finally 直接引用单智能体
+                # 分支的局部变量 `sse_collected_thoughts`，多智能体一跑就 NameError，
+                # 导致思考不落库、任务详情只剩被截断的摘要（2026-11-24 截图复现）。
+                sse_collected_thoughts: list = []
                 try:
-                    yield from self._stream_multi_agent(
+                    for _chunk in self._stream_multi_agent(
                         req, account, conversation, message, routing_decision, llm, tools, history,
                         distant_summary=distant_summary,
                         user_memory_text=user_memory_text,
@@ -4000,7 +4004,11 @@ class AssistantAgentService(BaseService):
                         tool_context=tool_context,
                         execution_target=execution_target,
                         soft_deadline=soft_deadline,
-                    )
+                    ):
+                        self._collect_thought_from_frame(
+                            _chunk, sse_collected_thoughts
+                        )
+                        yield _chunk
                 finally:
                     # 只有异常/客户端断开才写跨进程停止标记；正常完成写标记会让
                     # 同一 message 的后续检查（重试/续跑）误以为已被停止。
@@ -4229,16 +4237,30 @@ class AssistantAgentService(BaseService):
 
     @staticmethod
     def _merge_collected_thoughts(*groups) -> list:
-        """按 id 去重合并多组 AgentThought（SSE 兜底 + emitter 收集），后者保序。"""
+        """按 id 去重合并多组 AgentThought（SSE 兜底 + emitter 收集），后者保序。
+
+        同一 id 可能同时来自 emitter（未打 agent 归属）与 SSE（多智能体打标后的
+        副本）：**保留带 agent_id 的版本**，否则前端拿不到子代理归属，卡片没有
+        明细、任务详情按钮不出现（2026-11-24 实测：落库 agent_id 全空）。
+        """
         merged: list = []
-        seen: set[str] = set()
+        index: dict[str, int] = {}
+
+        def _has_agent(item) -> bool:
+            payload = getattr(item, "tool_input", None) or {}
+            progress = payload.get("progress") if isinstance(payload, dict) else None
+            return isinstance(progress, dict) and bool(progress.get("agent_id"))
+
         for group in groups:
             for item in group or []:
                 key = str(getattr(item, "id", "") or getattr(item, "task_id", ""))
-                if key and key in seen:
+                if key and key in index:
+                    existing = merged[index[key]]
+                    if _has_agent(item) and not _has_agent(existing):
+                        merged[index[key]] = item
                     continue
                 if key:
-                    seen.add(key)
+                    index[key] = len(merged)
                 merged.append(item)
         return merged
 
@@ -5044,7 +5066,16 @@ class AssistantAgentService(BaseService):
         paginator = Paginator(db=self.db, req=req)
         filters = [
             Message.conversation_id == conversation.id,
-            Message.status.in_([MessageStatus.STOP.value, MessageStatus.NORMAL.value]),
+            # error 也要出现在历史里：模型/网络中途失败时往往已有正文与工作步骤，
+            # 隐藏这条消息会让整个会话看起来是空的（2026-11-24 实测：LLM 断流后
+            # /messages 返回空列表、任务卡与详情全部消失）。前端按 status 展示错误态。
+            Message.status.in_(
+                [
+                    MessageStatus.STOP.value,
+                    MessageStatus.NORMAL.value,
+                    MessageStatus.ERROR.value,
+                ]
+            ),
             Message.query
             != "",  # 只过滤用户提问不为空的消息，允许答案为空（正在生成中）
             ~Message.is_deleted,
