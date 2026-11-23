@@ -31,7 +31,7 @@
             <span class="pk__main">
               <span class="pk__name">{{ device.name || device.device_id }}</span>
               <span class="pk__hint">
-                {{ device.platform || '-' }} ·
+                {{ t(platformI18nKey(device.platform)) }} ·
                 {{ device.status === 'online' ? t('mobile.devices.online') : t('mobile.devices.offline') }}
               </span>
             </span>
@@ -61,6 +61,7 @@
  */
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { platformI18nKey } from '@/shared/utils/platform-label'
 import { listDesktopDevices } from '@/shared/services/desktop-device'
 import type { DesktopDeviceItem } from '@/shared/services/desktop-device'
 

@@ -1,0 +1,26 @@
+/**
+ * 设备平台标签（单一权威）。
+ *
+ * 为什么不在各页面直接显示 `device.platform`：桌面端上报的是 Node 的
+ * `process.platform`，Windows 显示为裸 `win32`——用户看到「win32」会以为是
+ * 32 位系统（2026-11-24 用户反馈）。这里把上报值映射成面向用户的语义标签；
+ * 具体文案由 i18n 负责（zh/en 两套）。
+ *
+ * 关于位数：桌面客户端仅发布 64 位构建（Electron 早已停止 32 位分发），
+ * 因此 `win32` 统一显示「Windows 64 位」；若未来有 32 位端，需要在设备上报中
+ * 增加 arch 字段，而不是在这里猜测。
+ */
+export const platformI18nKey = (platform?: string): string => {
+  const value = String(platform || '').trim().toLowerCase()
+  if (!value) return 'common.platform.unknown'
+  if (value === 'win32' || value === 'win64' || value === 'windows') {
+    return 'common.platform.windows64'
+  }
+  if (value === 'darwin' || value === 'macos' || value === 'mac' || value === 'osx') {
+    return 'common.platform.macos'
+  }
+  if (value === 'linux') return 'common.platform.linux'
+  if (value === 'android') return 'common.platform.android'
+  if (value === 'ios' || value === 'iphone' || value === 'ipad') return 'common.platform.ios'
+  return 'common.platform.unknown'
+}

@@ -8,6 +8,14 @@ export default  {
       success: 'Verified',
       failed: 'Verification failed, please try again',
     },
+    platform: {
+      windows64: 'Windows 64-bit',
+      macos: 'macOS',
+      linux: 'Linux',
+      android: 'Android',
+      ios: 'iOS',
+      unknown: 'Unknown platform',
+    },
     duration: {
       seconds: '{value}s',
       minutes: '{value}m',

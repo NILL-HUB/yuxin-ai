@@ -21,7 +21,7 @@
         <div class="m-device__main">
           <div class="m-device__name">{{ device.name || device.device_id }}</div>
           <div class="m-device__sub">
-            {{ device.platform || '-' }} ·
+            {{ t(platformI18nKey(device.platform)) }} ·
             {{ isOffline(device) ? t('mobile.devices.offline') : t('mobile.devices.online') }}
             <template v-if="device.is_default"> · {{ t('mobile.devices.default') }}</template>
           </div>
@@ -58,6 +58,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { platformI18nKey } from '@/shared/utils/platform-label'
 import { listDesktopDevices } from '@/shared/services/desktop-device'
 import type { DesktopDeviceItem } from '@/shared/services/desktop-device'
 import { getConversationPlacements } from '@/shared/services/conversation'

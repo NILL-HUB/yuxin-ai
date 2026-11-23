@@ -8,6 +8,14 @@ export default  {
       success: '验证通过',
       failed: '验证失败，请重试',
     },
+    platform: {
+      windows64: 'Windows 64 位',
+      macos: 'macOS',
+      linux: 'Linux',
+      android: 'Android',
+      ios: 'iOS',
+      unknown: '未知平台',
+    },
     duration: {
       seconds: '{value}秒',
       minutes: '{value}分',
