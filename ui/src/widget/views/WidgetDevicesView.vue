@@ -25,7 +25,7 @@
           />
           <div v-else class="wd-name">{{ device.name || device.device_id }}</div>
           <div class="wd-sub">
-            {{ t(platformI18nKey(device.platform)) }} · {{ statusLabel(device.status) }}
+            {{ desktopDeviceSummary(device, t) }} · {{ statusLabel(device.status) }}
             <template v-if="device.is_default"> · {{ t('widget.devices.default') }}</template>
           </div>
         </div>
@@ -90,7 +90,7 @@
  */
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { platformI18nKey } from '@/shared/utils/platform-label'
+import { desktopDeviceSummary } from '@/shared/utils/platform-label'
 import { Message } from '@arco-design/web-vue'
 
 import AppConfirmModal from '@/shared/components/AppConfirmModal.vue'

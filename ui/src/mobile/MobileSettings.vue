@@ -76,7 +76,10 @@
         <span v-if="session.current" class="m-badge-inline">{{ t('mobile.settings.currentDevice') }}</span>
       </div>
       <div class="m-row__value">
-        {{ session.location || session.ip || '-' }} ·
+        {{ session.browser?.name || session.device_name || '-' }}
+        <template v-if="session.os?.name">· {{ session.os.name }}{{ session.os.version ? ' ' + session.os.version : '' }}</template>
+        <template v-if="session.device_model && !['iPhone','iPad','Android'].includes(session.device_model)">· {{ session.device_model }}</template>
+        · {{ session.location || session.ip || '-' }} ·
         {{ t('mobile.settings.lastActive') }} {{ formatTime(session.last_active_at) }}
       </div>
     </div>

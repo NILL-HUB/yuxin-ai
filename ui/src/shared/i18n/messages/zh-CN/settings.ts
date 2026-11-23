@@ -178,6 +178,19 @@ export default  {
         enUS: 'English',
       },
     },
+    sessionDevice: {
+      browser: '浏览器',
+      os: '系统',
+      model: '机型',
+      clientKind: '客户端',
+      kinds: {
+        desktop: '桌面客户端',
+        mobile: '手机',
+        tablet: '平板',
+        web: '浏览器',
+        unknown: '未知',
+      },
+    },
     sessionMeta: {
       credentialType: '凭证类型',
       legacyCredentialType: '旧版登录凭证',

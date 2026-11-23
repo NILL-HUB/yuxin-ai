@@ -51,8 +51,8 @@
           </div>
 
           <div class="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted">
-            <span>{{ t('devices.platform') }}: {{ t(platformI18nKey(device.platform)) }}</span>
-            <span>{{ t('devices.lastSeen') }}: {{ device.last_seen_at || t('devices.never') }}</span>
+            <span>{{ t('devices.platform') }}: {{ desktopDeviceSummary(device, t) }}</span>
+            <span>{{ t('devices.lastSeen') }}: {{ formatNaiveUtcIso(device.last_seen_at) || t('devices.never') }}</span>
           </div>
 
           <p v-if="device.status === 'offline'" class="text-xs text-amber-600">
@@ -98,7 +98,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { platformI18nKey } from '@/shared/utils/platform-label'
+import { desktopDeviceSummary } from '@/shared/utils/platform-label'
+import { formatNaiveUtcIso } from '@/shared/utils/time-formatter'
 import { Message } from '@arco-design/web-vue'
 import {
   listDesktopDevices,

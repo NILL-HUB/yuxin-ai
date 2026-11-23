@@ -6,7 +6,13 @@ export type DesktopDeviceStatus = 'online' | 'offline' | 'revoked'
 export type DesktopDeviceItem = {
   device_id: string
   name: string
+  /** Node process.platform 原始值（win32/darwin/linux），仅作兜底展示 */
   platform: string
+  /** 系统明细（桌面端注册时上报）：Windows 11 / 25H2 / x64 / 0.1.50 */
+  os_name?: string
+  os_version?: string
+  arch?: string
+  client_version?: string
   bridge_origin: string
   is_default: boolean
   status: DesktopDeviceStatus | string

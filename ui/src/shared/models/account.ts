@@ -6,7 +6,14 @@ export type OAuthBindingItem = {
   bound_at: number
 }
 
-export type AccountSessionItem = {
+export type AccountDeviceInfo = {
+  client_kind?: 'desktop' | 'mobile' | 'tablet' | 'web' | 'unknown' | string
+  browser?: { name?: string; version?: string }
+  os?: { name?: string; version?: string }
+  device_model?: string
+}
+
+export type AccountSessionItem = AccountDeviceInfo & {
   id: string
   current: boolean
   legacy: boolean
@@ -19,7 +26,7 @@ export type AccountSessionItem = {
   expires_at: number
 }
 
-export type AccountLoginHistoryItem = {
+export type AccountLoginHistoryItem = AccountDeviceInfo & {
   id: string
   current: boolean
   legacy: boolean

@@ -188,6 +188,19 @@ export default  {
         enUS: 'English',
       },
     },
+    sessionDevice: {
+      browser: 'Browser',
+      os: 'System',
+      model: 'Model',
+      clientKind: 'Client',
+      kinds: {
+        desktop: 'Desktop app',
+        mobile: 'Phone',
+        tablet: 'Tablet',
+        web: 'Browser',
+        unknown: 'Unknown',
+      },
+    },
     sessionMeta: {
       credentialType: 'Credential Type',
       legacyCredentialType: 'Legacy sign-in credential',

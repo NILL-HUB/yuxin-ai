@@ -30,7 +30,10 @@ import { copyTextToClipboard } from '@/shared/utils/clipboard'
 import { type AccountLoginHistoryItem, type AccountSessionItem } from '@/shared/models/account'
 import { getErrorMessage } from '@/shared/utils/error'
 import { isPasswordValid } from '@/shared/utils/password-policy'
-import { buildSessionMetaItems } from '@/user/layouts/components/setting-session-display'
+import {
+  buildSessionDeviceItems,
+  buildSessionMetaItems,
+} from '@/user/layouts/components/setting-session-display'
 import { DEFAULT_LOCALE, type AppLocale, isSupportedLocale, setAppLocale } from '@/shared/i18n'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import ThemePicker from '@/shared/components/ThemePicker.vue'
@@ -1720,6 +1723,17 @@ onBeforeUnmount(() => {
                       $t('common.status.legacy')
                     }}</a-tag>
                   </div>
+                  <div
+                    v-if="buildSessionDeviceItems(session, t).length"
+                    class="text-xs text-muted mt-1 flex flex-wrap gap-x-3 gap-y-1"
+                  >
+                    <span
+                      v-for="detail in buildSessionDeviceItems(session, t)"
+                      :key="detail.label"
+                    >
+                      {{ detail.label }}：{{ detail.value }}
+                    </span>
+                  </div>
                   <div class="text-sm text-muted mt-1">
                     {{ formatIpLocation(session.ip, session.location) }}
                   </div>
@@ -1803,6 +1817,17 @@ onBeforeUnmount(() => {
                     <a-tag v-if="history.unusual_ip" color="red">
                       {{ $t('settings.devices.newIpTag') }}
                     </a-tag>
+                  </div>
+                  <div
+                    v-if="buildSessionDeviceItems(history, t).length"
+                    class="text-xs text-muted mt-1 flex flex-wrap gap-x-3 gap-y-1"
+                  >
+                    <span
+                      v-for="detail in buildSessionDeviceItems(history, t)"
+                      :key="detail.label"
+                    >
+                      {{ detail.label }}：{{ detail.value }}
+                    </span>
                   </div>
                   <div class="text-sm text-muted mt-1">
                     {{ formatIpLocation(history.ip, history.location) }}

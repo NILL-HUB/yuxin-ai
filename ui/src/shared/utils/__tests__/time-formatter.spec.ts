@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { formatTimestamp, formatTimestampShort, formatTimestampLong, formatTimestampDate, formatTimestampTime } from '@/shared/utils/time-formatter'
+import { formatTimestamp, formatTimestampShort, formatTimestampLong, formatTimestampDate, formatTimestampTime, formatNaiveUtcIso } from '@/shared/utils/time-formatter'
 
 describe('time-formatter', () => {
   // 使用一个已知的时间戳进行测试
@@ -54,5 +54,14 @@ describe('time-formatter', () => {
     expect(formatTimestampLong(0)).toBe('')
     expect(formatTimestampDate(0)).toBe('')
     expect(formatTimestampTime(0)).toBe('')
+  })
+
+  it('formats backend naive UTC ISO as Asia/Shanghai time', () => {
+    // 设备 last_seen_at 是无时区后缀的 UTC：14:30:45Z → 22:30:45 (UTC+8)
+    expect(formatNaiveUtcIso('2024-01-15T14:30:45')).toBe('2024-01-15 22:30:45')
+    expect(formatNaiveUtcIso('2024-01-15T14:30:45Z')).toBe('2024-01-15 22:30:45')
+    expect(formatNaiveUtcIso('')).toBe('')
+    expect(formatNaiveUtcIso(null)).toBe('')
+    expect(formatNaiveUtcIso('not-a-time')).toBe('')
   })
 })

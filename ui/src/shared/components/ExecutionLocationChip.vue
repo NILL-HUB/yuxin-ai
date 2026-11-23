@@ -14,7 +14,7 @@ import AppButton from '@/shared/components/AppButton.vue'
 import AppModal from '@/shared/components/AppModal.vue'
 import AppTag from '@/shared/components/AppTag.vue'
 import { listDesktopDevices } from '@/shared/services/desktop-device'
-import { platformI18nKey } from '@/shared/utils/platform-label'
+import { desktopDeviceSummary } from '@/shared/utils/platform-label'
 import type { DesktopDeviceItem } from '@/shared/services/desktop-device'
 
 type ExecutionScope = 'cloud' | 'device'
@@ -207,7 +207,7 @@ const statusLabel = (status: string) =>
             <span class="exec-location__hint">
               {{
                 t('home.execution.deviceHint', {
-                  platform: t(platformI18nKey(device.platform)),
+                  platform: desktopDeviceSummary(device, t),
                 })
               }}
             </span>
