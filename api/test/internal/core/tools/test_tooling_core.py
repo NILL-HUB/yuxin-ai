@@ -513,11 +513,17 @@ def test_mcp_provider_manager_should_load_repo_catalog_urls(monkeypatch):
 
     manager = McpProviderManager()
 
-    assert manager.get_provider("mind-map-mcp").provider_entity.url == "https://mcp.api-inference.modelscope.net/a478ea710ab240/mcp"
-    assert manager.get_provider("mcp-server-chart").provider_entity.url == "https://mcp.api-inference.modelscope.net/0f8d8bde112847/mcp"
-    assert manager.get_provider("bing-cn-mcp-server").provider_entity.url == "https://mcp.api-inference.modelscope.net/77c109fcdabb45/mcp"
-    assert manager.get_provider("12306-mcp").provider_entity.url == "https://mcp.api-inference.modelscope.net/540c010e843a4e/mcp"
-    assert manager.get_provider("fetch").provider_entity.url == "https://mcp.api-inference.modelscope.net/5db48a8cef5240/mcp"
+    # 2026-11-23 目录清理：以下服务端已下架（initialize 返回 record not found /
+    # mind-map 调用 401），从目录移除，避免管理员导入到必然失败的工具。
+    for removed in ("mind-map-mcp", "mind-mcp-v1-2", "mcp-server-chart", "bing-cn-mcp-server", "12306-mcp", "fetch"):
+        assert manager.get_provider(removed) is None
+
+    # 魔搭 inference 端点统一用 /mcp（/sse 只支持 GET 事件流，POST 会 405）
+    assert manager.get_provider("time").provider_entity.url == "https://mcp.api-inference.modelscope.net/256ba648faf146/mcp"
+    assert manager.get_provider("mcp-deepwiki").provider_entity.url == "https://mcp.api-inference.modelscope.net/d9c4171cb9aa47/mcp"
+    assert manager.get_provider("fdp_basic").provider_entity.url == "https://mcp.api-inference.modelscope.net/3fa07f59a25846/mcp"
+    assert manager.get_provider("jsonDiffMcp").provider_entity.url == "https://mcp.api-inference.modelscope.net/fdcb92dc675745/mcp"
+    assert manager.get_provider("claude-mcp-think-tool").provider_entity.url == "https://mcp.api-inference.modelscope.net/32c74272d66345/mcp"
     assert manager.get_provider("context7").provider_entity.url == "https://mcp.context7.com/mcp"
     assert manager.get_provider("firecrawl").provider_entity.url == "https://mcp.firecrawl.dev/v2/mcp"
     assert manager.get_provider("exa").provider_entity.url == "https://mcp.exa.ai/mcp"

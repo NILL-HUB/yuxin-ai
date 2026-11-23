@@ -1,41 +1,3 @@
-- name: mind-map-mcp
-  label: 思维导图 MCP
-  description: 免费直连的思维导图 MCP，适合知识整理、脑图生成与结构化梳理。
-  icon: ""
-  background: "#DBEAFE"
-  category: productivity
-  transport: streamable_http
-  command: ""
-  url: https://mcp.api-inference.modelscope.net/a478ea710ab240/mcp
-  headers: []
-  tool_names: []
-  args: []
-  env: {}
-  timeout_seconds: 30
-  source_type: catalog
-  source_key: "@WEIAIb/mind-map-mcp"
-  source_url: https://www.modelscope.cn/mcp/servers/@WEIAIb/mind-map-mcp
-  created_at: 1779120154
-  is_public: true
-- name: mcp-server-chart
-  label: 可视化图表 MCP
-  description: 免费直连的可视化图表 MCP，适合图表、路书和思维导图生成。
-  icon: ""
-  background: "#EDE9FE"
-  category: data_analysis
-  transport: streamable_http
-  command: ""
-  url: https://mcp.api-inference.modelscope.net/0f8d8bde112847/mcp
-  headers: []
-  tool_names: []
-  args: []
-  env: {}
-  timeout_seconds: 30
-  source_type: catalog
-  source_key: "@antvis/mcp-server-chart"
-  source_url: https://www.modelscope.cn/mcp/servers/@antvis/mcp-server-chart
-  created_at: 1779120062
-  is_public: true
 - name: time
   label: 时间服务 MCP
   description: 免费直连的时间服务 MCP，适合获取当前时间与时区相关信息。
@@ -54,63 +16,6 @@
   source_key: "@modelcontextprotocol/time"
   source_url: https://www.modelscope.cn/mcp/servers/@modelcontextprotocol/time
   created_at: 1779120093
-  is_public: true
-- name: bing-cn-mcp-server
-  label: 必应搜索中文 MCP
-  description: 免费直连的中文搜索 MCP，适合网页搜索和信息检索。
-  icon: ""
-  background: "#DCFCE7"
-  category: general
-  transport: streamable_http
-  command: ""
-  url: https://mcp.api-inference.modelscope.net/77c109fcdabb45/mcp
-  headers: []
-  tool_names: []
-  args: []
-  env: {}
-  timeout_seconds: 30
-  source_type: catalog
-  source_key: "@slcatwujian/bing-cn-mcp-server"
-  source_url: https://www.modelscope.cn/mcp/servers/@slcatwujian/bing-cn-mcp-server
-  created_at: 1779119904
-  is_public: true
-- name: 12306-mcp
-  label: 12306 车票查询 MCP
-  description: 免费直连的 12306 车票查询 MCP，适合铁路出行与余票查询。
-  icon: ""
-  background: "#FEE2E2"
-  category: productivity
-  transport: streamable_http
-  command: ""
-  url: https://mcp.api-inference.modelscope.net/540c010e843a4e/mcp
-  headers: []
-  tool_names: []
-  args: []
-  env: {}
-  timeout_seconds: 30
-  source_type: catalog
-  source_key: "@Joooook/12306-mcp"
-  source_url: https://www.modelscope.cn/mcp/servers/@Joooook/12306-mcp
-  created_at: 1779119926
-  is_public: true
-- name: fetch
-  label: Fetch 网页抓取 MCP
-  description: 免费直连的网页抓取 MCP，适合获取网页内容与结构化抓取。
-  icon: ""
-  background: "#E0E7FF"
-  category: general
-  transport: streamable_http
-  command: ""
-  url: https://mcp.api-inference.modelscope.net/5db48a8cef5240/mcp
-  headers: []
-  tool_names: []
-  args: []
-  env: {}
-  timeout_seconds: 30
-  source_type: catalog
-  source_key: "@modelcontextprotocol/fetch"
-  source_url: https://www.modelscope.cn/mcp/servers/@modelcontextprotocol/fetch
-  created_at: 1779119859
   is_public: true
 - name: ModelScope-Image-Generation-MCP
   label: 文生图 MCP
@@ -190,25 +95,6 @@
   source_url: https://www.modelscope.cn/mcp/servers/@allvoicelab/AllVoiceLab
   created_at: 1744900003
   is_public: true
-- name: mind-mcp-v1-2
-  label: 思维导图 MCP v1.2
-  description: 免费直连的思维导图 MCP，适合根据文本生成思维导图。
-  icon: ""
-  background: "#DBEAFE"
-  category: productivity
-  transport: sse
-  command: ""
-  url: https://mcp.api-inference.modelscope.net/29e029495b1a4d/sse
-  headers: []
-  tool_names: []
-  args: []
-  env: {}
-  timeout_seconds: 30
-  source_type: catalog
-  source_key: "@modelscope/yspdsh/mind-mcp-v1.2"
-  source_url: https://www.modelscope.cn/mcp/servers/yspdsh/mind-mcp-v1.2
-  created_at: 1744900004
-  is_public: true
 - name: mcp-deepwiki
   label: GitHub DeepWiki MCP
   description: 免费直连的 GitHub DeepWiki MCP，适合检索 deepwiki.com 的知识。
@@ -217,7 +103,7 @@
   category: coding
   transport: sse
   command: ""
-  url: https://mcp.api-inference.modelscope.net/d9c4171cb9aa47/sse
+  url: https://mcp.api-inference.modelscope.net/d9c4171cb9aa47/mcp
   headers: []
   tool_names: []
   args: []
@@ -236,7 +122,7 @@
   category: observability
   transport: sse
   command: ""
-  url: https://mcp.api-inference.modelscope.net/3fa07f59a25846/sse
+  url: https://mcp.api-inference.modelscope.net/3fa07f59a25846/mcp
   headers: []
   tool_names: []
   args: []
@@ -255,7 +141,7 @@
   category: coding
   transport: sse
   command: ""
-  url: https://mcp.api-inference.modelscope.net/fdcb92dc675745/sse
+  url: https://mcp.api-inference.modelscope.net/fdcb92dc675745/mcp
   headers: []
   tool_names: []
   args: []
@@ -274,7 +160,7 @@
   category: general
   transport: sse
   command: ""
-  url: https://mcp.api-inference.modelscope.net/32c74272d66345/sse
+  url: https://mcp.api-inference.modelscope.net/32c74272d66345/mcp
   headers: []
   tool_names: []
   args: []

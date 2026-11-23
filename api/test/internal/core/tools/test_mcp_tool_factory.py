@@ -32,6 +32,10 @@ def test_mcp_tool_factory_should_list_remote_tools_and_call_selected_tool(monkey
             "timeout": timeout,
         })
 
+        if json["method"] == "initialize":
+            # 老实现：无 session 头，按无会话模式继续
+            return _FakeResponse({"jsonrpc": "2.0", "id": json["id"], "result": {}})
+
         if json["method"] == "tools/list":
             return _FakeResponse(
                 {
@@ -116,7 +120,11 @@ def test_mcp_tool_factory_should_list_remote_tools_and_call_selected_tool(monkey
     result_text = result.content if hasattr(result, "content") else result
 
     assert result_text == "杭州今天晴"
-    assert [call["json"]["method"] for call in calls] == ["tools/list", "tools/call"]
+    assert [call["json"]["method"] for call in calls] == [
+        "initialize",
+        "tools/list",
+        "tools/call",
+    ]
     assert calls[0]["timeout"] == 15
     assert calls[0]["headers"]["Authorization"] == "Bearer token"
 

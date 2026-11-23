@@ -4,6 +4,7 @@ import json
 import logging
 import hashlib
 import shutil
+import threading
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -27,6 +28,40 @@ SUPPORTED_CLI_TRANSPORTS = {"cli"}
 # 重复打完整堆栈；管理员手动「测试/刷新」不走该冷却。
 _MCP_DISCOVERY_COOLDOWN_SECONDS = 60
 _REMOTE_DISCOVERY_COOLDOWN: dict[str, float] = {}
+
+# MCP Streamable HTTP 会话（`initialize` 握手 → `Mcp-Session-Id`）。
+# 规范要求 tools/list / tools/call 之前先 initialize；不握手时规范严格的服务端
+# （如魔搭 MCP 广场）返回 400「request without mcp-session-id header should be
+# mcp initialize request」。会话按 binding 缓存复用，避免每次调用多两次往返。
+MCP_PROTOCOL_VERSION = "2025-06-18"
+_HTTP_SESSION_TTL_SECONDS = 1800
+# 服务端不返回 session 时，缓存「不支持握手」判定，避免每次都先试一遍 initialize
+_HTTP_NO_HANDSHAKE_TTL_SECONDS = 1800
+_HTTP_SESSION_CACHE: dict[str, dict[str, Any]] = {}
+_HTTP_SESSION_LOCK = threading.Lock()
+
+
+def _clear_http_session_cache() -> None:
+    """清空 HTTP 会话缓存（测试与凭证轮换后使用）。"""
+    with _HTTP_SESSION_LOCK:
+        _HTTP_SESSION_CACHE.clear()
+
+
+def _header_value(headers: Any, name: str) -> str:
+    """大小写无关地取响应头（requests 用 CaseInsensitiveDict，测试用普通 dict）。"""
+    if not headers:
+        return ""
+    try:
+        value = headers.get(name) or headers.get(name.lower())
+        if value:
+            return _normalize_text(value)
+        wanted = name.lower()
+        for key, raw in dict(headers).items():
+            if str(key).lower() == wanted:
+                return _normalize_text(raw)
+    except Exception:
+        return ""
+    return ""
 
 
 @dataclass(slots=True)
@@ -801,6 +836,108 @@ class McpToolFactory:
             return ""
         return str(payload)
 
+    def _is_http_binding(self, binding: dict[str, Any]) -> bool:
+        transport = self._normalize_transport(binding.get("transport"))
+        return transport in SUPPORTED_HTTP_TRANSPORTS
+
+    def _invalidate_http_session(self, binding: dict[str, Any]) -> None:
+        key = self._binding_hash(binding)
+        with _HTTP_SESSION_LOCK:
+            _HTTP_SESSION_CACHE.pop(key, None)
+
+    def _ensure_http_session(
+        self,
+        binding: dict[str, Any],
+        base_headers: dict[str, str],
+        url: str,
+        *,
+        refresh: bool = False,
+    ) -> tuple[str, str]:
+        """MCP Streamable HTTP 握手：`initialize` → 取 `Mcp-Session-Id` → `initialized`。
+
+        返回 `(session_id, protocol_version)`；服务端不返回 session 时返回空串，
+        调用方退回裸 JSON-RPC（兼容未实现握手的早期服务）。判定结果按 binding 缓存，
+        避免每次工具调用都多打两次往返。
+        """
+        key = self._binding_hash(binding)
+        now = time.monotonic()
+        if not refresh:
+            with _HTTP_SESSION_LOCK:
+                state = _HTTP_SESSION_CACHE.get(key)
+            if state and now < float(state.get("expires_at") or 0):
+                return (
+                    _normalize_text(state.get("session_id")),
+                    _normalize_text(state.get("protocol_version")),
+                )
+
+        timeout = int(binding.get("timeout_seconds") or self.timeout_seconds)
+        handshake_headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **base_headers,
+        }
+        session_id = ""
+        protocol = ""
+        handshake_ok = False
+        try:
+            response = self._get_session().post(
+                url,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": str(uuid4()),
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "capabilities": {},
+                        "clientInfo": {"name": "yujianwo-mcp-client", "version": "1.0"},
+                    },
+                },
+                headers=handshake_headers,
+                timeout=timeout,
+            )
+            decoded = _parse_json_payload(getattr(response, "text", ""))
+            status = int(getattr(response, "status_code", 200) or 200)
+            handshake_ok = status < 400 and not (
+                isinstance(decoded, dict) and decoded.get("error")
+            )
+            if handshake_ok:
+                session_id = _header_value(getattr(response, "headers", None), "Mcp-Session-Id")
+                result = decoded.get("result") if isinstance(decoded, dict) else None
+                if isinstance(result, dict):
+                    protocol = _normalize_text(result.get("protocolVersion"))
+        except Exception:
+            # 服务端不支持 initialize（老实现）或网络异常：按无会话模式继续，
+            # 真正的连接/鉴权错误会由随后的业务请求抛出，保留原错误语义。
+            handshake_ok = False
+
+        if handshake_ok and session_id:
+            notify_headers = {**handshake_headers, "Mcp-Session-Id": session_id}
+            if protocol:
+                notify_headers["MCP-Protocol-Version"] = protocol
+            try:
+                self._get_session().post(
+                    url,
+                    json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    headers=notify_headers,
+                    timeout=timeout,
+                )
+            except Exception:
+                # 通知失败不影响后续请求：会话已在服务端建立
+                logging.debug("MCP initialized 通知发送失败 url=%s", url, exc_info=True)
+
+        ttl = (
+            _HTTP_SESSION_TTL_SECONDS
+            if (handshake_ok and session_id)
+            else _HTTP_NO_HANDSHAKE_TTL_SECONDS
+        )
+        with _HTTP_SESSION_LOCK:
+            _HTTP_SESSION_CACHE[key] = {
+                "session_id": session_id,
+                "protocol_version": protocol,
+                "expires_at": now + ttl,
+            }
+        return session_id, protocol
+
     def _jsonrpc_request(
         self,
         binding: dict[str, Any],
@@ -834,12 +971,50 @@ class McpToolFactory:
         if params is not None:
             payload["params"] = params
 
+        timeout = int(binding.get("timeout_seconds") or self.timeout_seconds)
+        session_id = ""
+        if self._is_http_binding(binding):
+            session_id, protocol = self._ensure_http_session(binding, headers, url)
+            if session_id:
+                headers["Mcp-Session-Id"] = session_id
+            if protocol:
+                headers["MCP-Protocol-Version"] = protocol
+
         response = self._get_session().post(
             url,
             json=payload,
             headers=headers,
-            timeout=int(binding.get("timeout_seconds") or self.timeout_seconds),
+            timeout=timeout,
         )
+        # 会话过期：服务端返回 400/404 且提示 session 时，重新握手并重试一次。
+        status = int(getattr(response, "status_code", 200) or 200)
+        if (
+            session_id
+            and status in (400, 404)
+            and "session" in _normalize_text(getattr(response, "text", "")).lower()
+        ):
+            self._invalidate_http_session(binding)
+            # initialize 不能带过期会话头，其余凭证头保留
+            retry_headers = {
+                key: value
+                for key, value in headers.items()
+                if key not in ("Mcp-Session-Id", "MCP-Protocol-Version")
+            }
+            session_id, protocol = self._ensure_http_session(
+                binding, retry_headers, url, refresh=True
+            )
+            if session_id:
+                headers["Mcp-Session-Id"] = session_id
+            else:
+                headers.pop("Mcp-Session-Id", None)
+            if protocol:
+                headers["MCP-Protocol-Version"] = protocol
+            response = self._get_session().post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=timeout,
+            )
         response.raise_for_status()
 
         decoded = _parse_json_payload(response.text)
