@@ -984,8 +984,16 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+/* Arco 弹层（执行位置 / 退出确认等）的根容器铺满窗口矩形，遮罩会在组件圆角外
+   露出直角黑框；裁成与展开态面板一致的圆角（收起态 54px 高时自动等比缩成胶囊） */
+:global(html.widget-mode .arco-modal-container) {
+  border-radius: 32px;
+  overflow: hidden;
+}
+
 .wv-root {
   height: 100vh;
+  position: relative;
   display: flex;
   flex-direction: column;
   color: var(--aicss-text);
@@ -1635,7 +1643,9 @@ onUnmounted(() => {
 
 /* 首次选择 / 教程 */
 .wv-overlay {
-  position: fixed;
+  /* absolute 而非 fixed：跟随 .wv-root 的圆角被裁剪；
+     fixed 会铺满窗口矩形，在四角露出直角遮罩（2026-11-24 实测） */
+  position: absolute;
   inset: 0;
   background: rgba(10, 15, 22, 0.6);
   display: flex;
