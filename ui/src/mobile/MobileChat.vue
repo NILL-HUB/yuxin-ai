@@ -62,7 +62,7 @@
           :feedback="item.feedback || null"
           agent_thought_variant="inline"
           :agent_thought_default_visible="false"
-          :artifact-preview="openArtifactPreview"
+          :artifact_preview="openArtifactPreview"
           progress-drawer-width="100vw"
           message_class=""
           @select-suggested-question="onSuggestedQuestion"

@@ -32,7 +32,7 @@
           agent_thought_variant="inline"
           :agent_thought_default_visible="false"
           message_class=""
-          :artifact-preview="openArtifactPreview"
+          :artifact_preview="openArtifactPreview"
         />
       </div>
 
