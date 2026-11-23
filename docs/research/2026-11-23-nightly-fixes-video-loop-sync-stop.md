@@ -190,6 +190,17 @@ UI 侧已通过「规划进度帧 + 实时耗时 + 任务胶囊」覆盖等待�
 | `@antv/mcp-server-chart`（开源，npm 0.9.10） | 包存在，但容器未预装、运行时 npx 首次下载超时 → `sync=failed`；已删除该试验记录，目录保留 `chart-local` 条目（需镜像构建期 `npm i -g`） |
 | 收录策略 | 已写入 `docs/prd/extensibility-design.md` §3.2.2：开源优先本地收录，仅闭源托管才远端直连 |
 
+**现有远端 provider 的开源复核（按 §3.2.2 需逐步转本地收录，当前仍是远端）**：
+
+| provider | 上游 | 应做 |
+| --- | --- | --- |
+| `mcp-deepwiki` | `@regenrek/deepwiki-mcp`（开源） | 镜像期 npm 预装 → stdio 本地收录 |
+| `jsonDiffMcp` | `@yohanLiu/jsonDiffMcp`（开源） | 同上（或内化为 builtin 工具） |
+| `claude-mcp-think-tool` | `@cgize/claude-mcp-think-tool`（开源） | 同上 |
+| `edgeone-pages-mcp` | `tencentcloud/edgeone-pages-mcp-server`（开源，需部署凭据） | 本地收录 + env 放凭据 |
+| `context7` | `upstash/context7`（开源，托管版免部署） | 可自托管；先用远端 |
+| `fdp_basic` | 魔搭 `@dongkitchen/fdp_basic` | 先确认仓库；未开源则保留远端 |
+
 ## 11. 交付物
 
 - 版本：桌面客户端 **0.1.48**（含本轮全部前端修复；`resources/ui-dist` 与 docker `llmops-ui` 同步）
