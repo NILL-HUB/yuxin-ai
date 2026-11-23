@@ -194,3 +194,103 @@ export const mergeConsecutiveSteps = (
   }
   return merged
 }
+
+/** 时间线条目：叙述段 / 计划卡 / 工具步骤（已合并同名）/ 子代理卡位置。 */
+export type ProgressTimelineItem =
+  | { type: 'narration'; key: string; entries: ProgressEntry[] }
+  | { type: 'plan'; key: string; payload: ProgressEntry['payload'] }
+  | { type: 'step'; key: string; payload: ProgressEntry['payload']; repeat: number; entry: ProgressEntry }
+
+/**
+ * 按**时间顺序**把叙述与工具步骤混排成一条时间线（2026-11-24 用户反馈）。
+ *
+ * 此前是「一层叙述（含工具行）+ 一层步骤卡」两次渲染，同一批工具出现两份；
+ * 现在：叙述只保留思考/记忆/计划/汇报（不含 tool），工具只由步骤卡承载，
+ * 两者按 progression 顺序交替，读起来就是一条工作记录。
+ *
+ * 规则：
+ * - 连续叙述合并成一段（同一段只显示一次「过程」标题）；
+ * - 连续同名工具合并为一条并计 repeat（复用 stepIdentity）；
+ * - 计划卡按 event_id 就地更新（后续 plan 帧替换前一条，不重复出现）；
+ * - agent 归属的进度由子代理卡承载，不进时间线（避免主/子两份）。
+ */
+export const buildProgressTimeline = (
+  entries: ProgressEntry[],
+): ProgressTimelineItem[] => {
+  const items: ProgressTimelineItem[] = []
+  let narrationRun: ProgressEntry[] = []
+  let lastStep: { entry: ProgressEntry; repeat: number; identity: string } | null = null
+  const planIndex = new Map<string, number>()
+
+  const flushNarration = () => {
+    if (!narrationRun.length) return
+    items.push({
+      type: 'narration',
+      key: `narration:${narrationRun[0].key}`,
+      entries: narrationRun,
+    })
+    narrationRun = []
+  }
+  const flushStep = () => {
+    if (!lastStep) return
+    items.push({
+      type: 'step',
+      key: `step:${lastStep.entry.key}`,
+      payload: lastStep.entry.payload,
+      repeat: lastStep.repeat,
+      entry: lastStep.entry,
+    })
+    lastStep = null
+  }
+
+  for (const entry of entries) {
+    const payload = entry.payload
+    const stage = String(payload.stage || '')
+    const agentId = String(payload.agent_id || '')
+    const narration = payload.narration as { kind?: string } | undefined
+    const kind = String(narration?.kind || '')
+    const hasPlan = stage === 'plan' && (payload.steps || []).length > 0
+
+    if (hasPlan) {
+      flushStep()
+      flushNarration()
+      const planKey = String(payload.event_id || entry.key)
+      const existing = planIndex.get(planKey)
+      if (existing !== undefined) {
+        // 同一计划的更新帧：就地替换，保持首次出现的位置
+        items[existing] = { type: 'plan', key: `plan:${planKey}`, payload }
+      } else {
+        planIndex.set(planKey, items.length)
+        items.push({ type: 'plan', key: `plan:${planKey}`, payload })
+      }
+      continue
+    }
+
+    if (kind && kind !== 'tool') {
+      flushStep()
+      narrationRun.push(entry)
+      continue
+    }
+
+    if ((stage === 'tool' || stage === 'subagent') && !agentId) {
+      flushNarration()
+      const identity = stepIdentity(payload)
+      if (lastStep && lastStep.identity === identity) {
+        lastStep = {
+          entry,
+          repeat: lastStep.repeat + 1,
+          identity,
+        }
+      } else {
+        flushStep()
+        lastStep = { entry, repeat: 1, identity }
+      }
+      continue
+    }
+    // 其它（子代理归属/未知阶段）不进入主时间线
+  }
+
+  flushStep()
+  flushNarration()
+  return items
+}

@@ -14,7 +14,14 @@ import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 import type { ProgressEntry } from '@/shared/views/chat-progress'
 import type { TaskProgressPayload } from '@/shared/views/chat-stream'
 
-const props = defineProps<{ entries: ProgressEntry[] }>()
+const props = withDefaults(
+  defineProps<{
+    entries: ProgressEntry[]
+    /** 是否显示「过程」标题：时间线里只有第一段叙述显示，避免每段重复标题 */
+    showHeader?: boolean
+  }>(),
+  { showHeader: true },
+)
 
 const { t, locale } = useI18n()
 const expanded = ref(false)
@@ -294,7 +301,7 @@ const canExpand = computed(() => mergedLines.value.length > visibleLines.value.l
 
 <template>
   <div v-if="lines.length" class="chat-narration" data-test="chat-narration" aria-live="polite">
-    <div class="chat-narration__head">
+    <div v-if="showHeader" class="chat-narration__head">
       <span class="chat-narration__avatar" aria-hidden="true">
         <IconYujianwo type="full" :size="18" />
       </span>

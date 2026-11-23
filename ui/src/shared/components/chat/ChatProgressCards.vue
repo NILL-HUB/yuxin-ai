@@ -23,9 +23,9 @@ import {
   getConversationTasks,
 } from '@/shared/services/assistant-agent'
 import {
+  buildProgressTimeline,
   collectProgressEntries,
   groupProgressEntries,
-  mergeConsecutiveSteps,
   type ProgressEntry,
 } from '@/shared/views/chat-progress'
 import type { TaskProgressPayload } from '@/shared/views/chat-stream'
@@ -102,22 +102,6 @@ const openTaskDetail = async (taskId: string) => {
 const entries = computed(() => collectProgressEntries(props.thoughts))
 const grouped = computed(() => groupProgressEntries(entries.value))
 
-const mergedMainSteps = computed(() =>
-  mergeConsecutiveSteps(grouped.value.mainStepEntries),
-)
-
-const narrationEntries = computed(() =>
-  entries.value.filter((entry) => String(entry.payload.narration?.kind || '')),
-)
-
-const hasContent = computed(
-  () =>
-    narrationEntries.value.length > 0 ||
-    grouped.value.planEntries.length > 0 ||
-    grouped.value.mainStepEntries.length > 0 ||
-    grouped.value.agentCards.length > 0,
-)
-
 // ── 后台任务轮询：SSE 结束后卡片仍能继续更新到终态 ──────────────────────────
 //
 // 后台任务可能在本轮回答结束之后才完成（那时 SSE 已关闭）。这里对仍在运行的
@@ -144,6 +128,12 @@ const effectivePayload = (entry: ProgressEntry): TaskProgressPayload => {
 
 const effectiveEntries = computed<ProgressEntry[]>(() =>
   entries.value.map((entry) => ({ ...entry, payload: effectivePayload(entry) })),
+)
+
+// 时间线：叙述与工具按顺序交替，同一批工具不再出现两份（叙述层 + 步骤卡）
+const timeline = computed(() => buildProgressTimeline(effectiveEntries.value))
+const hasContent = computed(
+  () => timeline.value.length > 0 || grouped.value.agentCards.length > 0,
 )
 
 const runningBackgroundTaskIds = computed(() => {
@@ -217,33 +207,32 @@ onUnmounted(() => {
 
 <template>
   <div v-if="hasContent" class="chat-progress-cards" data-test="chat-progress-cards">
-    <!-- 第一人称叙述层：思考/记忆/计划/执行/汇报/调整（口语化，卡片只做证据） -->
-    <ChatNarration :entries="effectiveEntries" />
-
     <!-- 总览条：进行中 / 子代理并行数 / 步骤完成度（数据全部来自既有进度事件） -->
     <ChatTaskOverview :entries="effectiveEntries" />
 
-    <ChatTodoCard
-      v-for="plan in grouped.planEntries"
-      :key="plan.key"
-      :steps="plan.payload.steps || []"
-      :status="String(plan.payload.status || 'success')"
-    />
-
-    <!-- 磁盘作业卡：工具声明 disk_card 时，用带现状数据与操作按钮的卡片替代通用工具卡
-         （清理/搬家/整理三形态，见 ChatDiskToolCard）；按钮点击把用户选择变成一条对话指令发回。 -->
-    <template v-for="group in mergedMainSteps" :key="group.key">
+    <!-- 时间线：叙述（思考/记忆/计划汇报）与工具步骤按发生顺序混排；工具只出现一次 -->
+    <template v-for="(item, index) in timeline" :key="item.key">
+      <ChatNarration
+        v-if="item.type === 'narration'"
+        :entries="item.entries"
+        :show-header="index === 0"
+      />
+      <ChatTodoCard
+        v-else-if="item.type === 'plan'"
+        :steps="item.payload.steps || []"
+        :status="String(item.payload.status || 'success')"
+      />
       <ChatDiskToolCard
-        v-if="group.payload.disk_card"
-        :payload="group.payload"
+        v-else-if="item.type === 'step' && item.payload.disk_card"
+        :payload="item.payload"
         @send="(text: string) => emit('send', text)"
       />
       <ChatStepCard
-        v-else
-        :payload="effectivePayload({ key: group.key, position: 0, payload: group.payload })"
+        v-else-if="item.type === 'step'"
+        :payload="item.payload"
         :technical="props.technical"
         :show-stop="true"
-        :repeat="group.repeat"
+        :repeat="item.repeat"
         @send="(text: string) => emit('send', text)"
       />
     </template>

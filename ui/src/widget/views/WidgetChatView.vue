@@ -66,7 +66,12 @@
 
     <div class="wc-composer">
       <!-- 与完整面板同款：会话累计消耗（组件里此前只有单条消息消耗，看不到总账） -->
-      <div v-if="sessionCredits > 0" class="wc-credits" data-test="widget-session-credits">
+      <div
+        v-if="sessionCredits > 0"
+        class="wc-credits"
+        :class="{ 'wc-credits--live': streaming || chatLoading || routing }"
+        data-test="widget-session-credits"
+      >
         <BillingUsageIndicator :events="[]" :session-total="sessionCredits" />
       </div>
       <TaskDock v-if="conversationId" :conversation-id="conversationId" />
@@ -491,7 +496,35 @@ onUnmounted(() => {
 
 .wc-credits {
   display: flex;
+  /* 与完整面板一致：小胶囊居中，而不是贴左 */
+  justify-content: center;
   padding: 0 2px 6px;
+  animation: wc-credits-breathe 3.2s ease-in-out infinite;
+}
+
+/* 本轮执行中：呼吸加快 + 高亮边框，提示「正在消耗」 */
+.wc-credits--live {
+  animation-duration: 1.6s;
+}
+
+.wc-credits :deep(.rounded-full) {
+  transition: box-shadow 0.3s ease, transform 0.3s ease;
+}
+
+.wc-credits--live :deep(.rounded-full) {
+  box-shadow: 0 0 0 1px var(--aicss-accent-soft), 0 0 12px var(--aicss-accent-soft);
+}
+
+@keyframes wc-credits-breathe {
+  0%,
+  100% {
+    opacity: 0.82;
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-1px) scale(1.015);
+  }
 }
 .wc-meta {
   display: flex;
