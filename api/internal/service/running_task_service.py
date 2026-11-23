@@ -137,6 +137,33 @@ class RunningTaskService(BaseService):
     def _chat_runs(self, account, conversation_id: str) -> list[dict]:
         return self._active_runs(account, conversation_id=conversation_id)
 
+    def _message_finished(self, message_id: str) -> bool:
+        """消息是否已终态（答案已落库 / 用户停止）。
+
+        streaming 的 partial 不落库（见 user_progress 约定），所以 answer 非空
+        等价于本轮已收口；任何异常一律按「未结束」处理，宁可多显示一个任务，
+        也不误停正在执行的长任务。
+        """
+        try:
+            from internal.model import Message
+
+            row = (
+                self.db.session.query(Message.status, Message.answer, Message.latency)
+                .filter(Message.id == UUID(message_id))
+                .one_or_none()
+            )
+        except Exception:
+            return False
+        if row is None:
+            return False
+        status, answer, latency = row
+        if str(status or "") == "stop":
+            return True
+        try:
+            return bool(str(answer or "").strip()) or float(latency or 0) > 0
+        except (TypeError, ValueError):
+            return bool(str(answer or "").strip())
+
     def _active_runs(self, account, *, conversation_id: str | None = None) -> list[dict]:
         """账号的活跃 run；传 conversation_id 时只取该会话（跨会话聚合共用）。"""
         try:
@@ -160,6 +187,19 @@ class RunningTaskService(BaseService):
             if run_status in TERMINAL_STATUSES:
                 continue
             message_id = str(status.get("message_id") or "")
+            # 自愈：worker 被重启/杀死后 run 会停在 running（只能等 30 分钟僵尸清理），
+            # 表现为组件一直显示「忙碌」。消息已终态（答案已落库或标记 stop）即说明
+            # 本轮已结束：顺手收口，不再把它算作运行中任务。
+            if message_id and self._message_finished(message_id):
+                try:
+                    finish = getattr(self.chat_run_service, "finish", None)
+                    if callable(finish):
+                        finish(run_id, "completed", error="")
+                except Exception:
+                    logger.debug(
+                        "收口僵尸 run 失败 run_id=%s", run_id, exc_info=True
+                    )
+                continue
             paused = self.is_paused(message_id) if message_id else False
             stalled = bool(status.get("stalled")) and not paused
             items.append(

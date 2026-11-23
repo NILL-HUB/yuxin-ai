@@ -3428,8 +3428,15 @@ class AssistantAgentService(BaseService):
 
                 from internal.service.chat_run_service import ChatRunService as _RunSvc
 
-                _injector.get(_RunSvc).update_progress(
+                _run_service = _injector.get(_RunSvc)
+                _run_service.update_progress(
                     _run_id, conversation_id=str(conversation.id)
+                )
+                # 状态更新不会自动推帧：补一条合成 ping，让已订阅的客户端立刻拿到
+                # conversation_id（任务胶囊/会话定位），不必等 agent_start 帧。
+                # 合成帧不占事件游标（started_frame 里 synthetic=True）。
+                _run_service.append_frame(
+                    _run_id, _run_service.started_frame(_run_service.get(_run_id) or {})
                 )
             except Exception:
                 logger.debug(
@@ -3588,6 +3595,47 @@ class AssistantAgentService(BaseService):
         # 直答/单智能体/多智能体三条路径的分支都发生在这之后，因此三条路径的
         # 第一帧都是它；前端凭其中的 task_id 可在生成中途调用 stop。
         yield self._stream_start_frame(message, conversation)
+
+        # 规划阶段进度：上下文构建 + 指挥官决策可能持续数十秒（实测 2026-11-23
+        # 视频分析类请求 76s），此前这段时间用户只看到「正在思考」，不知道在干什么。
+        # 该帧随 run 事件流回放，刷新/换端也能看到；阶段为 thought + narration，
+        # 不占用 plan 卡（真实计划由 todo 工具结果原地更新）。
+        try:
+            from internal.core.agent.user_progress import (
+                ProgressStage,
+                ProgressStatus,
+                build_progress_thought,
+            )
+
+            planning_text = "先理一下你的需求，再决定怎么执行"
+            planning_thought = build_progress_thought(
+                task_id=message.id,
+                event_id=uuid.uuid4(),
+                stage=ProgressStage.THOUGHT,
+                status=ProgressStatus.RUNNING,
+                text=planning_text,
+                narration={"kind": "thought", "text": planning_text},
+            )
+            planning_payload = {
+                "id": str(planning_thought.id),
+                "task_id": str(planning_thought.task_id),
+                "event": QueueEvent.AGENT_PROGRESS.value,
+                "thought": "",
+                "observation": "",
+                "tool": "",
+                "tool_input": planning_thought.tool_input or {},
+                "answer": "",
+                "conversation_id": str(conversation.id),
+                "message_id": str(message.id),
+                "latency": 0,
+                "total_token_count": 0,
+            }
+            yield (
+                f"event: {QueueEvent.AGENT_PROGRESS.value}\n"
+                f"data:{json.dumps(planning_payload, ensure_ascii=False)}\n\n"
+            )
+        except Exception:
+            logger.debug("规划阶段进度帧发布失败（忽略）", exc_info=True)
 
         # 停止请求可能早于任何执行（刚提交就停 / 排队期间停）：不再启动
         # 指挥官与模型，直接收口，避免「已停止但仍在跑」。

@@ -224,3 +224,81 @@ def test_list_for_account_ignores_terminal_runs():
     assert result["running_conversation_count"] == 0
     assert result["running_task_count"] == 0
     assert result["sessions"] == []
+
+
+class _FakeDbRow:
+    """仅支持 `_message_finished` 用到的 query(...).filter(...).one_or_none()。"""
+
+    def __init__(self, row):
+        self.row = row
+
+    def query(self, *_args, **_kwargs):
+        return self
+
+    def filter(self, *_args, **_kwargs):
+        return self
+
+    def one_or_none(self):
+        return self.row
+
+
+class _FakeDbWithSession:
+    def __init__(self, row):
+        self.session = _FakeDbRow(row)
+
+
+class _ReapableRuns(_FakeRuns):
+    def __init__(self, statuses=None):
+        super().__init__(statuses)
+        self.finished = []
+
+    def finish(self, run_id, status, error=""):
+        self.finished.append((run_id, status, error))
+
+
+def _reap_service(row, run_status=None):
+    from internal.service.running_task_service import RunningTaskService
+
+    runs = _ReapableRuns(
+        {
+            "run-stale": {
+                "conversation_id": "11111111-1111-1111-1111-111111111111",
+                "status": "running",
+                "message_id": "55555555-5555-5555-5555-555555555555",
+            }
+        }
+    )
+    service = RunningTaskService(
+        db=_FakeDbWithSession(row),
+        redis_client=_FakeRedis(["run-stale"]),
+        chat_run_service=runs,
+        task_session_service=_FakeTaskSessions(),
+        tool_confirmation_service=object(),
+    )
+    account = type("Account", (), {"id": "44444444-4444-4444-4444-444444444444"})()
+    return service, runs, account
+
+
+def test_active_runs_should_reap_run_whose_message_already_finished():
+    """worker 被重启/杀死后 run 停在 running：消息已落答案即收口，不再显示「忙碌」。"""
+    service, runs, account = _reap_service(("normal", "已完成的答案", 3.2))
+
+    assert service._active_runs(account) == []
+    assert runs.finished == [("run-stale", "completed", "")]
+
+
+def test_active_runs_should_reap_stopped_message():
+    service, runs, account = _reap_service(("stop", "", 0))
+
+    assert service._active_runs(account) == []
+    assert runs.finished == [("run-stale", "completed", "")]
+
+
+def test_active_runs_should_keep_running_run_without_finished_message():
+    service, runs, account = _reap_service(("normal", "", 0))
+
+    items = service._active_runs(account)
+
+    assert len(items) == 1
+    assert items[0]["id"] == "run-stale"
+    assert runs.finished == []
