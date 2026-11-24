@@ -61,6 +61,8 @@ class AdminCustomerUserResp(Schema):
     last_login_ip = fields.String()
     created_at = fields.Integer(allow_none=True)
     sessions = fields.List(fields.Nested(AdminCustomerUserSessionResp))
+    # 用户全景：额度/会员/设备/会话概览（I-007）
+    overview = fields.Dict(dump_default={})
     is_online = fields.Boolean()
 
 

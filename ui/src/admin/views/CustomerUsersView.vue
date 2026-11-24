@@ -7,6 +7,7 @@ import {
   deleteCustomerUser,
   disableCustomerUser,
   enableCustomerUser,
+  getCustomerUser,
   listCustomerUsers,
   revokeCustomerUserSessions,
   updateCustomerUser,
@@ -167,8 +168,12 @@ const openCreate = () => {
   showCreateModal.value = true
 }
 
-const openEdit = (user: CustomerUser) => {
+/** 用户全景（I-007）：打开编辑时按详情接口拉一次；失败不影响编辑表单 */
+const userOverview = ref<Record<string, any> | null>(null)
+
+const openEdit = async (user: CustomerUser) => {
   editingUser.value = user
+  userOverview.value = null
   form.value = {
     email: user.email || '',
     name: user.name || '',
@@ -177,6 +182,12 @@ const openEdit = (user: CustomerUser) => {
     phone: '',
   }
   showCreateModal.value = true
+  try {
+    const detail = await getCustomerUser(String(user.id || ''))
+    userOverview.value = ((detail as any)?.overview as Record<string, any>) || null
+  } catch {
+    userOverview.value = null
+  }
 }
 
 const closeUserModal = () => {
@@ -432,6 +443,35 @@ onMounted(async () => {
       @before-ok="editingUser ? handleSaveEdit() : handleSaveCreate()"
       @cancel="closeUserModal"
     >
+      <div
+        v-if="editingUser && userOverview"
+        class="mb-4 grid grid-cols-2 gap-x-4 gap-y-1.5 rounded-lg bg-surface-2 p-3 text-sm"
+      >
+        <div>
+          <span class="text-muted">{{ t('admin.customerUsers.overview.remaining') }}</span>
+          <span class="ml-1 font-medium">{{ userOverview.credit?.remaining ?? '-' }}</span>
+        </div>
+        <div>
+          <span class="text-muted">{{ t('admin.customerUsers.overview.consumed') }}</span>
+          <span class="ml-1 font-medium">{{ userOverview.credit?.total_consumed ?? '-' }}</span>
+        </div>
+        <div>
+          <span class="text-muted">{{ t('admin.customerUsers.overview.membership') }}</span>
+          <span class="ml-1 font-medium">{{ userOverview.membership?.plan_name || t('admin.customerUsers.overview.none') }}</span>
+        </div>
+        <div>
+          <span class="text-muted">{{ t('admin.customerUsers.overview.devices') }}</span>
+          <span class="ml-1 font-medium">{{ userOverview.devices?.online ?? 0 }}/{{ userOverview.devices?.total ?? 0 }}</span>
+        </div>
+        <div>
+          <span class="text-muted">{{ t('admin.customerUsers.overview.conversations') }}</span>
+          <span class="ml-1 font-medium">{{ userOverview.conversations ?? '-' }}</span>
+        </div>
+        <div>
+          <span class="text-muted">{{ t('admin.customerUsers.overview.balance') }}</span>
+          <span class="ml-1 font-medium">¥{{ userOverview.balance ?? 0 }}</span>
+        </div>
+      </div>
       <a-form :model="form" layout="vertical">
         <a-form-item :label="t('admin.customerUsers.email')" field="email" :required="true">
           <a-input v-model="form.email" :placeholder="t('admin.customerUsers.email')" allow-clear />

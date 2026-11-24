@@ -1,6 +1,7 @@
+import base64
+import logging
 import math
 import secrets
-import base64
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -10,6 +11,8 @@ from internal.lib.helper import escape_like_pattern
 from internal.model.account import Account, AccountSession
 from internal.model.admin import AdminUser
 from internal.service.audit_log_service import AuditLogService
+
+logger = logging.getLogger(__name__)
 from pkg.password import hash_password, PASSWORD_HASH_VERSION_CURRENT
 
 
@@ -99,7 +102,107 @@ class AdminCustomerUserService:
             self._serialize_session(account_session)
             for account_session in self._list_sessions(account.id)
         ]
+        # 用户全景（I-007）：管理员在用户管理页就能看到额度/会员/设备/会话概览，
+        # 不必再跳计费中心或设备页逐个查。
+        result["overview"] = self._build_user_overview(account.id)
         return result
+
+    def _build_user_overview(self, account_id: UUID) -> dict[str, object]:
+        """用户全景：余额/额度、会员、设备与会话数量。
+
+        只做只读聚合，任何子项失败降级为空/0（不能因为一个统计失败让详情页打不开）。
+        """
+        overview: dict[str, object] = {
+            "balance": 0.0,
+            "credit": {"permanent": 0, "quota": 0, "remaining": 0, "total_consumed": 0},
+            "membership": None,
+            "devices": {"total": 0, "online": 0},
+            "conversations": 0,
+        }
+        session = self.session
+        try:
+            from internal.model.billing import CreditAccount
+            from internal.model.distribution import BalanceAccount
+
+            credit = (
+                session.query(CreditAccount)
+                .filter(CreditAccount.account_id == account_id)
+                .one_or_none()
+            )
+            if credit is not None:
+                permanent = int(credit.permanent_credit or 0)
+                quota = int(credit.quota_credit or 0)
+                overview["credit"] = {
+                    "permanent": permanent,
+                    "quota": quota,
+                    "remaining": permanent + quota,
+                    "total_consumed": int(credit.total_consumed or 0),
+                }
+            balance = (
+                session.query(BalanceAccount)
+                .filter(BalanceAccount.account_id == account_id)
+                .one_or_none()
+            )
+            if balance is not None:
+                overview["balance"] = float(getattr(balance, "available_balance", 0) or 0)
+        except Exception:
+            logger.warning("用户全景：额度聚合失败 account_id=%s", account_id, exc_info=True)
+
+        try:
+            from internal.service.membership_resolver import resolve_effective_membership
+
+            membership = resolve_effective_membership(session, account_id, now=self._now())
+            if membership is not None:
+                from internal.model.billing import Plan
+
+                plan = (
+                    session.query(Plan)
+                    .filter(Plan.id == membership.plan_id)
+                    .one_or_none()
+                )
+                overview["membership"] = {
+                    "plan_name": str(getattr(plan, "name", "") or ""),
+                    "status": str(membership.status or ""),
+                    "expires_at": self._to_timestamp(membership.expires_at),
+                }
+        except Exception:
+            logger.warning("用户全景：会员聚合失败 account_id=%s", account_id, exc_info=True)
+
+        try:
+            from internal.model.conversation import Conversation
+            from internal.model.desktop_device import DesktopDevice
+
+            devices = (
+                session.query(DesktopDevice)
+                .filter(DesktopDevice.account_id == account_id)
+                .all()
+            )
+            online = 0
+            for device in devices:
+                status_value = str(getattr(device, "status", "") or "").lower()
+                if status_value in ("online", "active"):
+                    online += 1
+            overview["devices"] = {"total": len(devices), "online": online}
+            overview["conversations"] = int(
+                session.query(Conversation)
+                .filter(
+                    Conversation.created_by == account_id,
+                    Conversation.is_deleted == False,  # noqa: E712
+                )
+                .count()
+            )
+        except Exception:
+            logger.warning("用户全景：设备/会话聚合失败 account_id=%s", account_id, exc_info=True)
+        return overview
+
+    def _to_timestamp(self, value) -> int:
+        try:
+            from internal.lib.helper import datetime_to_timestamp
+
+            return int(datetime_to_timestamp(value) or 0)
+        except Exception:
+            return 0
+
 
     def disable_customer_user(
         self,
