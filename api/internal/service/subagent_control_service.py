@@ -1,0 +1,376 @@
+"""主代理对子代理的掌控（派单 / 催办 / 定向等待 / 列状态）。
+
+## 设计来源（2026-11-24，对齐 ZCode 4.0 `packages/session-control`）
+
+- **9 态状态机**：`accepted | queued | running | idle | completed | interrupted | failed | needs_attention`
+  settled（可视为完成）= `completed | interrupted | failed | needs_attention`；
+  `accepted/queued/running/idle` 不算完成。
+- **快照水位**：每次状态变更 `revision + 1`（同 epoch 内严格递增），前端按 revision
+  丢弃旧事件，避免乱序闪回。
+- **强制 wait 语义**：`mode: any|all`、`timeout_ms` 分档（0 只读快照）、
+  self-wait 与重复目标在访问端口前拒绝、超时=`timed_out`、取消=`cancelled`。
+- **投递 ≠ 执行**：send 返回 admission（已入队）+ delivery（子代理已读到）。
+- **安全边界**：模型只给 subagent_id + 文本；身份/工具/LLM 由宿主上下文注入；
+  request_id 由工具层注入（`retry_of ?? tool_call_id`），不由模型提供。
+
+## 存储
+
+Redis（与 SubtaskRegistryService 同客户端），key：
+- `subagent:control:{id}`  -> JSON 快照
+- `subagent:control:index:{parent_run_id}` -> ZSET（id, created_at）供 list 按时间排序
+
+## 执行
+
+复用 `AgentTaskExecutor.execute(TaskPlanItem)`（与 multi_agent 子任务同一执行语义），
+后台线程运行；事件经宿主 `event_emitter` 转到主 run SSE。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from dataclasses import dataclass, field
+from uuid import uuid4
+
+from internal.core.agent.subagent_context import SubagentHostContext
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# 状态机（对齐 ZCode OperationStatus）
+# ---------------------------------------------------------------------------
+STATUS_ACCEPTED = "accepted"
+STATUS_QUEUED = "queued"
+STATUS_RUNNING = "running"
+STATUS_IDLE = "idle"
+STATUS_COMPLETED = "completed"
+STATUS_INTERRUPTED = "interrupted"
+STATUS_FAILED = "failed"
+STATUS_NEEDS_ATTENTION = "needs_attention"
+
+ALL_STATUSES = (
+    STATUS_ACCEPTED,
+    STATUS_QUEUED,
+    STATUS_RUNNING,
+    STATUS_IDLE,
+    STATUS_COMPLETED,
+    STATUS_INTERRUPTED,
+    STATUS_FAILED,
+    STATUS_NEEDS_ATTENTION,
+)
+SETTLED_STATUSES = (STATUS_COMPLETED, STATUS_INTERRUPTED, STATUS_FAILED, STATUS_NEEDS_ATTENTION)
+
+# wait 超时分档（用户敲定：按类型分档，上限 300s）
+WAIT_TIMEOUT_LIGHT_MS = 30_000
+WAIT_TIMEOUT_MEDIUM_MS = 120_000
+WAIT_TIMEOUT_HEAVY_MS = 300_000
+WAIT_TIMEOUT_MAX_MS = 300_000
+
+_KEY_PREFIX = "subagent:control:"
+_INDEX_PREFIX = "subagent:control:index:"
+_TTL_SECONDS = 24 * 3600
+
+
+def is_settled(status: str) -> bool:
+    return str(status or "") in SETTLED_STATUSES
+
+
+def wait_satisfied(statuses: list[str], mode: str) -> bool:
+    if not statuses:
+        return False
+    if mode == "all":
+        return all(is_settled(s) for s in statuses)
+    return any(is_settled(s) for s in statuses)
+
+
+def normalize_wait_timeout(timeout_ms: int | None, *, heavy: bool = False) -> int:
+    """按类型分档：入参优先，缺省轻任务 30s / 重任务 300s；统一 clamp 到 [0, 300000]。"""
+    if timeout_ms is None:
+        timeout_ms = WAIT_TIMEOUT_HEAVY_MS if heavy else WAIT_TIMEOUT_LIGHT_MS
+    try:
+        value = int(timeout_ms)
+    except (TypeError, ValueError):
+        value = WAIT_TIMEOUT_LIGHT_MS
+    return max(0, min(WAIT_TIMEOUT_MAX_MS, value))
+
+
+@dataclass
+class SubagentSnapshot:
+    id: str
+    parent_run_id: str
+    name: str
+    prompt: str
+    status: str = STATUS_ACCEPTED
+    summary: str = ""
+    error: str = ""
+    attention: dict | None = None
+    revision: int = 0
+    epoch: str = ""
+    started_at: float = 0.0
+    finished_at: float = 0.0
+    last_activity_at: float = 0.0
+    inbox: list = field(default_factory=list)  # 待投递的催办消息
+    delivered_count: int = 0
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "parent_run_id": self.parent_run_id,
+            "name": self.name,
+            "prompt": self.prompt,
+            "status": self.status,
+            "summary": self.summary,
+            "error": self.error,
+            "attention": self.attention,
+            "revision": self.revision,
+            "epoch": self.epoch,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "last_activity_at": self.last_activity_at,
+            "inbox": self.inbox,
+            "delivered_count": self.delivered_count,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "SubagentSnapshot":
+        return cls(
+            id=str(data.get("id") or ""),
+            parent_run_id=str(data.get("parent_run_id") or ""),
+            name=str(data.get("name") or ""),
+            prompt=str(data.get("prompt") or ""),
+            status=str(data.get("status") or STATUS_ACCEPTED),
+            summary=str(data.get("summary") or ""),
+            error=str(data.get("error") or ""),
+            attention=data.get("attention") or None,
+            revision=int(data.get("revision") or 0),
+            epoch=str(data.get("epoch") or ""),
+            started_at=float(data.get("started_at") or 0.0),
+            finished_at=float(data.get("finished_at") or 0.0),
+            last_activity_at=float(data.get("last_activity_at") or 0.0),
+            inbox=list(data.get("inbox") or []),
+            delivered_count=int(data.get("delivered_count") or 0),
+        )
+
+
+class SubagentControlService:
+    """子代理掌控服务（Redis 存储 + AgentTaskExecutor 执行）。"""
+
+    def __init__(self, redis_client=None):
+        self._redis = redis_client
+
+    # -- redis helpers -----------------------------------------------------
+    @property
+    def redis(self):
+        if self._redis is None:
+            try:
+                from redis import Redis
+
+                from app.http.module import injector  # 延迟取，避免循环
+
+                self._redis = injector.get(Redis)
+            except Exception:  # noqa: BLE001 - 应用未初始化时退回扩展全局实例
+                from internal.extension.redis_extension import redis_client
+
+                self._redis = redis_client
+        return self._redis
+
+    @staticmethod
+    def _key(subagent_id: str) -> str:
+        return f"{_KEY_PREFIX}{subagent_id}"
+
+    @staticmethod
+    def _index_key(parent_run_id: str) -> str:
+        return f"{_INDEX_PREFIX}{parent_run_id}"
+
+    def _save(self, snap: SubagentSnapshot) -> None:
+        snap.revision += 1
+        self.redis.setex(self._key(snap.id), _TTL_SECONDS, json.dumps(snap.to_dict(), ensure_ascii=False))
+        if snap.parent_run_id:
+            self.redis.zadd(self._index_key(snap.parent_run_id), {snap.id: time.time()})
+            self.redis.expire(self._index_key(snap.parent_run_id), _TTL_SECONDS)
+
+    def get(self, subagent_id: str) -> SubagentSnapshot | None:
+        raw = self.redis.get(self._key(subagent_id))
+        if not raw:
+            return None
+        try:
+            return SubagentSnapshot.from_dict(json.loads(raw))
+        except Exception:  # noqa: BLE001
+            logger.warning("子代理快照解析失败 id=%s", subagent_id, exc_info=True)
+            return None
+
+    def list_by_parent(self, parent_run_id: str) -> list[SubagentSnapshot]:
+        try:
+            ids = [i.decode() if isinstance(i, bytes) else str(i) for i in self.redis.zrange(self._index_key(parent_run_id), 0, -1)]
+        except Exception:  # noqa: BLE001
+            logger.warning("子代理索引读取失败 parent=%s", parent_run_id, exc_info=True)
+            return []
+        out: list[SubagentSnapshot] = []
+        for sid in ids:
+            snap = self.get(sid)
+            if snap is not None:
+                out.append(snap)
+        return out
+
+    # -- 状态迁移 ----------------------------------------------------------
+    def _transition(self, subagent_id: str, *, status: str, summary: str = "", error: str = "", attention: dict | None = None) -> SubagentSnapshot | None:
+        snap = self.get(subagent_id)
+        if snap is None:
+            return None
+        if status == snap.status and not summary and not attention:
+            return snap
+        snap.status = status
+        if summary:
+            snap.summary = summary
+        if error:
+            snap.error = error
+        if attention is not None:
+            snap.attention = attention
+        now = time.time()
+        snap.last_activity_at = now
+        if status in SETTLED_STATUSES:
+            snap.finished_at = now
+        elif status == STATUS_RUNNING and not snap.started_at:
+            snap.started_at = now
+        self._save(snap)
+        return snap
+
+    # -- spawn -------------------------------------------------------------
+    def spawn(
+        self,
+        host: SubagentHostContext,
+        *,
+        prompt: str,
+        name: str = "",
+        agent_id: str = "",
+        heavy: bool = False,
+    ) -> dict:
+        """派单：立即返回 subagent_id，后台线程执行（复用 AgentTaskExecutor）。"""
+        if not host.is_usable():
+            return {"ok": False, "error": "子代理宿主上下文不可用（仅主对话链路支持派单）"}
+        text = str(prompt or "").strip()
+        if not text:
+            return {"ok": False, "error": "缺少子任务描述（prompt）"}
+
+        subagent_id = str(uuid4())
+        snap = SubagentSnapshot(
+            id=subagent_id,
+            parent_run_id=host.parent_run_id,
+            name=str(name or "").strip() or text[:24],
+            prompt=text,
+            status=STATUS_ACCEPTED,
+            epoch=host.parent_run_id or subagent_id,
+        )
+        self._save(snap)
+
+        # run_in_app_context：进入 app 上下文 + 退出归还 scoped_session（本仓库唯一
+        # 允许的后台线程 DB 包装，禁止手写 with app_context）。必须在调用方线程内
+        # 求值（它在此刻快照 contextvars，子线程才能继承执行目标等请求级上下文）。
+        from internal.lib.runtime_context import run_in_app_context
+
+        thread = threading.Thread(
+            target=run_in_app_context(self._run_subagent),
+            args=(subagent_id, host, text, agent_id),
+            name=f"subagent-{subagent_id[:8]}",
+            daemon=True,
+        )
+        thread.start()
+        return {"ok": True, "subagent_id": subagent_id, "status": STATUS_ACCEPTED}
+
+    def _run_subagent(self, subagent_id: str, host: SubagentHostContext, prompt: str, agent_id: str) -> None:
+        from internal.core.agent.subagent_context import set_subagent_host
+        from internal.entity.execution_orchestration_entity import TaskPlanItem
+        from internal.service.agent_task_executor import AgentTaskExecutor
+
+        # run_in_app_context 会复制父线程的 contextvars（含 subagent_host_context）；
+        # 显式清空以禁止嵌套派单，避免任务树无限套娃、名册串到父 run。
+        set_subagent_host(None)
+
+        self._transition(subagent_id, status=STATUS_QUEUED)
+        snap = self.get(subagent_id)
+        item = TaskPlanItem(
+            task_id=subagent_id,
+            title=(snap.name if snap else prompt[:24]),
+            description=prompt,
+            agent_id=str(agent_id or "").strip(),
+            is_subagent=True,
+        )
+
+        try:
+            tools = []
+            if host.tool_resolver is not None:
+                tools = list(host.tool_resolver(item) or [])
+            llm = host.llm_resolver(item) if host.llm_resolver is not None else None
+            identity = None
+            if host.identity_resolver is not None and item.agent_id:
+                identity = host.identity_resolver(item.agent_id)
+
+            def _emit(thought) -> None:
+                # 子代理事件经宿主转发（进度/交互类由宿主决定放行哪些）
+                try:
+                    self._transition(subagent_id, status=STATUS_RUNNING)
+                except Exception:  # noqa: BLE001
+                    pass
+                if host.event_emitter is not None:
+                    host.event_emitter(thought)
+
+            executor = AgentTaskExecutor(
+                agent_class=host.agent_class,
+                agent_config=host.agent_config,
+                tools=tools,
+                llm=llm,
+                history=list(host.history or []),
+                query=prompt,
+                long_term_memory=host.long_term_memory,
+                user_memory=host.user_memory,
+                event_emitter=_emit,
+                identity=identity,
+                is_subagent=True,
+            )
+            self._transition(subagent_id, status=STATUS_RUNNING)
+            result = executor.execute(item)
+            answer = str((result or {}).get("answer") or "").strip()
+            self._transition(subagent_id, status=STATUS_COMPLETED, summary=answer[:4000])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("子代理执行失败 id=%s", subagent_id, exc_info=True)
+            self._transition(subagent_id, status=STATUS_FAILED, error=str(exc)[:1000])
+
+    # -- send（催办，与 ZCode 一致：投递到下一轮/检查点）----------------------
+    def send(self, subagent_id: str, message: str) -> dict:
+        snap = self.get(subagent_id)
+        if snap is None:
+            return {"ok": False, "error": "子代理不存在或已过期"}
+        text = str(message or "").strip()
+        if not text:
+            return {"ok": False, "error": "消息不能为空"}
+        if is_settled(snap.status):
+            return {"ok": False, "error": f"子代理已结束（{snap.status}），无法催办"}
+        snap.inbox.append({"text": text, "at": time.time()})
+        self._save(snap)
+        # admission=已入队；delivery 由子代理在检查点消费后回写（此处先返回未送达）
+        return {"ok": True, "accepted": True, "delivered": False, "status": snap.status}
+
+    # -- wait（定向等待，对齐 ZCode 语义）------------------------------------
+    def wait(self, subagent_ids: list[str], *, mode: str = "all", timeout_ms: int | None = None) -> dict:
+        ids = [str(i or "").strip() for i in subagent_ids if str(i or "").strip()]
+        if not ids:
+            return {"ok": False, "error": "缺少 subagent_id"}
+        if len(set(ids)) != len(ids):
+            return {"ok": False, "error": "重复的 subagent_id（请在调用前去重）"}
+        wait_mode = "all" if str(mode or "").lower() == "all" else "any"
+        timeout = normalize_wait_timeout(timeout_ms)
+        deadline = time.monotonic() + timeout / 1000.0
+        snapshots: list[SubagentSnapshot] = []
+        while True:
+            snapshots = [s for s in (self.get(i) for i in ids) if s is not None]
+            statuses = [s.status for s in snapshots]
+            if wait_satisfied(statuses, wait_mode):
+                return {"ok": True, "timed_out": False, "mode": wait_mode, "snapshots": [s.to_dict() for s in snapshots]}
+            if timeout == 0 or time.monotonic() >= deadline:
+                return {"ok": True, "timed_out": True, "mode": wait_mode, "snapshots": [s.to_dict() for s in snapshots]}
+            time.sleep(0.25)
+
+    # -- list --------------------------------------------------------------
+    def list(self, parent_run_id: str) -> list[dict]:
+        return [s.to_dict() for s in self.list_by_parent(parent_run_id)]

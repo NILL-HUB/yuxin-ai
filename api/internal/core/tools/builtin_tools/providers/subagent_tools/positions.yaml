@@ -1,0 +1,4 @@
+- list_subagents
+- wait_subagent
+- send_to_subagent
+- spawn_subagent

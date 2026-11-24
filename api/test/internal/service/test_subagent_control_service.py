@@ -1,0 +1,255 @@
+"""子代理掌控服务单测（状态机 / 派单 / 催办 / 定向等待 / 名册）。
+
+不依赖真实 Redis 与真实 Agent：FakeRedis 存快照，_SyncThread 让派单同步执行，
+AgentTaskExecutor 用替身返回固定答案。
+"""
+
+import threading
+
+import pytest
+
+from internal.core.agent.subagent_context import SubagentHostContext
+from internal.service import subagent_control_service as scs
+from internal.service.subagent_control_service import (
+    STATUS_COMPLETED,
+    STATUS_RUNNING,
+    SubagentControlService,
+    SubagentSnapshot,
+    is_settled,
+    normalize_wait_timeout,
+    wait_satisfied,
+)
+
+
+# ---------------------------------------------------------------------------
+# 替身
+# ---------------------------------------------------------------------------
+class _FakeRedis:
+    def __init__(self):
+        self.data: dict[str, str] = {}
+        self.zsets: dict[str, dict[str, float]] = {}
+
+    def setex(self, key, ttl, value):
+        self.data[key] = value
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def zadd(self, key, mapping):
+        self.zsets.setdefault(key, {}).update(mapping)
+
+    def zrange(self, key, start, end):
+        items = sorted(self.zsets.get(key, {}).items(), key=lambda kv: kv[1])
+        values = [k for k, _ in items]
+        if end == -1:
+            return values[start:]
+        return values[start : end + 1]
+
+    def expire(self, key, ttl):
+        return True
+
+
+class _SyncThread:
+    """把后台线程改为同步执行，便于断言终态。"""
+
+    def __init__(self, target=None, args=(), kwargs=None, **extra):
+        self._target = target
+        self._args = tuple(args or ())
+        self._kwargs = dict(kwargs or {})
+
+    def start(self):
+        self._target(*self._args, **self._kwargs)
+
+
+class _FakeExecutor:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+    def execute(self, item):
+        return {"answer": "子任务完成：42"}
+
+
+def _host(**overrides) -> SubagentHostContext:
+    params = dict(
+        account_id="acc-1",
+        conversation_id="conv-1",
+        message_id="msg-1",
+        parent_run_id="run-1",
+        agent_class=object,
+        llm_resolver=lambda _item: None,
+        tool_resolver=lambda _item: [],
+    )
+    params.update(overrides)
+    return SubagentHostContext(**params)
+
+
+@pytest.fixture()
+def service(monkeypatch):
+    fake_redis = _FakeRedis()
+    svc = SubagentControlService(redis_client=fake_redis)
+
+    import internal.lib.runtime_context as runtime_context
+    import internal.service.agent_task_executor as executor_module
+
+    monkeypatch.setattr(runtime_context, "run_in_app_context", lambda fn: fn)
+    monkeypatch.setattr(executor_module, "AgentTaskExecutor", _FakeExecutor)
+    monkeypatch.setattr(threading, "Thread", _SyncThread)
+    return svc
+
+
+# ---------------------------------------------------------------------------
+# 纯函数
+# ---------------------------------------------------------------------------
+def test_is_settled_only_terminal_statuses():
+    for status in ("completed", "interrupted", "failed", "needs_attention"):
+        assert is_settled(status) is True
+    for status in ("accepted", "queued", "running", "idle", "", None):
+        assert is_settled(status) is False
+
+
+def test_wait_satisfied_modes():
+    assert wait_satisfied(["completed", "running"], "all") is False
+    assert wait_satisfied(["completed", "running"], "any") is True
+    assert wait_satisfied(["completed", "failed"], "all") is True
+    assert wait_satisfied([], "any") is False
+
+
+def test_normalize_wait_timeout_tiers_and_clamp():
+    assert normalize_wait_timeout(None) == scs.WAIT_TIMEOUT_LIGHT_MS
+    assert normalize_wait_timeout(None, heavy=True) == scs.WAIT_TIMEOUT_HEAVY_MS
+    assert normalize_wait_timeout(120_000) == 120_000
+    assert normalize_wait_timeout(999_999) == scs.WAIT_TIMEOUT_MAX_MS
+    assert normalize_wait_timeout(-1) == 0
+    assert normalize_wait_timeout("bad") == scs.WAIT_TIMEOUT_LIGHT_MS
+
+
+# ---------------------------------------------------------------------------
+# spawn
+# ---------------------------------------------------------------------------
+def test_spawn_rejects_empty_prompt(service):
+    result = service.spawn(_host(), prompt="   ")
+    assert result["ok"] is False
+    assert "prompt" in result["error"]
+
+
+def test_spawn_rejects_unusable_host(service):
+    result = service.spawn(_host(agent_class=None), prompt="做点事")
+    assert result["ok"] is False
+
+
+def test_spawn_runs_to_completed_and_lists_by_parent(service):
+    created = service.spawn(_host(), prompt="把三份材料各自总结一句话", name="摘要")
+    assert created["ok"] is True
+    subagent_id = created["subagent_id"]
+
+    snap = service.get(subagent_id)
+    assert snap is not None
+    assert snap.status == STATUS_COMPLETED
+    assert snap.summary.startswith("子任务完成")
+    assert snap.name == "摘要"
+    assert snap.parent_run_id == "run-1"
+    # 修订号随状态迁移单调递增（accepted → queued → running → completed）
+    assert snap.revision >= 3
+
+    other = service.spawn(_host(parent_run_id="run-2"), prompt="另一个任务")
+    assert other["ok"] is True
+    listed = service.list("run-1")
+    assert [row["id"] for row in listed] == [subagent_id]
+    assert len(service.list("run-2")) == 1
+
+
+def test_spawn_uses_custom_agent_identity_resolver(service):
+    seen: list[str] = []
+
+    def _identity(agent_id):
+        seen.append(agent_id)
+        return {"name": f"agent-{agent_id}"}
+
+    host = _host(identity_resolver=_identity)
+    created = service.spawn(host, prompt="用专业 Agent 做", agent_id="app-9")
+    assert created["ok"] is True
+    assert seen == ["app-9"]
+
+
+# ---------------------------------------------------------------------------
+# send
+# ---------------------------------------------------------------------------
+def test_send_enqueues_while_running_and_rejects_after_settle(service):
+    created = service.spawn(_host(), prompt="长任务")
+    subagent_id = created["subagent_id"]
+
+    # 终态后无法催办
+    rejected = service.send(subagent_id, "快点")
+    assert rejected["ok"] is False
+    assert STATUS_COMPLETED in rejected["error"]
+
+    # 运行中可入队（admission=True / delivery=False）
+    snap = service.get(subagent_id)
+    snap.status = STATUS_RUNNING
+    service._save(snap)
+    accepted = service.send(subagent_id, "补充：只看 2026 年数据")
+    assert accepted == {
+        "ok": True,
+        "accepted": True,
+        "delivered": False,
+        "status": STATUS_RUNNING,
+    }
+    assert service.get(subagent_id).inbox[-1]["text"].startswith("补充")
+
+
+def test_send_rejects_missing_or_expired(service):
+    assert service.send("nope", "hi")["ok"] is False
+    created = service.spawn(_host(), prompt="x")
+    snap = service.get(created["subagent_id"])
+    snap.status = STATUS_RUNNING
+    service._save(snap)
+    assert service.send(created["subagent_id"], "  ")["ok"] is False
+
+
+# ---------------------------------------------------------------------------
+# wait
+# ---------------------------------------------------------------------------
+def _seed(service, status: str, *, parent: str = "run-w", sub_id: str | None = None) -> str:
+    sid = sub_id or f"sub-{status}-{len(service.list(parent))}"
+    service._save(
+        SubagentSnapshot(
+            id=sid,
+            parent_run_id=parent,
+            name=sid,
+            prompt="p",
+            status=status,
+            epoch=parent,
+        )
+    )
+    return sid
+
+
+def test_wait_readonly_snapshot_when_timeout_zero(service):
+    done = _seed(service, "completed")
+    running = _seed(service, "running")
+
+    result = service.wait([done, running], mode="all", timeout_ms=0)
+    assert result["ok"] is True
+    assert result["timed_out"] is True
+    assert len(result["snapshots"]) == 2
+    assert {s["id"] for s in result["snapshots"]} == {done, running}
+
+
+def test_wait_any_returns_immediately_with_settled(service):
+    done = _seed(service, "completed")
+    running = _seed(service, "running")
+    result = service.wait([running, done], mode="any", timeout_ms=0)
+    assert result["timed_out"] is False
+
+
+def test_wait_rejects_empty_and_duplicate_ids(service):
+    assert service.wait([], timeout_ms=0)["ok"] is False
+    dup = _seed(service, "running")
+    assert service.wait([dup, dup], timeout_ms=0)["ok"] is False
+
+
+def test_wait_reports_unknown_ids_as_missing_snapshots(service):
+    result = service.wait(["ghost"], mode="any", timeout_ms=0)
+    assert result["ok"] is True
+    assert result["timed_out"] is True
+    assert result["snapshots"] == []

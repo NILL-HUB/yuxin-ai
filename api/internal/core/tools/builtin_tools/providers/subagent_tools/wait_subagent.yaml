@@ -1,0 +1,14 @@
+name: wait_subagent
+label: 等子代理
+description: 定向等待子代理进入终态（any/all、超时分档、timeout=0 只读快照）。
+params: []
+task_keywords:
+  - 等
+  - 等它
+  - 等结果
+  - 等完成
+  - 好了没
+  - 到哪了
+  - 收齐
+  - 汇总前先等
+  - wait

@@ -27,6 +27,9 @@ class TaskPlanItem:
     # 执行侧解析出的 Agent 显示名（用于任务卡；为空时回退 title）
     agent_name: str = ""
     tools: list[str] = field(default_factory=list)
+    # 主代理主动派单的子代理（spawn_subagent）：与编排器拆出的子任务区分，
+    # 用于事件/计费/取消归属（2026-11-24 子代理掌控）。
+    is_subagent: bool = False
     timeout_seconds: float = 0.0
     retry_count: int = 0
     retry_interval: float = 0.0

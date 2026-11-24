@@ -1,0 +1,12 @@
+name: list_subagents
+label: 子代理状态
+description: 列出本任务下所有子代理的状态（在跑/卡住/完成/需要确认），用于决定催办或汇总。
+params: []
+task_keywords:
+  - 进度
+  - 状态
+  - 谁在跑
+  - 卡住
+  - 什么情况
+  - 看一下子代理
+  - status

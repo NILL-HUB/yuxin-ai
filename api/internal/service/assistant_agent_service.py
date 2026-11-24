@@ -1387,6 +1387,46 @@ class AssistantAgentService(BaseService):
             billing_delta_prefix = f"event: {BillingEventType.DELTA.value}"
             # SSE 帧收集的思考（落库兜底，finally 与 emitter 收集合并去重）
             sse_collected_thoughts: list = []
+            # 子代理宿主上下文（2026-11-24 子代理掌控）：spawn_subagent 等工具只读这里，
+            # 不自行装配 agent_class/llm/工具，避免第二套执行语义；与
+            # execution_target_context 同模式，模型输入无法伪造。
+            from internal.core.agent.subagent_context import (
+                SubagentHostContext,
+                reset_subagent_host as _reset_subagent_host,
+                set_subagent_host as _set_subagent_host,
+            )
+
+            _subagent_host_token = None
+            try:
+                _subagent_host_token = _set_subagent_host(
+                    SubagentHostContext(
+                        account_id=str(account.id),
+                        conversation_id=str(conversation.id),
+                        message_id=str(message.id),
+                        parent_run_id=str(
+                            getattr(cancel_token, "run_id", "") or conversation.id
+                        ),
+                        agent_class=agent_class,
+                        agent_config=agent_config,
+                        llm_resolver=lambda _item: llm,
+                        tool_resolver=self._build_subtask_tool_resolver(
+                            account=account,
+                            message_id=str(message.id),
+                            base_tools=tools,
+                            execution_target=execution_target,
+                        ),
+                        event_emitter=lambda thought: sse_collected_thoughts.append(thought),
+                        identity_resolver=self._build_subagent_identity_resolver(
+                            account=account, execution_target=execution_target
+                        ),
+                        long_term_memory=distant_summary,
+                        user_memory=user_memory_text,
+                        history=history or [],
+                        cancel_token=cancel_token,
+                    )
+                )
+            except Exception:
+                logger.warning("注入子代理宿主上下文失败（派单能力不可用）", exc_info=True)
             executor_stream = executor.execute(
                 query=getattr(req, "agent_query", req.query.data),
                 conversation=conversation,
@@ -1529,6 +1569,12 @@ class AssistantAgentService(BaseService):
                 failure_payload["resume_token"] = resume_token
             yield f"event: {QueueEvent.ERROR.value}\ndata:{json.dumps(failure_payload, ensure_ascii=False)}\n\n"
         finally:
+            # 复位子代理宿主上下文（避免残留到同线程的下一轮）
+            try:
+                if _subagent_host_token is not None:
+                    _reset_subagent_host(_subagent_host_token)
+            except Exception:
+                pass
             # 无论正常完成、异常、还是 GeneratorExit（用户关闭页面），都持久化已收集的 answer
             if collected_answer:
                 try:
@@ -2357,6 +2403,34 @@ class AssistantAgentService(BaseService):
                     ))
             except Exception:
                 logger.warning("构建任务清单工具失败，不影响其他工具", exc_info=True)
+
+        # 子代理掌控（2026-11-24，参照 ZCode session-control）：派单 / 催办 /
+        # 定向等待 / 名册。定时任务是无人值守调度，不开放派单；工具内部还会校验
+        # 宿主上下文（子代理线程已清空 → 天然禁止嵌套派单）。
+        if self.app_config_service is not None and invoke_from != InvokeFrom.SCHEDULE.value:
+            try:
+                for subagent_tool_name in (
+                    "spawn_subagent",
+                    "send_to_subagent",
+                    "wait_subagent",
+                    "list_subagents",
+                ):
+                    subagent_factory = (
+                        self.app_config_service.builtin_provider_manager.get_tool(
+                            "subagent_tools",
+                            subagent_tool_name,
+                        )
+                    )
+                    if subagent_factory is not None:
+                        tools.append(
+                            _stamp(
+                                subagent_factory(),
+                                "subagent_tools",
+                                subagent_tool_name,
+                            )
+                        )
+            except Exception:
+                logger.warning("构建子代理掌控工具失败，不影响其他工具", exc_info=True)
 
         # 外部素材获取工具：把公开视频/音频链接下载入库。默认关闭，管理员在
         # admin 全局控制配置开启 media_fetch 开关后才挂载（挂载点读取该配置，注入 enabled）。

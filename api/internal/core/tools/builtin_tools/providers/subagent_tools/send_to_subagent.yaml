@@ -1,0 +1,15 @@
+name: send_to_subagent
+label: 催办子代理
+description: 给运行中的子代理投递补充指令（催办/纠正方向/补约束）；accepted 只表示已入队，不代表已执行。
+params: []
+task_keywords:
+  - 催
+  - 催一下
+  - 补充
+  - 纠正
+  - 告诉它
+  - 让它改
+  - 再加上
+  - 别忘了
+  - nudge
+  - follow up

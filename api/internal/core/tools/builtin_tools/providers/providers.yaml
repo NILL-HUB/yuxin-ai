@@ -313,3 +313,10 @@
   background: "#FFF1F0"
   category: tool
   created_at: 1792591371
+- name: subagent_tools
+  label: 子代理掌控
+  description: 主代理对子代理的派单/催办/定向等待/状态查看能力（对齐 ZCode session-control 语义）。
+  icon: ""
+  background: "#FDF2F8"
+  category: automation
+  created_at: 1795560000
