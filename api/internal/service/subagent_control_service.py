@@ -69,6 +69,7 @@ WAIT_TIMEOUT_MAX_MS = 300_000
 
 _KEY_PREFIX = "subagent:control:"
 _INDEX_PREFIX = "subagent:control:index:"
+_CANCEL_PREFIX = "subagent:control:cancel:"
 _TTL_SECONDS = 24 * 3600
 
 
@@ -197,6 +198,28 @@ class SubagentControlService:
         if snap.parent_run_id:
             self.redis.zadd(self._index_key(snap.parent_run_id), {snap.id: time.time()})
             self.redis.expire(self._index_key(snap.parent_run_id), _TTL_SECONDS)
+        self._notify(snap)
+
+    @staticmethod
+    def _notify(snap: SubagentSnapshot) -> None:
+        """状态变化推送实时信号（前端任务坞/子代理卡据此刷新；失败只记日志）。"""
+        try:
+            from internal.service.realtime_signal_service import (
+                SIGNAL_SUBAGENTS,
+                publish_realtime_signal,
+            )
+
+            publish_realtime_signal(
+                str((snap.context or {}).get("account_id") or ""),
+                SIGNAL_SUBAGENTS,
+                {
+                    "conversation_id": snap.parent_run_id,
+                    "subagent_id": snap.id,
+                    "status": snap.status,
+                },
+            )
+        except Exception:  # noqa: BLE001 - 推送失败不得影响状态写入
+            logger.debug("子代理实时信号发布失败 id=%s", snap.id, exc_info=True)
 
     def get(self, subagent_id: str) -> SubagentSnapshot | None:
         raw = self.redis.get(self._key(subagent_id))
@@ -276,6 +299,12 @@ class SubagentControlService:
                 "message_id": host.message_id,
                 "invoke_from": host.invoke_from,
                 "reasoning_effort": host.reasoning_effort,
+                "execution_target": (
+                    host.execution_target.to_payload()
+                    if getattr(host, "execution_target", None) is not None
+                    and hasattr(host.execution_target, "to_payload")
+                    else None
+                ),
             },
         )
         self._save(snap)
@@ -334,9 +363,33 @@ class SubagentControlService:
                 if host.event_emitter is not None:
                     host.event_emitter(thought)
 
+            # 停止令牌组合：父 run 取消 或 本子代理被单独终止，任一命中即停。
+            # 子代理继承宿主 agent_config（含 conversation_id/message_id），这里只换
+            # cancel_token，避免第二套停止机制。
+            agent_config = host.agent_config
+            try:
+                from internal.entity.cancel_token_entity import CancelToken
+
+                parent_token = getattr(host, "cancel_token", None)
+
+                def _cancelled() -> bool:
+                    try:
+                        if parent_token is not None and parent_token.is_cancelled():
+                            return True
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return self.is_cancelled(subagent_id)
+
+                if agent_config is not None and hasattr(agent_config, "model_copy"):
+                    agent_config = agent_config.model_copy(
+                        update={"cancel_token": CancelToken(external_check=_cancelled)}
+                    )
+            except Exception:  # noqa: BLE001
+                logger.debug("子代理停止令牌组合失败 id=%s", subagent_id, exc_info=True)
+
             executor = AgentTaskExecutor(
                 agent_class=host.agent_class,
-                agent_config=host.agent_config,
+                agent_config=agent_config,
                 tools=tools,
                 llm=llm,
                 history=list(host.history or []),
@@ -350,6 +403,10 @@ class SubagentControlService:
             self._transition(subagent_id, status=STATUS_RUNNING)
             result = executor.execute(item)
             answer = str((result or {}).get("answer") or "").strip()
+            current = self.get(subagent_id)
+            if current is not None and current.status == STATUS_INTERRUPTED:
+                # 已被用户终止：执行线程晚到的结果不得把终态覆盖回 completed
+                return
             pending = self._extract_pending_approval(result)
             if pending:
                 # 挂起（等用户确认）是终态之一：不继续、不判完成；审批确认后
@@ -448,6 +505,7 @@ class SubagentControlService:
         try:
             from app.http.module import injector
 
+            from internal.entity.execution_target_entity import ExecutionTarget
             from internal.model import Account
             from internal.service.assistant_agent_service import AssistantAgentService
 
@@ -455,6 +513,13 @@ class SubagentControlService:
             account = service.get(Account, account_id)
             if account is None:
                 return None
+            target_payload = ctx.get("execution_target") or {}
+            execution_target = None
+            if isinstance(target_payload, dict) and target_payload.get("scope"):
+                execution_target = ExecutionTarget(
+                    scope=str(target_payload.get("scope")),
+                    device_id=str(target_payload.get("device_id") or ""),
+                )
             return service.build_subagent_resume_host(
                 account=account,
                 conversation_id=conversation_id,
@@ -462,10 +527,36 @@ class SubagentControlService:
                 invoke_from=str(ctx.get("invoke_from") or ""),
                 subagent_id=snap.id,
                 pre_authorized_tools=list(pre_authorized_tools or []),
+                execution_target=execution_target,
             )
         except Exception:  # noqa: BLE001
             logger.warning("重建子代理执行环境失败 id=%s", snap.id, exc_info=True)
             return None
+
+    @staticmethod
+    def _cancel_key(subagent_id: str) -> str:
+        return f"{_CANCEL_PREFIX}{subagent_id}"
+
+    def is_cancelled(self, subagent_id: str) -> bool:
+        """本子代理是否已被用户终止（Redis 标记，跨进程可见）。"""
+        try:
+            return bool(self.redis.get(self._cancel_key(subagent_id)))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def cancel(self, subagent_id: str) -> dict:
+        """终止单个子代理（ZCode TaskStop 语义：不影响主 run 与其他子代理）。"""
+        snap = self.get(subagent_id)
+        if snap is None:
+            return {"ok": False, "error": "子代理不存在或已过期"}
+        if is_settled(snap.status):
+            return {"ok": True, "status": snap.status}
+        try:
+            self.redis.setex(self._cancel_key(subagent_id), _TTL_SECONDS, "1")
+        except Exception:  # noqa: BLE001
+            logger.warning("写入子代理终止标记失败 id=%s", subagent_id, exc_info=True)
+        self._transition(subagent_id, status=STATUS_INTERRUPTED, error="用户终止")
+        return {"ok": True, "status": STATUS_INTERRUPTED}
 
     # -- send（催办，与 ZCode 一致：投递到下一轮/检查点）----------------------
     def send(self, subagent_id: str, message: str) -> dict:

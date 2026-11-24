@@ -43,6 +43,9 @@ class SubagentHostContext:
     # 调用来源与思考强度：审批复活重建执行环境时沿用（与 chat() 入参同语义）
     invoke_from: str = ""
     reasoning_effort: str = ""
+    # 执行目标（ExecutionTarget）：子代理工具解析必须沿用同一层过滤，
+    # 否则云端会话的子代理/复活会绕过「云端不装配本机工具」。
+    execution_target: Any = None
     agent_class: Any = None
     agent_config: Any = None
     # 子代理 LLM 解析：callable(item) -> llm；由宿主注入（含档位/降级）

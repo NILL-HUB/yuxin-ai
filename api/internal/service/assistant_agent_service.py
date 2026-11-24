@@ -1403,9 +1403,8 @@ class AssistantAgentService(BaseService):
                         account_id=str(account.id),
                         conversation_id=str(conversation.id),
                         message_id=str(message.id),
-                        parent_run_id=str(
-                            getattr(cancel_token, "run_id", "") or conversation.id
-                        ),
+                        # 名册按会话聚合：同一会话内 24h 派发的子代理（前端按会话查）
+                        parent_run_id=str(conversation.id),
                         agent_class=agent_class,
                         agent_config=agent_config,
                         llm_resolver=lambda _item: llm,
@@ -1421,6 +1420,7 @@ class AssistantAgentService(BaseService):
                         ),
                         invoke_from=str(invoke_from or ""),
                         reasoning_effort=str(reasoning_effort or ""),
+                        execution_target=execution_target,
                         long_term_memory=distant_summary,
                         user_memory=user_memory_text,
                         # 子代理 prompt 自包含：不继承主对话历史，避免串味/挤占上下文
@@ -1831,12 +1831,13 @@ class AssistantAgentService(BaseService):
         invoke_from: str | None = None,
         subagent_id: str = "",
         pre_authorized_tools: list[str] | None = None,
+        execution_target=None,
     ):
         """审批复活：为子代理重建执行环境（复用 chat() 同批构建器）。
 
         为什么不重建历史/记忆：子代理 prompt 约定自包含（工具描述即如此要求），
         塞主对话历史会串味并挤占上下文；复活只需要「同一任务 + 已授权工具」。
-        执行目标保持 legacy（None）：复活发生在后台线程，没有用户实时目标上下文。
+        执行目标沿用快照（云端会话复活后仍拿不到本机工具）；快照缺失时才 legacy。
         """
         import uuid as _uuid
 
@@ -1863,6 +1864,7 @@ class AssistantAgentService(BaseService):
             conversation_id=conversation_uuid,
             message_id=message_uuid,
             pre_authorized_tools=list(pre_authorized_tools or []),
+            execution_target=execution_target,
             runtime_flask_app=current_app._get_current_object(),
             language_model_service=self.language_model_service,
             subagent_id=str(subagent_id or ""),
@@ -1879,9 +1881,13 @@ class AssistantAgentService(BaseService):
                 account=account,
                 message_id=str(message_uuid),
                 base_tools=tools,
+                execution_target=execution_target,
             ),
-            identity_resolver=self._build_subagent_identity_resolver(account=account),
+            identity_resolver=self._build_subagent_identity_resolver(
+                account=account, execution_target=execution_target
+            ),
             invoke_from=invoke,
+            execution_target=execution_target,
         )
 
     def _build_assistant_system_prompt(self, routing_decision: dict | None = None) -> str:

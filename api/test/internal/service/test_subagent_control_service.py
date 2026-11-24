@@ -320,6 +320,23 @@ def test_resume_rejects_non_attention_status(service):
     assert service.resume("ghost")["ok"] is False
 
 
+def test_cancel_marks_interrupted(service):
+    sub_id = _seed(service, "running", sub_id="sub-cancel")
+    result = service.cancel(sub_id)
+    assert result == {"ok": True, "status": "interrupted"}
+    assert service.get(sub_id).status == "interrupted"
+    assert service.is_cancelled(sub_id) is True
+    # 已终止不可复活；不存在返回错误
+    assert service.resume(sub_id)["ok"] is False
+    assert service.cancel("ghost")["ok"] is False
+
+
+def test_cancel_on_settled_is_idempotent(service):
+    done = _seed(service, "completed", sub_id="sub-done")
+    result = service.cancel(done)
+    assert result == {"ok": True, "status": "completed"}
+
+
 def test_resume_rebuilds_host_and_completes(service, monkeypatch):
     sub_id = _seed(service, "needs_attention", sub_id="sub-attn")
     snap = service.get(sub_id)

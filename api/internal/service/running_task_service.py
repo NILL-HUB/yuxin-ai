@@ -129,6 +129,7 @@ class RunningTaskService(BaseService):
         items: list[dict] = []
         items.extend(self._chat_runs(account, conversation_id))
         items.extend(self._subtasks(conversation_id))
+        items.extend(self._subagent_agents(conversation_id))
         items.extend(self._terminals(account, conversation_id))
         items.extend(self._confirmations(account, conversation_id))
         items.sort(key=lambda item: (item.get("started_at") or 0), reverse=True)
@@ -404,6 +405,71 @@ class RunningTaskService(BaseService):
             )
         return items
 
+    # -- 主代理工具派发的子代理 ------------------------------------------
+    _SUBAGENT_STATUS_MAP = {
+        "accepted": "pending",
+        "queued": "pending",
+        "running": "running",
+        "idle": "running",
+        "completed": "completed",
+        "interrupted": "cancelled",
+        "failed": "failed",
+        "needs_attention": "suspended",
+    }
+
+    def _subagent_agents(self, conversation_id: str) -> list[dict]:
+        """SubagentControlService 名册（spawn_subagent 派发的子代理）。
+
+        与 multi_agent 的 `_subtasks` 并列：那是编排器按计划拆的子任务，
+        这是主代理在对话中主动派单的子代理；两者对用户都是「子代理」，
+        任务坞按 kind 区分图标/文案，不合并数据结构。
+        """
+        try:
+            from internal.service.subagent_control_service import SubagentControlService
+
+            rows = SubagentControlService().list(conversation_id)
+        except Exception:
+            logger.debug("读取子代理名册失败 conversation=%s", conversation_id, exc_info=True)
+            return []
+        if not rows:
+            return []
+        items: list[dict] = []
+        for snap in rows[-10:]:
+            raw_status = str(snap.get("status") or "")
+            status = self._SUBAGENT_STATUS_MAP.get(raw_status, raw_status or "pending")
+            active = status in ("pending", "running")
+            attention = snap.get("attention") or {}
+            items.append(
+                {
+                    "id": str(snap.get("id") or ""),
+                    # 与编排器子任务共用 subtask 语义：用户眼里都是「子代理」，
+                    # 前端任务坞的终态展开/终止/继续逻辑直接复用
+                    "kind": KIND_SUBTASK,
+                    "title": str(snap.get("name") or "").strip() or "子代理",
+                    "status": status,
+                    "started_at": snap.get("started_at") or 0,
+                    "conversation_id": conversation_id,
+                    "message_id": str((snap.get("context") or {}).get("message_id") or ""),
+                    "parent_id": "",
+                    "suspendable": False,
+                    "resumable": status == "suspended",
+                    "cancellable": active or status == "suspended",
+                    "detail": {
+                        "source": "agent_control",
+                        "subagent_id": str(snap.get("id") or ""),
+                        "summary": snap.get("summary") or "",
+                        "error": snap.get("error") or "",
+                        "attention": attention,
+                        "confirmation_id": str(attention.get("confirmation_id") or ""),
+                        "tool": str(attention.get("tool") or ""),
+                        "last_activity_at": snap.get("last_activity_at") or 0,
+                        "finished_at": snap.get("finished_at") or 0,
+                        "revision": snap.get("revision") or 0,
+                    },
+                }
+            )
+        return items
+
     def _terminals(self, account, conversation_id: str) -> list[dict]:
         """终端后台任务：扫描既有进度载荷，按 task_id 取最新一条并用 worker 刷新。
 
@@ -572,7 +638,7 @@ class RunningTaskService(BaseService):
         if kind == KIND_SUBTASK:
             task = self._find_subtask(conversation_id, task_id)
             if not task:
-                return {"ok": False, "error": "子任务不存在"}
+                return self._resume_control_subagent(task_id)
             parent_id = str(task.get("parent_message_id") or "")
             self.set_paused(f"{parent_id}:{task_id}", False)
             return {"ok": True, "status": "running"}
@@ -598,7 +664,8 @@ class RunningTaskService(BaseService):
         if kind == KIND_SUBTASK:
             task = self._find_subtask(conversation_id, task_id)
             if not task:
-                return {"ok": False, "error": "子任务不存在"}
+                # 主代理工具派发的子代理（SubagentControlService 名册）
+                return self._cancel_control_subagent(task_id)
             parent_id = str(task.get("parent_message_id") or "")
             if not parent_id:
                 return {"ok": False, "error": "子任务缺少所属主任务，无法终止"}
@@ -626,6 +693,32 @@ class RunningTaskService(BaseService):
         if kind == KIND_TERMINAL:
             return self._worker_action(account, "/exec_kill", task_id)
         return {"ok": False, "error": f"不支持终止类型: {kind}"}
+
+    def _cancel_control_subagent(self, task_id: str) -> dict:
+        """终止主代理派发的子代理（不影响主 run 与其他子代理）。"""
+        try:
+            from internal.service.subagent_control_service import SubagentControlService
+
+            result = SubagentControlService().cancel(task_id)
+        except Exception:
+            logger.warning("终止子代理失败 id=%s", task_id, exc_info=True)
+            return {"ok": False, "error": "终止子代理失败"}
+        if not result.get("ok"):
+            return {"ok": False, "error": str(result.get("error") or "终止失败")}
+        return {"ok": True, "status": str(result.get("status") or "cancelled")}
+
+    def _resume_control_subagent(self, task_id: str) -> dict:
+        """恢复等待确认的子代理（不带预授权：仍缺授权会重新挂起等用户确认）。"""
+        try:
+            from internal.service.subagent_control_service import SubagentControlService
+
+            result = SubagentControlService().resume(task_id)
+        except Exception:
+            logger.warning("恢复子代理失败 id=%s", task_id, exc_info=True)
+            return {"ok": False, "error": "恢复子代理失败"}
+        if not result.get("ok"):
+            return {"ok": False, "error": str(result.get("error") or "恢复失败")}
+        return {"ok": True, "status": str(result.get("status") or "queued")}
 
     def _find_subtask(self, conversation_id: str, task_id: str) -> dict | None:
         try:
