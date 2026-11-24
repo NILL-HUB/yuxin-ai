@@ -296,7 +296,6 @@ const createAccountForm = () => {
     fileList: [{ uid: '1', name: 'avatar', url: avatar }],
     name: accountStore.account.name,
     avatar,
-    email: accountStore.account.email,
   }
 }
 
@@ -1034,7 +1033,9 @@ onBeforeUnmount(() => {
             <a-form-item field="email" :label="t('settings.profile.email')">
               <div class="w-full flex flex-col gap-3">
                 <div v-if="!updateEmailMode" class="flex items-center gap-2">
-                  <a-input readonly v-model="accountForm.email" />
+                  <!-- 邮箱只读展示直接取账号 store：accountForm 是打开弹窗时的快照，
+                       换绑成功后不会自动同步，会一直显示旧邮箱直到刷新页面 -->
+                  <a-input readonly :model-value="accountStore.account.email" />
                   <a-button class="rounded-lg shrink-0" @click="handleStartUpdateEmail">
                     {{ $t('settings.profile.changeEmail') }}
                   </a-button>

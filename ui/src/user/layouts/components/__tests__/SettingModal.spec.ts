@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 
 import SettingModal from '@/user/layouts/components/SettingModal.vue'
+
+const storeState = vi.hoisted(() => ({
+  proxy: null as Record<string, unknown> | null,
+}))
 
 const mocks = vi.hoisted(() => ({
   account: {} as Record<string, unknown>,
@@ -39,12 +44,19 @@ const account = (overrides: Record<string, unknown> = {}) => ({
 
 const baseAccount = account()
 
-vi.mock('@/shared/stores/account', () => ({
-  useAccountStore: () => ({
-    account: mocks.account,
-    update: mocks.accountUpdate,
-  }),
-}))
+vi.mock('@/shared/stores/account', async () => {
+  const { reactive } = await import('vue')
+  return {
+    useAccountStore: () => {
+      // 与真实 Pinia store 一致：account 是响应式对象，模板直接读取即可随更新重渲染
+      storeState.proxy = reactive(mocks.account)
+      return {
+        account: storeState.proxy,
+        update: mocks.accountUpdate,
+      }
+    },
+  }
+})
 
 vi.mock('@/shared/hooks/use-account', async () => {
   const { ref } = await import('vue')
@@ -180,6 +192,36 @@ const mountSecurityTab = async (accountData: Record<string, unknown>) => {
   return wrapper
 }
 
+const mountProfileTab = async (accountData: Record<string, unknown>) => {
+  mocks.account = accountData
+  mocks.accountUpdate.mockClear()
+  mocks.loadCurrentUser.mockResolvedValue(accountData)
+  const wrapper = mount(SettingModal, {
+    props: {
+      visible: true,
+      initialTab: 'profile',
+    },
+    global: {
+      stubs: {
+        'a-modal': {
+          template: '<div><slot /></div>',
+        },
+        'a-input': inputStub,
+        'a-input-password': inputPasswordStub,
+        'a-button': buttonStub,
+        'a-tag': tagStub,
+        'a-form': formStub,
+        'a-form-item': formItemStub,
+        'a-pagination': true,
+        'a-select': true,
+        'a-input-search': true,
+      },
+    },
+  })
+  await flushPromises()
+  return wrapper
+}
+
 describe('SettingModal security tab', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -290,6 +332,27 @@ describe('SettingModal security tab', () => {
   })
 })
 
+
+describe('SettingModal profile tab', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.account = baseAccount
+  })
+
+  it('renders the profile email directly from the account store (no stale snapshot)', async () => {
+    const data = account({ email: 'old-email@example.com' })
+    const wrapper = await mountProfileTab(data)
+    const emailInput = wrapper.find('input[readonly]')
+
+    expect((emailInput.element as HTMLInputElement).value).toBe('old-email@example.com')
+
+    // 换绑成功后账号 store 被更新：展示必须立刻跟随，不能等刷新页面
+    storeState.proxy!.email = 'new-email@example.com'
+    await nextTick()
+
+    expect((emailInput.element as HTMLInputElement).value).toBe('new-email@example.com')
+  })
+})
 
 describe('SettingModal privacy tab', () => {
   it('loads privacy status when the tab is opened after mount', async () => {
