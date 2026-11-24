@@ -597,6 +597,9 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
               <icon-clock-circle v-if="props.loading" />
               <icon-check v-else />
               {{ formatDuration(props.loading ? liveElapsedSeconds : safeLatency, t) }}
+              <!-- 明确「本轮」：latency 是本轮处理耗时（不含排队/等模型），任务坞显示的是
+                   墙钟总时长；两者并存时需要让用户分清口径（I-026）。 -->
+              <span v-if="!props.loading && safeLatency > 0" class="text-xs opacity-70">{{ t('chat.elapsedThisTurn') }}</span>
             </div>
             <!-- 旧「X Tokens」为旧系统遗留，2026-10-07 改为展示算力消耗（仅最新一轮有数据；
                  历史消息的消耗待服务端补充后展示） -->
