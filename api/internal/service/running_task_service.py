@@ -462,7 +462,11 @@ class RunningTaskService(BaseService):
 
             rows = SubagentControlService().list(conversation_id)
         except Exception:
-            logger.debug("读取子代理名册失败 conversation=%s", conversation_id, exc_info=True)
+            # Redis 抖动时名册会静默消失（用户以为子代理没在跑）；升为 warning
+            # 便于排查，但绝不因为读失败影响主任务条目。
+            logger.warning(
+                "读取子代理名册失败 conversation=%s", conversation_id, exc_info=True
+            )
             return []
         if not rows:
             return []
