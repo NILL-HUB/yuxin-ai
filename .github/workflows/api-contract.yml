@@ -1,0 +1,22 @@
+name: API Contract
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches:
+      - main
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # 契约扫描是纯 AST + PyYAML（不连库、不启服务），无需安装后端完整依赖
+      - name: Install contract dependencies
+        run: pip install PyYAML==6.0.3
+      - name: Check API contract artifacts
+        run: python api/scripts/api_contract.py check

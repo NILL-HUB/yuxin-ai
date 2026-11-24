@@ -192,6 +192,11 @@ const menuGroups = computed(() => ([
         label: t('admin.adminLayout.menu.openapiContract'),
         permission: 'openapi:read',
       },
+      {
+        to: '/admin/openapi/api-keys',
+        label: t('admin.adminLayout.menu.openapiApiKeys'),
+        permission: 'openapi:read',
+      },
     ],
   },
 ] as MenuGroup[]).map(group => ({

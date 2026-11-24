@@ -69,6 +69,8 @@
   `/openapi.json`，禁止凭记忆猜路径/参数名。
 - **四类硬失败**：`SPEC_STALE`（生成物过期）、`ROUTE_FILE_UNREGISTERED`（路由文件未在 `asgi_app.py` 注册）、
   `DUPLICATE_ROUTE`（同 METHOD+path 重复注册）、`UI_CALL_MISSING`（前端可静态解析的调用指向不存在的路由）。
+- **CI 强制**：`.github/workflows/api-contract.yml` 在 PR 与 `main` push 运行 `check`；本地提交前同样必须跑，
+  不得只依赖 CI 兜底。
 - **告警只登记不放宽**：`UI_CALL_DYNAMIC` / `PARAMS_INCOMPLETE` / `ADMIN_ROUTE_NO_AUTH` 等告警按需登记
   `api/scripts/api_contract_allowlist.yaml`（必须写 `reason`）；**禁止**用放宽匹配、隐藏调用、改前端常量绕开。
 - **禁止第二套实现**：路由扫描只有 `api/internal/lib/api_contract/` 一套；运行时 `/openapi.json`、pytest 守卫、

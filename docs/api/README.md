@@ -8,7 +8,7 @@
 
 | 文件 | 用途 | 是否手写 |
 |---|---|---|
-| `openapi.yaml` | 全量 OpenAPI 3.0.3（789 条操作 / 676 唯一路径 / 381 个 schema，2026-11-24 快照） | 生成，禁止手改 |
+| `openapi.yaml` | 全量 OpenAPI 3.0.3（790 条操作 / 677 唯一路径 / 381 个 schema，2026-11-24 快照） | 生成，禁止手改 |
 | `ROUTES.md` | 模块索引：路由数、鉴权分布、分模块页链接 | 生成，禁止手改 |
 | `routes/<module>.md` | 按路由文件拆分的紧凑清单，供人和模型按需读取 | 生成，禁止手改 |
 | `README.md` | 本文（口径、命令、边界） | 手写 |
@@ -112,7 +112,7 @@ cd ui && npm run api:contract
 |---|---|
 | `GET /openapi.json` | 运行时即时生成（进程内缓存），`Cache-Control: no-store` |
 | `GET /api-docs` | Swagger UI；经 nginx 访问为 `/api/api-docs` |
-| `GET /admin/openapi/contract` | 管理端全量契约（`openapi:read`，标准 `{code,message,data}` 信封，`data` 为 spec），生产可用；管理后台「API 管理 → 接口契约」页（`/admin/openapi/contract`）用它做检索/详情/下载 |
+| `GET /admin/openapi/contract` | 管理端全量契约（`openapi:read`，标准 `{code,message,data}` 信封，`data` 为 spec），生产可用；管理后台「OpenAPI → 接口契约」页（`/admin/openapi/contract`）用它做检索/详情/下载 |
 
 - **生产默认关闭**：仅 `DEV_RELOAD` 为真，或 `APP_DEBUG` 未设置/为真时开放；两者都为假返回 404。
   生产 compose 已显式 `APP_DEBUG: '0'`。
@@ -155,3 +155,24 @@ type AppPage = ApiResponseMap['GET /apps']
 3. 运行 `python api/scripts/api_contract.py generate`。
 4. 运行 `python api/scripts/api_contract.py check`，确保 0 硬失败。
 5. 提交时同时带上生成物（否则 CI 的 `SPEC_STALE` 会拦截）。
+
+## 九、新接口为什么会被自动记录
+
+契约不是"记得去写文档"，而是从源码推导：
+
+1. **自动发现**：扫描器只认 `@quart_app.<verb>("<path>")`，新路由写在任何 `*_routes.py` 里都会被
+   抓到；请求参数从 `payload.get(...)` / `request.args.get(...)` / `_int_arg(...)` 等实际读取点提取；
+   响应从 `Resp().dump(...)` 或字面量 dict 提取。**不需要也不允许**再维护一份手写接口清单。
+2. **本地守卫**：`api/test/scripts/test_api_contract.py` 在 pytest 里比对生成物；漏跑 `generate`
+   会以 `SPEC_STALE` 失败。另有 `ROUTE_FILE_UNREGISTERED`（写了路由文件没注册）、
+   `DUPLICATE_ROUTE`、`UI_CALL_MISSING` 三类硬失败。
+3. **CI 强制**：`.github/workflows/api-contract.yml` 在 PR 与 `main` push 时运行
+   `python api/scripts/api_contract.py check`；生成物过期/断链会直接红，不能合并。
+4. **运行时自然生效**：`/openapi.json` 与管理后台「接口契约」页每次都从当前源码生成（进程启动后缓存），
+   部署新版本即自动包含新接口，不依赖 docs 是否已提交。
+5. **前端类型**：同一份 IR 生成 `api-contract.ts`，`ApiRoute` 是全部路由的字面量联合——前端写错路径
+   在编译期就报错。
+
+仍然需要人工处理的只有两类（且会被告警，不会被静默忽略）：
+- 新的路由注册形式（非 `@quart_app.<verb>`）→ 必须扩展扫描器，不得手写补丁；
+- 动态 payload / 纯变量前端 URL → `PARAMS_INCOMPLETE` / `UI_CALL_DYNAMIC` 告警，按 allowlist 登记原因。
