@@ -2,10 +2,22 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useGetKnowledgeDocumentsWithPage } from '@/user/hooks/use-knowledge-base'
+import { formatTimestampLong } from '@/shared/utils/time-formatter'
 
 const props = defineProps<{ knowledgeBaseId: string; partitionId: string }>()
 const emit = defineEmits<{ (e: 'open', documentId: string): void }>()
 const { t } = useI18n()
+
+/** 状态语义化：表格此前直接渲染原始英文值（2026-11-24 复核发现 I-035） */
+const processingStatusLabel = (status: string) => {
+  const normalized = String(status || '').toLowerCase()
+  if (normalized === 'completed') return t('space.datasets.documents.statuses.completed')
+  if (normalized === 'error') return t('space.datasets.documents.statuses.error')
+  if (normalized === 'waiting' || normalized === 'pending') {
+    return t('space.datasets.documents.statuses.pending')
+  }
+  return t('space.datasets.documents.statuses.processing')
+}
 
 const viewMode = ref<'grid' | 'table'>('grid')
 const searchWord = ref('')
@@ -120,8 +132,16 @@ const paginationConfig = computed(() => ({
       <template #columns>
         <a-table-column :title="t('space.datasets.documents.columns.document')" data-index="name" />
         <a-table-column :title="t('space.datasets.documents.columns.characterCount')" data-index="character_count" />
-        <a-table-column :title="t('space.datasets.documents.columns.processingStatus')" data-index="status" />
-        <a-table-column :title="t('space.datasets.documents.columns.uploadedAt')" data-index="created_at" />
+        <a-table-column :title="t('space.datasets.documents.columns.processingStatus')" data-index="status">
+          <template #cell="{ record }">
+            {{ processingStatusLabel(record.status) }}
+          </template>
+        </a-table-column>
+        <a-table-column :title="t('space.datasets.documents.columns.uploadedAt')" data-index="created_at">
+          <template #cell="{ record }">
+            {{ formatTimestampLong(record.created_at) }}
+          </template>
+        </a-table-column>
       </template>
     </a-table>
   </div>
