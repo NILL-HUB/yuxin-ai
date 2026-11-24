@@ -2444,6 +2444,7 @@ export interface GetAssistantAgentMessagesWithPageResp {
   input_parts: Array<Record<string, unknown>>;
   answer: string;
   answer_parts: Array<Record<string, unknown>>;
+  status: string;
   artifacts: Array<Record<string, unknown>>;
   total_token_count: number;
   latency: number;
@@ -2495,6 +2496,7 @@ export interface GetConversationMessagesWithPageResp {
   input_parts: Array<Record<string, unknown>>;
   answer: string;
   answer_parts: Array<Record<string, unknown>>;
+  status: string;
   artifacts: Array<Record<string, unknown>>;
   total_token_count: number;
   latency: number;

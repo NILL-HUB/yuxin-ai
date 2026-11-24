@@ -43583,6 +43583,8 @@ components:
           type: array
           items:
             type: object
+        status:
+          type: string
         artifacts:
           type: array
           items:
@@ -43694,6 +43696,8 @@ components:
           type: array
           items:
             type: object
+        status:
+          type: string
         artifacts:
           type: array
           items:
