@@ -1831,6 +1831,7 @@ class AssistantAgentService(BaseService):
         conversation_id: str,
         message_id: str,
         invoke_from: str | None = None,
+        reasoning_effort: str = "",
         subagent_id: str = "",
         pre_authorized_tools: list[str] | None = None,
         execution_target=None,
@@ -1848,6 +1849,16 @@ class AssistantAgentService(BaseService):
         conversation_uuid = _uuid.UUID(str(conversation_id))
         message_uuid = _uuid.UUID(str(message_id))
         invoke = str(invoke_from or InvokeFrom.ASSISTANT_AGENT.value)
+        # 与 chat() 同一口径：最高强度档走结构化执行器
+        from internal.core.agent.agents.a2a_deep_thinking_agent import (
+            A2ADeepThinkingAgent,
+        )
+
+        agent_class = (
+            A2ADeepThinkingAgent
+            if str(reasoning_effort or "") == "max"
+            else FunctionCallAgent
+        )
         tools = self._build_assistant_runtime_tools(
             account.id,
             invoke,
@@ -1863,6 +1874,8 @@ class AssistantAgentService(BaseService):
                 None, include_subagents=True
             ),
             enable_long_term_memory=True,
+            # 复活沿用原思考强度（快照里记录），避免「原本 max 档、复活掉回 medium」
+            reasoning_effort=str(reasoning_effort or "medium"),
             tools=tools,
             tool_policy=resolve_tool_policy(self.db),
             conversation_id=conversation_uuid,
@@ -1878,7 +1891,7 @@ class AssistantAgentService(BaseService):
             conversation_id=str(conversation_uuid),
             message_id=str(message_uuid),
             parent_run_id=str(conversation_uuid),
-            agent_class=FunctionCallAgent,
+            agent_class=agent_class,
             agent_config=agent_config,
             llm_resolver=lambda _item: llm,
             tool_resolver=self._build_subtask_tool_resolver(

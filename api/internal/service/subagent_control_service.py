@@ -672,6 +672,7 @@ class SubagentControlService:
                 conversation_id=conversation_id,
                 message_id=message_id,
                 invoke_from=str(ctx.get("invoke_from") or ""),
+                reasoning_effort=str(ctx.get("reasoning_effort") or ""),
                 subagent_id=snap.id,
                 pre_authorized_tools=list(pre_authorized_tools or []),
                 execution_target=execution_target,

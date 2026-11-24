@@ -2674,8 +2674,23 @@ spawn 恒返回「当前链路不支持派单」。正确做法沿用 `execution
 
 ### 实测（2026-11-24）
 
-- GUI 真实会话派 2 个子代理写诗：卡片「等待中 → 运行中 → 已完成」实时流转，
-  玉环符号 `is-pending → is-running → is-success`；
+- **单 Agent 链路真实执行**（真实账号/会话/LLM，跳过 routing）：模型自主完成
+  `spawn_subagent`（ok=true）→ `list_subagents`（count=2）→ `wait_subagent`
+  （mode=any，timed_out=false，拿到子代理结果）三段式；SSE 里收到
+  `dispatch` 名册与带 `agent_id` 的 `agent` 状态事件。
+- GUI 真实会话（/home）并行子任务：卡片「等待中 → 运行中（含工具步骤明细）→ 已完成」
+  实时流转，玉环符号 `is-pending → is-running → is-success`。
 - 后端 21 个单测覆盖状态机/派单/催办/等待/名册/终止/复活/账号索引/事件发射；
-  前端 3 个单测覆盖符号状态映射；
-- 复活探针（真实装配 + 真实 LLM）：`confirm()` → queued → running → completed。
+  前端 3 个单测覆盖符号状态映射。
+- 复活探针（真实装配 + 真实 LLM）：`confirm()` → queued → running → completed，
+  attention 清空。
+- 收起态任务坞探针：账号级会话列表出现「坞内子代理」、`task_count` 计入。
+
+### 路由现状（已知，待产品决策）
+
+`spawn_subagent` 只在单 Agent 链路挂载；orchestrator 对「并行/多任务」类请求倾向
+判 `multi_agent`，那条链路由编排器拆任务（也并行，但不给主代理派单工具）。
+因此「用户要求并行」在实践中通常走 multi_agent，`spawn` 的可用场景是
+「routing 判 single（含决策缺失回退）」且模型在执行中发现可并行的活。
+若希望「并行请求一律交给主代理自己派单」，需要调整 routing 判定规则
+（改 `multi_agent` 的触发条件或提示词），属于影响面较大的产品决策，暂未改动。
