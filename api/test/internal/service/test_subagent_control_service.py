@@ -426,6 +426,22 @@ def test_cancelled_subagent_is_not_reactivated_by_late_execution(service, monkey
     assert executed == []
 
 
+def test_settled_status_cannot_be_pushed_back(service):
+    """终态保护：cancel 之后执行线程晚到的 running/queued 事件不得改状态。"""
+    sub_id = _seed(service, "interrupted", sub_id="sub-settled")
+    snap = service.get(sub_id)
+    snap.error = "用户终止"
+    service._save(snap)
+
+    # 晚到事件（模拟 _emit 的工具回调）
+    kept = service._transition(sub_id, status="running")
+    assert kept.status == "interrupted"
+    assert kept.error == "用户终止"
+    # 显式复活放行
+    revived = service._transition(sub_id, status="queued", allow_revive=True)
+    assert revived.status == "queued"
+
+
 def test_cancel_on_settled_is_idempotent(service):
     done = _seed(service, "completed", sub_id="sub-done")
     result = service.cancel(done)

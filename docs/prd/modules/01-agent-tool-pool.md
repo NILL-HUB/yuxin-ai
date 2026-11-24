@@ -2621,6 +2621,11 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 `accepted | queued | running | idle | completed | interrupted | failed | needs_attention`
 —— settled = `completed | interrupted | failed | needs_attention`；每次状态变更 `revision+1`。
 
+**终态保护（单一权威）**：已 settled 的子代理不得被晚到事件推回非终态——
+终止/失败后执行线程仍在收尾（工具回调、进度事件），若不拦会出现
+「error=用户终止 但 status=running」的自相矛盾状态。唯一例外是审批复活
+（`_transition(..., allow_revive=True)`，needs_attention → queued）。
+
 存储（Redis，TTL 24h）：
 - `subagent:control:{id}` 快照；
 - `subagent:control:index:{conversation_id}` 会话索引（会话内名册）；
@@ -2693,6 +2698,13 @@ langgraph async checkpointer）。
 - **审批中心通道 GUI**：子代理挂起后会话内出现确认卡（不点）→ 审批中心可见
   该 `memory_remove` 待办 → 在审批中心「确认执行」→ 子代理复活并执行到
   `completed`（attention 清空、结果落 summary）。
+- **任务坞终止 GUI**：运行中条目有「终止」按钮（`data-test="task-dock-chip-tasks"`
+  展开坞可见）→ 点击弹「终止这个任务？「xxx」将立即终止，且不可恢复。」二次确认
+  → 探针复验：`cancel()` 后 30s 内状态稳定 `interrupted` + `error=用户终止`，
+  不被晚到事件复活。
+- **已知小瑕疵**：任务坞终止发生在 API 侧，会话内子代理卡不会实时变「已取消」
+  （卡片只消费本轮 SSE；终止事件没有 host 通道）。坞内状态正确，主代理下次
+  `list/wait` 也能看到 interrupted，卡片在下一次加载/主 run 收口时定格。
 - **单 Agent 链路真实执行**（真实账号/会话/LLM，跳过 routing）：模型自主完成
   `spawn_subagent`（ok=true）→ `list_subagents`（count=2）→ `wait_subagent`
   （mode=any，timed_out=false，拿到子代理结果）三段式；SSE 里收到

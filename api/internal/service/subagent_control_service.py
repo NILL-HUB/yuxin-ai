@@ -293,10 +293,21 @@ class SubagentControlService:
         attention: dict | None = None,
         clear_attention: bool = False,
         clear_error: bool = False,
+        allow_revive: bool = False,
     ) -> SubagentSnapshot | None:
         snap = self.get(subagent_id)
         if snap is None:
             return None
+        # 终态保护（单一权威）：已 settled 的子代理不得被晚到事件推回
+        # queued/running——终止后执行线程仍会回调、工具仍在收尾，若不拦就会
+        # 出现「error=用户终止 但 status=running」的自相矛盾状态。
+        # 唯一例外是审批复活（allow_revive=True 显式放行）。
+        if (
+            not allow_revive
+            and snap.status in SETTLED_STATUSES
+            and status not in SETTLED_STATUSES
+        ):
+            return snap
         if status == snap.status and not summary and not attention:
             return snap
         snap.status = status
@@ -650,7 +661,13 @@ class SubagentControlService:
 
         snap.error = ""
         # clear_attention：复活后卡片不能继续挂着「等你确认」的旧载荷
-        self._transition(subagent_id, status=STATUS_QUEUED, clear_attention=True)
+        # allow_revive：needs_attention（终态）→ queued 是审批复活的唯一合法逆向迁移
+        self._transition(
+            subagent_id,
+            status=STATUS_QUEUED,
+            clear_attention=True,
+            allow_revive=True,
+        )
 
         from internal.lib.runtime_context import run_in_app_context
 
