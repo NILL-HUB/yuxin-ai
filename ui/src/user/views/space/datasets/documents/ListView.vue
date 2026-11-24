@@ -9,7 +9,7 @@ import {
   useUploadKnowledgeDocument,
 } from '@/user/hooks/use-knowledge-base'
 import { SINGLE_UPLOAD_THRESHOLD } from '@/shared/services/chunked-upload'
-import { deleteKnowledgeDocument } from '@/shared/services/knowledge-base'
+import { deleteKnowledgeDocument, reparseKnowledgeDocument } from '@/shared/services/knowledge-base'
 import RecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import HitTestingModal from '@/user/views/space/datasets/documents/components/HitTestingModal.vue'
 import { formatTimestampLong } from '@/shared/utils/time-formatter'
@@ -190,6 +190,24 @@ const updateRouteQuery = async (patch: Record<string, string | number | undefine
  path: route.path,
  query: nextQuery,
  })
+}
+
+/** 正在重新解析的文档 id（按钮 loading 态，防连点） */
+const reparsingId = ref('')
+
+/** 重新解析失败文档：重置状态并重派索引任务（I-021） */
+const onReparse = async (record: { id: string }) => {
+  if (reparsingId.value) return
+  reparsingId.value = String(record.id || '')
+  try {
+    await reparseKnowledgeDocument(datasetId.value, String(record.id || ''))
+    Message.success(t('space.datasets.documents.reparseSubmitted'))
+    void loadDocuments(datasetId.value, req.value)
+  } catch (error: unknown) {
+    Message.error(getErrorMessage(error, t('space.datasets.documents.reparseFailed')))
+  } finally {
+    reparsingId.value = ''
+  }
 }
 
 const getProcessingStatusLabel = (status: string) => {
@@ -468,6 +486,7 @@ watch(
  cell-class="bg-transparent text-text-2"
  >
  <template #cell="{ record }">
+ <div class="flex flex-col items-center gap-1">
  <a-tooltip v-if="record.status === 'error' && record.error" :content="record.error">
  <div
  class="mx-auto inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold"
@@ -482,6 +501,16 @@ watch(
  :class="getProcessingStatusClass(record.status)"
  >
  {{ getProcessingStatusLabel(record.status) }}
+ </div>
+ <button
+ v-if="record.status === 'error'"
+ type="button"
+ class="text-xs text-primary hover:underline disabled:opacity-50"
+ :disabled="reparsingId === record.id"
+ @click="onReparse(record)"
+ >
+ {{ reparsingId === record.id ? t('space.datasets.documents.reparsing') : t('space.datasets.documents.reparse') }}
+ </button>
  </div>
  </template>
  </a-table-column>

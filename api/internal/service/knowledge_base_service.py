@@ -974,6 +974,45 @@ class KnowledgeBaseService(BaseService):
             document.id, start_sec=start_sec, end_sec=end_sec
         )
 
+    def reparse_document(self, knowledge_base_id, document_id, account) -> dict:
+        """重新解析失败的文档（2026-11-24 I-021）。
+
+        背景：解析失败只在列表显示「处理失败」，没有原因也没有重试入口，用户只能
+        删掉重传。这里复用现有索引链路（build_document_task）重跑一次：
+        - 只允许 ``status=error``（真失败）或 ``waiting``（任务丢失/卡在队列）的文档；
+          解析中的文档返回 409，避免并发写分段；
+        - 重置 status=waiting、清空 error（任务内部会切到 parsing→completed/error）；
+        - Celery 不可用时回退同步，保证请求不会静默丢弃。
+        """
+        from internal.entity.knowledge_entity import DocumentStatus
+
+        document = self.get(KnowledgeDocument, document_id)
+        if document is None or str(document.knowledge_base_id) != str(knowledge_base_id):
+            raise NotFoundException("该文档不存在，请核实后重试")
+        status_value = str(getattr(document, "status", "") or "")
+        if status_value not in (
+            DocumentStatus.ERROR.value,
+            DocumentStatus.WAITING.value,
+        ):
+            raise FailException("该文档正在处理中或已完成，无需重新解析")
+
+        self.update(document, status=DocumentStatus.WAITING.value, error="")
+        try:
+            from internal.task.knowledge_indexing_tasks import build_document_task
+
+            build_document_task.delay(str(document_id), str(getattr(account, "id", "") or ""))
+            logging.info("重新解析已派发 Celery document_id=%s", document_id)
+            dispatched = True
+        except Exception:
+            logging.warning(
+                "重新解析派发 Celery 失败，回退同步执行 document_id=%s",
+                document_id,
+                exc_info=True,
+            )
+            self._get_knowledge_indexing_service().build_document(document_id, account)
+            dispatched = False
+        return {"document_id": str(document_id), "dispatched": dispatched}
+
     def _dispatch_document_l2(
         self, document_id, *, start_sec: float | None = None, end_sec: float | None = None
     ) -> dict:

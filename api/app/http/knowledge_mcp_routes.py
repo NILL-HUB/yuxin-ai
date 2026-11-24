@@ -1122,6 +1122,25 @@ def register_routes(quart_app):
         )
         return _ok(_recycle_delete_payload(deleted))
 
+    @quart_app.post(
+        "/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>/reparse"
+    )
+    async def async_reparse_document(knowledge_base_id, document_id) -> Response:
+        """async 重新解析失败/卡住的文档（复用索引 Celery 任务，I-021）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service import KnowledgeBaseService
+
+        result = await _to_thread(
+            _get_service(KnowledgeBaseService).reparse_document,
+            knowledge_base_id,
+            document_id,
+            account,
+        )
+        return _ok(result)
+
     @quart_app.post("/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>/l2")
     async def async_trigger_document_l2(knowledge_base_id, document_id) -> Response:
         """async 触发某素材的 L2 深度解析（按需，不做定时轮询）。

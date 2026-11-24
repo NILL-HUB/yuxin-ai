@@ -257,7 +257,11 @@ export default  {
           text: 'Text',
           time: 'Time',
         },
-        statuses: {
+        reparse: 'Reparse',
+      reparsing: 'Reparsing…',
+      reparseSubmitted: 'Reparse submitted; refresh later to see progress',
+      reparseFailed: 'Failed to reparse, please retry',
+      statuses: {
           completed: 'Completed',
           error: 'Processing failed',
           processing: 'Processing',

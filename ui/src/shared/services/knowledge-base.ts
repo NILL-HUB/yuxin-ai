@@ -134,6 +134,16 @@ export const triggerDocumentL2 = (
   )
 }
 
+// 重新解析失败/卡住的文档（复用索引任务，I-021）
+export const reparseKnowledgeDocument = (
+  knowledge_base_id: string,
+  document_id: string,
+) => {
+  return post<BaseResponse<Record<string, unknown>>>(
+    `/space/knowledge-bases/${knowledge_base_id}/documents/${document_id}/reparse`,
+  )
+}
+
 // 删除知识库下指定文档（进入回收站，可指定留存天数）
 export const deleteKnowledgeDocument = (
   knowledge_base_id: string,

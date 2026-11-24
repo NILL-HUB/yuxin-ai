@@ -250,7 +250,11 @@ export default  {
           text: '文本',
           time: '时间',
         },
-        statuses: {
+        reparse: '重新解析',
+      reparsing: '重新解析中…',
+      reparseSubmitted: '已提交重新解析，稍后刷新查看进度',
+      reparseFailed: '重新解析失败，请稍后重试',
+      statuses: {
           completed: '已完成',
           error: '处理失败',
           processing: '处理中',
