@@ -84,6 +84,7 @@ class GetConversationMessagesWithPageResp(Schema):
     input_parts = fields.List(fields.Dict, dump_default=[])
     answer = fields.String(dump_default="")
     answer_parts = fields.List(fields.Dict, dump_default=[])
+    status = fields.String(dump_default="normal")
     artifacts = fields.List(fields.Dict, dump_default=[])
     total_token_count = fields.Integer(dump_default=0)
     latency = fields.Float(dump_default=0)
@@ -107,6 +108,7 @@ class GetConversationMessagesWithPageResp(Schema):
             "input_parts": build_input_parts(display_task_query(data.query), data.image_urls),
             "answer": refresh_asset_urls_in_text(data.answer),
             "answer_parts": output_payload["answer_parts"],
+            "status": getattr(data, "status", "normal") or "normal",
             "artifacts": output_payload["artifacts"],
             "total_token_count": data.total_token_count,
             "latency": data.latency,

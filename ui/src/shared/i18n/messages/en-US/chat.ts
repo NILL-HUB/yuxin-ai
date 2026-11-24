@@ -2,6 +2,7 @@ export default  {
     untitledConversation: 'New conversation',
     // Message footer duration is this turn's processing time (excludes queueing); the task dock shows total wall clock
     elapsedThisTurn: 'this turn',
+    stopped: 'stopped',
     composer: {
       placeholder: 'Send a message',
       uploadDisabled: 'Image upload is not supported here',

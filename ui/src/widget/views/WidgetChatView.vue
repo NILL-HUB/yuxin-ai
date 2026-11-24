@@ -33,6 +33,7 @@
           :agent_thought_default_visible="false"
           message_class=""
           :artifact_preview="openArtifactPreview"
+          :stopped="Boolean(item.stopped || item.status === 'stop')"
         />
       </div>
 

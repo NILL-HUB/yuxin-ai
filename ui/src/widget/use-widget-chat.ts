@@ -71,6 +71,10 @@ type WidgetMessage = {
   total_token_count?: number
   credits?: number
   loading?: boolean
+  /** 后端消息终态（normal/stop/timeout/error）；stop=用户停止（I-014） */
+  status?: string
+  /** 本轮内点击停止的本地标记（刷新前的即时反馈） */
+  stopped?: boolean
   render_id?: string
   created_at?: number | string
 }
@@ -323,7 +327,11 @@ export const useWidgetChat = () => {
     abortController?.abort()
     abortController = null
     streaming.value = false
-    if (streamingMessage.value) streamingMessage.value.loading = false
+    if (streamingMessage.value) {
+      streamingMessage.value.loading = false
+      // 终态标记：消息停在半句时用户需要知道是被停止，而不是「已完成/出错」（I-014）
+      streamingMessage.value.stopped = true
+    }
     // run 级停止是可靠路径（服务端把 cancel_requested 置位，执行线程据此收口）；
     // taskId 可能为空（agent_start 帧未采纳时），此时按会话探测活跃 run 兜底——
     // 实测：只依赖旧 message 级 stop 时 run 仍 running、cancel_requested=False。

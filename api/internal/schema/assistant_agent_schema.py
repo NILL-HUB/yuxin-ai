@@ -96,6 +96,8 @@ class GetAssistantAgentMessagesWithPageResp(Schema):
     input_parts = fields.List(fields.Dict, dump_default=[])
     answer = fields.String(dump_default="")
     answer_parts = fields.List(fields.Dict, dump_default=[])
+    # 消息终态（normal/stop/timeout/error）：前端据此显示「已停止/已中断」（I-014）
+    status = fields.String(dump_default="normal")
     artifacts = fields.List(fields.Dict, dump_default=[])
     total_token_count = fields.Integer(dump_default=0)
     latency = fields.Float(dump_default=0)
@@ -145,6 +147,7 @@ class GetAssistantAgentMessagesWithPageResp(Schema):
                 "answer": refresh_asset_urls_in_text(data.answer),
                 "answer_parts": output_payload["answer_parts"],
                 "artifacts": output_payload["artifacts"],
+                "status": getattr(data, "status", "normal") or "normal",
                 "total_token_count": data.total_token_count,
                 "latency": data.latency,
                 "agent_thoughts": agent_thoughts_list,

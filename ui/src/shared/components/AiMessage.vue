@@ -97,6 +97,9 @@ const props = defineProps({
     required: false,
   },
   loading: { type: Boolean, default: false, required: false },
+  // 用户点了「停止」或流被中断：消息可能停在半句，需要终态标记，
+  // 否则用户分不清「已完成 / 被停止 / 出错了」（2026-11-24 I-014）。
+  stopped: { type: Boolean, default: false, required: false },
   latency: { type: Number, default: 0, required: false },
   total_token_count: { type: Number, default: 0, required: false },
   // 本条消息的算力消耗（-1 = 无数据不显示）。2026-10-07 起替代旧「X Tokens」展示。
@@ -600,6 +603,7 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
               <!-- 明确「本轮」：latency 是本轮处理耗时（不含排队/等模型），任务坞显示的是
                    墙钟总时长；两者并存时需要让用户分清口径（I-026）。 -->
               <span v-if="!props.loading && safeLatency > 0" class="text-xs opacity-70">{{ t('chat.elapsedThisTurn') }}</span>
+              <span v-if="props.stopped" class="text-xs text-orange-500">{{ t('chat.stopped') }}</span>
             </div>
             <!-- 旧「X Tokens」为旧系统遗留，2026-10-07 改为展示算力消耗（仅最新一轮有数据；
                  历史消息的消耗待服务端补充后展示） -->
