@@ -36,6 +36,7 @@ from .retrieval_service import RetrievalService
 from .runtime_tool_governance_gate import RuntimeToolGovernanceGate
 from .skill_service import SkillService
 from .tool_inventory_service import build_tool_id
+from .tool_sub_pool_service import filter_tools_for_execution_target
 from ..core.language_model.entities.model_entity import ModelFeature
 
 
@@ -114,8 +115,14 @@ class AppRuntimeService(BaseService):
         runtime_context: dict[str, Any] | None = None,
         governance_gate: Any | None = None,
         governance_context: dict[str, Any] | None = None,
+        execution_target: ExecutionTarget | None = None,
     ) -> list[Any]:
-        """根据应用草稿配置构建运行时工具列表"""
+        """根据应用草稿配置构建运行时工具列表。
+
+        App 运行（调试 / WebApp / 微信 / OpenAPI / A2A / Agent 绑定）没有会话级
+        设备选择：`create_runtime_agent` 统一写入 `ExecutionTarget.cloud()`。
+        因此未显式传目标时按云端处理（云端排除本机工具），与执行侧保持一致。
+        """
         return self.build_runtime_tools_for_config(
             app_config_service=self.app_config_service,
             retrieval_service=self.retrieval_service,
@@ -128,6 +135,7 @@ class AppRuntimeService(BaseService):
             runtime_context=runtime_context,
             governance_gate=governance_gate or self.runtime_tool_governance_gate,
             governance_context=governance_context,
+            execution_target=execution_target or ExecutionTarget.cloud(),
         )
 
     @staticmethod
@@ -297,8 +305,22 @@ class AppRuntimeService(BaseService):
         runtime_context: dict[str, Any] | None = None,
         governance_gate: Any | None = None,
         governance_context: dict[str, Any] | None = None,
+        execution_target: ExecutionTarget | None = None,
     ) -> list[Any]:
-        """根据应用配置构建运行时工具列表，供多入口复用。"""
+        """根据应用配置构建运行时工具列表，供多入口复用。
+
+        `execution_target` 是工具装配的执行位置（唯一事实源见
+        `ExecutionTarget`）。显式参数缺失时回退读取 `runtime_context["execution_target"]`；
+        两者都没有（历史后台链路）时不过滤，保持原有工具集。
+        云端目标会在装配结果上剔除 `local_device` 工具子池（本机类工具），
+        避免模型误选后报「需要在你的电脑上执行」导致整轮停摆。
+        """
+        resolved_execution_target = execution_target
+        if resolved_execution_target is None and runtime_context:
+            candidate = runtime_context.get("execution_target")
+            if isinstance(candidate, ExecutionTarget):
+                resolved_execution_target = candidate
+
         tools = app_config_service.get_langchain_tools_by_tools_config(
             draft_app_config.get("tools", []),
             account_id=str(account.id),
@@ -371,6 +393,11 @@ class AppRuntimeService(BaseService):
                         runtime_context=runtime_context,
                     )
                 )
+
+        # 执行位置过滤（唯一入口，见 tool_sub_pool_service）：云端会话不装配
+        # local_device 子池内的本机工具；设备执行/未注入目标保持全量。
+        # 放在治理门前：被剔除的本机工具不应占用治理预算或进入审计决策。
+        tools = filter_tools_for_execution_target(tools, resolved_execution_target)
 
         # 治理注入门：在 return 前过滤 BaseTool 列表（governance_gate=None 时行为不变）
         if governance_gate is not None:

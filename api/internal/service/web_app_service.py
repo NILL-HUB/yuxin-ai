@@ -20,6 +20,7 @@ from internal.core.agent.usage_utils import summarize_agent_thoughts
 from internal.core.context import ContextOrchestrator
 from internal.core.language_model.entities.model_entity import ModelFeature
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
+from internal.entity.execution_target_entity import ExecutionTarget
 from .app_config_service import AppConfigService, call_config_loader
 from .app_runtime_service import AppRuntimeService
 from .conversation_service import ConversationService
@@ -290,6 +291,8 @@ class WebAppService(BaseService):
                 "message_id": str(message.id),
             },
             governance_gate=getattr(self.app_runtime_service, 'runtime_tool_governance_gate', None),
+            # WebApp 运行没有会话级设备选择：统一云端，装配时排除本机工具。
+            execution_target=ExecutionTarget.cloud(),
         )
 
         # 9.复用运行时Agent工厂，确保已发布WebApp与调试态应用共用推理强度与执行器选择

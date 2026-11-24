@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 
 from injector import inject
 
+from internal.core.agent.execution_target_context import current_execution_target
+from internal.entity.execution_target_entity import ExecutionTarget
 from internal.model import App, AppConfig
 from sqlalchemy import or_
 from pkg.sqlalchemy import SQLAlchemy
@@ -84,12 +86,16 @@ class SubAgentIdentityService(BaseService):
         flask_app=None,
         app_config_service=None,
         retrieval_service=None,
+        execution_target: ExecutionTarget | None = None,
     ) -> SubAgentIdentity | None:
         """按 agent_id 解析执行身份；不存在/不可用返回 None。
 
         传入 account + service 时一并构建该 Agent 的运行时工具；依赖缺失或构建失败
         只降级为「无工具」（子任务回退自检索），不影响角色/模型。
+        `execution_target` 用于工具装配的执行位置过滤（云端排除本机工具）；
+        未显式传入时回退当前工具调用上下文。
         """
+        tool_execution_target = execution_target or current_execution_target()
         raw = str(agent_id or "").strip()
         if not raw:
             return None
@@ -132,6 +138,7 @@ class SubAgentIdentityService(BaseService):
                     flask_app=flask_app,
                     app_config_service=app_config_service,
                     retrieval_service=retrieval_service,
+                    execution_target=tool_execution_target,
                 ),
             )
         except Exception:
@@ -146,6 +153,7 @@ class SubAgentIdentityService(BaseService):
         flask_app,
         app_config_service,
         retrieval_service,
+        execution_target: ExecutionTarget | None = None,
     ) -> list:
         """按 AppConfig 构建子代理工具（复用唯一入口，全量放开该 Agent 自有资产）。
 
@@ -184,6 +192,8 @@ class SubAgentIdentityService(BaseService):
                     },
                     # 治理门不能因为"走子代理"被绕过：与主应用同一注入门（mode=disabled 时自动跳过）
                     governance_gate=getattr(runtime_service, "runtime_tool_governance_gate", None),
+                    # 子代理继承宿主执行位置：云端不装配本机工具，设备执行保持全量。
+                    execution_target=execution_target,
                 )
                 or []
             )

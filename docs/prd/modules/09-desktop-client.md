@@ -133,6 +133,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 - **注入点**：`AssistantAgentService.chat()` 从会话派生目标并写入 `AgentConfig.execution_target`；`FunctionCallAgent._tools_node` 在每次工具调用期间写入 `execution_target_context`，工具及其调用的服务统一读取（含 `run_in_app_context` 线程复制）。
 - **解析策略**：`resolve_desktop_bridge` 在 cloud 目标且未显式指定资源设备时直接返回 None；device 目标只解析该设备，离线不回退。`resolve_direct_worker` 在 cloud 目标下仅允许 `/browser`（容器 `BROWSER_AUTOMATION_URL/TOKEN`）；`/exec`、`/control`、`/file` 等返回 `device_required` + `hard_stop`，由 Agent 循环立即停止。
 - **应用执行**：App Runtime / OpenAPI / 微信入站没有会话级设备选择，统一按 cloud 执行；桌面客户端仍由前端自动携带本机 device_id。
+- **工具装配过滤**：云端会话在装配阶段就整池剔除「本地工具集」（`sub_pool_definition(pool_type='tool', name='local_device')` + `tool_sub_pool_member`，14 个 `os_*` / `video_deconstruct` / `computer_action`），模型看不到本机工具，不会误选后报 `device_required` 停摆；设备执行保持全量。入口是 `internal/service/tool_sub_pool_service.py` 的 `filter_tools_for_execution_target`（App 装配与助手主链路/按需挂载共用，详见[01 模块 §8.4.6](01-agent-tool-pool.md)）。
 - **会话位置切换**：`GET/PATCH /conversations/<id>/execution-target`（cloud / device，PATCH 校验设备归属，离线可先绑定）；Web 首页输入区上方提供执行位置 chip + 选择器（`ExecutionLocationChip.vue`），默认云端，桌面客户端默认本机。
 - **定时任务**：`schedule_task.desktop_device_id`（迁移 `f7e8d9c0b1a2`，NULL=cloud）；创建/更新向导可选云端或设备，执行时写入独立会话的 `desktop_device_id`，与聊天共用同一 ExecutionTarget 解析；未选择设备时本机类工具明确报 `device_required`。
 - **异步设备任务**：`video_subtitle` / `video_render_draft` 等派发时携带当前 device_id，Celery 任务内用 `run_with_device_context` 恢复目标，避免后台线程丢失选择；云端会话在派发前即被 `device_target_or_error` 拦截。

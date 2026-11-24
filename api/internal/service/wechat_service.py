@@ -376,6 +376,8 @@ class WechatService(BaseService):
                     "message_id": str(message_id),
                 },
                 governance_gate=getattr(self.app_runtime_service, 'runtime_tool_governance_gate', None),
+                # 微信入口没有会话级设备选择：统一云端，装配时排除本机工具。
+                execution_target=ExecutionTarget.cloud(),
             )
 
             # 4.根据LLM是否支持tool_call决定使用不同的Agent

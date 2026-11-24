@@ -54,6 +54,7 @@ import uuid
 from uuid import UUID
 
 from internal.service.tool_policy_resolver import resolve_tool_policy
+from internal.service.tool_sub_pool_service import filter_tools_for_execution_target
 from internal.context import current_app, has_app_context
 from injector import inject
 from redis import Redis
@@ -1379,6 +1380,7 @@ class AssistantAgentService(BaseService):
                     account=account,
                     message_id=str(message.id),
                     tool_context=tool_context,
+                    execution_target=execution_target,
                 ),
                 resume=resume,
             )
@@ -1614,14 +1616,17 @@ class AssistantAgentService(BaseService):
                     account=account,
                     message_id=str(message.id),
                     base_tools=tools,
+                    execution_target=execution_target,
                 ),
                 subagent_identity_resolver=self._build_subagent_identity_resolver(
-                    account=account
+                    account=account,
+                    execution_target=execution_target,
                 ),
                 extra_tool_provider=self._build_extra_tool_provider(
                     account=account,
                     message_id=str(message.id),
                     tool_context=tool_context,
+                    execution_target=execution_target,
                 ),
             )
             billing_delta_prefix = f"event: {BillingEventType.DELTA.value}"
@@ -2475,13 +2480,23 @@ class AssistantAgentService(BaseService):
 
         return tools
 
-    def _build_subtask_tool_resolver(self, *, account, message_id: str, base_tools: list):
+    def _build_subtask_tool_resolver(
+        self,
+        *,
+        account,
+        message_id: str,
+        base_tools: list,
+        execution_target: ExecutionTarget | None = None,
+    ):
         """构造 multi_agent 子任务工具解析器（每个子任务按自身描述自检索工具）。
 
         复用主链路既有能力，不引入第二套实现：
         OrchestratorService.build_tool_subset（ToolSelectorService：关键词快通道 + LLM 兜底）
           → _mount_runtime_tools（RuntimeToolMountService 治理 → 按 source_type 加载）
           → 与基线工具合并去重（返回结果已含 base_tools）。
+
+        execution_target 必须沿用宿主执行目标：否则子任务自检索会绕过
+        「云端不装配本机工具」的过滤（base_tools 已被过滤，动态追加的不会）。
         """
 
         def _resolve(item):
@@ -2502,11 +2517,17 @@ class AssistantAgentService(BaseService):
                 routing_decision={"tool_subset": tool_subset},
                 account_id=str(account.id),
                 message_id=message_id,
+                execution_target=execution_target,
             )
 
         return _resolve
 
-    def _build_subagent_identity_resolver(self, *, account=None):
+    def _build_subagent_identity_resolver(
+        self,
+        *,
+        account=None,
+        execution_target: ExecutionTarget | None = None,
+    ):
         """子代理身份解析器（按 TaskPlanItem.agent_id 取已发布 App 的角色/模型/工具）。
 
         解析失败返回 None，执行侧回退宿主——不阻断子任务。
@@ -2534,6 +2555,7 @@ class AssistantAgentService(BaseService):
                     flask_app=flask_app,
                     app_config_service=self.app_config_service,
                     retrieval_service=self.retrieval_service,
+                    execution_target=execution_target,
                 )
             except Exception:
                 logger.warning(
@@ -2553,6 +2575,7 @@ class AssistantAgentService(BaseService):
         account,
         message_id: str,
         tool_context: dict[str, str] | None = None,
+        execution_target: ExecutionTarget | None = None,
     ):
         """构造 request_more_tools 的 provider（子代理执行中按需追加工具）。
 
@@ -2561,6 +2584,9 @@ class AssistantAgentService(BaseService):
           → _mount_runtime_tools（RuntimeToolMountService 治理 → 按 source_type 加载）
         返回 ``(说明文本, 新工具列表)``，由 AgentTaskExecutor 写回 Agent 实例；
         工具池无匹配能力时明确告知缺什么（承接原 handle_escalation 的缺能力告知语义）。
+
+        execution_target 沿用宿主执行目标：按需追加也必须经过同一层执行位置过滤，
+        否则云端会话可经 request_more_tools 把本机工具重新挂载回来。
         """
 
         # 同一轮执行内的「申请记忆」：同一句能力描述不再重复走选择器（省一次 LLM 调用），
@@ -2678,6 +2704,7 @@ class AssistantAgentService(BaseService):
                     message_id=message_id,
                     # 与预挂载同一上下文：按需申请到的产物类工具也能拿到账号/设备/消息
                     tool_context=tool_context,
+                    execution_target=execution_target,
                 )
             except Exception:
                 logger.warning("申请追加工具挂载失败", exc_info=True)
@@ -2732,6 +2759,7 @@ class AssistantAgentService(BaseService):
         account_id: str,
         message_id: str,
         tool_context: dict[str, str] | None = None,
+        execution_target: ExecutionTarget | None = None,
     ) -> list[BaseTool]:
         """按 PRD 架构接通工具挂载：读取 tool_subset 决策，与固有工具合并治理。
 
@@ -2740,14 +2768,22 @@ class AssistantAgentService(BaseService):
           → RuntimeToolMountService.mount_tools (合并/限制/审计)
           → MCP 工具转为 BaseTool 与固有工具合并
           → 传给 Agent
+
+        所有返回路径都经过 `filter_tools_for_execution_target`（唯一过滤入口）：
+        预挂载、子任务自检索、request_more_tools 按需追加共用这一层，
+        云端会话因此无法经任何一条动态路径把本机工具挂载回来。
         """
+
+        def _finish(tools_list: list[BaseTool]) -> list[BaseTool]:
+            return filter_tools_for_execution_target(tools_list, execution_target)
+
         if not routing_decision:
-            return prebound_tools
+            return _finish(prebound_tools)
 
         tool_subset = routing_decision.get("tool_subset") or {}
         selected_candidates = tool_subset.get("selected_tools") or []
         if not selected_candidates:
-            return prebound_tools
+            return _finish(prebound_tools)
 
         selected_descriptors: list[RuntimeToolDescriptor] = []
         for candidate in selected_candidates:
@@ -2798,7 +2834,7 @@ class AssistantAgentService(BaseService):
             )
         except Exception:
             logger.warning("RuntimeToolMountService 挂载失败，回退固有工具", exc_info=True)
-            return prebound_tools
+            return _finish(prebound_tools)
 
         mounted_tools = mount_result.get("mounted_tools", []) or []
 
@@ -2846,7 +2882,7 @@ class AssistantAgentService(BaseService):
                 len(prebound_tools),
                 len(mount_result.get("hidden_tools", [])),
             )
-            return prebound_tools
+            return _finish(prebound_tools)
 
         merged: list[BaseTool] = list(prebound_tools)
         existing_names = {getattr(t, "name", "") for t in merged}
@@ -2864,7 +2900,7 @@ class AssistantAgentService(BaseService):
             len(merged),
             len(mount_result.get("hidden_tools", [])),
         )
-        return merged
+        return _finish(merged)
 
     def _load_non_mcp_tool(
         self,
@@ -3917,6 +3953,8 @@ class AssistantAgentService(BaseService):
             account_id=str(account.id),
             message_id=str(message.id),
             tool_context=tool_context,
+            # 装配位置过滤：云端会话不挂载 local_device 子池（本机类）工具。
+            execution_target=execution_target,
         )
         # 工具数量上限是 20，selected_tools 先于 prebound 被截断；浏览器意图
         # 必须保证 browser_action 在最终工具表里（否则模型只能嘴遁/绕路）。

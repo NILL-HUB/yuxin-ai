@@ -228,6 +228,8 @@ class OpenAPIService(BaseService):
                 "message_id": str(message.id),
             },
             governance_gate=getattr(self.app_runtime_service, 'runtime_tool_governance_gate', None),
+            # OpenAPI 入口没有会话级设备选择：统一云端，装配时排除本机工具。
+            execution_target=ExecutionTarget.cloud(),
         )
 
         # 12.根据LLM是否支持tool_call决定使用不同的Agent

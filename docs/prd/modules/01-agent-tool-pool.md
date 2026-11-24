@@ -344,6 +344,31 @@ ToolRanker 对候选工具排序。
 - 管理员推荐权重。
 - 最近失败率。
 
+#### 8.4.6 工具↔子池成员与执行位置过滤（local_device）
+
+工具侧此前只有「候选池」分类（`ToolSubPoolRegistry` 的 general/mcp/api/builtin/...），**没有「哪些工具需要用户设备执行」的归属**。后果：云端会话（`execution_target=cloud`）照样把 `os_terminal` / `os_file_task` / `computer_action` 等本机工具装配给模型，模型误选后工具返回 `device_required`，整轮停摆（I-010）。
+
+落地方式（复用既有池架构，不新建机制）：
+
+| 层 | 实现 | 说明 |
+| --- | --- | --- |
+| 池定义 | `sub_pool_definition(pool_type='tool', name='local_device', label='本地工具集', is_system=true)` | 迁移 `7d3f9a1c5e2b_tool_sub_pool_member.py` 播种 |
+| 成员关系 | `tool_sub_pool_member`（`sub_pool_id` FK CASCADE + `tool_kind` + `tool_name`，唯一约束 `uq_tool_sub_pool_member_binding`，索引 `tool_sub_pool_member_tool_idx`） | 模型 `internal/model/tool_sub_pool_member.py` |
+| 查询服务 | `ToolSubPoolService`（`internal/service/tool_sub_pool_service.py`）：`list_tool_names_in_pool` / `list_pool_names_for_tool` / `is_tool_local_device` | 查询失败记 warning 并返回空集合/False，不阻断装配 |
+| 过滤入口 | `filter_tools_for_execution_target(tools, execution_target)`（同文件，唯一过滤入口） | 云端剔除 local_device 成员；设备/未注入目标原样返回；池查询故障时不过滤（fail-open） |
+
+播种的 14 个本机工具：`os_*`（system_inspect / disk_cleanup / disk_defrag / clipboard / terminal / recycle_bin / snapshot / workspace_scope / app_mover / file_task / notify / system_control）、`video_deconstruct`、`computer_action`。云端沙箱可用的 `execute_code` / `browser_action` 不在池内。
+
+接线位置（每条装配路径都必须传执行目标）：
+
+- `AppRuntimeService.build_runtime_tools_for_config(..., execution_target=...)`：显式参数优先，缺省回退 `runtime_context["execution_target"]`；两者都没有（历史后台链路）不过滤。过滤发生在 **governance_gate 之前**，被剔除的本机工具不占治理预算/审计决策。
+- `AppRuntimeService.build_runtime_tools(...)`：App 运行（调试 / WebApp / 微信 / OpenAPI / A2A / Agent 绑定）没有会话级设备选择，`create_runtime_agent` 统一写 `ExecutionTarget.cloud()`，因此该方法未显式传目标时按云端过滤。
+- `web_app_service` / `wechat_service` / `openapi_service`：直接调用静态构建入口，显式传 `ExecutionTarget.cloud()`。
+- `AssistantAgentService._mount_runtime_tools(...)`：助手主链路 + 多智能体子任务自检索 + `request_more_tools` 按需追加共用的唯一挂载入口，所有 return 路径都过 `filter_tools_for_execution_target`；`execution_target` 沿 `_build_subtask_tool_resolver` / `_build_extra_tool_provider` / `_build_subagent_identity_resolver` 透传。
+- `SubAgentIdentityService.resolve(..., execution_target=...)`：子代理继承宿主执行目标（缺省回退 `current_execution_target()`），其 `build_runtime_tools_for_config` 调用同样过滤。
+
+**为什么放在装配而非工具内部**：工具实现仍需支持设备执行，过滤只决定「本轮模型看不看得见」；工具内部的 `device_target_or_error` 守卫保持不变，作为调用期第二道防线（不是第二套过滤机制）。
+
 ### 8.5 跨子池工具子集输出
 
 CrossPoolToolSubsetBuilder 输出本次 Agent 可见的跨子池工具子集。
@@ -1271,14 +1296,17 @@ AgentCandidateCollector.collect(account_id)
 ④ datasets（知识库检索，单工具）→ retrieval_service.create_langchain_tool_from_search
 ⑤ workflows                    → get_langchain_tools_by_workflow_ids
 ⑥ agent_bindings               → get_langchain_tools_by_agent_bindings
-return tools  ← 【天然治理注入点】当前直接返回裸 BaseTool 列表
+→ filter_tools_for_execution_target(tools, execution_target)  ← 执行位置过滤（云端剔除 local_device 本机工具）
+return tools  ← 【治理注入点】governance_gate 在此前拦过滤/审计
 ```
 
 **注入方案**：
 
 ```text
-AppRuntimeService.build_runtime_tools_for_config(config)  [底座已有，实例方法]
+AppRuntimeService.build_runtime_tools_for_config(config)  [底座已有，静态方法]
   → 构建 BaseTool 列表（6 类工具按固定顺序）         [底座已有]
+  → filter_tools_for_execution_target(tools, target)    [已接线，见 8.4.6]
+      │  云端：剔除 local_device 子池（本机工具）；设备/无目标：原样返回
   → RuntimeToolGovernanceGate.apply(tools, account, app_id)  [已接线]
       │
       ├─ 1. 为每个 BaseTool 解析 RuntimeToolDescriptor
