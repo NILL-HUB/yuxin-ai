@@ -395,6 +395,8 @@ def test_resume_rebuilds_host_and_completes(service, monkeypatch):
         "message_id": "msg-1",
         "invoke_from": "assistant_agent",
     }
+    # 带 attention 的挂起态：复活后必须清空，卡片不能继续挂着「等你确认」
+    snap.attention = {"kind": "approval", "confirmation_id": "cf-x", "tool": "os_terminal"}
     service._save(snap)
 
     seen: dict = {}

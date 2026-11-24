@@ -283,7 +283,16 @@ class SubagentControlService:
         return out
 
     # -- 状态迁移 ----------------------------------------------------------
-    def _transition(self, subagent_id: str, *, status: str, summary: str = "", error: str = "", attention: dict | None = None) -> SubagentSnapshot | None:
+    def _transition(
+        self,
+        subagent_id: str,
+        *,
+        status: str,
+        summary: str = "",
+        error: str = "",
+        attention: dict | None = None,
+        clear_attention: bool = False,
+    ) -> SubagentSnapshot | None:
         snap = self.get(subagent_id)
         if snap is None:
             return None
@@ -296,6 +305,8 @@ class SubagentControlService:
             snap.error = error
         if attention is not None:
             snap.attention = attention
+        elif clear_attention:
+            snap.attention = None
         now = time.time()
         snap.last_activity_at = now
         if status in SETTLED_STATUSES:
@@ -599,9 +610,9 @@ class SubagentControlService:
         if host is None:
             return {"ok": False, "error": "重建子代理执行环境失败"}
 
-        snap.attention = None
         snap.error = ""
-        self._transition(subagent_id, status=STATUS_QUEUED)
+        # clear_attention：复活后卡片不能继续挂着「等你确认」的旧载荷
+        self._transition(subagent_id, status=STATUS_QUEUED, clear_attention=True)
 
         from internal.lib.runtime_context import run_in_app_context
 

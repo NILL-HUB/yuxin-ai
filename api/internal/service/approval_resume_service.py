@@ -81,14 +81,16 @@ class ApprovalResumeService(BaseService):
             context = dict(getattr(confirmation, "resume_context", None) or {})
             if not self._truthy(context.get("suspended")):
                 return {"resumed": False, "reason": "not_suspended"}
-            if not self.is_enabled():
-                return {"resumed": False, "reason": "disabled"}
             tool_name = str(getattr(confirmation, "tool_name", "") or "").strip()
             # 子代理掌控链路：复活原子代理（保留任务语义），不重开主对话轮。
             # subagent_id 由 FunctionCallAgent 挂起时经 AgentConfig 写入 resume_context。
+            # **不受全局开关限制**：挂起语义是「本轮暂停、工具未执行」，复活不会
+            # 重复执行；而下方主 chat 重入会重放整轮，才需要开关兜底。
             subagent_id = str(context.get("subagent_id") or "").strip()
             if subagent_id:
                 return self._resume_subagent(subagent_id, tool_name)
+            if not self.is_enabled():
+                return {"resumed": False, "reason": "disabled"}
             conversation_id = str(getattr(confirmation, "conversation_id", "") or "").strip()
             if not conversation_id or not tool_name:
                 return {"resumed": False, "reason": "missing_context"}
