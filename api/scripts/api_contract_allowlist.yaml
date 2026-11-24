@@ -1,0 +1,52 @@
+# API 契约守卫允许清单
+#
+# 只允许登记「告警」，不允许登记硬失败（SPEC_STALE / ROUTE_FILE_UNREGISTERED /
+# DUPLICATE_ROUTE / UI_CALL_MISSING）。每项必须写 reason。
+#
+# ui_calls：URL 无法静态解析的前端调用。条目按 file（必填，或 path/raw/helper）
+# 匹配；通常用于「URL 由调用方传入」的通用封装。
+ui_calls:
+  - file: src/admin/services/admin-admin-users.ts
+    helper: request
+    reason: 通用 PATCH 封装，URL 由调用方传入
+  - file: src/admin/services/admin-model-pool.ts
+    helper: request
+    reason: 通用请求封装，URL 由调用方传入
+  - file: src/admin/services/admin-model-providers.ts
+    helper: request
+    reason: 通用请求封装，URL 由调用方传入
+  - file: src/admin/services/admin-roles.ts
+    helper: request
+    reason: 通用 PATCH 封装，URL 由调用方传入
+  - file: src/admin/services/admin-tool-governance.ts
+    helper: request
+    reason: 通用请求封装，URL 由调用方传入
+  - file: src/admin/services/sub-pool-definition.ts
+    helper: request
+    reason: 通用请求封装，URL 由调用方传入
+  - file: src/shared/services/browser-session.ts
+    helper: get
+    reason: base url 由调用方传入
+  - file: src/shared/services/chat-queue.ts
+    helper: get
+    reason: createChatQueueApi 工厂，base() 由调用方传入
+  - file: src/shared/services/chat-queue.ts
+    helper: post
+    reason: createChatQueueApi 工厂，base() 由调用方传入
+  - file: src/shared/services/chat-queue.ts
+    helper: del
+    reason: createChatQueueApi 工厂，base() 由调用方传入
+  - file: src/shared/services/schedule-task.ts
+    helper: get
+    reason: 通用请求封装，URL 由调用方传入
+  - file: src/shared/services/schedule-task.ts
+    helper: post
+    reason: 通用请求封装，URL 由调用方传入
+  - file: src/shared/services/workflow.ts
+    helper: get
+    reason: 通用请求封装，URL 由调用方传入
+  - file: src/shared/utils/run-stream.ts
+    helper: sseGet
+    reason: 通用 SSE 封装，URL 由调用方传入
+
+warnings: []

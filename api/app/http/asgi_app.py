@@ -386,6 +386,7 @@ from app.http.platform_session_routes import register_routes as _register_platfo
 from app.http.video_draft_routes import register_routes as _register_video_draft_routes
 from app.http.work_item_routes import register_routes as _register_work_item_routes
 from app.http.document_poster_routes import register_routes as _register_document_poster_routes
+from app.http.openapi_routes import register_routes as _register_openapi_routes
 
 _register_admin_routes_1(quart_app)
 _register_admin_routes_2(quart_app)
@@ -425,6 +426,7 @@ _register_platform_session_routes(quart_app)
 _register_video_draft_routes(quart_app)
 _register_work_item_routes(quart_app)
 _register_document_poster_routes(quart_app)
+_register_openapi_routes(quart_app)
 
 
 # Socket.IO（ASGI 模式）：/socket.io/* 由 AsyncServer 处理，其余 HTTP 透传 quart_app。

@@ -18,7 +18,8 @@
     "prebuild": "npm run verify:preview-assets",
     "prebuild:desktop": "npm run verify:preview-assets",
     "prebuild-only": "npm run verify:preview-assets",
-    "verify:preview-assets": "node scripts/verify-preview-assets.mjs"
+    "verify:preview-assets": "node scripts/verify-preview-assets.mjs",
+    "api:contract": "python ../api/scripts/api_contract.py generate"
   },
   "dependencies": {
     "@vue-flow/background": "^1.3.2",

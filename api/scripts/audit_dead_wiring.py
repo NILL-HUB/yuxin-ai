@@ -5,6 +5,10 @@
 判定是**候选**而非最终结论：字符串反射、getattr、YAML/JSON 动态键、路由懒加载
 等仍需人工确认；确认保留的项写入 allowlist 并注明原因。
 
+路由扫描复用 `internal.lib.api_contract`（唯一权威）。`--include-routes` 只把
+`@/shared/utils/request` 工具的真实调用算作消费，路由表字符串、注释不再算，
+因此比旧版全文本匹配更严格，候选数会上升。
+
 用法（仓库根目录）：
     python api/scripts/audit_dead_wiring.py
     python api/scripts/audit_dead_wiring.py --strict
@@ -29,6 +33,8 @@ ROOT = Path(__file__).resolve().parents[2]
 API = ROOT / "api"
 UI = ROOT / "ui" / "src"
 ALLOWLIST_PATH = Path(__file__).with_name("dead_wiring_allowlist.yaml")
+if str(API) not in sys.path:
+    sys.path.insert(0, str(API))
 
 
 def _read(path: Path) -> str:
@@ -156,32 +162,26 @@ def scan_service_exports() -> list[dict]:
 
 
 def scan_admin_routes() -> list[dict]:
-    routes = []
-    for path in (API / "app" / "http").glob("*.py"):
-        text = _read(path)
-        for match in re.finditer(
-            r'@quart_app\.(get|post|put|patch|delete)\("(/admin[^"]*)"\)', text
-        ):
-            routes.append((match.group(1).upper(), match.group(2), path))
-    ui_text = "\n".join(_read(path) for path in _ui_files())
+    """扫描「前端从未调用」的 admin 路由（复用 API 契约统一扫描器）。"""
+    from internal.lib.api_contract.path_matcher import extract_ui_calls, path_matches
+    from internal.lib.api_contract.route_scanner import scan_routes
 
-    def used(route: str) -> bool:
-        parts = re.split(r"<[^>]+>", route)
-        pattern = ""
-        for index, part in enumerate(parts):
-            pattern += re.escape(part)
-            if index < len(parts) - 1:
-                pattern += r"(?:\$\{[^}]+\}|[^/\"'`\s]+)"
-        return bool(re.search(pattern, ui_text))
-
+    result = scan_routes(API)
+    ui_calls, _dynamic = extract_ui_calls(UI)
     findings = []
-    for method, route, path in routes:
-        if not used(route):
+    for route in result.routes:
+        if not route.path.startswith("/admin"):
+            continue
+        used = any(
+            call.method == route.method and path_matches(route.path, call.path)
+            for call in ui_calls
+        )
+        if not used:
             findings.append(
                 {
                     "kind": "admin_route",
-                    "name": f"{method} {route}",
-                    "path": path.relative_to(ROOT).as_posix(),
+                    "name": f"{route.method} {route.path}",
+                    "path": f"api/{route.source}",
                 }
             )
     return findings

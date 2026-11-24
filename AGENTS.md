@@ -56,6 +56,29 @@
 - 若某任务涉及删除或大改一篇文档的定位（如 roadmap 已完成需归档），在 commit message 中说明"docs: archive ..."，将过期规划移到 `docs/archive/` 而不是让它们继续出现在导航里误导 Agent；归档时同步更新 `docs/README.md` 与 `docs/archive/README.md` 的清单表。
 - 完成涉及架构的改动后，运行 `python -m graphify update .` 保持知识图谱最新（见下节）。
 
+## API 契约（单一事实源，强制规则）
+
+全量 API 契约的唯一事实源是 `docs/api/openapi.yaml` + `docs/api/routes/`（分模块页），由
+`api/internal/lib/api_contract/` 静态扫描 `@quart_app.<verb>("<path>")` 与 `internal/schema/*.py` 生成。
+**生成物禁止手改**；代码是唯一权威。
+
+- **改动即生成**：新增/删除/重命名路由、修改请求参数或响应结构、修改前端 API 调用后，必须运行
+  `python api/scripts/api_contract.py generate`，再运行 `python api/scripts/api_contract.py check`，
+  确保 0 硬失败；生成物随代码一起提交（否则 `SPEC_STALE` 会拦）。
+- **开发前先查**：写前端调用、Agent 工具或联调脚本前，先查 `docs/api/routes/<module>.md` 或 dev 的
+  `/openapi.json`，禁止凭记忆猜路径/参数名。
+- **四类硬失败**：`SPEC_STALE`（生成物过期）、`ROUTE_FILE_UNREGISTERED`（路由文件未在 `asgi_app.py` 注册）、
+  `DUPLICATE_ROUTE`（同 METHOD+path 重复注册）、`UI_CALL_MISSING`（前端可静态解析的调用指向不存在的路由）。
+- **告警只登记不放宽**：`UI_CALL_DYNAMIC` / `PARAMS_INCOMPLETE` / `ADMIN_ROUTE_NO_AUTH` 等告警按需登记
+  `api/scripts/api_contract_allowlist.yaml`（必须写 `reason`）；**禁止**用放宽匹配、隐藏调用、改前端常量绕开。
+- **禁止第二套实现**：路由扫描只有 `api/internal/lib/api_contract/` 一套；运行时 `/openapi.json`、pytest 守卫、
+  `audit_dead_wiring.py` 均已复用。禁止再写第二套路由正则或手写全量接口清单。
+- **精度口径**：无法从代码确定的类型标 `unknown`、必填标 `x-required: unknown`，不得臆造；管理端权限由
+  `support._admin_route_permission` 全局映射，未显式解析时标 `x-permission-source: global-rbac`。
+- **业务错误 HTTP 200**：统一 `{code, message, data}`，按 `code` 判断失败，不能只看 HTTP 状态码。
+- **dev 端点**：`/openapi.json` 与 `/api-docs` 仅 `DEV_RELOAD`/`APP_DEBUG` 开启时可用，生产默认关闭。
+- 新增同类路由无需改生成器；若出现新的注册形式，先扩展扫描器并补测试，不要在文档里手写补丁。
+
 ## 任务完成前的接线审查（强制规则）
 
 本仓库高发一类「代码写得对、但运行时根本走不到」的失效模式（下称**断链**）。它逃得过 lint / 类型检查 / 单测——单测习惯直接构造服务对象或注入替身，恰好绕过了接线环节。历史案例（均已在真实审查中发现并修复）：

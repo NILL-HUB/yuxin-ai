@@ -1,0 +1,18 @@
+# browser_session_routes 路由
+
+> 由 `api/scripts/api_contract.py` 从源码静态扫描生成，**禁止手改**。
+> 重新生成：`python api/scripts/api_contract.py generate`；校验：`python api/scripts/api_contract.py check`。
+>
+> 参数写法：`loc(name:type!, ...)`；`!` 表示代码中明确必填，**无标记不代表可选**（可能无法从代码确定）。
+> 响应：`SchemaName` / `{key1, key2}` / `null` / `unknown`。
+> 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
+
+- 源码：`app/http/browser_session_routes.py`
+- 路由数：3
+- 鉴权分布：public 3
+
+| Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
+|---|---|---|---|---|---|
+| GET | `/space/browser-sessions/{session_id}` | public | path(session_id:str!); query(device_id:?) | unknown | — |
+| POST | `/space/browser-sessions/{session_id}/action` | public | path(session_id:str!); query(device_id:?); body(device_id:?, action:?, url:?, selector:?, text:?, wait_ms:?) | unknown | 工作台手动浏览器操作（导航/后退/刷新/点击/输入等） |
+| POST | `/space/browser-sessions/{session_id}/close` | public | path(session_id:str!); query(device_id:?) | unknown | — |

@@ -134,9 +134,3 @@ export function getPublicAppA2aConversationMessages(appId: string, conversationI
     suggested_questions: string[]
   }>>>(`/public/apps/${appId}/a2a/conversations/${conversationId}/messages`)
 }
-
-export function getLatestPublicAppA2aConversation(appId: string) {
-  return get<BaseResponse<{ conversation_id: string }>>(
-    `/public/apps/${appId}/a2a/conversations/latest`,
-  )
-}
