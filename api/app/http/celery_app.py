@@ -96,6 +96,7 @@ TASK_MODULES = [
     "internal.task.app_task",
     "internal.task.email_task",
     "internal.task.schedule_tasks",
+    "internal.task.admin_agent_tasks",
     "internal.task.consolidation_tasks",
     "internal.task.knowledge_indexing_tasks",
     "internal.task.knowledge_l2_tasks",
@@ -133,6 +134,7 @@ celery_app.conf.update(_build_config())
 import internal.task.app_task as _task_app  # noqa: F401,E402
 import internal.task.email_task as _task_email  # noqa: F401,E402
 import internal.task.schedule_tasks as _task_schedule  # noqa: F401,E402
+import internal.task.admin_agent_tasks as _task_admin_agent  # noqa: F401,E402
 import internal.task.consolidation_tasks as _task_consolidation  # noqa: F401,E402
 import internal.task.knowledge_indexing_tasks as _task_knowledge  # noqa: F401,E402
 import internal.task.knowledge_l2_tasks as _task_knowledge_l2  # noqa: F401,E402
@@ -219,6 +221,12 @@ beat_schedule.update(
         "schedule-stale-run-cleanup": {
             "task": "internal.task.schedule_tasks.cleanup_stale_runs",
             "schedule": crontab(minute="*/15"),  # 每 15 分钟清理僵尸 running 记录
+            "args": [],
+        },
+        # 管理端 Agent run 的僵尸清理（此前无任何回收机制，实测记录永久停在运行中）。
+        "admin-agent-stale-run-cleanup": {
+            "task": "internal.task.admin_agent_tasks.cleanup_stale_runs",
+            "schedule": crontab(minute="*/15"),
             "args": [],
         },
         # 对话 run 的僵尸清理：worker 崩溃/消息丢失时，活动 zset 中的 queued/running
