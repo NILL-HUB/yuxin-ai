@@ -1161,9 +1161,17 @@ def build_agent_progress_thought(
     )
 
 
-def resolve_thought_event_id(task_id: UUID) -> UUID:
-    """本轮「思考/汇报」叙述的稳定事件 id（同一任务多次 LLM 迭代原地更新一行）。"""
-    return uuid.uuid5(uuid.NAMESPACE_URL, f"thought:{task_id}")
+def resolve_thought_event_id(task_id: UUID, *, iteration: int = 0) -> UUID:
+    """叙述事件 id：按「任务 + 迭代」唯一。
+
+    为什么带 iteration（2026-11-25 用户反馈「汇报被覆盖、缺少进度感」）：
+    旧实现整轮共用 task_id 一个 id，同一轮里的每次 LLM 迭代（想一下→汇报一句→
+    再干活）都会原地覆盖同一条，用户只看得到最后一句——「干一段、汇报一句、
+    再干一段」的历史全丢。现在：
+    - 同一迭代内 partial(running) → success / 异步摘要补全：同 id 原地更新；
+    - 跨迭代：不同 id，各占一条（时间线保留完整工作记录）。
+    """
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"thought:{task_id}:{int(iteration)}")
 
 
 def build_thought_progress_thought(

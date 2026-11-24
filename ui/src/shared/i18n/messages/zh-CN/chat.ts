@@ -66,6 +66,8 @@ export default  {
     narration: {
       title: '过程',
       thought: '{text}',
+      // 无模型前言时的动作句：接上「干一段→报一句」的节奏
+      thoughtNext: '接下来用 {tool}',
       // 前缀键：Markdown 叙述把模板前缀与模型文本拆开渲染
       // （整段拼接时，模型首行以 `- ` 开头会被并进前缀那一行，列表不解析）
       thoughtPrefix: '',

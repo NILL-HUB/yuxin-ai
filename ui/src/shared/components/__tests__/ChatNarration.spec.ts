@@ -53,3 +53,50 @@ describe('ChatNarration.vue', () => {
     expect(wrapper.text()).not.toContain('×1')
   })
 })
+
+/**
+ * 回归（2026-11-25 用户反馈）：多轮任务里只有「有模型前言/摘要」的那一轮能显示，
+ * 其余轮次整条被丢弃 → 用户看不到「干一段、汇报一句、再干一段」的过程。
+ * 现在：无文本但有下一步工具时，显示动作句「接下来用 X」。
+ */
+describe('ChatNarration 叙述不丢轮次', () => {
+  const thoughtEntry = (id: string, payload: Record<string, unknown>) => ({
+    key: id,
+    payload: {
+      event_id: id,
+      stage: 'thought',
+      status: 'success',
+      narration: { kind: 'thought', status: 'success', ...payload },
+    },
+  })
+
+  it('无文本但有工具计划时显示「接下来用 X」', () => {
+    const wrapper = mount(ChatNarration, {
+      props: { entries: [thoughtEntry('p1', { text: '', tool_label: '网页搜索' })] },
+    })
+    expect(wrapper.text()).toContain('接下来用 网页搜索')
+  })
+
+  it('既无文本也无工具计划时保持静默（不显示空话）', () => {
+    const wrapper = mount(ChatNarration, {
+      props: { entries: [thoughtEntry('p2', { text: '' })] },
+    })
+    expect(wrapper.findAll('.chat-narration__line').length).toBe(0)
+  })
+
+  it('多轮叙述各占一行（event_id 不同不合并）', () => {
+    const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          thoughtEntry('a', { text: '先看看有没有模板' }),
+          thoughtEntry('b', { text: '', tool_label: '网页搜索' }),
+          thoughtEntry('c', { text: '资料齐了，开始写正文' }),
+        ],
+      },
+    })
+    const text = wrapper.text()
+    expect(text).toContain('先看看有没有模板')
+    expect(text).toContain('接下来用 网页搜索')
+    expect(text).toContain('资料齐了，开始写正文')
+  })
+})

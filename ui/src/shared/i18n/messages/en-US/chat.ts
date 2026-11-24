@@ -68,6 +68,7 @@ export default  {
     narration: {
       title: 'Steps',
       thought: '{text}',
+      thoughtNext: 'Next: {tool}',
       thoughtPrefix: '',
       memory: 'Checked earlier notes',
       plan: '{steps}',

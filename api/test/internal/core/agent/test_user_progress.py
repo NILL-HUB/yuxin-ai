@@ -27,6 +27,7 @@ from internal.core.agent.user_progress import (
     is_progress_thought,
     normalize_plan_steps,
     resolve_plan_event_id,
+    resolve_thought_event_id,
     resolve_task_uuid,
     resolve_tool_label,
     stamp_agent_progress,
@@ -776,3 +777,32 @@ def test_extract_memory_items_skips_confidential_note_without_quote_prefix():
 
     assert extract_memory_items("机密记忆（身份证/手机号/银行卡/密码）不进入摘要") == []
     assert extract_memory_items("用户偏好简洁回答；机密记忆不进入摘要") == ["用户偏好简洁回答"]
+
+class TestThoughtEventIdPerIteration:
+    """叙述 event_id 必须按迭代唯一：跨迭代各占一条，同一迭代内原地更新。
+
+    回归背景（2026-11-25 用户反馈）：旧实现整轮共用一个 event_id，前端按
+    event_id 去重只保留最后一条 → 「干一段→汇报一句→再干一段」的历史全被覆盖，
+    用户看不到中间进度。
+    """
+
+    def test_same_iteration_is_stable_and_cross_iteration_differs(self):
+        task_id = uuid.uuid4()
+        base = resolve_thought_event_id(task_id)
+        assert base == resolve_thought_event_id(task_id, iteration=0)
+        second = resolve_thought_event_id(task_id, iteration=1)
+        third = resolve_thought_event_id(task_id, iteration=2)
+        assert len({base, second, third}) == 3
+
+    def test_build_thought_uses_iteration_in_default_event_id(self):
+        task_id = uuid.uuid4()
+        first = build_thought_progress_thought(task_id=task_id, text="第一段")
+        second = build_thought_progress_thought(task_id=task_id, text="第二段")
+        # 默认 iteration=0：同一条叙述的更新（partial → success）仍原地合并
+        assert first.tool_input["progress"]["event_id"] == second.tool_input["progress"]["event_id"]
+
+        explicit = resolve_thought_event_id(task_id, iteration=3)
+        built = build_thought_progress_thought(
+            task_id=task_id, event_id=explicit, text="第三段"
+        )
+        assert built.tool_input["progress"]["event_id"] == str(explicit)

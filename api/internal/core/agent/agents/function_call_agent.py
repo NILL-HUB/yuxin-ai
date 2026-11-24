@@ -631,10 +631,13 @@ class FunctionCallAgent(BaseAgent):
         )
         tool_names = [getattr(tool, "name", "") for tool in self.agent_config.tools]
         stream_filter = PseudoToolCallStreamFilter(tool_names)
-        # 用户面「思考」叙述：同一任务共享稳定 event_id，多轮迭代原地更新一行。
+        # 用户面「思考」叙述：按「任务 + 迭代」唯一——同一迭代内 partial→success
+        # 原地更新，跨迭代各占一条（「干一段→汇报一句→再干一段」的历史不能被覆盖）。
         # running 帧标 partial（只走 SSE，不落库）；有工具调用的轮次结束后写入
         # 模型前言/推理摘要，形成「思考 → 执行」的口语节奏。
-        thought_event_id = resolve_thought_event_id(state["task_id"])
+        thought_event_id = resolve_thought_event_id(
+            state["task_id"], iteration=int(state.get("iteration_count") or 0)
+        )
         reasoning_parts: list[str] = []
         self.agent_queue_manager.publish(
             state["task_id"],
@@ -2871,12 +2874,18 @@ class FunctionCallAgent(BaseAgent):
                     schedule_turn_summary,
                 )
 
+                # 异步摘要只补全「本轮迭代」的叙述：用同一 iteration 的 event_id，
+                # 否则会用更高 revision 覆盖掉历史轮次（旧实现的跨轮丢汇报根因）。
+                summary_event_id = resolve_thought_event_id(
+                    state["task_id"], iteration=int(state.get("iteration_count") or 0)
+                )
+
                 def _publish_summary(_task_id: str, text: str, revision: int) -> None:
                     self.agent_queue_manager.publish(
                         state["task_id"],
                         build_thought_progress_thought(
                             task_id=state["task_id"],
-                            event_id=resolve_thought_event_id(state["task_id"]),
+                            event_id=summary_event_id,
                             status=ProgressStatus.SUCCESS,
                             text=text,
                             revision=revision,
@@ -2886,7 +2895,7 @@ class FunctionCallAgent(BaseAgent):
 
                 schedule_turn_summary(
                     task_id=state["task_id"],
-                    event_id=resolve_thought_event_id(state["task_id"]),
+                    event_id=summary_event_id,
                     query=query,
                     plan_steps=plan_steps,
                     actions=narration_actions,

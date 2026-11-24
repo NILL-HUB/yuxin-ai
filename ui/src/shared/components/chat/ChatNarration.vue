@@ -40,9 +40,14 @@ const renderLine = (narration: Narration): string => {
   const summary = String(narration.summary || '').trim()
   if (kind === 'thought') {
     const text = String(narration.text || '').trim()
-    // 没有真实文本时不显示模板句（「我先理一下…」「我想清楚了」会显得机械），
-    // 进度反馈交给任务总览与工具卡。
-    if (!text) return ''
+    if (!text) {
+      // 模型这一轮没有前言/摘要（只有工具计划）：报一句「接下来用 X」，
+      // 让「干一段 → 汇报一句 → 再干一段」的节奏不断档（2026-11-25 用户反馈：
+      // 旧实现整条丢弃，多轮任务只剩最后一次汇报）。
+      // 没有下一步工具时才静默——「先理一下你的需求」这类空话仍然不显示。
+      const nextTool = String(narration.tool_label || '').trim()
+      return nextTool ? t('chat.narration.thoughtNext', { tool: nextTool }) : ''
+    }
     // 异步摘要已经是口语旁白，不再套「我想了一下：」前缀。
     if (String(narration.source || '') === 'async_summary') return text
     return t('chat.narration.thought', { text })
