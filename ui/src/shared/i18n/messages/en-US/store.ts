@@ -79,5 +79,6 @@ export default  {
       noTools: 'No tools',
       loadFailed: 'Failed to load MCP providers',
       detailLoadFailed: 'Failed to load MCP details',
+      detailTimeout: 'MCP details timed out — this service may need credentials or is unreachable; please check and retry',
     },
   }

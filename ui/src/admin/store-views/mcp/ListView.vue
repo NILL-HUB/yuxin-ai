@@ -180,14 +180,32 @@ const handleCategoryChange = async (category: string) => {
   await refreshProviders()
 }
 
+/** 详情加载超时（ms）：远程 MCP 需现场握手（凭证/网络），后端可能长时间 pending。 */
+const DETAIL_TIMEOUT_MS = 15000
+
 const loadProviderDetail = async (providerKey: string) => {
   detailLoading.value = true
   showDetailVisible.value = true
+  let timedOut = false
   try {
-    const res = await getPublicMcpProvider(providerKey, props.adminMode)
+    // Promise.race 兜底超时：不能让抽屉无限转圈（2026-11-24 实测：点 GitHub MCP
+    // 详情一直 loading，既无错误也无下一步）。原请求继续在后台完成，不影响后续重试。
+    const res = await Promise.race([
+      getPublicMcpProvider(providerKey, props.adminMode),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => {
+          timedOut = true
+          reject(new Error('detail-timeout'))
+        }, DETAIL_TIMEOUT_MS)
+      }),
+    ])
     activeProvider.value = res.data
   } catch (error: unknown) {
-    Message.error(getErrorMessage(error, t('store.mcp.detailLoadFailed')))
+    Message.error(
+      timedOut
+        ? t('store.mcp.detailTimeout')
+        : getErrorMessage(error, t('store.mcp.detailLoadFailed')),
+    )
     showDetailVisible.value = false
   } finally {
     detailLoading.value = false

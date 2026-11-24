@@ -79,5 +79,6 @@ export default  {
       noTools: '暂无工具',
       loadFailed: '加载 MCP 失败',
       detailLoadFailed: '加载 MCP 详情失败',
+      detailTimeout: 'MCP 详情加载超时：该服务可能需要先配置凭证或网络不可达，请检查后重试',
     },
   }

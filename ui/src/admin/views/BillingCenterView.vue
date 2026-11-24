@@ -20,8 +20,11 @@ type EventRow = { id: string; created_at: string; account_name: string; resource
 
 const group = ref<'model' | 'api'>('model')
 const loading = ref(false)
-const start = ref('')
-const end = ref('')
+const fmtDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+// 默认最近 7 天：此前 start/end 初始为空且不传范围，后端按极窄窗口统计 → 首屏
+// 恒为「暂无数据」，而同一批数据在成本面板（默认 7 天）有数百条（2026-11-24 实测 I-006）。
+const start = ref(fmtDate(new Date(new Date().getTime() - 6 * 86400000)))
+const end = ref(fmtDate(new Date()))
 const summary = ref<Summary | null>(null)
 const resources = ref<ResourceRow[]>([])
 const accounts = ref<AccountRow[]>([])
@@ -39,11 +42,10 @@ const rangeParams = computed(() => ({ ...(start.value ? { start: start.value } :
 
 const setPreset = (days: number | 'today') => {
   const now = new Date()
-  const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
   const from = new Date(now)
   if (days !== 'today') from.setDate(from.getDate() - days + 1)
-  start.value = fmt(from)
-  end.value = fmt(now)
+  start.value = fmtDate(from)
+  end.value = fmtDate(now)
   loadAll()
 }
 
