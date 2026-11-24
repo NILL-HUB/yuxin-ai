@@ -41,6 +41,7 @@ from internal.model import (
     MessageAgentThought,
     Account,
     ScheduleTask,
+    ScheduleTaskRun,
 )
 from internal.model.billing import CreditTransaction
 from internal.schema.conversation_schema import GetConversationMessagesWithPageReq
@@ -1381,6 +1382,12 @@ class ConversationService(BaseService):
         日期按**业务时区**分组（与调度时区同源），因为任务本身按业务时区触发，
         用 UTC 切分会把晚间执行划到前一天。
 
+        ``run_count`` / ``last_run_at`` **以 schedule_task_run 为准**，不以会话数：
+        reuse_task（复用同一会话）与 bound（写入指定会话）模式下多次执行共用一个
+        会话，按会话数会少算；bound 会话若还带着绑定前的历史消息，按会话数更会错算。
+        日期列表仍按**会话**归组——它是「点进去看那天的执行现场」的入口，共享会话
+        天然只有一条（全部执行都在其中），不需要也不应该拆成多天。
+
         Returns:
             任务卡列表，按最近执行时间倒序。每项含任务信息、执行次数与 ``dates``
             （``{date, count, latest_conversation_id}``，按日期倒序）。
@@ -1416,6 +1423,32 @@ class ConversationService(BaseService):
             .all()
         )
         task_map = {str(task.id): task for task in task_records}
+        # 执行次数**以 schedule_task_run 为准**：reuse_task/bound 模式下多次执行复用
+        # 同一个会话、bound 会话还可能带着任务创建前的历史消息，按会话数统计会
+        # 少算/错算（2026-11-24 上下文三模式）。单条聚合 SQL 取计数与最近执行时间。
+        run_stats: dict[str, tuple[int, object]] = {}
+        try:
+            stats_rows = (
+                self.db.session.query(
+                    ScheduleTaskRun.schedule_task_id,
+                    func.count(ScheduleTaskRun.id),
+                    func.max(ScheduleTaskRun.started_at),
+                )
+                .filter(
+                    ScheduleTaskRun.schedule_task_id.in_(
+                        [UUID(tid) for tid in task_ids]
+                    )
+                )
+                .group_by(ScheduleTaskRun.schedule_task_id)
+                .all()
+            )
+            run_stats = {
+                str(row[0]): (int(row[1] or 0), row[2]) for row in stats_rows
+            }
+        except Exception:
+            logger.warning(
+                "统计定时任务执行次数失败，回退按会话数统计", exc_info=True
+            )
 
         tz = _schedule_business_timezone()
         results: list[dict] = []
@@ -1439,6 +1472,9 @@ class ConversationService(BaseService):
                     }
                     continue
                 bucket["count"] += 1
+            run_count, last_run_started_at = run_stats.get(
+                task_id, (len(conversations), None)
+            )
             results.append(
                 {
                     "schedule_task_id": task_id,
@@ -1451,8 +1487,10 @@ class ConversationService(BaseService):
                         and getattr(task, "status", "") == ScheduleTaskStatus.ACTIVE.value
                     ),
                     "task_deleted": task is None,
-                    "run_count": len(conversations),
-                    "last_run_at": datetime_to_timestamp(conversations[0].created_at),
+                    "run_count": run_count,
+                    "last_run_at": datetime_to_timestamp(
+                        last_run_started_at or conversations[0].created_at
+                    ),
                     "dates": list(dates.values()),
                 }
             )

@@ -390,7 +390,7 @@ class TestExecutionLockReleasedAfterRun:
             service, "_create_run", lambda _t, **_kw: SimpleNamespace(id=uuid4())
         )
         monkeypatch.setattr(service, "_finish_run", lambda *a, **kw: None)
-        monkeypatch.setattr(service, "_run_assistant_chat", lambda _t: "ok")
+        monkeypatch.setattr(service, "_run_assistant_chat", lambda _t, **_kw: "ok")
 
         run = service.execute_task(task)
 
@@ -419,7 +419,7 @@ class TestExecutionLockReleasedAfterRun:
         )
         monkeypatch.setattr(service, "_finish_run", lambda *a, **kw: None)
 
-        def _boom(_t):
+        def _boom(_t, **_kw):
             raise RuntimeError("execution failed")
 
         monkeypatch.setattr(service, "_run_assistant_chat", _boom)

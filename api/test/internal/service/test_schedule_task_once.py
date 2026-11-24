@@ -38,9 +38,11 @@ class TestValidateOnceRunAt:
         result = service.validate_once_run_at("2099-01-01T15:00:00+08:00")
         assert result == datetime(2099, 1, 1, 7, 0, 0)
 
-    def test_accepts_naive_iso_as_utc(self, service):
+    def test_accepts_naive_iso_as_business_time(self, service):
+        # 无时区的 ISO 是用户本地时刻（业务时区 Asia/Shanghai），存储转 UTC：
+        # 15:00 CST → 07:00 UTC（2026-11-24 时区修正后的口径）
         result = service.validate_once_run_at("2099-01-01T15:00:00")
-        assert result == datetime(2099, 1, 1, 15, 0, 0)
+        assert result == datetime(2099, 1, 1, 7, 0, 0)
 
     def test_rejects_past_time(self, service):
         past = datetime.now(UTC).timestamp() - 3600

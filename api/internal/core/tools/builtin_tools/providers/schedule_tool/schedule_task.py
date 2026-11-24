@@ -26,6 +26,20 @@ VALID_TRIGGER_TYPES = ("cron", "interval", "once")
 VALID_INTERVAL_UNITS = ("minute", "hour", "day", "week", "month")
 
 
+def _context_modes() -> tuple[str, tuple[str, ...]]:
+    """执行上下文模式的**单一权威**取值（默认值, 可选集合），来自 ScheduleTaskService。
+
+    不在工具层复写一份字面量：模式集合、默认值与执行分支共用同一份定义，
+    避免「工具允许写入的值执行侧不认」。延迟导入避免工具目录加载时拉起服务依赖。
+    """
+    from internal.service.schedule_task_service import (
+        CONTEXT_MODE_ISOLATED,
+        CONTEXT_MODES,
+    )
+
+    return CONTEXT_MODE_ISOLATED, CONTEXT_MODES
+
+
 def _load_account(account_id: Any):
     """按账号 ID 加载真实 Account 实例，无法解析/不存在时返回 None。"""
     normalized = str(account_id or "").strip()
@@ -141,6 +155,25 @@ class CreateScheduledTaskInput(BaseModel):
             "单次执行时刻（ISO 8601，如 2026-10-12T09:00:00），仅在 trigger_type=once 时必填"
         ),
     )
+    context_mode: str = Field(
+        "",
+        description=(
+            "执行上下文模式，按用户意图选择，留空=isolated：\n"
+            "- isolated：每次执行新建独立会话（适合每日日报、每次要单独查看/汇报的结果）；\n"
+            "- reuse_task：首次执行后固定复用一个会话，后续在同一会话里延续上下文"
+            "（适合「持续巡检」「持续跟进」「每天在同一个对话里更新」这类需要连续上下文的）；\n"
+            "- bound：把结果写进指定的已有会话（用户说「就在这个会话里继续」「汇报到这个会话」时用），"
+            "需同时给 target_conversation_id，留空则默认用当前对话所在会话。\n"
+            "不确定时用 isolated。"
+        ),
+    )
+    target_conversation_id: str = Field(
+        "",
+        description=(
+            "bound 模式必填：目标会话 id；模型可从当前对话上下文取（工具会自动带上当前会话）。"
+            "reuse_task 模式可留空（首次执行自动创建并记住会话）；isolated 模式不要传。"
+        ),
+    )
     description: str = Field("", description="任务备注，可选")
 
 
@@ -149,12 +182,19 @@ class CreateScheduledTaskTool(BaseTool):
 
     name: str = "create_scheduled_task"
     description: str = (
-        "当用户要求「每天/每周/每月定时做某事」「到点提醒我」「N 小时后执行」时调用，"
+        "当用户要求「每天/每周/每月定时做某事」「到点提醒我」「N 小时后执行」「帮我盯着并汇报」时调用，"
         "为用户创建定时任务。支持 cron 表达式、固定间隔（分钟/小时/天/周/月）与单次执行；"
         "任务到点后由助手自动执行 prompt 描述的需求。"
+        "context_mode 决定每次执行用哪个会话，需按用户意图选择："
+        "日报/按次汇报用 isolated（默认）；需要跨次延续上下文的持续巡检/跟进用 reuse_task；"
+        "用户说「就在这个会话里继续/汇报到这个会话」用 bound。"
     )
     args_schema: type[BaseModel] = CreateScheduledTaskInput
     account_id: str = ""
+    # 当前对话所在的会话 id（运行时由工具装配上下文注入）：bound 模式未显式指定
+    # target_conversation_id 时默认落到当前会话——模型本身看不到会话 UUID，
+    # 靠它在「就在这个会话里继续」时真正绑到用户眼前这条对话。
+    conversation_id: str = ""
 
     def _run(
         self,
@@ -169,6 +209,8 @@ class CreateScheduledTaskTool(BaseTool):
         interval_day_of_week: int = -1,
         interval_day_of_month: int = -1,
         run_at: str = "",
+        context_mode: str = "",
+        target_conversation_id: str = "",
         description: str = "",
         **kwargs: Any,
     ) -> str:
@@ -217,6 +259,38 @@ class CreateScheduledTaskTool(BaseTool):
             if not normalized_run_at:
                 return _fail("单次任务必须提供 run_at（ISO 8601 时刻，如 2026-10-12T09:00:00）")
 
+        # 上下文模式：模型给出非法值时回退 isolated 并提示（不阻塞创建）；
+        # bound 缺目标会话时用当前对话兜底，仍取不到则明确报错。
+        default_mode, valid_modes = _context_modes()
+        normalized_context_mode = str(context_mode or "").strip().lower()
+        context_warning = ""
+        if not normalized_context_mode:
+            normalized_context_mode = default_mode
+        elif normalized_context_mode not in valid_modes:
+            context_warning = (
+                f"不支持的上下文模式「{context_mode}」，已按 {default_mode}（每次新会话）创建；"
+                f"可选：{list(valid_modes)}"
+            )
+            normalized_context_mode = default_mode
+
+        normalized_target_conversation_id = str(target_conversation_id or "").strip()
+        current_conversation_id = str(
+            kwargs.get("conversation_id") or self.conversation_id or ""
+        ).strip()
+        if normalized_context_mode == "bound" and not normalized_target_conversation_id:
+            # 「就在这个会话里继续」：模型不知道会话 UUID，默认落到当前对话会话
+            normalized_target_conversation_id = current_conversation_id
+            if not normalized_target_conversation_id:
+                return _fail(
+                    "bound（汇报到指定会话）需要 target_conversation_id："
+                    "请从当前对话取会话 id，或把 context_mode 改为 reuse_task / isolated"
+                )
+        if normalized_target_conversation_id and normalized_context_mode == default_mode:
+            return _fail(
+                "传了 target_conversation_id 但 context_mode=isolated 语义冲突："
+                "要复用会话请设 context_mode=reuse_task，要汇报到指定会话请设 bound"
+            )
+
         account_id = str(kwargs.get("account_id") or self.account_id or "").strip()
         if not account_id:
             return _fail("缺少当前账号信息，无法创建定时任务")
@@ -236,6 +310,8 @@ class CreateScheduledTaskTool(BaseTool):
                 trigger_type=normalized_trigger,
                 interval_config=interval_config,
                 run_at=normalized_run_at or None,
+                context_mode=normalized_context_mode,
+                target_conversation_id=normalized_target_conversation_id or None,
             )
         except Exception as exc:
             logger.warning(
@@ -252,6 +328,13 @@ class CreateScheduledTaskTool(BaseTool):
                 "cron_expression": getattr(task, "cron_expression", "") or "",
                 "schedule_text": getattr(task, "cron_humanized", "") or "",
                 "next_run_at": str(getattr(task, "next_run_at", "") or ""),
+                "context_mode": normalized_context_mode,
+                "target_conversation_id": str(
+                    getattr(task, "target_conversation_id", "")
+                    or normalized_target_conversation_id
+                    or ""
+                ),
+                **({"warning": context_warning} if context_warning else {}),
                 "message": "定时任务已创建，可在「定时任务」页查看或调整",
             },
             ensure_ascii=False,
@@ -322,6 +405,7 @@ class ListScheduledTasksTool(BaseTool):
                     "prompt": (getattr(task, "prompt", "") or "")[:200],
                     "trigger_type": getattr(task, "trigger_type", "") or "",
                     "schedule_text": getattr(task, "cron_humanized", "") or "",
+                    "context_mode": getattr(task, "context_mode", "") or "isolated",
                     "status": task_status,
                     "next_run_at": str(getattr(task, "next_run_at", "") or ""),
                 }
@@ -346,6 +430,17 @@ class UpdateScheduledTaskInput(BaseModel):
     enabled: bool | None = Field(
         None, description="启用/停用该任务；留空表示不改"
     )
+    context_mode: str = Field(
+        "",
+        description=(
+            "改成新的上下文模式（isolated/reuse_task/bound），留空表示不改。"
+            "isolated=每次新会话；reuse_task=复用同一会话；bound=汇报到 target_conversation_id 指定会话"
+        ),
+    )
+    target_conversation_id: str = Field(
+        "",
+        description="bound 模式的目标会话 id；留空表示不改/默认当前对话会话（仅 context_mode=bound 时有意义）",
+    )
 
 
 class UpdateScheduledTaskTool(BaseTool):
@@ -361,6 +456,8 @@ class UpdateScheduledTaskTool(BaseTool):
     )
     args_schema: type[BaseModel] = UpdateScheduledTaskInput
     account_id: str = ""
+    # 当前对话会话 id（装配上下文注入）：改 bound 且未给目标时默认落到当前会话
+    conversation_id: str = ""
 
     def _run(
         self,
@@ -369,6 +466,8 @@ class UpdateScheduledTaskTool(BaseTool):
         prompt: str = "",
         cron_expression: str = "",
         enabled: bool | None = None,
+        context_mode: str = "",
+        target_conversation_id: str = "",
         **kwargs: Any,
     ) -> str:
         def _fail(message: str) -> str:
@@ -395,6 +494,25 @@ class UpdateScheduledTaskTool(BaseTool):
             updates["cron_expression"] = normalized_cron
         if enabled is not None:
             updates["enabled"] = bool(enabled)
+        normalized_context_mode = str(context_mode or "").strip().lower()
+        normalized_target_conversation_id = str(target_conversation_id or "").strip()
+        if normalized_context_mode:
+            _, valid_modes = _context_modes()
+            if normalized_context_mode not in valid_modes:
+                return _fail(
+                    f"不支持的上下文模式：{normalized_context_mode}，"
+                    f"可选：{list(valid_modes)}"
+                )
+            updates["context_mode"] = normalized_context_mode
+            if (
+                normalized_context_mode == "bound"
+                and not normalized_target_conversation_id
+            ):
+                normalized_target_conversation_id = str(
+                    kwargs.get("conversation_id") or self.conversation_id or ""
+                ).strip()
+        if normalized_target_conversation_id:
+            updates["target_conversation_id"] = normalized_target_conversation_id
         if not updates:
             return _fail("没有需要修改的字段：请给出新的名称、内容、cron 或启用状态")
 
@@ -409,6 +527,10 @@ class UpdateScheduledTaskTool(BaseTool):
                 "cron_expression": getattr(task, "cron_expression", "") or "",
                 "cron_humanized": getattr(task, "cron_humanized", "") or "",
                 "enabled": bool(getattr(task, "enabled", False)),
+                "context_mode": getattr(task, "context_mode", "") or "isolated",
+                "target_conversation_id": str(
+                    getattr(task, "target_conversation_id", "") or ""
+                ),
                 # 撤销恢复要连下次执行时间一起回到改前口径
                 "next_run_at": str(getattr(task, "next_run_at", "") or ""),
             }
@@ -441,6 +563,10 @@ class UpdateScheduledTaskTool(BaseTool):
             "cron_expression": getattr(updated, "cron_expression", "") or "",
             "cron_humanized": getattr(updated, "cron_humanized", "") or "",
             "enabled": bool(getattr(updated, "enabled", False)),
+            "context_mode": getattr(updated, "context_mode", "") or "isolated",
+            "target_conversation_id": str(
+                getattr(updated, "target_conversation_id", "") or ""
+            ),
             "next_run_at": str(getattr(updated, "next_run_at", "") or ""),
         }
         return json.dumps(
@@ -455,6 +581,8 @@ class UpdateScheduledTaskTool(BaseTool):
         prompt: str = "",
         cron_expression: str = "",
         enabled: bool | None = None,
+        context_mode: str = "",
+        target_conversation_id: str = "",
         **kwargs: Any,
     ) -> str:
         return self._run(
@@ -463,6 +591,8 @@ class UpdateScheduledTaskTool(BaseTool):
             prompt=prompt,
             cron_expression=cron_expression,
             enabled=enabled,
+            context_mode=context_mode,
+            target_conversation_id=target_conversation_id,
             **kwargs,
         )
 
@@ -471,6 +601,7 @@ def create_scheduled_task(**kwargs: Any) -> BaseTool:
     """工厂函数：返回创建定时任务的 LangChain 工具。"""
     return CreateScheduledTaskTool(
         account_id=str(kwargs.get("account_id") or "").strip(),
+        conversation_id=str(kwargs.get("conversation_id") or "").strip(),
     )
 
 
@@ -485,4 +616,5 @@ def update_scheduled_task(**kwargs: Any) -> BaseTool:
     """工厂函数：返回修改定时任务的 LangChain 工具。"""
     return UpdateScheduledTaskTool(
         account_id=str(kwargs.get("account_id") or "").strip(),
+        conversation_id=str(kwargs.get("conversation_id") or "").strip(),
     )

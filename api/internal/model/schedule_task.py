@@ -50,6 +50,19 @@ class ScheduleTask(Base):
     description = Column(String(512), nullable=False, server_default=text("''::character varying"))
     # 执行位置：NULL=云端（默认）；非空=指定桌面设备（与会话 desktop_device_id 同语义）
     desktop_device_id = Column(String(128), nullable=True)
+    # 执行上下文模式（isolated/reuse_task/bound，语义见 ScheduleTaskService.CONTEXT_MODES）：
+    # isolated=每次执行新建会话；reuse_task=复用 target_conversation_id 指向的会话，
+    # 首次执行后写回；bound=汇报到指定的 target_conversation_id 会话。
+    context_mode = Column(
+        String(16), nullable=False, server_default=text("'isolated'::character varying")
+    )
+    # 目标会话（reuse_task 首次执行后写回 / bound 创建时指定）；会话被删除时 FK 置空，
+    # 执行侧按「目标不可用」降级处理（reuse_task 新建并重新写回，bound 降级为独立会话）。
+    target_conversation_id = Column(
+        UUID,
+        ForeignKey("conversation.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     context = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     run_count = Column(Integer, nullable=False, server_default=text("0"))
     last_run_at = Column(DateTime, nullable=True)

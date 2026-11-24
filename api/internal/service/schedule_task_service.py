@@ -5,15 +5,17 @@ import os
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
 from injector import inject
 from sqlalchemy import desc
 
+from internal.entity.conversation_entity import InvokeFrom
 from internal.entity.schedule_task_entity import ScheduleTaskStatus
 from internal.exception import FailException, NotFoundException
-from internal.model import Account, ScheduleTask, ScheduleTaskRun
+from internal.model import Account, Conversation, ScheduleTask, ScheduleTaskRun
 from internal.service.base_service import BaseService
 from pkg.password import PASSWORD_HASH_VERSION_CURRENT, hash_password
 from pkg.sqlalchemy import SQLAlchemy
@@ -50,6 +52,26 @@ TASK_TYPES = (
     TASK_TYPE_ADMIN_AGENT_CHAT,
 )
 
+# 执行上下文模式（2026-11-24，见 migration 9e2a4f6b8c1d）：
+# - isolated：每次执行新建独立会话（日报/按次汇报，默认）；
+# - reuse_task：首次执行后把会话 id 写回 target_conversation_id，后续复用同一会话
+#   （巡检/持续跟进，上下文延续）；
+# - bound：执行结果写入创建时指定的 target_conversation_id 会话（「就在这个会话里继续」）。
+CONTEXT_MODE_ISOLATED = "isolated"
+CONTEXT_MODE_REUSE_TASK = "reuse_task"
+CONTEXT_MODE_BOUND = "bound"
+CONTEXT_MODES = (
+    CONTEXT_MODE_ISOLATED,
+    CONTEXT_MODE_REUSE_TASK,
+    CONTEXT_MODE_BOUND,
+)
+# 定时任务可写入的会话来源（与 AssistantAgentService 续聊放开的集合一致）：助手主会话 /
+# 定时任务会话。其他来源（web_app/debugger/service_api）的会话不接受定时任务汇报。
+CONTEXT_TARGET_INVOKE_FROM = (
+    InvokeFrom.ASSISTANT_AGENT.value,
+    InvokeFrom.SCHEDULE.value,
+)
+
 # 间隔单位
 INTERVAL_UNIT_MONTH = "month"
 INTERVAL_UNIT_WEEK = "week"
@@ -63,6 +85,16 @@ WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "�
 
 def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def normalize_context_mode(value) -> str:
+    """把任意外部取值归一为合法上下文模式；非法/空值回退 isolated。
+
+    - 服务层落库前用 ``_validate_context_binding`` 严格校验（非法直接报错）；
+    - 执行侧读取历史/异常数据时用本函数容错（存量行默认 isolated）。
+    """
+    mode = str(value or "").strip().lower()
+    return mode if mode in CONTEXT_MODES else CONTEXT_MODE_ISOLATED
 
 
 def _app_timezone() -> ZoneInfo:
@@ -362,6 +394,8 @@ class ScheduleTaskService(BaseService):
         admin_user_id=None,
         admin_agent_chat: bool = True,
         desktop_device_id: str | None = None,
+        context_mode: str = CONTEXT_MODE_ISOLATED,
+        target_conversation_id=None,
     ) -> ScheduleTask:
         trigger_type = trigger_type or TRIGGER_TYPE_CRON
         if trigger_type not in TRIGGER_TYPES:
@@ -420,6 +454,21 @@ class ScheduleTaskService(BaseService):
             normalized_task_type = task_type if task_type in TASK_TYPES else TASK_TYPE_ASSISTANT_CHAT
         if normalized_task_type not in TASK_TYPES:
             normalized_task_type = TASK_TYPE_ASSISTANT_CHAT
+        normalized_context_mode, normalized_target_conversation_id = (
+            self._validate_context_binding(
+                account_id=account_id,
+                context_mode=context_mode,
+                target_conversation_id=target_conversation_id,
+                owner_type=owner_type,
+            )
+        )
+        if (
+            normalized_context_mode != CONTEXT_MODE_ISOLATED
+            and normalized_task_type != TASK_TYPE_ASSISTANT_CHAT
+        ):
+            # 复用/绑定会话只对「通用助手对话」有意义：应用执行不写助手会话，
+            # 放行只会得到一份永远不生效的配置。
+            raise FailException("只有通用助手任务支持「复用会话/汇报到指定会话」的上下文模式")
         return self.create(
             ScheduleTask,
             account_id=account_id,
@@ -431,6 +480,8 @@ class ScheduleTaskService(BaseService):
             task_type=normalized_task_type,
             input_params=input_params or {},
             desktop_device_id=normalized_device_id,
+            context_mode=normalized_context_mode,
+            target_conversation_id=normalized_target_conversation_id,
             trigger_type=trigger_type,
             cron_expression=cron_expression,
             cron_humanized=humanized,
@@ -489,6 +540,8 @@ class ScheduleTaskService(BaseService):
         admin_agent_id=None,
         admin_user_id=None,
         desktop_device_id=None,
+        context_mode=None,
+        target_conversation_id=None,
     ) -> ScheduleTask:
         task = self.get_task(task_id, account, owner_type=owner_type)
         updates = {}
@@ -534,6 +587,40 @@ class ScheduleTaskService(BaseService):
         if enabled is not None:
             updates["enabled"] = enabled
             updates["status"] = ScheduleTaskStatus.ACTIVE.value if enabled else ScheduleTaskStatus.PAUSED.value
+        if context_mode is not None or target_conversation_id is not None:
+            current_mode = normalize_context_mode(
+                getattr(task, "context_mode", CONTEXT_MODE_ISOLATED)
+            )
+            if (
+                target_conversation_id is not None
+                and context_mode is None
+                and current_mode == CONTEXT_MODE_ISOLATED
+            ):
+                # 只给目标会话不给模式 = 语义不明（是复用还是限定？），让调用方明确选择，
+                # 避免"传了 target 却被 isolated 静默清空"的困惑。
+                raise FailException(
+                    "指定目标会话时请同时设置 context_mode=reuse_task（复用同一会话）"
+                    "或 bound（汇报到指定会话）"
+                )
+            normalized_mode, normalized_target = self._validate_context_binding(
+                account_id=task.account_id,
+                context_mode=context_mode if context_mode is not None else current_mode,
+                target_conversation_id=target_conversation_id,
+                existing_target=getattr(task, "target_conversation_id", None),
+                owner_type=owner_type,
+            )
+            effective_task_type = updates.get("task_type") or getattr(
+                task, "task_type", TASK_TYPE_ASSISTANT_CHAT
+            )
+            if (
+                normalized_mode != CONTEXT_MODE_ISOLATED
+                and effective_task_type != TASK_TYPE_ASSISTANT_CHAT
+            ):
+                raise FailException(
+                    "只有通用助手任务支持「复用会话/汇报到指定会话」的上下文模式"
+                )
+            updates["context_mode"] = normalized_mode
+            updates["target_conversation_id"] = normalized_target
         trigger_type_changed = trigger_type is not None and trigger_type != task.trigger_type
         final_trigger_type = trigger_type or task.trigger_type
         if final_trigger_type not in TRIGGER_TYPES:
@@ -572,6 +659,67 @@ class ScheduleTaskService(BaseService):
         if not updates:
             return task
         return self.update(task, **updates)
+
+    def _validate_context_binding(
+        self,
+        *,
+        account_id,
+        context_mode,
+        target_conversation_id,
+        existing_target=None,
+        owner_type: str = "user",
+    ) -> tuple[str, object | None]:
+        """校验上下文模式与目标会话，返回 ``(context_mode, target_conversation_id)``。
+
+        规则（与迁移 9e2a4f6b8c1d / 工具参数描述一致）：
+        - 模式必须 ∈ {isolated, reuse_task, bound}，空值按 isolated；
+        - isolated 不接受目标会话（历史绑定一并清空，避免残留无效 FK）；
+        - bound 必须有目标会话；
+        - 目标会话必须存在、未删除、归属当前账号，且来源是助手会话/定时任务会话
+          （其他来源的会话在 AssistantAgentService 侧会被拒绝续写，提前拦截更可读）。
+        """
+        mode = str(context_mode or "").strip().lower() or CONTEXT_MODE_ISOLATED
+        if mode not in CONTEXT_MODES:
+            raise FailException(
+                "上下文模式不合法，可选：isolated（每次新会话）/ "
+                "reuse_task（复用同一会话）/ bound（汇报到指定会话）"
+            )
+        if owner_type != "user" and mode != CONTEXT_MODE_ISOLATED:
+            raise FailException("平台级任务不支持复用或绑定用户会话")
+        if mode == CONTEXT_MODE_ISOLATED:
+            return mode, None
+
+        target = (
+            target_conversation_id
+            if target_conversation_id not in (None, "")
+            else existing_target
+        )
+        if target in (None, ""):
+            if mode == CONTEXT_MODE_BOUND:
+                raise FailException("bound（汇报到指定会话）需要同时指定目标会话")
+            return mode, None
+
+        try:
+            target_uuid = UUID(str(target))
+        except (TypeError, ValueError, AttributeError):
+            raise FailException("目标会话 id 格式不正确（需要 UUID）")
+        conversation = (
+            self.db.session.query(Conversation)
+            .filter(
+                Conversation.id == target_uuid,
+                Conversation.created_by == account_id,
+                Conversation.is_deleted == False,  # noqa: E712 - SQLAlchemy 表达式
+            )
+            .one_or_none()
+        )
+        if conversation is None:
+            raise FailException("目标会话不存在、已删除或不属于当前账号")
+        if bool(getattr(conversation, "is_deleted", False)):
+            # SQL 已过滤软删除；这里再兜一层，防只读副本/替身返回已删除会话
+            raise FailException("目标会话不存在、已删除或不属于当前账号")
+        if conversation.invoke_from not in CONTEXT_TARGET_INVOKE_FROM:
+            raise FailException("目标会话不是助手会话，无法用于定时任务汇报")
+        return mode, conversation.id
 
     def _validate_bound_app(self, app_id, account_id, owner_type: str):
         """校验定时任务绑定的应用：仅允许绑定归属账号（或平台）下的应用。"""

@@ -741,7 +741,7 @@ ConductorService.plan
 
 #### 13.3.2 定时任务会话的归属、聚合与续聊（2026-10-12）
 
-> **现状说明**：每次定时任务执行都会新建一条 `invoke_from='schedule'` 的独立会话（承载编排链的消息落库与计费）。此前**会话与任务之间没有任何关联**——`schedule_task_run.message_id` 列存在却从未写入、也没有 `conversation_id`，`conversation` 也无任务字段，于是这些会话只能逐条堆在会话列表里、无法归属到任务，且前端对 `invoke_from='schedule'` **无条件拦截打开**（提示"不可打开"），实测单账号可达数十条。
+> **现状说明**：每次定时任务执行都会新建一条 `invoke_from='schedule'` 的独立会话（承载编排链的消息落库与计费；2026-11-24 起 `reuse_task`/`bound` 模式可复用或指定会话，见 §13.3.3）。此前**会话与任务之间没有任何关联**——`schedule_task_run.message_id` 列存在却从未写入、也没有 `conversation_id`，`conversation` 也无任务字段，于是这些会话只能逐条堆在会话列表里、无法归属到任务，且前端对 `invoke_from='schedule'` **无条件拦截打开**（提示"不可打开"），实测单账号可达数十条。
 
 **数据关联**（迁移 `c9d0e1f2a3b5`）：`conversation` 增两列 —— `schedule_task_id`（任务归属，聚合与"点进任务"的主键）与 `schedule_trigger_type`（**触发类型快照**）。快照为何必须冗余：`once` 任务执行后任务与运行记录会被**物理删除**（进回收站 7 天），届时 JOIN 不到任务、无法再判断来源类型，而"单次任务不进列表"恰恰依赖该判断。索引 `conversation_schedule_task_idx(created_by, invoke_from, schedule_task_id)`。**不加** `schedule_task_run.conversation_id`：会话侧已自包含，双写会造出两份可漂移的关联。
 
@@ -749,7 +749,7 @@ ConductorService.plan
 
 | 能力 | 实现 | 要点 |
 | --- | --- | --- |
-| 按任务聚合 | `GET /conversations/schedule-groups`（`ConversationService.list_schedule_groups`） | 过滤三条件：有 `schedule_task_id`、`trigger_type <> 'once'`（**单次任务不进列表**）、未删除；返回任务名/频率/是否仍启用/执行次数/最近执行 + **按业务时区分组**的日期列表（每天 count + 当天最近会话 id） |
+| 按任务聚合 | `GET /conversations/schedule-groups`（`ConversationService.list_schedule_groups`） | 过滤三条件：有 `schedule_task_id`、`trigger_type <> 'once'`（**单次任务不进列表**）、未删除；返回任务名/频率/是否仍启用/执行次数/最近执行 + **按业务时区分组**的日期列表（每天 count + 当天最近会话 id）。`run_count` / `last_run_at` **以 `schedule_task_run` 为准**（一条聚合 SQL 计数），不按会话数——共享会话模式下多次执行共用一个会话，按会话数会少算（见 §13.3.3） |
 | 某天执行明细 | `GET /conversations/schedule-groups/<task_id>/runs?date=` | 含 `conversation_id`（前端据此进入上下文续聊）+ 问/答摘要；消息批量取，无 N+1 |
 | 日期切分时区 | 复用 `schedule_task_service._app_timezone()` | 与调度同源；用 UTC 切分会把晚间执行划到前一天 |
 | 历史孤儿 | 迁移**不回溯** | 改造前 270 条会话两列为 NULL → 不进聚合列表；`/conversations/recent` 与搜索亦不再返回逐条 schedule 会话（改由任务卡承载）。数据保留、不删除 |
@@ -761,6 +761,30 @@ ConductorService.plan
 - **`sync_active` 仅对助手主会话生效**：定时任务会话是执行现场，不得改写账号的当前助手会话指针（否则用户续聊一次、回首页就落进定时会话）。
 
 **改进任务**：新增 builtin 工具 `update_scheduled_task`（`schedule_tool`，服务层 `ScheduleTaskService.update_task` 早已齐备，此前只缺工具入口）——支持改 `name` / `prompt` / `cron_expression` / `enabled`；**只传显式给出的字段**（未提到的字段不得被清空）；cron 复用创建工具的归一入口；返回 `before/after` 供 Agent 复述"改前 → 改后"。工具描述内置纪律：改前先 `list_scheduled_tasks` 确认目标。
+
+#### 13.3.3 定时任务执行上下文三模式（2026-11-24）
+
+> **现状说明**：此前每次执行都由 `_create_schedule_conversation` 新建独立会话，上下文完全不延续（巡检类任务每天从零开始），也无法把结果汇报到用户指定会话。迁移 `9e2a4f6b8c1d` 给 `schedule_task` 增两列：`context_mode varchar(16) NOT NULL DEFAULT 'isolated'`、`target_conversation_id uuid NULL`（FK `conversation.id` ON DELETE SET NULL）。模式**由模型按用户意图在创建任务时选择**（定时任务均为模型辅助创建），工具参数描述里写清三种场景。
+
+| 模式 | 语义 | 执行分支（`ScheduleExecutionService._resolve_context_conversation`） |
+| --- | --- | --- |
+| `isolated`（默认） | 每次执行新建独立会话（日报/按次汇报） | 每次 `_create_schedule_conversation` |
+| `reuse_task` | 复用同一固定会话，上下文延续（巡检/持续跟进） | `target_conversation_id` 有效且会话未删除 → 复用；否则新建并**写回任务**（下次复用）。复用会话的执行位置随 `schedule_task.desktop_device_id` 同步 |
+| `bound` | 汇报到指定会话（「就在这个会话里继续」） | 用 `target_conversation_id`；会话不存在/已删除 → **降级为 isolated 执行**并写进 `schedule_task_run.result_data`（`context_degraded` + `context_note`），不整轮失败 |
+
+**校验（`ScheduleTaskService._validate_context_binding`，create/update 共用）**：模式必须 ∈ 三值（非法直接报错，工具侧对非法值回退 isolated 并提示）；`bound` 必须有目标会话；目标会话必须存在、未删除、归属当前账号，且 `invoke_from ∈ {assistant_agent, schedule}`（其他来源会话在续写入参会话侧会被拒）；`isolated` 清空目标会话；平台级（`owner_type=admin`）任务只允许 isolated。
+
+**入口**：`create_scheduled_task` / `update_scheduled_task` 新增 `context_mode` 与 `target_conversation_id` 参数；工具实例由装配上下文注入当前 `conversation_id`，`bound` 未显式给目标时默认落到当前对话会话（模型看不到会话 UUID）。
+
+**并发与消息交错**（共享会话 `reuse_task`/`bound`）：
+
+- 会话级 Redis 锁 `schedule_conversation_lock:<conversation_id>`（8h TTL）串行化**定时任务之间**对同一会话的写入；拿不到锁本次降级独立会话并留痕；
+- 写入前检查 `ChatRunService.get_active_for_conversation`：用户正在该会话里对话时本次让路（降级独立会话并留痕），不阻塞 worker；
+- 答案读取按**本轮执行 query 精确匹配** Message（`Message.query == build_schedule_execution_query(...)`），共享会话里不会误取用户/其他任务的消息；找不到才回退「执行开始后最新一条」；
+- 执行后恢复账号助手会话指针时**条件还原**（仅当指针仍指向本次使用会话），避免踩掉用户执行期间切换的新会话指针；
+- 残留风险：用户消息与定时执行仍可能在同一秒内交错（用户对话路径不持有该锁），调度侧只保证自身串行与答案归属正确。
+
+**聚合兼容**：`reuse_task` 会话的 `schedule_task_id` 保持不变；`bound` 到普通助手会话时该会话不是 schedule 来源，不会出现在 `/conversations/schedule-groups` 任务卡里（任务仍在「定时任务」页可见，结果直接落在绑定会话本身）。
 
 ### 13.4 硬约束校验与回退
 

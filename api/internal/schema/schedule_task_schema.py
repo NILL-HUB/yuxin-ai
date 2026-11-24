@@ -25,6 +25,9 @@ class ScheduleTaskResp(Schema):
     status = fields.String(dump_default="")
     description = fields.String(dump_default="")
     desktop_device_id = fields.String(allow_none=True, dump_default=None)
+    # 执行上下文模式（isolated/reuse_task/bound）与绑定会话，语义见 ScheduleTaskService
+    context_mode = fields.String(dump_default="isolated")
+    target_conversation_id = fields.UUID(allow_none=True, dump_default=None)
     run_count = fields.Integer(dump_default=0)
     last_run_at = fields.Integer(allow_none=True)
     last_run_status = fields.String(allow_none=True)
@@ -44,6 +47,8 @@ class ScheduleTaskResp(Schema):
             "task_type": data.task_type or "assistant_chat",
             "input_params": data.input_params or {},
             "desktop_device_id": getattr(data, "desktop_device_id", None),
+            "context_mode": getattr(data, "context_mode", "") or "isolated",
+            "target_conversation_id": getattr(data, "target_conversation_id", None),
             "trigger_type": data.trigger_type or "cron",
             "cron_expression": data.cron_expression,
             "cron_humanized": data.cron_humanized,

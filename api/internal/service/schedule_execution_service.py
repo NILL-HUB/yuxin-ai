@@ -17,6 +17,12 @@ from internal.lib.task_query_display import build_schedule_execution_query
 from internal.model import Account, Conversation, Message, ScheduleTask, ScheduleTaskRun
 from internal.service.base_service import BaseService
 from internal.service.assistant_agent_resolver import resolve_assistant_agent_app_id
+from internal.service.schedule_task_service import (
+    CONTEXT_MODE_ISOLATED,
+    CONTEXT_MODE_REUSE_TASK,
+    CONTEXT_TARGET_INVOKE_FROM,
+    normalize_context_mode,
+)
 from internal.service.work_item_service import (
     KIND_SCHEDULE_RUN,
     STATE_DONE,
@@ -42,6 +48,17 @@ _LOCK_RENEW_INTERVAL_SECONDS = 60
 _MAX_CONCURRENT_RUNS_PER_ACCOUNT = 10
 _MAX_CONSECUTIVE_FAILURES = 5
 _SUMMARY_MAX_LENGTH = 2000
+
+# 共享会话写入锁（reuse_task/bound 模式）：同一会话同时只允许一个定时任务往里写。
+# 任务级锁只防同一任务重入，挡不住「两个任务都绑到同一会话」或「绑定会话恰好被
+# 另一个任务复用」，故按会话再加一把锁；拿不到锁时本次降级为独立会话，不阻塞 worker。
+_CONVERSATION_LOCK_KEY_PREFIX = "schedule_conversation_lock:"
+# 降级原因 → 用户可读说明（写入 run.result_data，供运行详情展示与排查）
+_CONTEXT_DEGRADE_NOTES = {
+    "target_conversation_missing": "目标会话不存在或已删除，本次结果已写入独立会话",
+    "conversation_busy": "目标会话正在被对话使用，本次结果已写入独立会话",
+    "conversation_locked": "目标会话正被其他定时任务写入，本次结果已写入独立会话",
+}
 
 
 def _utcnow_naive() -> datetime:
@@ -179,7 +196,7 @@ class ScheduleExecutionService(BaseService):
                 elif schedule_task.task_type == "app_execution" and schedule_task.app_id:
                     answer = self._run_bound_app(schedule_task)
                 else:
-                    answer = self._run_assistant_chat(schedule_task)
+                    answer = self._run_assistant_chat(schedule_task, schedule_run=run)
                 self._finish_run(run, schedule_task, success=True, summary=answer[:_SUMMARY_MAX_LENGTH])
             except Exception as exc:
                 logger.exception("定时任务执行失败 schedule_task_id=%s", schedule_task.id)
@@ -430,7 +447,9 @@ end
                 continue
         return "".join(answer_parts) or ""
 
-    def _run_assistant_chat(self, schedule_task: ScheduleTask) -> str:
+    def _run_assistant_chat(
+        self, schedule_task: ScheduleTask, *, schedule_run: ScheduleTaskRun | None = None
+    ) -> str:
         """以任务归属用户身份走 AssistantAgentService.chat 完整编排链，返回最终回答。
 
         执行策略：直接同步迭代 chat 生成器直至自然完成，不设硬超时。
@@ -439,6 +458,11 @@ end
         会让主线程放弃后 Agent 仍在后台空转，属于缺陷。长任务由
         schedule_tasks 的「扫描/执行解耦」保证不阻塞每分钟扫描，
         由 Redis 锁保证不重入，由每用户并发上限防止单用户任务泛滥。
+
+        会话选取按 ``context_mode``（见 ``_resolve_context_conversation``）：
+        isolated=每次新会话；reuse_task=复用同一会话（首次写回）；bound=指定会话。
+        共享会话（reuse_task/bound）额外加会话级锁并检查用户是否正在对话——
+        后者命中时本次降级为独立会话，避免和用户正在进行的回答交错写入。
         """
         from internal.schema.assistant_agent_schema import AssistantAgentChat
         from internal.service.assistant_agent_service import AssistantAgentService
@@ -447,15 +471,31 @@ end
         if account is None:
             raise NotFoundException("任务归属用户不存在")
 
-        # 定时任务使用独立会话执行，避免污染用户真实会话
-        conversation = self._create_schedule_conversation(account, schedule_task)
+        mode, conversation, degraded_reason = self._resolve_context_conversation(
+            account, schedule_task
+        )
+        conversation_lock_token = None
+        if not degraded_reason and mode != CONTEXT_MODE_ISOLATED:
+            conversation_lock_token, guard_reason = self._guard_shared_conversation(
+                conversation
+            )
+            if guard_reason:
+                # 共享会话暂不可写：本次写独立会话（不整轮失败），在 run 记录里留痕
+                conversation = self._create_schedule_conversation(account, schedule_task)
+                degraded_reason = guard_reason
+        self._note_context_run(schedule_run, mode, conversation, degraded_reason)
+
+        execution_query = build_schedule_execution_query(
+            schedule_task.prompt, current_time=format_current_time()
+        )
         original_conversation_id = account.assistant_agent_conversation_id
+        started_at = _utcnow_naive()
         try:
             assistant_service = current_app.injector.get(AssistantAgentService)
 
             # 构造请求对象（非流式场景：直接填充 form 字段）
             req = AssistantAgentChat()
-            req.query.data = build_schedule_execution_query(schedule_task.prompt, current_time=format_current_time())
+            req.query.data = execution_query
             req.conversation_id.data = str(conversation.id)
             req.image_urls.data = []
             req.reasoning_effort.data = ""
@@ -469,21 +509,255 @@ end
             ):
                 pass
 
-            # 从独立会话最新 Message 读取最终答案
+            # 从会话读取本次执行的 Message 取答案（按本轮 query 精确定位，
+            # 共享会话里同时有用户消息时不会误取别人的回答）
+            return self._read_schedule_answer(
+                conversation.id, execution_query, started_at=started_at
+            )
+        finally:
+            if conversation_lock_token:
+                try:
+                    self._release_lock(
+                        self.redis_client,
+                        self._conversation_lock_key(conversation.id),
+                        conversation_lock_token,
+                    )
+                except Exception:
+                    logger.warning(
+                        "释放会话写入锁失败 conversation=%s", conversation.id, exc_info=True
+                    )
+            # chat 内部 sync_active 会把账号助手会话指针切到本次会话，执行后恢复原指针
+            self._restore_active_conversation_pointer(
+                account, original_conversation_id, conversation.id
+            )
+
+    def _restore_active_conversation_pointer(
+        self, account: Account, original_conversation_id, used_conversation_id
+    ) -> None:
+        """执行后还原账号助手会话指针，**仅当它仍指向本次执行会话时**才还原。
+
+        为什么要比对：bound 模式可能写进用户的普通助手会话，chat 的 sync_active
+        会把指针切到该会话；若执行期间用户已新建/切换了会话（指针指向别处），
+        盲还原会把用户的新指针踩回旧值。只有「指针 == 本次会话」时才说明是本次
+        执行改的，此时才还原。
+        """
+        try:
+            current = (
+                self.db.session.query(Account.assistant_agent_conversation_id)
+                .filter(Account.id == account.id)
+                .scalar()
+            )
+        except Exception:
+            logger.warning("读取账号助手会话指针失败 account_id=%s", account.id, exc_info=True)
+            return
+        if current is None or str(current) != str(used_conversation_id):
+            return
+        if str(current) == str(original_conversation_id):
+            return
+        try:
+            self.update(account, assistant_agent_conversation_id=original_conversation_id)
+        except Exception:
+            logger.warning("恢复账号助手会话指针失败 account_id=%s", account.id, exc_info=True)
+
+    # ---------------------------------------------------------------- 上下文模式
+
+    @staticmethod
+    def _conversation_lock_key(conversation_id) -> str:
+        return f"{_CONVERSATION_LOCK_KEY_PREFIX}{conversation_id}"
+
+    def _resolve_context_conversation(
+        self, account: Account, schedule_task: ScheduleTask
+    ) -> tuple[str, Conversation, str]:
+        """按 context_mode 解析本次执行会话，返回 ``(mode, conversation, 降级原因)``。
+
+        - isolated：每次新建独立会话（现状）；
+        - reuse_task：target_conversation_id 有效则复用；否则新建并**写回任务**
+          （下次复用），这样首次执行后自动「记住」会话；
+        - bound：用 target_conversation_id；会话不存在/已删除时退回独立会话并返回
+          降级原因（写进 run 记录，不整轮失败）。
+        """
+        mode = normalize_context_mode(getattr(schedule_task, "context_mode", ""))
+        if mode == CONTEXT_MODE_ISOLATED:
+            return mode, self._create_schedule_conversation(account, schedule_task), ""
+
+        target = self._load_target_conversation(
+            account.id, getattr(schedule_task, "target_conversation_id", None)
+        )
+        if target is not None:
+            if mode == CONTEXT_MODE_REUSE_TASK:
+                # 复用会话归任务所有：执行位置以任务当前设置为准（改设备后下次生效）
+                self._sync_reuse_conversation_device(target, schedule_task)
+            return mode, target, ""
+
+        conversation = self._create_schedule_conversation(account, schedule_task)
+        if mode == CONTEXT_MODE_REUSE_TASK:
+            try:
+                self.update(schedule_task, target_conversation_id=conversation.id)
+                logger.info(
+                    "定时任务首次执行已绑定复用会话 task=%s conversation=%s",
+                    schedule_task.id,
+                    conversation.id,
+                )
+            except Exception:
+                logger.warning(
+                    "写回复用会话失败 task=%s conversation=%s",
+                    getattr(schedule_task, "id", ""),
+                    conversation.id,
+                    exc_info=True,
+                )
+            return mode, conversation, ""
+        return mode, conversation, "target_conversation_missing"
+
+    def _load_target_conversation(self, account_id, conversation_id) -> Conversation | None:
+        """加载任务绑定的目标会话；不存在/已删除/非本账号/来源不允许时返回 None。"""
+        if conversation_id in (None, ""):
+            return None
+        try:
+            target_uuid = UUID(str(conversation_id))
+        except (TypeError, ValueError, AttributeError):
+            return None
+        try:
+            return (
+                self.db.session.query(Conversation)
+                .filter(
+                    Conversation.id == target_uuid,
+                    Conversation.created_by == account_id,
+                    Conversation.is_deleted == False,  # noqa: E712 - SQLAlchemy 表达式
+                    Conversation.invoke_from.in_(CONTEXT_TARGET_INVOKE_FROM),
+                )
+                .one_or_none()
+            )
+        except Exception:
+            logger.warning(
+                "加载目标会话失败 conversation=%s", conversation_id, exc_info=True
+            )
+            return None
+
+    def _sync_reuse_conversation_device(
+        self, conversation: Conversation, schedule_task: ScheduleTask
+    ) -> None:
+        """复用会话的执行位置随任务设置走（任务改设备后无需手工改会话）。"""
+        desired = getattr(schedule_task, "desktop_device_id", None) or None
+        if getattr(conversation, "desktop_device_id", None) == desired:
+            return
+        try:
+            self.update(conversation, desktop_device_id=desired)
+        except Exception:
+            logger.warning(
+                "同步复用会话执行位置失败 conversation=%s", conversation.id, exc_info=True
+            )
+
+    def _guard_shared_conversation(
+        self, conversation: Conversation
+    ) -> tuple[str | None, str]:
+        """共享会话写入保护：返回 ``(锁 token, 降级原因)``。
+
+        两层保护：
+        1. 会话级 Redis 锁（8h TTL）：挡住两个定时任务同时写同一会话；
+        2. 活跃对话检查：用户正在该会话里对话（有非终态 run）时本次让路。
+        任一命中都返回降级原因，由调用方改写独立会话（不阻塞 worker、不整轮失败）。
+        """
+        lock_token = str(_uuid.uuid4())
+        acquired = self.redis_client.set(
+            self._conversation_lock_key(conversation.id),
+            lock_token,
+            nx=True,
+            ex=_EXECUTION_LOCK_TTL_SECONDS,
+        )
+        if not acquired:
+            return None, "conversation_locked"
+        if self._conversation_has_active_user_run(conversation.id):
+            try:
+                self._release_lock(
+                    self.redis_client,
+                    self._conversation_lock_key(conversation.id),
+                    lock_token,
+                )
+            except Exception:
+                logger.warning(
+                    "释放会话写入锁失败 conversation=%s", conversation.id, exc_info=True
+                )
+            return None, "conversation_busy"
+        return lock_token, ""
+
+    def _conversation_has_active_user_run(self, conversation_id) -> bool:
+        """该会话是否有进行中的用户对话 run（调度期直接调用 chat，不产生 ChatRun）。"""
+        try:
+            from internal.service.chat_run_service import ChatRunService
+
+            active = ChatRunService(redis_client=self.redis_client).get_active_for_conversation(
+                str(conversation_id)
+            )
+            return active is not None
+        except Exception:
+            # 检查失败按「不忙」放行：宁可写共享会话，也不因监控通道抖动放弃交付
+            logger.warning(
+                "检查会话活跃 run 失败 conversation=%s", conversation_id, exc_info=True
+            )
+            return False
+
+    def _note_context_run(
+        self,
+        run: ScheduleTaskRun | None,
+        mode: str,
+        conversation: Conversation,
+        degraded_reason: str,
+    ) -> None:
+        """把本次执行用的上下文模式/会话（以及降级原因）写进 run 记录，便于排查与展示。"""
+        if run is None:
+            return
+        data = dict(getattr(run, "result_data", None) or {})
+        data["context_mode"] = mode
+        data["conversation_id"] = str(conversation.id)
+        if degraded_reason:
+            data["context_degraded"] = degraded_reason
+            data["context_note"] = _CONTEXT_DEGRADE_NOTES.get(
+                degraded_reason, "目标会话不可用，本次结果已写入独立会话"
+            )
+            logger.warning(
+                "定时任务上下文降级 task=%s mode=%s reason=%s conversation=%s",
+                getattr(run, "schedule_task_id", ""),
+                mode,
+                degraded_reason,
+                conversation.id,
+            )
+        try:
+            self.update(run, result_data=data)
+        except Exception:
+            logger.warning(
+                "写入 run 上下文信息失败 run=%s", getattr(run, "id", ""), exc_info=True
+            )
+
+    def _read_schedule_answer(
+        self, conversation_id, execution_query: str, *, started_at: datetime
+    ) -> str:
+        """读取本次执行产生的 Message 答案。
+
+        优先按**本轮 query 精确匹配**：共享会话（reuse_task/bound）里可能同时有
+        用户或其他任务的消息，取「最新一条」会读错回答。找不到时退回「执行开始
+        后最新一条」，兼容 query 被上层改写的极端情况。
+        """
+        base = self.db.session.query(Message).filter(
+            Message.conversation_id == conversation_id,
+            Message.is_deleted == False,  # noqa: E712 - SQLAlchemy 表达式
+        )
+        message = (
+            base.filter(Message.query == execution_query)
+            .order_by(Message.created_at.desc())
+            .first()
+        )
+        if message is None:
+            from datetime import timedelta
+
             message = (
-                self.db.session.query(Message)
-                .filter(Message.conversation_id == conversation.id)
+                base.filter(
+                    Message.created_at >= started_at - timedelta(seconds=60)
+                )
                 .order_by(Message.created_at.desc())
                 .first()
             )
-            return (message.answer if message else "") or ""
-        finally:
-            # chat 内部 sync_active 会把账号助手会话指针切到定时会话，执行后恢复原指针，避免污染
-            try:
-                if original_conversation_id is not None:
-                    self.update(account, assistant_agent_conversation_id=original_conversation_id)
-            except Exception:
-                logger.warning("恢复账号助手会话指针失败 account_id=%s", account.id, exc_info=True)
+        return (message.answer if message else "") or ""
+
 
     def _create_schedule_conversation(
         self, account: Account, schedule_task: ScheduleTask
