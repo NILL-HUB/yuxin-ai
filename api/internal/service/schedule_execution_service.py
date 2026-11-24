@@ -12,6 +12,7 @@ from redis import Redis
 from internal.entity.conversation_entity import InvokeFrom
 from internal.entity.schedule_task_entity import ScheduleRunStatus
 from internal.exception import FailException, NotFoundException
+from internal.core.agent.business_time import format_current_time
 from internal.lib.task_query_display import build_schedule_execution_query
 from internal.model import Account, Conversation, Message, ScheduleTask, ScheduleTaskRun
 from internal.service.base_service import BaseService
@@ -409,7 +410,7 @@ end
             raise NotFoundException("应用归属账号不存在")
 
         req = DebugChatReq()
-        req.query.data = build_schedule_execution_query(schedule_task.prompt)
+        req.query.data = build_schedule_execution_query(schedule_task.prompt, current_time=format_current_time())
         req.conversation_id.data = ""
         req.image_urls.data = []
 
@@ -454,7 +455,7 @@ end
 
             # 构造请求对象（非流式场景：直接填充 form 字段）
             req = AssistantAgentChat()
-            req.query.data = build_schedule_execution_query(schedule_task.prompt)
+            req.query.data = build_schedule_execution_query(schedule_task.prompt, current_time=format_current_time())
             req.conversation_id.data = str(conversation.id)
             req.image_urls.data = []
             req.reasoning_effort.data = ""
@@ -552,6 +553,12 @@ end
         summary: str,
         error: str = "",
     ) -> None:
+        # 「需要设备/未选择设备/这一轮我先停在这里」这类系统交接句不是任务产出：
+        # 即使 Agent 链路正常结束（success=True），也要按失败归档 —— 否则 run 与
+        # task.last_run_status 会显示成功，用户与看板都被误导（2026-11-24 实测：
+        # 「3 分钟后提醒」执行结果是「需要设备」，却记为 success 且无通知）。
+        # 与动态流净化同一权威（strip_system_failure_text），不另写一套判定。
+        success, summary, error = self._clean_feed_result(success, summary, error)
         now = _utcnow_naive()
         self.update(
             run,

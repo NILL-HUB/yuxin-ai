@@ -1,6 +1,7 @@
 name: os_terminal
 label: 本机终端
 description: 本机任务的主力执行手段：以 CMD 或 GitBash 执行真实命令（查看目录与文件、Git 操作、安装依赖、构建编译、运行测试与脚本、查看系统与进程信息、批量处理），一次性非交互返回 stdout/stderr 与退出码；工作目录限安全根目录内，删除类命令被硬阻断并引导改用 os_recycle_bin。
+  注意：**不要用终端命令实现提醒/定时任务**（如 at、schtasks、Start-Sleep 弹窗、后台脚本延时）——这类需求一律调用 create_scheduled_task，否则任务不会出现在定时任务页、到点不触发、用户也无法查看或取消（2026-11-24 实测：模型用终端假装建提醒并向用户报告「设好了」，实际无任何任务落库）。
 params: []
 task_keywords:
   - 终端
