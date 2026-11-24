@@ -38,6 +38,10 @@ from internal.core.agent.execution_target_context import (
     reset_execution_target,
     set_execution_target,
 )
+from internal.core.agent.subagent_context import (
+    reset_subagent_host,
+    set_subagent_host,
+)
 from internal.core.agent.failure_policy import (
     MAX_REPEATED_ACTIONS,
     MAX_REPEATED_IDEMPOTENT_ACTIONS,
@@ -1547,12 +1551,21 @@ class FunctionCallAgent(BaseAgent):
                         if execution_target is not None
                         else None
                     )
+                    # 子代理宿主上下文：与 execution_target 同模式（ContextVar
+                    # 不跨线程继承，必须在本线程按 agent_config 重新 set）
+                    subagent_host = getattr(self.agent_config, "subagent_host", None)
+                    subagent_token = (
+                        set_subagent_host(subagent_host)
+                        if subagent_host is not None
+                        else None
+                    )
                     try:
                         value = self._invoke_tool_with_retry(
                             tool, tool_call, cancel_token=cancel_token
                         )
                     finally:
                         reset_execution_target(target_token)
+                        reset_subagent_host(subagent_token)
                     return {
                         "ok": True,
                         "value": value,
@@ -2527,6 +2540,12 @@ class FunctionCallAgent(BaseAgent):
                     if execution_target is not None
                     else None
                 )
+                subagent_host = getattr(self.agent_config, "subagent_host", None)
+                subagent_token = (
+                    set_subagent_host(subagent_host)
+                    if subagent_host is not None
+                    else None
+                )
                 try:
                     tool_result = self._invoke_tool_with_retry(
                         tool, tool_call, cancel_token=cancel_token
@@ -2535,6 +2554,7 @@ class FunctionCallAgent(BaseAgent):
                     reset_tool_output_emitter(emitter_token)
                     reset_background_task_registrar(registrar_token)
                     reset_execution_target(target_token)
+                    reset_subagent_host(subagent_token)
 
                 # 结构化失败（工具返回 {"ok": false, "error": ...} 而非抛异常）：
                 # 卡片必须显示失败。历史缺陷：设备未选择/参数校验失败都被渲染成

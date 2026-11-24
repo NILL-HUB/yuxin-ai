@@ -1395,46 +1395,45 @@ class AssistantAgentService(BaseService):
             # 子代理宿主上下文（2026-11-24 子代理掌控）：spawn_subagent 等工具只读这里，
             # 不自行装配 agent_class/llm/工具，避免第二套执行语义；与
             # execution_target_context 同模式，模型输入无法伪造。
-            from internal.core.agent.subagent_context import (
-                SubagentHostContext,
-                reset_subagent_host as _reset_subagent_host,
-                set_subagent_host as _set_subagent_host,
-            )
+            from internal.core.agent.subagent_context import SubagentHostContext
 
-            _subagent_host_token = None
             try:
-                _subagent_host_token = _set_subagent_host(
-                    SubagentHostContext(
-                        account_id=str(account.id),
-                        conversation_id=str(conversation.id),
+                _subagent_host = SubagentHostContext(
+                    account_id=str(account.id),
+                    conversation_id=str(conversation.id),
+                    message_id=str(message.id),
+                    # 名册按会话聚合：同一会话内 24h 派发的子代理（前端按会话查）
+                    parent_run_id=str(conversation.id),
+                    agent_class=agent_class,
+                    agent_config=agent_config,
+                    llm_resolver=lambda _item: llm,
+                    tool_resolver=self._build_subtask_tool_resolver(
+                        account=account,
                         message_id=str(message.id),
-                        # 名册按会话聚合：同一会话内 24h 派发的子代理（前端按会话查）
-                        parent_run_id=str(conversation.id),
-                        agent_class=agent_class,
-                        agent_config=agent_config,
-                        llm_resolver=lambda _item: llm,
-                        tool_resolver=self._build_subtask_tool_resolver(
-                            account=account,
-                            message_id=str(message.id),
-                            base_tools=tools,
-                            execution_target=execution_target,
-                        ),
-                        # 子代理进度事件经执行器注入本轮实时 SSE（前端子代理卡）；
-                        # 原始子代理 thought 不直接转发，避免串台成主步骤
-                        event_emitter=executor.push_external_thought,
-                        identity_resolver=self._build_subagent_identity_resolver(
-                            account=account, execution_target=execution_target
-                        ),
-                        invoke_from=str(invoke_from or ""),
-                        reasoning_effort=str(reasoning_effort or ""),
+                        base_tools=tools,
                         execution_target=execution_target,
-                        long_term_memory=distant_summary,
-                        user_memory=user_memory_text,
-                        # 子代理 prompt 自包含：不继承主对话历史，避免串味/挤占上下文
-                        history=[],
-                        cancel_token=cancel_token,
-                    )
+                    ),
+                    # 子代理进度事件经执行器注入本轮实时 SSE（前端子代理卡）；
+                    # 原始子代理 thought 不直接转发，避免串台成主步骤
+                    event_emitter=executor.push_external_thought,
+                    identity_resolver=self._build_subagent_identity_resolver(
+                        account=account, execution_target=execution_target
+                    ),
+                    invoke_from=str(invoke_from or ""),
+                    reasoning_effort=str(reasoning_effort or ""),
+                    execution_target=execution_target,
+                    long_term_memory=distant_summary,
+                    user_memory=user_memory_text,
+                    # 子代理 prompt 自包含：不继承主对话历史，避免串味/挤占上下文
+                    history=[],
+                    cancel_token=cancel_token,
                 )
+                # 随 AgentConfig 进入 Agent 执行线程；工具执行节点会 set 到
+                # ContextVar（ContextVar 不跨线程继承，直接在主线程 set 无效）。
+                try:
+                    agent_config.subagent_host = _subagent_host
+                except Exception:
+                    object.__setattr__(agent_config, "subagent_host", _subagent_host)
             except Exception:
                 logger.warning("注入子代理宿主上下文失败（派单能力不可用）", exc_info=True)
             executor_stream = executor.execute(
@@ -1579,12 +1578,6 @@ class AssistantAgentService(BaseService):
                 failure_payload["resume_token"] = resume_token
             yield f"event: {QueueEvent.ERROR.value}\ndata:{json.dumps(failure_payload, ensure_ascii=False)}\n\n"
         finally:
-            # 复位子代理宿主上下文（避免残留到同线程的下一轮）
-            try:
-                if _subagent_host_token is not None:
-                    _reset_subagent_host(_subagent_host_token)
-            except Exception:
-                pass
             # 无论正常完成、异常、还是 GeneratorExit（用户关闭页面），都持久化已收集的 answer
             if collected_answer:
                 try:
@@ -1635,10 +1628,7 @@ class AssistantAgentService(BaseService):
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
                 max_iteration_count=resolve_agent_max_iterations(),
                 preset_prompt=self._build_assistant_system_prompt(
-                    routing_decision,
-                    include_subagents=(
-                        str(invoke_from or "") != InvokeFrom.SCHEDULE.value
-                    ),
+                    routing_decision, include_subagents=False
                 ),
                 enable_long_term_memory=True,
                 reasoning_effort="medium",
@@ -2346,6 +2336,7 @@ class AssistantAgentService(BaseService):
         message_id: str = "",
         conversation_id: str = "",
         device_id: str = "",
+        include_subagents: bool = False,
     ) -> list[BaseTool]:
         """构建首页助手运行时工具，包括公共 Agent、创建应用、全局 MCP 绑定和用户知识库检索。
 
@@ -2539,9 +2530,11 @@ class AssistantAgentService(BaseService):
                 logger.warning("构建任务清单工具失败，不影响其他工具", exc_info=True)
 
         # 子代理掌控（2026-11-24，参照 ZCode session-control）：派单 / 催办 /
-        # 定向等待 / 名册。定时任务是无人值守调度，不开放派单；工具内部还会校验
-        # 宿主上下文（子代理线程已清空 → 天然禁止嵌套派单）。
-        if self.app_config_service is not None and invoke_from != InvokeFrom.SCHEDULE.value:
+        # 定向等待 / 名册。只有「主代理循环」存在的链路才挂载（单 Agent /
+        # deep_thinking）；multi_agent 是编排器拆任务、没有主代理可派单，定时任务
+        # 是无人值守调度——都靠 include_subagents 显式关闭，避免模型看到工具却
+        # 派不了单（历史断链：工具在、宿主上下文不在）。
+        if self.app_config_service is not None and include_subagents:
             try:
                 for subagent_tool_name in (
                     "spawn_subagent",
@@ -4094,6 +4087,11 @@ class AssistantAgentService(BaseService):
             conversation_id=str(conversation.id),
             device_id=bound_device_id,
         )
+        # 子代理工具只在「有主代理循环」的单 Agent 链路挂载：multi_agent 由编排器
+        # 拆任务、没有主代理可派单，定时任务不开放派单。
+        _subagent_tool_mode = str(
+            (routing_decision or {}).get("execution_mode") or "single_agent"
+        )
         prebound_tools = self._build_assistant_runtime_tools(
             account.id,
             invoke_from=invoke_from,
@@ -4102,6 +4100,11 @@ class AssistantAgentService(BaseService):
             message_id=str(message.id),
             conversation_id=str(conversation.id),
             device_id=bound_device_id,
+            include_subagents=(
+                str(invoke_from or "") != InvokeFrom.SCHEDULE.value
+                and _subagent_tool_mode
+                not in ("multi_agent", "multi_agent_parallel", "multi_agent_sequential")
+            ),
         )
 
         # 浏览器意图：把 browser_action 预挂载，避免模型在 web_extract /

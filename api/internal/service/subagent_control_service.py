@@ -192,12 +192,21 @@ class SubagentControlService:
     def _index_key(parent_run_id: str) -> str:
         return f"{_INDEX_PREFIX}{parent_run_id}"
 
+    @staticmethod
+    def _account_index_key(account_id: str) -> str:
+        """账号级索引：收起态任务坞跨会话聚合子代理（主 run 已结束也要可见）。"""
+        return f"{_INDEX_PREFIX}account:{account_id}"
+
     def _save(self, snap: SubagentSnapshot) -> None:
         snap.revision += 1
         self.redis.setex(self._key(snap.id), _TTL_SECONDS, json.dumps(snap.to_dict(), ensure_ascii=False))
         if snap.parent_run_id:
             self.redis.zadd(self._index_key(snap.parent_run_id), {snap.id: time.time()})
             self.redis.expire(self._index_key(snap.parent_run_id), _TTL_SECONDS)
+        account_id = str((snap.context or {}).get("account_id") or "")
+        if account_id:
+            self.redis.zadd(self._account_index_key(account_id), {snap.id: time.time()})
+            self.redis.expire(self._account_index_key(account_id), _TTL_SECONDS)
         self._notify(snap)
 
     @staticmethod
@@ -242,6 +251,35 @@ class SubagentControlService:
             snap = self.get(sid)
             if snap is not None:
                 out.append(snap)
+        return out
+
+    def list_for_account(self, account_id: str, *, active_only: bool = True) -> list[dict]:
+        """账号下所有子代理（跨会话）；active_only 时只返回仍在跑或等人确认的。"""
+        account_id = str(account_id or "").strip()
+        if not account_id:
+            return []
+        try:
+            ids = [
+                i.decode() if isinstance(i, bytes) else str(i)
+                for i in self.redis.zrange(self._account_index_key(account_id), 0, -1)
+            ]
+        except Exception:  # noqa: BLE001
+            logger.debug("子代理账号索引读取失败 account=%s", account_id, exc_info=True)
+            return []
+        out: list[dict] = []
+        for sid in ids:
+            snap = self.get(sid)
+            if snap is None:
+                continue
+            if active_only and snap.status not in (
+                STATUS_ACCEPTED,
+                STATUS_QUEUED,
+                STATUS_RUNNING,
+                STATUS_IDLE,
+                STATUS_NEEDS_ATTENTION,
+            ):
+                continue
+            out.append(snap.to_dict())
         return out
 
     # -- 状态迁移 ----------------------------------------------------------

@@ -350,6 +350,25 @@ def test_spawn_emits_dispatch_and_agent_progress(service):
     )
 
 
+def test_account_index_returns_only_active_and_isolates_accounts(service):
+    host = _host(message_id="ac482cca-0c61-4145-be39-ced6d31fc68b")
+    first = service.spawn(host, prompt="并行A")
+    assert first["ok"] is True
+    # 已完成（fake 执行器立即返回）→ 账号级活跃列表为空
+    assert service.list_for_account("acc-1") == []
+
+    snap = service.get(first["subagent_id"])
+    snap.status = "running"
+    service._save(snap)
+    rows = service.list_for_account("acc-1")
+    assert [row["id"] for row in rows] == [first["subagent_id"]]
+    assert rows[0]["context"]["conversation_id"] == "conv-1"
+    # 其他账号隔离
+    assert service.list_for_account("acc-2") == []
+    # 空账号直接返回空（不得把所有账号的子代理都倒出来）
+    assert service.list_for_account("") == []
+
+
 def test_cancel_marks_interrupted(service):
     sub_id = _seed(service, "running", sub_id="sub-cancel")
     result = service.cancel(sub_id)

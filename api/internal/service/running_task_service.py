@@ -269,6 +269,39 @@ class RunningTaskService(BaseService):
                 continue
             by_conversation.setdefault(conversation_id, []).append(item)
 
+        # 主代理工具派发的子代理：主 run 已结束、子代理仍在跑（或等人确认）时，
+        # 收起态任务坞也必须能看到（否则用户以为没在干活）。
+        try:
+            from internal.service.subagent_control_service import SubagentControlService
+
+            for snap in SubagentControlService().list_for_account(account.id):
+                agent_conversation_id = str(
+                    (snap.get("context") or {}).get("conversation_id") or ""
+                )
+                if not agent_conversation_id:
+                    continue
+                bucket = by_conversation.setdefault(agent_conversation_id, [])
+                bucket.append(
+                    {
+                        "id": str(snap.get("id") or ""),
+                        "kind": KIND_SUBTASK,
+                        "title": str(snap.get("name") or "").strip() or "子代理",
+                        "status": (
+                            "suspended"
+                            if str(snap.get("status") or "") == "needs_attention"
+                            else "running"
+                        ),
+                        "started_at": snap.get("started_at") or 0,
+                        "conversation_id": agent_conversation_id,
+                        "detail": {
+                            "source": "agent_control",
+                            "subagent_id": str(snap.get("id") or ""),
+                        },
+                    }
+                )
+        except Exception:
+            logger.debug("账号级子代理聚合失败", exc_info=True)
+
         titles: dict[str, str] = {}
         if by_conversation:
             try:
