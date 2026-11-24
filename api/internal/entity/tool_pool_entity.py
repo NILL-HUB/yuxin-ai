@@ -128,3 +128,38 @@ class ToolSubPoolRegistry:
 
     def normalize_pool_name(self, name: str | None) -> str:
         return self.get_pool(name)["name"]
+
+
+# ---------------------------------------------------------------------------
+# 执行位置子池（local_device）—— 需要用户设备执行的工具
+#
+# 单一权威：迁移 `7d3f9a1c5e2b_tool_sub_pool_member.py`（首次播种）与
+# `ToolSubPoolService.ensure_local_device_pool()`（启动幂等自愈）都从这里取，
+# 新增本机工具时只改这一处（漏改会导致云端静默不剔除，见 2026-11-24 I-010）。
+# ---------------------------------------------------------------------------
+LOCAL_DEVICE_POOL = {
+    "name": "local_device",
+    "label": "本地工具集",
+    "description": "需要用户设备执行的工具（系统操作/文件/剪辑等）；云端会话不装配此子池的工具。",
+    "visible_to_user": False,
+    "is_system": True,
+}
+
+# 与 providers/host_os（13 个）+ computer_control（1 个）对齐；
+# 云端沙箱可用的 execute_code / browser_action 不在此列。
+LOCAL_DEVICE_TOOL_NAMES: tuple[str, ...] = (
+    "os_system_inspect",
+    "os_disk_cleanup",
+    "os_disk_defrag",
+    "os_clipboard",
+    "os_terminal",
+    "os_recycle_bin",
+    "os_snapshot",
+    "os_workspace_scope",
+    "os_app_mover",
+    "os_file_task",
+    "os_notify",
+    "video_deconstruct",
+    "os_system_control",
+    "computer_action",
+)

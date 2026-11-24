@@ -114,6 +114,68 @@ class ToolSubPoolService:
             )
             return []
 
+    def ensure_local_device_pool(self) -> None:
+        """启动期幂等自愈：保证 local_device 子池与其成员存在。
+
+        为什么需要（2026-11-24 I-010 残余风险）：迁移是首次播种的唯一入口，若某环境
+        跳过迁移、或成员被误删，云端过滤会静默退化为不过滤。这里按
+        `tool_pool_entity` 的单一常量补齐池与成员（缺什么补什么，不动已有绑定）。
+        失败只记 warning，不阻断启动。
+        """
+        from internal.entity.tool_pool_entity import (
+            LOCAL_DEVICE_POOL,
+            LOCAL_DEVICE_TOOL_NAMES,
+        )
+        from internal.model.sub_pool_definition import SubPoolDefinition
+        from internal.model.tool_sub_pool_member import ToolSubPoolMember
+
+        try:
+            pool = (
+                self.session.query(SubPoolDefinition)
+                .filter(
+                    SubPoolDefinition.pool_type == "tool",
+                    SubPoolDefinition.name == LOCAL_DEVICE_POOL["name"],
+                )
+                .one_or_none()
+            )
+            if pool is None:
+                pool = SubPoolDefinition(
+                    pool_type="tool",
+                    name=LOCAL_DEVICE_POOL["name"],
+                    label=LOCAL_DEVICE_POOL["label"],
+                    description=LOCAL_DEVICE_POOL["description"],
+                    visible_to_user=LOCAL_DEVICE_POOL["visible_to_user"],
+                    is_system=LOCAL_DEVICE_POOL["is_system"],
+                )
+                self.session.add(pool)
+                self.session.flush()
+            existing = {
+                row[0]
+                for row in self.session.query(ToolSubPoolMember.tool_name).filter(
+                    ToolSubPoolMember.sub_pool_id == pool.id,
+                    ToolSubPoolMember.tool_kind == DEFAULT_TOOL_KIND,
+                )
+            }
+            added = [
+                name for name in LOCAL_DEVICE_TOOL_NAMES if name not in existing
+            ]
+            for name in added:
+                self.session.add(
+                    ToolSubPoolMember(
+                        sub_pool_id=pool.id,
+                        tool_kind=DEFAULT_TOOL_KIND,
+                        tool_name=name,
+                    )
+                )
+            self.session.commit()
+            # 成员变了，清空本实例的成员缓存（与 _local_device_names 同一事实源）
+            self._local_device_names = {}
+            if added:
+                logger.info("本地工具集子池补齐 %d 个成员", len(added))
+        except Exception:
+            self.session.rollback()
+            logger.warning("补齐本地工具集子池失败（云端过滤将按空池处理）", exc_info=True)
+
     def is_tool_local_device(
         self,
         tool_kind: str,
@@ -148,6 +210,15 @@ def filter_tools_for_execution_target(
         return tool_list
 
     pool_service = service or ToolSubPoolService()
+    # 可观测性（2026-11-24）：池存在但零成员时，cloud 过滤会静默退化为不过滤。
+    # 这里只记 warning 不改变语义（fail-open），便于发现「迁移/种子没执行」的环境。
+    try:
+        if not pool_service.list_tool_names_in_pool("tool", "local_device"):
+            logger.warning(
+                "local_device 子池为空：云端不会剔除本机工具（检查迁移 7d3f9a1c5e2b 或启动自愈）"
+            )
+    except Exception:
+        logger.debug("local_device 子池探测失败（按空池继续）", exc_info=True)
     filtered: list[Any] = []
     excluded_names: list[str] = []
     for tool in tool_list:

@@ -21,23 +21,12 @@ down_revision = "06497bce2b9b"
 branch_labels = None
 depends_on = None
 
-# 需要用户设备执行的工具（builtin）。与 providers/host_os 的 13 个 + computer_action 对齐；
-# 云端沙箱可用的 execute_code / browser_action 不在此列。
-LOCAL_DEVICE_TOOLS = (
-    "os_system_inspect",
-    "os_disk_cleanup",
-    "os_disk_defrag",
-    "os_clipboard",
-    "os_terminal",
-    "os_recycle_bin",
-    "os_snapshot",
-    "os_workspace_scope",
-    "os_app_mover",
-    "os_file_task",
-    "os_notify",
-    "video_deconstruct",
-    "os_system_control",
-    "computer_action",
+# 需要用户设备执行的工具清单与池定义：**单一权威**在
+# `internal/entity/tool_pool_entity.py`（启动自愈 ToolSubPoolService.ensure_local_device_pool
+# 复用同一常量，避免迁移与启动补齐两份名单漂移 —— 2026-11-24 I-010）。
+from internal.entity.tool_pool_entity import (  # noqa: E402
+    LOCAL_DEVICE_POOL,
+    LOCAL_DEVICE_TOOL_NAMES as LOCAL_DEVICE_TOOLS,
 )
 
 
@@ -88,12 +77,19 @@ def upgrade() -> None:
                 (id, pool_type, name, label, description, visible_to_user,
                  default_capabilities, task_keywords, is_system, sort_order, enabled)
             VALUES
-                (uuid_generate_v4(), 'tool', 'local_device', '本地工具集',
-                 '需要用户设备执行的工具（系统操作/文件/剪辑等）；云端会话不装配此子池的工具。',
-                 false, '[]'::jsonb, '[]'::jsonb, true, 0, true)
+                (uuid_generate_v4(), 'tool', :pool_name, :pool_label,
+                 :pool_desc,
+                 :visible_to_user, '[]'::jsonb, '[]'::jsonb, :is_system, 0, true)
             ON CONFLICT (pool_type, name) DO NOTHING
             """
-        )
+        ),
+        {
+            "pool_name": LOCAL_DEVICE_POOL["name"],
+            "pool_label": LOCAL_DEVICE_POOL["label"],
+            "pool_desc": LOCAL_DEVICE_POOL["description"],
+            "visible_to_user": LOCAL_DEVICE_POOL["visible_to_user"],
+            "is_system": LOCAL_DEVICE_POOL["is_system"],
+        },
     )
     bind.execute(
         sa.text(

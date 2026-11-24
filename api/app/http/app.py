@@ -243,6 +243,17 @@ def run_startup_sync_initialization() -> None:
         except Exception:
             logging.exception("启动时初始化沙箱配置失败")
 
+    # 启动期幂等自愈：本地工具集子池（local_device）与成员。
+    # 云端按执行位置剔除本机工具依赖该池（2026-11-24 I-010）；若环境跳过迁移
+    # 或成员被误删，过滤会静默退化——这里按实体常量补齐，缺什么补什么。
+    if os.getenv("MODE", "api") != "celery":
+        try:
+            from internal.service.tool_sub_pool_service import ToolSubPoolService
+
+            ToolSubPoolService().ensure_local_device_pool()
+        except Exception:
+            logging.exception("启动时补齐本地工具集子池失败")
+
     # 初始化记忆系统降级管理器
     try:
         from internal.service.memory.degradation_manager import init_degradation_manager
