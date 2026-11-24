@@ -134,6 +134,28 @@ class OrchestratorService:
                     )
                 decision = RoutingDecision.from_dict(decision_data)
 
+                # 并行归一（2026-11-25）：可并行的独立子任务不再由编排器拆
+                # multi_agent_parallel，统一交主代理用 spawn_subagent 自己派单
+                # （单一权威并行路径：任务流/卡片/等待/汇总都在主代理手里）。
+                # 顺序依赖编排（multi_agent_sequential）保留。
+                if (
+                    decision is not None
+                    and str(getattr(decision, "execution_mode", ""))
+                    == ExecutionMode.MULTI_AGENT_PARALLEL.value
+                ):
+                    logger.info(
+                        "路由归一：multi_agent_parallel → single_agent_with_tools（主代理派单）"
+                        " intent=%s",
+                        getattr(decision, "intent", ""),
+                    )
+                    decision.execution_mode = (
+                        ExecutionMode.SINGLE_AGENT_WITH_TOOLS.value
+                    )
+                    decision.needs_multi_agent = False
+                    decision.reason = "parallel_via_subagent: " + str(
+                        getattr(decision, "reason", "") or ""
+                    )
+
                 # 工具子集统一由本服务（唯一权威入口）填充：指挥官只负责「派活 + 定档位」。
                 # direct_answer / reject_or_confirm 不消费工具，跳过工具选择（省一次选择开销）。
                 if decision.execution_mode in {

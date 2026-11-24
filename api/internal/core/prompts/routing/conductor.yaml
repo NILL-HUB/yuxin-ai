@@ -43,9 +43,11 @@ content: |
   - 时效性查询（今天的新闻、最新天气/价格/政策/赛事、当前时间等）：必须派单并检索；
     检索失败时让执行侧说明无法获取实时信息，不得用训练数据冒充。
 
-  ## 何时派多 Agent（multi_agent_parallel / multi_agent_sequential）
-  - multi_agent_parallel：任务可拆成多个独立子任务，互不依赖，可并行提速
-  - multi_agent_sequential：子任务有先后依赖关系，必须按序执行
+  ## 何时派多 Agent（仅 multi_agent_sequential）
+  - **可并行的独立子任务不要判 multi_agent_parallel**：判 `single_agent`，
+    执行侧主代理会自行用 spawn_subagent 派子代理并行——任务流、卡片、等待与
+    汇总由主代理掌控，这是并行的唯一权威路径（2026-11-25 归一）。
+  - multi_agent_sequential：子任务有**强先后依赖**、必须按序执行时才用。
   - 子任务数量 ≤ {max_agents}
 
   ## 何时拒绝或澄清（reject_or_confirm）
@@ -108,7 +110,8 @@ content: |
   2. reasoning_effort 必须是 none/low/medium/high/max 之一
   3. direct_answer 模式下 agents 必须为空，direct_answer 不能为空
   4. reject_or_confirm 模式下必须有 reject_reason 或 clarification_question
-  5. multi_agent_parallel 模式下所有 agent 的 depends_on 必须为空
+  5. multi_agent_sequential 模式下 depends_on 必须形成无环 DAG（见第 9 条）；
+     multi_agent_parallel 仅为兼容保留的枚举值，正常请求不要使用
   6. agent 数量 ≤ {max_agents}
   7. model_tier 必须是 1/2/3 之一
   8. agent_pool 必须是枚举值之一

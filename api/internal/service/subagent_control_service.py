@@ -388,8 +388,16 @@ class SubagentControlService:
         from internal.service.agent_task_executor import AgentTaskExecutor
 
         self._transition(subagent_id, status=STATUS_QUEUED)
+        # 消费催办：派单后、执行前的补充指令并入 prompt（delivery 计数），
+        # 否则 send_to_subagent 只是入队、对结果毫无影响（2026-11-25 实测缺口）。
+        prompt = self._merge_inbox(subagent_id, prompt)
         snap = self.get(subagent_id)
+        snap_name = snap.name if snap is not None else prompt[:24]
         self._emit_progress(host, snap)
+        # 先进入 RUNNING 再解析工具：工具自检索可能要几十秒（关键词快通道 + LLM
+        # 兜底），期间用户不该一直看到「等待中」（2026-11-25 实测 150s 仍 pending）。
+        running = self._transition(subagent_id, status=STATUS_RUNNING)
+        self._emit_progress(host, running or snap)
         item = TaskPlanItem(
             task_id=subagent_id,
             title=(snap.name if snap else prompt[:24]),
@@ -408,10 +416,31 @@ class SubagentControlService:
                 identity = host.identity_resolver(item.agent_id)
 
             def _emit(thought) -> None:
-                # 子代理原始事件不直接转发（其工具步骤无 agent_id，会在主消息里
-                # 串台成主智能体步骤）；这里只推进状态与活跃时间，用户面事件由
-                # _emit_progress 构造（带 agent_id，前端渲染为子代理卡）。
+                # 子代理的「用户面」事件按归属转发（与 multi_agent 同一套盖戳，
+                # 单一权威实现 stamp_agent_progress）：
+                # - agent_progress：盖 agent_id 后进本轮 SSE → 前端子代理卡明细；
+                # - 审批/记忆确认等交互事件：原样放行 → 会话内能直接弹确认卡
+                #   （确认后 ApprovalResumeService 按 subagent_id 复活本子代理）。
+                # 其余原始事件（token 流 / agent_message）不转发，避免串台成主消息。
                 try:
+                    from internal.core.agent.user_progress import (
+                        is_progress_thought,
+                        is_user_interactive_thought,
+                        stamp_agent_progress,
+                    )
+
+                    emitter = getattr(host, "event_emitter", None)
+                    if callable(emitter):
+                        if is_progress_thought(thought):
+                            emitter(
+                                stamp_agent_progress(
+                                    thought,
+                                    agent_id=subagent_id,
+                                    agent_name=snap_name,
+                                )
+                            )
+                        elif is_user_interactive_thought(thought):
+                            emitter(thought)
                     current = self.get(subagent_id)
                     if current is not None and current.status != STATUS_RUNNING:
                         updated = self._transition(subagent_id, status=STATUS_RUNNING)
@@ -458,7 +487,6 @@ class SubagentControlService:
                 identity=identity,
                 is_subagent=True,
             )
-            self._transition(subagent_id, status=STATUS_RUNNING)
             result = executor.execute(item)
             answer = str((result or {}).get("answer") or "").strip()
             current = self.get(subagent_id)
@@ -705,6 +733,24 @@ class SubagentControlService:
             logger.warning("写入子代理终止标记失败 id=%s", subagent_id, exc_info=True)
         self._transition(subagent_id, status=STATUS_INTERRUPTED, error="用户终止")
         return {"ok": True, "status": STATUS_INTERRUPTED}
+
+    def _merge_inbox(self, subagent_id: str, prompt: str) -> str:
+        """把 inbox 里的催办/补充指令并入本轮 prompt，并清空 inbox。"""
+        snap = self.get(subagent_id)
+        if snap is None or not snap.inbox:
+            return prompt
+        pending = [item for item in snap.inbox if str(item.get("text") or "").strip()]
+        if not pending:
+            return prompt
+        snap.inbox = []
+        snap.delivered_count += len(pending)
+        self._save(snap)
+        notes = "\n".join(str(item.get("text") or "").strip() for item in pending)
+        return (
+            prompt
+            + "\n\n补充要求（在你开始执行前由主代理追加，优先级高于原描述冲突处）：\n"
+            + notes
+        )
 
     # -- send（催办，与 ZCode 一致：投递到下一轮/检查点）----------------------
     def send(self, subagent_id: str, message: str) -> dict:

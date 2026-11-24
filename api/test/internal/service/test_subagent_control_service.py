@@ -205,6 +205,27 @@ def test_send_enqueues_while_running_and_rejects_after_settle(service):
     assert service.get(subagent_id).inbox[-1]["text"].startswith("补充")
 
 
+def test_merge_inbox_drains_and_counts_delivery(service):
+    """催办消息必须被执行侧消费（并入 prompt 并清空 inbox）。"""
+    sub_id = _seed(service, "queued", sub_id="sub-inbox")
+    snap = service.get(sub_id)
+    snap.inbox = [
+        {"text": "请标注信息来源日期", "at": 0},
+        {"text": "  ", "at": 0},
+        {"text": "用中文输出", "at": 0},
+    ]
+    service._save(snap)
+
+    merged = service._merge_inbox(sub_id, "原始任务描述")
+    assert merged.startswith("原始任务描述")
+    assert "请标注信息来源日期" in merged and "用中文输出" in merged
+    after = service.get(sub_id)
+    assert after.inbox == []
+    assert after.delivered_count == 2
+    # 已清空后再次合并不改写 prompt
+    assert service._merge_inbox(sub_id, "原样") == "原样"
+
+
 def test_send_rejects_missing_or_expired(service):
     assert service.send("nope", "hi")["ok"] is False
     created = service.spawn(_host(), prompt="x")

@@ -2609,7 +2609,7 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 | 工具 | 语义 | 关键约束 |
 |---|---|---|
 | `spawn_subagent` | 派单，立即返回 `subagent_id`（不阻塞本轮） | `prompt` 必须自包含；身份/工具/LLM 全部来自宿主上下文，模型无法伪造 |
-| `send_to_subagent` | 催办/补充指令，入队到子代理 inbox | 返回 `accepted=True` 只表示**已入队**（delivery 由子代理消费后回写） |
+| `send_to_subagent` | 催办/补充指令，入队到子代理 inbox | 返回 `accepted=True` 只表示**已入队**；子代理开始执行前会消费 inbox（并入 prompt）并把 `delivered_count` +1——`delivered_count>0` 才是「已生效」 |
 | `wait_subagent` | 定向等待（any/all），`timeout_ms` 0..300000 | `timeout_ms=0` 只读快照；超时返回 `timed_out=true` 且子代理仍在跑；空列表/重复 id 直接拒绝 |
 | `list_subagents` | 本任务名册（状态/耗时/摘要/attention） | 按会话聚合（`parent_run_id=conversation_id`） |
 
@@ -2674,6 +2674,13 @@ spawn 恒返回「当前链路不支持派单」。正确做法沿用 `execution
 
 ### 实测（2026-11-24）
 
+- **GUI 全链路**（/home 真实会话，归一后）：模型自主 `spawn` 两个子代理 →
+  `wait` 等完成 → 汇总；卡片实时显示子代理内的工具步骤（「统一网页搜索 找到
+  8 条结果 同批 1/2」），任务坞 chips「任务 1」展开后面板含子代理条目。
+- **挂起-确认-复活 GUI**：子代理内 `memory_remove` 触发高风险确认 → 会话内
+  弹出确认卡（高风险 / 确认授权）→ 点击确认 → 子代理继续执行至完成。
+- **催办真实生效**：spawn 后立即 `send_to_subagent` 追加「务必加标记 BANANA-42」
+  → 子代理答案末尾出现 `BANANA-42`，`delivered_count=1`、`inbox` 清空。
 - **单 Agent 链路真实执行**（真实账号/会话/LLM，跳过 routing）：模型自主完成
   `spawn_subagent`（ok=true）→ `list_subagents`（count=2）→ `wait_subagent`
   （mode=any，timed_out=false，拿到子代理结果）三段式；SSE 里收到
@@ -2686,11 +2693,17 @@ spawn 恒返回「当前链路不支持派单」。正确做法沿用 `execution
   attention 清空。
 - 收起态任务坞探针：账号级会话列表出现「坞内子代理」、`task_count` 计入。
 
-### 路由现状（已知，待产品决策）
+### 并行归一（2026-11-25 已落地）
 
-`spawn_subagent` 只在单 Agent 链路挂载；orchestrator 对「并行/多任务」类请求倾向
-判 `multi_agent`，那条链路由编排器拆任务（也并行，但不给主代理派单工具）。
-因此「用户要求并行」在实践中通常走 multi_agent，`spawn` 的可用场景是
-「routing 判 single（含决策缺失回退）」且模型在执行中发现可并行的活。
-若希望「并行请求一律交给主代理自己派单」，需要调整 routing 判定规则
-（改 `multi_agent` 的触发条件或提示词），属于影响面较大的产品决策，暂未改动。
+可并行的独立子任务**不再**由编排器拆 `multi_agent_parallel`，统一交主代理用
+`spawn_subagent` 自己派单——任务流、卡片、等待与汇总都在主代理手里（并行的
+唯一权威路径）。两层保证：
+
+1. **提示词**：`conductor.yaml` 的「何时派多 Agent」只保留 `multi_agent_sequential`
+   （强先后依赖编排），并明确可并行请求判 `single_agent`；
+2. **服务层硬归一**：`OrchestratorService.decide` 把 Conductor 返回的
+   `multi_agent_parallel` 改写成 `single_agent_with_tools`（不依赖模型是否遵守
+   提示词），日志记 `路由归一：multi_agent_parallel → single_agent_with_tools`。
+
+`multi_agent_parallel` 枚举与执行分支保留（显式指定/历史数据兼容），但 routing
+不再产出；`multi_agent_sequential` 与 `single_agent`/`deep_thinking` 不受影响。
