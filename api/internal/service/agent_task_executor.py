@@ -184,7 +184,12 @@ class AgentTaskExecutor:
             agent_config = self._resolve_agent_config(item)
             if self.is_subagent:
                 agent_config = agent_config.model_copy(
-                    update={"is_subagent": True}
+                    update={
+                        "is_subagent": True,
+                        # 掌控链路的 task_id 即 subagent_id：挂起审批时写进
+                        # resume_context，确认后据此复活本子代理
+                        "subagent_id": str(getattr(item, "task_id", "") or ""),
+                    }
                 )
             agent = self.agent_class(llm=self.llm, agent_config=agent_config)
             self._attach_meta_tools(agent)

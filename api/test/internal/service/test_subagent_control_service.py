@@ -62,10 +62,18 @@ class _SyncThread:
 
 
 class _FakeExecutor:
+    # 非 None 时模拟「高风险工具挂起等确认」的执行结果
+    pending_thoughts: list | None = None
+
     def __init__(self, **kwargs):
         self.kwargs = kwargs
 
     def execute(self, item):
+        if self.pending_thoughts is not None:
+            return {
+                "answer": "该操作需要你的确认，我已暂停本轮执行。",
+                "metadata": {"agent_thoughts": list(self.pending_thoughts)},
+            }
         return {"answer": "子任务完成：42"}
 
 
@@ -253,3 +261,92 @@ def test_wait_reports_unknown_ids_as_missing_snapshots(service):
     assert result["ok"] is True
     assert result["timed_out"] is True
     assert result["snapshots"] == []
+
+
+# ---------------------------------------------------------------------------
+# 挂起 → needs_attention → 复活
+# ---------------------------------------------------------------------------
+def test_extract_pending_approval_picks_latest_pending_confirmation():
+    result = {
+        "metadata": {
+            "agent_thoughts": [
+                {"event": "tool_confirmation_required", "confirmation_status": "confirmed"},
+                {
+                    "event": "tool_confirmation_required",
+                    "confirmation_status": "pending",
+                    "confirmation_id": "cf-1",
+                    "tool": "os_terminal",
+                    "tool_input": {"cmd": "dir"},
+                },
+            ]
+        }
+    }
+    assert SubagentControlService._extract_pending_approval(result) == {
+        "confirmation_id": "cf-1",
+        "tool": "os_terminal",
+        "tool_input": {"cmd": "dir"},
+    }
+    assert SubagentControlService._extract_pending_approval({"metadata": {}}) is None
+    assert SubagentControlService._extract_pending_approval(None) is None
+
+
+def test_spawn_suspended_tool_becomes_needs_attention(service, monkeypatch):
+    monkeypatch.setattr(
+        _FakeExecutor,
+        "pending_thoughts",
+        [
+            {
+                "event": "tool_confirmation_required",
+                "confirmation_status": "pending",
+                "confirmation_id": "cf-9",
+                "tool": "os_terminal",
+                "tool_input": {"cmd": "dir"},
+            }
+        ],
+    )
+    created = service.spawn(_host(), prompt="需要跑一条命令")
+    snap = service.get(created["subagent_id"])
+    assert snap.status == "needs_attention"
+    assert snap.attention["kind"] == "approval"
+    assert snap.attention["confirmation_id"] == "cf-9"
+    # 挂起视为终态：wait 立刻返回，不误判完成
+    waited = service.wait([snap.id], mode="all", timeout_ms=0)
+    assert waited["timed_out"] is False
+
+
+def test_resume_rejects_non_attention_status(service):
+    created = service.spawn(_host(), prompt="正常完成")
+    assert service.resume(created["subagent_id"])["ok"] is False
+    assert service.resume("ghost")["ok"] is False
+
+
+def test_resume_rebuilds_host_and_completes(service, monkeypatch):
+    sub_id = _seed(service, "needs_attention", sub_id="sub-attn")
+    snap = service.get(sub_id)
+    snap.context = {
+        "account_id": "acc-1",
+        "conversation_id": "conv-1",
+        "message_id": "msg-1",
+        "invoke_from": "assistant_agent",
+    }
+    service._save(snap)
+
+    seen: dict = {}
+
+    def _fake_rebuild(self, snap, *, pre_authorized_tools=None):
+        seen["pre_authorized_tools"] = list(pre_authorized_tools or [])
+        return _host()
+
+    monkeypatch.setattr(SubagentControlService, "_rebuild_host", _fake_rebuild)
+
+    result = service.resume(sub_id, pre_authorized_tools=["os_terminal"])
+    assert result == {
+        "ok": True,
+        "subagent_id": sub_id,
+        "status": "queued",
+        "resumed": True,
+    }
+    assert seen["pre_authorized_tools"] == ["os_terminal"]
+    revived = service.get(sub_id)
+    assert revived.status == STATUS_COMPLETED
+    assert revived.attention is None

@@ -1419,9 +1419,12 @@ class AssistantAgentService(BaseService):
                         identity_resolver=self._build_subagent_identity_resolver(
                             account=account, execution_target=execution_target
                         ),
+                        invoke_from=str(invoke_from or ""),
+                        reasoning_effort=str(reasoning_effort or ""),
                         long_term_memory=distant_summary,
                         user_memory=user_memory_text,
-                        history=history or [],
+                        # 子代理 prompt 自包含：不继承主对话历史，避免串味/挤占上下文
+                        history=[],
                         cancel_token=cancel_token,
                     )
                 )
@@ -1779,6 +1782,107 @@ class AssistantAgentService(BaseService):
                     message._collected_thoughts = executor.collected_thoughts
                 except Exception:
                     logger.warning("挂载 multi_agent collected_thoughts 到 message 失败（finally）", exc_info=True)
+
+    def _resolve_assistant_main_llm(self, *, image_urls):
+        """解析助手主模型（chat() 与子代理复活共用同一入口，不写第二套解析）。"""
+        if self.language_model_service is not None:
+            main_model_config, main_model_source = (
+                self.language_model_service.get_assistant_agent_model_with_source()
+            )
+            # 主模型**以 admin 配置为准**（2026-10-19 修）：
+            # · 管理员在「公共 AI 配置」绑过 assistant_agent / conductor → 用绑定的模型
+            #   （tier 传 None，禁止档位池覆盖管理员的选择）；
+            # · 没绑 → 按 admin 可配的默认档位走池（不再是代码里写死的 "3"）。
+            main_tier = (
+                None
+                if main_model_source.startswith("feature:")
+                else self._assistant_fallback_tier()
+            )
+            model_resolution = self.language_model_service.resolve_runtime_language_model(
+                main_model_config,
+                image_urls=list(image_urls or []),
+                entrypoint=LanguageModelService.ENTRYPOINT_ASSISTANT_AGENT,
+                tier=main_tier,
+            )
+            logger.info(
+                "助手主模型解析：source=%s tier=%s model=%s",
+                main_model_source,
+                main_tier or "(feature 绑定)",
+                str(
+                    (
+                        getattr(model_resolution, "effective_model_config", None) or {}
+                    ).get("model")
+                    or ""
+                ),
+            )
+            return model_resolution.llm, model_resolution
+        # 兜底：language_model_service 未注入时走类方法获取默认模型
+        return (
+            LanguageModelService.get_chat_model_by_tier(self._assistant_fallback_tier()),
+            None,
+        )
+
+    def build_subagent_resume_host(
+        self,
+        *,
+        account,
+        conversation_id: str,
+        message_id: str,
+        invoke_from: str | None = None,
+        subagent_id: str = "",
+        pre_authorized_tools: list[str] | None = None,
+    ):
+        """审批复活：为子代理重建执行环境（复用 chat() 同批构建器）。
+
+        为什么不重建历史/记忆：子代理 prompt 约定自包含（工具描述即如此要求），
+        塞主对话历史会串味并挤占上下文；复活只需要「同一任务 + 已授权工具」。
+        执行目标保持 legacy（None）：复活发生在后台线程，没有用户实时目标上下文。
+        """
+        import uuid as _uuid
+
+        from internal.core.agent.subagent_context import SubagentHostContext
+
+        conversation_uuid = _uuid.UUID(str(conversation_id))
+        message_uuid = _uuid.UUID(str(message_id))
+        invoke = str(invoke_from or InvokeFrom.ASSISTANT_AGENT.value)
+        tools = self._build_assistant_runtime_tools(
+            account.id,
+            invoke,
+            message_id=str(message_uuid),
+            conversation_id=str(conversation_uuid),
+        )
+        llm, _resolution = self._resolve_assistant_main_llm(image_urls=[])
+        agent_config = AgentConfig(
+            user_id=account.id,
+            invoke_from=invoke,
+            max_iteration_count=resolve_agent_max_iterations(),
+            preset_prompt=self._build_assistant_system_prompt(None),
+            enable_long_term_memory=True,
+            tools=tools,
+            tool_policy=resolve_tool_policy(self.db),
+            conversation_id=conversation_uuid,
+            message_id=message_uuid,
+            pre_authorized_tools=list(pre_authorized_tools or []),
+            runtime_flask_app=current_app._get_current_object(),
+            language_model_service=self.language_model_service,
+            subagent_id=str(subagent_id or ""),
+        )
+        return SubagentHostContext(
+            account_id=str(account.id),
+            conversation_id=str(conversation_uuid),
+            message_id=str(message_uuid),
+            parent_run_id=str(conversation_uuid),
+            agent_class=FunctionCallAgent,
+            agent_config=agent_config,
+            llm_resolver=lambda _item: llm,
+            tool_resolver=self._build_subtask_tool_resolver(
+                account=account,
+                message_id=str(message_uuid),
+                base_tools=tools,
+            ),
+            identity_resolver=self._build_subagent_identity_resolver(account=account),
+            invoke_from=invoke,
+        )
 
     def _build_assistant_system_prompt(self, routing_decision: dict | None = None) -> str:
         """组装首页助手提示词：Markdown 规范 + 系统知识库 + 工具获取指引。
@@ -3595,32 +3699,9 @@ class AssistantAgentService(BaseService):
         )
 
         # 3.在落库前解析运行时模型能力，避免带图请求被静默降级
-        if self.language_model_service is not None:
-            main_model_config, main_model_source = (
-                self.language_model_service.get_assistant_agent_model_with_source()
-            )
-            # 主模型**以 admin 配置为准**（2026-10-19 修）：
-            # · 管理员在「公共 AI 配置」绑过 assistant_agent / conductor → 用绑定的模型
-            #   （tier 传 None，禁止档位池覆盖管理员的选择）；
-            # · 没绑 → 按 admin 可配的默认档位走池（不再是代码里写死的 "3"）。
-            main_tier = None if main_model_source.startswith("feature:") else self._assistant_fallback_tier()
-            model_resolution = self.language_model_service.resolve_runtime_language_model(
-                main_model_config,
-                image_urls=req.image_urls.data,
-                entrypoint=LanguageModelService.ENTRYPOINT_ASSISTANT_AGENT,
-                tier=main_tier,
-            )
-            llm = model_resolution.llm
-            logger.info(
-                "助手主模型解析：source=%s tier=%s model=%s",
-                main_model_source,
-                main_tier or "(feature 绑定)",
-                str((getattr(model_resolution, "effective_model_config", None) or {}).get("model") or ""),
-            )
-        else:
-            # 兜底：language_model_service 未注入时走类方法获取默认模型
-            model_resolution = None
-            llm = LanguageModelService.get_chat_model_by_tier(self._assistant_fallback_tier())
+        llm, model_resolution = self._resolve_assistant_main_llm(
+            image_urls=req.image_urls.data
+        )
         resolved_model_name = ""
         if model_resolution is not None:
             effective_model_config = getattr(model_resolution, "effective_model_config", None) or {}

@@ -3384,6 +3384,7 @@ class FunctionCallAgent(BaseAgent):
             confirmation_id,
             thread_id=thread_id,
             user_query=extract_user_query_from_state(state or {}),
+            subagent_id=str(getattr(self.agent_config, "subagent_id", "") or ""),
         )
         if latest == "suspended":
             return "suspend"

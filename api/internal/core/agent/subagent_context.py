@@ -40,6 +40,9 @@ class SubagentHostContext:
     message_id: str = ""
     # 父 run（对话 run_id；用于把子代理归属到同一任务并支持 list 按父过滤）
     parent_run_id: str = ""
+    # 调用来源与思考强度：审批复活重建执行环境时沿用（与 chat() 入参同语义）
+    invoke_from: str = ""
+    reasoning_effort: str = ""
     agent_class: Any = None
     agent_config: Any = None
     # 子代理 LLM 解析：callable(item) -> llm；由宿主注入（含档位/降级）

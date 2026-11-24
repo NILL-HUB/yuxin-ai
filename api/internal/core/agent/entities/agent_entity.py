@@ -173,6 +173,10 @@ class AgentConfig(BaseModel):
     # 但不发布用户面「我记得你…」进度行（主代理已有一条，重复展示会让用户困惑）。
     is_subagent: bool = False
 
+    # 子代理掌控的 subagent_id（仅 is_subagent 的掌控链路注入）：挂起审批时写入
+    # 确认记录 resume_context，审批确认后据此「复活」该子代理而不是重开主对话轮。
+    subagent_id: str = ""
+
     # 智能体使用的工具列表
     tools: list[BaseTool] = Field(default_factory=list)
 

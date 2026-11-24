@@ -83,8 +83,13 @@ class ApprovalResumeService(BaseService):
                 return {"resumed": False, "reason": "not_suspended"}
             if not self.is_enabled():
                 return {"resumed": False, "reason": "disabled"}
-            conversation_id = str(getattr(confirmation, "conversation_id", "") or "").strip()
             tool_name = str(getattr(confirmation, "tool_name", "") or "").strip()
+            # 子代理掌控链路：复活原子代理（保留任务语义），不重开主对话轮。
+            # subagent_id 由 FunctionCallAgent 挂起时经 AgentConfig 写入 resume_context。
+            subagent_id = str(context.get("subagent_id") or "").strip()
+            if subagent_id:
+                return self._resume_subagent(subagent_id, tool_name)
+            conversation_id = str(getattr(confirmation, "conversation_id", "") or "").strip()
             if not conversation_id or not tool_name:
                 return {"resumed": False, "reason": "missing_context"}
             directive = self.build_directive(
@@ -101,6 +106,35 @@ class ApprovalResumeService(BaseService):
             return {"resumed": True}
         except Exception:
             logger.warning("审批续跑分发失败", exc_info=True)
+            return {"resumed": False, "reason": "error"}
+
+    @staticmethod
+    def _resume_subagent(subagent_id: str, tool_name: str) -> dict:
+        """复活子代理：同一 subagent_id 续跑，注入已确认工具为预授权。"""
+        try:
+            from app.http.module import injector
+
+            from internal.service.subagent_control_service import SubagentControlService
+
+            try:
+                service = injector.get(SubagentControlService)
+            except Exception:  # noqa: BLE001 - 未注册时直接构造（无状态，Redis 全局）
+                service = SubagentControlService()
+            result = service.resume(
+                subagent_id,
+                pre_authorized_tools=[tool_name] if tool_name else [],
+            )
+            if result.get("ok"):
+                logger.info(
+                    "审批确认，子代理已复活 subagent=%s tool=%s", subagent_id, tool_name
+                )
+                return {"resumed": True, "reason": "subagent"}
+            return {
+                "resumed": False,
+                "reason": str(result.get("error") or "subagent_unavailable"),
+            }
+        except Exception:
+            logger.warning("子代理复活失败 subagent=%s", subagent_id, exc_info=True)
             return {"resumed": False, "reason": "error"}
 
     @staticmethod

@@ -112,6 +112,10 @@ class SubagentSnapshot:
     last_activity_at: float = 0.0
     inbox: list = field(default_factory=list)  # 待投递的催办消息
     delivered_count: int = 0
+    # 子代理使用的已配置 Agent（复活时沿用同一身份）
+    agent_id: str = ""
+    # 复活所需的最小执行环境上下文（账号/会话/消息/调用来源）
+    context: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -130,6 +134,8 @@ class SubagentSnapshot:
             "last_activity_at": self.last_activity_at,
             "inbox": self.inbox,
             "delivered_count": self.delivered_count,
+            "agent_id": self.agent_id,
+            "context": self.context,
         }
 
     @classmethod
@@ -150,6 +156,8 @@ class SubagentSnapshot:
             last_activity_at=float(data.get("last_activity_at") or 0.0),
             inbox=list(data.get("inbox") or []),
             delivered_count=int(data.get("delivered_count") or 0),
+            agent_id=str(data.get("agent_id") or ""),
+            context=dict(data.get("context") or {}),
         )
 
 
@@ -261,6 +269,14 @@ class SubagentControlService:
             prompt=text,
             status=STATUS_ACCEPTED,
             epoch=host.parent_run_id or subagent_id,
+            agent_id=str(agent_id or "").strip(),
+            context={
+                "account_id": host.account_id,
+                "conversation_id": host.conversation_id,
+                "message_id": host.message_id,
+                "invoke_from": host.invoke_from,
+                "reasoning_effort": host.reasoning_effort,
+            },
         )
         self._save(snap)
 
@@ -280,12 +296,15 @@ class SubagentControlService:
 
     def _run_subagent(self, subagent_id: str, host: SubagentHostContext, prompt: str, agent_id: str) -> None:
         from internal.core.agent.subagent_context import set_subagent_host
-        from internal.entity.execution_orchestration_entity import TaskPlanItem
-        from internal.service.agent_task_executor import AgentTaskExecutor
 
         # run_in_app_context 会复制父线程的 contextvars（含 subagent_host_context）；
         # 显式清空以禁止嵌套派单，避免任务树无限套娃、名册串到父 run。
         set_subagent_host(None)
+        self._execute_subagent(subagent_id, host, prompt, agent_id)
+
+    def _execute_subagent(self, subagent_id: str, host: SubagentHostContext, prompt: str, agent_id: str) -> None:
+        from internal.entity.execution_orchestration_entity import TaskPlanItem
+        from internal.service.agent_task_executor import AgentTaskExecutor
 
         self._transition(subagent_id, status=STATUS_QUEUED)
         snap = self.get(subagent_id)
@@ -331,10 +350,122 @@ class SubagentControlService:
             self._transition(subagent_id, status=STATUS_RUNNING)
             result = executor.execute(item)
             answer = str((result or {}).get("answer") or "").strip()
-            self._transition(subagent_id, status=STATUS_COMPLETED, summary=answer[:4000])
+            pending = self._extract_pending_approval(result)
+            if pending:
+                # 挂起（等用户确认）是终态之一：不继续、不判完成；审批确认后
+                # 由 ApprovalResumeService 经 resume() 复活同一 subagent_id。
+                self._transition(
+                    subagent_id,
+                    status=STATUS_NEEDS_ATTENTION,
+                    summary=answer[:2000],
+                    attention={"kind": "approval", **pending},
+                )
+            else:
+                self._transition(subagent_id, status=STATUS_COMPLETED, summary=answer[:4000])
         except Exception as exc:  # noqa: BLE001
             logger.warning("子代理执行失败 id=%s", subagent_id, exc_info=True)
             self._transition(subagent_id, status=STATUS_FAILED, error=str(exc)[:1000])
+
+    @staticmethod
+    def _extract_pending_approval(result: dict | None) -> dict | None:
+        """从执行结果里找「等待用户确认」的高风险工具（挂起态）。
+
+        FunctionCallAgent 挂起时会发 TOOL_CONFIRMATION_REQUIRED（confirmation_status=
+        pending）并结束本轮；这是子代理唯一的「等人」形态，转 needs_attention，
+        并把确认记录 id 暴露给前端卡片与审批中心（两个入口操作同一条记录）。
+        """
+        thoughts = ((result or {}).get("metadata") or {}).get("agent_thoughts") or []
+        for thought in reversed(thoughts):
+            if not isinstance(thought, dict):
+                continue
+            if str(thought.get("event") or "") != "tool_confirmation_required":
+                continue
+            if str(thought.get("confirmation_status") or "") != "pending":
+                continue
+            return {
+                "confirmation_id": str(thought.get("confirmation_id") or ""),
+                "tool": str(thought.get("tool") or ""),
+                "tool_input": dict(thought.get("tool_input") or {}),
+            }
+        return None
+
+    # -- resume（审批确认后复活，与 ZCode 的 settle→resume 同语义）-----------
+    def resume(
+        self,
+        subagent_id: str,
+        *,
+        pre_authorized_tools: list[str] | None = None,
+    ) -> dict:
+        """复活子代理：同一 subagent_id 续跑，保留原任务语义（不重开主对话轮）。"""
+        snap = self.get(subagent_id)
+        if snap is None:
+            return {"ok": False, "error": "子代理不存在或已过期"}
+        if snap.status != STATUS_NEEDS_ATTENTION:
+            return {"ok": False, "error": f"子代理当前状态不可复活（{snap.status}）"}
+        host = self._rebuild_host(snap, pre_authorized_tools=pre_authorized_tools)
+        if host is None:
+            return {"ok": False, "error": "重建子代理执行环境失败"}
+
+        snap.attention = None
+        snap.error = ""
+        self._transition(subagent_id, status=STATUS_QUEUED)
+
+        from internal.lib.runtime_context import run_in_app_context
+
+        thread = threading.Thread(
+            target=run_in_app_context(self._resume_subagent),
+            args=(subagent_id, host, snap.prompt, snap.agent_id),
+            name=f"subagent-resume-{subagent_id[:8]}",
+            daemon=True,
+        )
+        thread.start()
+        return {
+            "ok": True,
+            "subagent_id": subagent_id,
+            "status": STATUS_QUEUED,
+            "resumed": True,
+        }
+
+    def _resume_subagent(self, subagent_id: str, host: SubagentHostContext, prompt: str, agent_id: str) -> None:
+        from internal.core.agent.subagent_context import set_subagent_host
+
+        set_subagent_host(None)
+        self._execute_subagent(subagent_id, host, prompt, agent_id)
+
+    def _rebuild_host(
+        self,
+        snap: SubagentSnapshot,
+        *,
+        pre_authorized_tools: list[str] | None = None,
+    ) -> SubagentHostContext | None:
+        """按快照里的最小上下文重建执行环境（复用主助手装配，不新开一套）。"""
+        ctx = dict(snap.context or {})
+        account_id = str(ctx.get("account_id") or "")
+        conversation_id = str(ctx.get("conversation_id") or "")
+        message_id = str(ctx.get("message_id") or "")
+        if not (account_id and conversation_id and message_id):
+            return None
+        try:
+            from app.http.module import injector
+
+            from internal.model import Account
+            from internal.service.assistant_agent_service import AssistantAgentService
+
+            service = injector.get(AssistantAgentService)
+            account = service.get(Account, account_id)
+            if account is None:
+                return None
+            return service.build_subagent_resume_host(
+                account=account,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                invoke_from=str(ctx.get("invoke_from") or ""),
+                subagent_id=snap.id,
+                pre_authorized_tools=list(pre_authorized_tools or []),
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("重建子代理执行环境失败 id=%s", snap.id, exc_info=True)
+            return None
 
     # -- send（催办，与 ZCode 一致：投递到下一轮/检查点）----------------------
     def send(self, subagent_id: str, message: str) -> dict:

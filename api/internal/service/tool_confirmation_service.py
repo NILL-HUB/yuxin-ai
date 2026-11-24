@@ -128,7 +128,9 @@ def extract_user_query_from_state(state) -> str:
     return ""
 
 
-def build_resume_context(*, thread_id: str = "", user_query: str = "") -> dict:
+def build_resume_context(
+    *, thread_id: str = "", user_query: str = "", subagent_id: str = ""
+) -> dict:
     """复活轨道上下文（阶段 2）。
 
     - ``thread_id``：进程级 checkpoint 线程标识（会话开启 checkpoint 时可据此续跑、不重放已完成工具）；
@@ -143,6 +145,8 @@ def build_resume_context(*, thread_id: str = "", user_query: str = "") -> dict:
         "suspended": False,
         "thread_id": str(thread_id or ""),
         "user_query": str(user_query or "")[:2000],
+        # 子代理掌控链路：审批确认后复活该子代理，而不是重开主对话轮
+        "subagent_id": str(subagent_id or ""),
     }
 
 
@@ -151,6 +155,7 @@ def mark_confirmation_suspended(
     *,
     thread_id: str = "",
     user_query: str = "",
+    subagent_id: str = "",
 ) -> str:
     """挂起登记（阶段 2b）：置 ``resume_context.suspended=True``，Agent 据此结束本轮。
 
@@ -184,6 +189,7 @@ def mark_confirmation_suspended(
             merged = build_resume_context(
                 thread_id=str(thread_id or context.get("thread_id") or ""),
                 user_query=str(user_query or context.get("user_query") or ""),
+                subagent_id=str(subagent_id or context.get("subagent_id") or ""),
             )
             merged["suspended"] = True
             confirmation.resume_context = merged
