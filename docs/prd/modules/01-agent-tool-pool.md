@@ -2598,3 +2598,84 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 
 同时修复 `todo` 的 `merge=true` 语义：旧实现把无 id 的新项 `continue` 丢弃却返回 `ok=true`
 （模型会说"加好了"但没写入），现在补发 id 后追加。
+
+## 子代理掌控：主代理派单 / 催办 / 定向等待 / 名册（2026-11-24）
+
+**定位**：对齐 ZCode 4.0 `session-control` 的语义，让主代理（小钰）在**单 Agent 链路**
+里把互不依赖的子任务派给后台子代理并行执行，并能实时把控（查状态、催办、定向等待）。
+
+### 工具面（四个 builtin 工具，provider = `subagent_tools`）
+
+| 工具 | 语义 | 关键约束 |
+|---|---|---|
+| `spawn_subagent` | 派单，立即返回 `subagent_id`（不阻塞本轮） | `prompt` 必须自包含；身份/工具/LLM 全部来自宿主上下文，模型无法伪造 |
+| `send_to_subagent` | 催办/补充指令，入队到子代理 inbox | 返回 `accepted=True` 只表示**已入队**（delivery 由子代理消费后回写） |
+| `wait_subagent` | 定向等待（any/all），`timeout_ms` 0..300000 | `timeout_ms=0` 只读快照；超时返回 `timed_out=true` 且子代理仍在跑；空列表/重复 id 直接拒绝 |
+| `list_subagents` | 本任务名册（状态/耗时/摘要/attention） | 按会话聚合（`parent_run_id=conversation_id`） |
+
+执行复用 `AgentTaskExecutor`（与 multi_agent 子任务同一执行语义），后台线程经
+`run_in_app_context` 保证 scoped_session 归还。
+
+### 状态机（对齐 ZCode `operationStatusSchema`）
+
+`accepted | queued | running | idle | completed | interrupted | failed | needs_attention`
+—— settled = `completed | interrupted | failed | needs_attention`；每次状态变更 `revision+1`。
+
+存储（Redis，TTL 24h）：
+- `subagent:control:{id}` 快照；
+- `subagent:control:index:{conversation_id}` 会话索引（会话内名册）；
+- `subagent:control:index:account:{account_id}` 账号索引（收起态任务坞跨会话聚合）；
+- `subagent:control:cancel:{id}` 单独终止标记（跨进程可见）。
+
+### 宿主上下文传递（关键架构决策）
+
+工具本身拿不到宿主的 `agent_class / agent_config / llm / 工具解析器 / 事件通道`。
+传递方式**不能**用主线程 ContextVar：`FunctionCallAgent` 的工具跑在
+`Thread(target=_invoke_agent)` 子线程，ContextVar 不跨线程继承——历史断链表现为
+spawn 恒返回「当前链路不支持派单」。正确做法沿用 `execution_target` 既有模式：
+
+1. 主链路装配期把 `SubagentHostContext` 写入 `AgentConfig.subagent_host`；
+2. `FunctionCallAgent` 在**每次工具调用前**（并行/串行两处）从 `agent_config` 取出并
+   `set_subagent_host(...)`，`finally` 复位；
+3. 工具侧 `current_subagent_host()` 只读。
+
+### 审批挂起与复活（needs_attention 双通道）
+
+- 子代理内高风险工具等待确认超时 → `FunctionCallAgent` 挂起本轮 → 子代理转
+  `needs_attention`，`attention = {kind:"approval", confirmation_id, tool, tool_input}`；
+- `AgentConfig.subagent_id`（仅子代理链路注入）在挂起时写入确认记录的
+  `resume_context.subagent_id`；
+- 审批确认（会话内确认卡 / 审批中心 / 短信，任一入口）→ `ApprovalResumeService`
+  优先走「复活原子代理」（`SubagentControlService.resume`）：按快照最小上下文重建
+  执行环境（复用 `_resolve_assistant_main_llm` / `_build_assistant_runtime_tools`），
+  注入已确认工具为预授权，**同一 `subagent_id`** 续跑，并清空 attention；
+  该分支**不受 `approval_suspend_resume` 开关限制**——挂起语义是「本轮暂停、工具未执行」，
+  复活不会重复执行；主 chat 重入会重放整轮，才需要该开关兜底。
+
+### 事件与 UI
+
+- 子代理状态 → `agent_progress` 事件经 `SingleAgentExecutor.push_external_thought`
+  注入本轮实时 SSE：`stage=dispatch`（名册）+ `stage=agent`（状态/摘要），都带
+  `agent_id`；**原始子代理 thought 不转发**（其工具步骤没有 agent_id，会在主消息里
+  串台成主智能体步骤）。
+- 会话内：`ChatAgentCard` 实时渲染（pending/running/success/error/cancelled），
+  图标为小钰专属符号 `XiaoyuMark`（玉环：完整=成事、转动=运转、虚线+呼吸点=等人、
+  缺口=失败、细灰环=取消；状态映射在纯函数 `ui/src/shared/views/xiaoyu-mark.ts`）。
+- 任务坞：`RunningTaskService` 把名册并入 `subtask` 语义（`detail.source="agent_control"`），
+  会话级与账号级（收起态）都可见；终止/恢复按 kind 分派到
+  `SubagentControlService.cancel / resume`。
+
+### 边界（明确不做）
+
+- **定时任务不挂载**：无人值守调度，不开放派单，系统提示也不注入子代理纪律；
+- **multi_agent 编排路径不挂载**：编排器拆任务、没有主代理循环可派单；
+- **禁止嵌套派单**：子代理线程清空宿主上下文，子代理内的 spawn 返回不支持；
+- 子代理不继承主对话历史（prompt 按约定自包含），避免串味与上下文浪费。
+
+### 实测（2026-11-24）
+
+- GUI 真实会话派 2 个子代理写诗：卡片「等待中 → 运行中 → 已完成」实时流转，
+  玉环符号 `is-pending → is-running → is-success`；
+- 后端 21 个单测覆盖状态机/派单/催办/等待/名册/终止/复活/账号索引/事件发射；
+  前端 3 个单测覆盖符号状态映射；
+- 复活探针（真实装配 + 真实 LLM）：`confirm()` → queued → running → completed。

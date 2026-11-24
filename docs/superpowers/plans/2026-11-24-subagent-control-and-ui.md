@@ -1,6 +1,8 @@
 # 子代理掌控与任务流 UI（参照 ZCode 4.0 开源实现）
 
-> 状态：**计划待评审**（2026-11-24，用户已敲定：主代理工具化 + 增强现有组件 + 先看源码再定计划）。
+> 状态：**阶段 1（后端骨架 + 审批复活）与阶段 2 核心（实时子代理卡 + 小钰玉环符号 + 任务坞）已落地**（2026-11-24）；阶段 3（可选泳道视图）与阶段 4 剩余项未做。落地细节见
+> `docs/prd/modules/01-agent-tool-pool.md` 的「子代理掌控」一节。
+> 原始状态：计划评审（2026-11-24，用户已敲定：主代理工具化 + 增强现有组件 + 先看源码再定计划）。
 > 参照仓库：`zai-org/ZCode`（开源，TypeScript）。本计划引用的 ZCode 设计均来自源码：
 > - `packages/session-control/src/CONTRACT.md`（会话控制契约）
 > - `packages/session-control/src/contract/observation.ts`（9 态状态机 / 快照水位 / wait 契约）
