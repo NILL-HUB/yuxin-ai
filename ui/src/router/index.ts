@@ -693,6 +693,12 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['openapi:read'] },
             },
             {
+              path: 'openapi/contract',
+              name: 'admin-openapi-contract',
+              component: () => import('@/admin/views/OpenAPIContractView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['openapi:read'] },
+            },
+            {
               path: 'openapi/api-keys',
               name: 'admin-openapi-api-keys',
               component: () => import('@/user/views/openapi/api-keys/ListView.vue'),

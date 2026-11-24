@@ -61,6 +61,7 @@ export default  {
         globalControlConfig: 'Global Control Config',
         schedules: 'Scheduled Tasks',
         openapi: 'API Management',
+        openapiContract: 'API Contract',
       },
       superAdmin: 'Super Admin',
       enterPasswordPrompt: 'Please enter current password and new password',

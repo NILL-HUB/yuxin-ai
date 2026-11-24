@@ -46,6 +46,7 @@ import auditLogs from './auditLogs'
 import memory from './memory'
 import customerUsers from './customerUsers'
 import agents from './agents'
+import openapiContract from './openapiContract'
 
 export default {
   dashboard,
@@ -96,4 +97,5 @@ export default {
   memory,
   customerUsers,
   agents,
+  openapiContract,
 }

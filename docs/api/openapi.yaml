@@ -10405,6 +10405,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/openapi/contract:
+    get:
+      tags:
+      - openapi_routes
+      operationId: admin_openapi_contract
+      summary: 管理端全量 API 契约（「API 管理 → 接口契约」页使用）
+      x-auth: admin
+      x-handler: admin_openapi_contract
+      x-source: app/http/openapi_routes.py
+      x-permission: openapi:read
+      security:
+      - adminBearerAuth: []
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /admin/orchestration-flags:
     get:
       tags:

@@ -8,10 +8,11 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/openapi_routes.py`
-- 路由数：2
-- 鉴权分布：public 2
+- 路由数：3
+- 鉴权分布：public 2、admin(openapi:read) 1
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
+| GET | `/admin/openapi/contract` | admin(openapi:read) | — | unknown | 管理端全量 API 契约（「API 管理 → 接口契约」页使用） |
 | GET | `/api-docs` | public | — | unknown | Swagger UI（开发环境，CDN 资源） |
 | GET | `/openapi.json` | public | — | unknown | 开发环境全量 OpenAPI 契约（生产默认关闭） |

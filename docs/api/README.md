@@ -112,6 +112,7 @@ cd ui && npm run api:contract
 |---|---|
 | `GET /openapi.json` | 运行时即时生成（进程内缓存），`Cache-Control: no-store` |
 | `GET /api-docs` | Swagger UI；经 nginx 访问为 `/api/api-docs` |
+| `GET /admin/openapi/contract` | 管理端全量契约（`openapi:read`，标准 `{code,message,data}` 信封，`data` 为 spec），生产可用；管理后台「API 管理 → 接口契约」页（`/admin/openapi/contract`）用它做检索/详情/下载 |
 
 - **生产默认关闭**：仅 `DEV_RELOAD` 为真，或 `APP_DEBUG` 未设置/为真时开放；两者都为假返回 404。
   生产 compose 已显式 `APP_DEBUG: '0'`。

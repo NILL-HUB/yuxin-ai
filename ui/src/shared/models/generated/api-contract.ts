@@ -120,6 +120,7 @@ export type ApiRoute =
   | 'GET /admin/models'
   | 'GET /admin/models/{model_id}'
   | 'GET /admin/openapi/api-keys'
+  | 'GET /admin/openapi/contract'
   | 'GET /admin/orchestration-flags'
   | 'GET /admin/orchestration-release-check'
   | 'GET /admin/orders'

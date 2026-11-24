@@ -8,6 +8,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 API_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = API_ROOT.parent
 if str(API_ROOT) not in sys.path:
@@ -56,3 +58,27 @@ def test_runtime_spec_builds() -> None:
     spec = _build_spec_cached()
     assert len(spec["paths"]) > 600
     assert "/openapi.json" in spec["paths"]
+
+
+@pytest.mark.asyncio
+async def test_admin_contract_endpoint_serves_spec(monkeypatch) -> None:
+    from quart import Quart
+
+    from app.http import openapi_routes
+
+    async def _allow(_permission=None):
+        return {"id": "test-admin"}, None
+
+    monkeypatch.setattr(openapi_routes._support, "_resolve_admin_permission", _allow)
+    openapi_routes._registered = False
+    app = Quart("contract-admin-test")
+    openapi_routes.register_routes(app)
+    client = app.test_client()
+
+    response = await client.get("/admin/openapi/contract")
+    assert response.status_code == 200
+    body = await response.get_json()
+    assert body["code"] == "success"
+    data = body["data"]
+    assert len(data["paths"]) > 600
+    assert "/admin/openapi/contract" in data["paths"]

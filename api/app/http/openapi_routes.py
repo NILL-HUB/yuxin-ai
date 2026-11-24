@@ -79,3 +79,19 @@ def register_routes(quart_app):
         if not _docs_enabled():
             return _support._err("not_found", "API 文档仅在开发环境开放", 404)
         return Response(_DOCS_HTML, mimetype="text/html")
+
+    @quart_app.get("/admin/openapi/contract")
+    async def admin_openapi_contract() -> Response:
+        """管理端全量 API 契约（「API 管理 → 接口契约」页使用）。
+
+        与 dev `/openapi.json` 同源（``internal.lib.api_contract.build_spec``），
+        但走管理端 JWT + ``openapi:read`` 权限，生产环境也可用。
+        """
+        _admin, err = await _support._resolve_admin_permission("openapi:read")
+        if err is not None:
+            return err
+        spec = await _support._to_thread(_build_spec_cached)
+        # 与全站管理端接口一致：标准 {code, message, data} 信封（前端 request 层会校验）
+        response = _support._json_resp(spec)
+        response.headers["Cache-Control"] = "no-store"
+        return response

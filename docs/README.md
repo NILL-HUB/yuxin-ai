@@ -43,7 +43,7 @@
 - [前端源码三端分区规范](prd/frontend-source-layout.md)：`ui/src` 四块分层（shared/user/admin/mobile）的归属判据、依赖方向与 ESLint 强制规则；**阶段 1–3 已完成（2026-10-25）**——物理分区、admin 专属模块归位、桌面构建排除 admin 与 nginx 管理端白名单
 - [RBAC 权限模型](rbac.md)
 - [单机 4C4G 部署与资源规划](deployment-single-node.md)：服务裁减清单、渲染资源分配与闸门、内存超卖风险（含实测数值）
-- [全量 API 契约（OpenAPI，自动生成）](api/README.md)：**788 条路由的单一机器可读事实源**、防漂移守卫（生成物过期/路由未注册/重复路由/前端调用断链）、dev `/openapi.json` + Swagger UI、前端 TS 类型；生成物禁止手改
+- [全量 API 契约（OpenAPI，自动生成）](api/README.md)：**788 条路由的单一机器可读事实源**、防漂移守卫（生成物过期/路由未注册/重复路由/前端调用断链）、dev `/openapi.json` + Swagger UI、管理后台「API 管理 → 接口契约」（`/admin/openapi/contract`）检索/详情/下载、前端 TS 类型；生成物禁止手改
 - [分销/余额/订单 API](api/commerce-distribution-api.md)
 - [A2A 入站协议（JSON-RPC 2.0）](api/a2a-protocol.md)
 - [审计日志 API](api/audit-log-api.md)

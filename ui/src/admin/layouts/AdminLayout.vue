@@ -187,6 +187,11 @@ const menuGroups = computed(() => ([
     icon: 'M8 6l-6 6 6 6M16 6l6 6-6 6',
     items: [
       { to: '/admin/openapi', label: t('admin.adminLayout.menu.openapi'), permission: 'openapi:read' },
+      {
+        to: '/admin/openapi/contract',
+        label: t('admin.adminLayout.menu.openapiContract'),
+        permission: 'openapi:read',
+      },
     ],
   },
 ] as MenuGroup[]).map(group => ({

@@ -61,6 +61,7 @@ export default  {
         globalControlConfig: '全局控制配置',
         schedules: '定时任务',
         openapi: 'API管理',
+        openapiContract: '接口契约',
       },
       superAdmin: '超级管理员',
       enterPasswordPrompt: '请输入当前密码和新密码',
