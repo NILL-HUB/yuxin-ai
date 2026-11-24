@@ -292,6 +292,7 @@ class SubagentControlService:
         error: str = "",
         attention: dict | None = None,
         clear_attention: bool = False,
+        clear_error: bool = False,
     ) -> SubagentSnapshot | None:
         snap = self.get(subagent_id)
         if snap is None:
@@ -303,6 +304,8 @@ class SubagentControlService:
             snap.summary = summary
         if error:
             snap.error = error
+        elif clear_error:
+            snap.error = ""
         if attention is not None:
             snap.attention = attention
         elif clear_attention:
@@ -387,6 +390,10 @@ class SubagentControlService:
         from internal.entity.execution_orchestration_entity import TaskPlanItem
         from internal.service.agent_task_executor import AgentTaskExecutor
 
+        # 派单后立刻被用户终止（或复活前被停）：不能再把状态推回 queued/running
+        current = self.get(subagent_id)
+        if current is not None and current.status == STATUS_INTERRUPTED:
+            return
         self._transition(subagent_id, status=STATUS_QUEUED)
         # 消费催办：派单后、执行前的补充指令并入 prompt（delivery 计数），
         # 否则 send_to_subagent 只是入队、对结果毫无影响（2026-11-25 实测缺口）。
@@ -506,7 +513,10 @@ class SubagentControlService:
                 self._emit_progress(host, updated)
             else:
                 updated = self._transition(
-                    subagent_id, status=STATUS_COMPLETED, summary=answer[:4000]
+                    subagent_id,
+                    status=STATUS_COMPLETED,
+                    summary=answer[:4000],
+                    clear_error=True,
                 )
                 self._emit_progress(host, updated)
         except Exception as exc:  # noqa: BLE001

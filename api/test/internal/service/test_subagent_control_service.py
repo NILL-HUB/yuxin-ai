@@ -401,6 +401,31 @@ def test_cancel_marks_interrupted(service):
     assert service.cancel("ghost")["ok"] is False
 
 
+def test_cancelled_subagent_is_not_reactivated_by_late_execution(service, monkeypatch):
+    """派单后立刻终止：后台执行线程晚到也不得把状态推回 queued/running/completed。"""
+    import internal.service.subagent_control_service as scs
+
+    executed: list[str] = []
+
+    class _TrackingExecutor:
+        def __init__(self, **kwargs):
+            pass
+
+        def execute(self, item):
+            executed.append(str(item.task_id))
+            return {"answer": "不该被执行"}
+
+    monkeypatch.setattr(
+        "internal.service.agent_task_executor.AgentTaskExecutor", _TrackingExecutor
+    )
+    sub_id = _seed(service, "interrupted", sub_id="sub-cancel-race")
+    host = _host(message_id="ac482cca-0c61-4145-be39-ced6d31fc68b")
+    service._execute_subagent(sub_id, host, "任务", "")
+    snap = service.get(sub_id)
+    assert snap.status == "interrupted"
+    assert executed == []
+
+
 def test_cancel_on_settled_is_idempotent(service):
     done = _seed(service, "completed", sub_id="sub-done")
     result = service.cancel(done)
