@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Message } from '@arco-design/web-vue'
+import { Message, Modal } from '@arco-design/web-vue'
 import AppButton from '@/shared/components/AppButton.vue'
 import AppEmpty from '@/shared/components/AppEmpty.vue'
 import TaskDockChips from '@/shared/components/chat/TaskDockChips.vue'
@@ -289,6 +289,16 @@ const resumeItem = async (item: RunningTaskItem) => {
   }
 }
 
+const confirmCancel = (item: RunningTaskItem) => {
+  Modal.warning({
+    title: t('taskDock.confirmCancelTitle'),
+    content: t('taskDock.confirmCancelContent', { name: item.title || t('taskDock.title') }),
+    okText: t('taskDock.actions.cancel'),
+    cancelText: t('common.cancel'),
+    onOk: () => act(item, 'cancel'),
+  })
+}
+
 const act = async (item: RunningTaskItem, action: RunningTaskAction) => {  if (acting.value) return
   acting.value = `${item.id}:${action}`
   try {
@@ -447,6 +457,16 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="mt-1.5 flex flex-wrap items-center justify-end gap-1">
+              <AppButton
+                v-if="item.cancellable"
+                variant="text"
+                size="mini"
+                :loading="acting === `${item.id}:cancel`"
+                :title="t('taskDock.hints.cancel')"
+                @click="confirmCancel(item)"
+              >
+                {{ t('taskDock.actions.cancel') }}
+              </AppButton>
               <AppButton
                 v-if="item.resumable"
                 variant="text"

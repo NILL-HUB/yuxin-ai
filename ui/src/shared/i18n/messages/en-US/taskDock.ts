@@ -43,6 +43,8 @@ export default {
     openChild: 'Open this sub-agent’s full conversation',
     continueTask: 'Continue this sub-agent in its own sub-session',
   },
+  confirmCancelTitle: 'Stop this task?',
+  confirmCancelContent: '"{name}" will be stopped immediately and cannot be resumed.',
   actionFailed: 'Action failed',
   actionDone: 'Action submitted',
   offline: 'Device offline; showing the last known state',

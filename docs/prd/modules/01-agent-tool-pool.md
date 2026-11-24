@@ -2663,7 +2663,16 @@ spawn 恒返回「当前链路不支持派单」。正确做法沿用 `execution
   缺口=失败、细灰环=取消；状态映射在纯函数 `ui/src/shared/views/xiaoyu-mark.ts`）。
 - 任务坞：`RunningTaskService` 把名册并入 `subtask` 语义（`detail.source="agent_control"`），
   会话级与账号级（收起态）都可见；终止/恢复按 kind 分派到
-  `SubagentControlService.cancel / resume`。
+  `SubagentControlService.cancel / resume`。运行中条目的「终止」按钮带二次确认
+  （`Modal.warning`，终止不可恢复）。
+
+### 已知问题（未修，与本功能无关）
+
+Celery 执行 Agent 时偶发 `redisvl.exceptions.RedisVLError: Failed to load data:
+Task ... got Future ... attached to a different loop`（langgraph Redis checkpointer
+的事件循环错配），会把该轮标记为 `agent_execution_failed`。日志历史累计 102 次
+（早于本功能落地），属于既有环境缺陷，需单独排查（Python 3.12 + Celery +
+langgraph async checkpointer）。
 
 ### 边界（明确不做）
 
@@ -2681,6 +2690,9 @@ spawn 恒返回「当前链路不支持派单」。正确做法沿用 `execution
   弹出确认卡（高风险 / 确认授权）→ 点击确认 → 子代理继续执行至完成。
 - **催办真实生效**：spawn 后立即 `send_to_subagent` 追加「务必加标记 BANANA-42」
   → 子代理答案末尾出现 `BANANA-42`，`delivered_count=1`、`inbox` 清空。
+- **审批中心通道 GUI**：子代理挂起后会话内出现确认卡（不点）→ 审批中心可见
+  该 `memory_remove` 待办 → 在审批中心「确认执行」→ 子代理复活并执行到
+  `completed`（attention 清空、结果落 summary）。
 - **单 Agent 链路真实执行**（真实账号/会话/LLM，跳过 routing）：模型自主完成
   `spawn_subagent`（ok=true）→ `list_subagents`（count=2）→ `wait_subagent`
   （mode=any，timed_out=false，拿到子代理结果）三段式；SSE 里收到

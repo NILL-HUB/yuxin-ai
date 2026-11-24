@@ -43,6 +43,8 @@ export default {
     openChild: '打开这个子代理的完整会话记录',
     continueTask: '在子会话里继续完成这个子任务',
   },
+  confirmCancelTitle: '终止这个任务？',
+  confirmCancelContent: '「{name}」将立即终止，且不可恢复。',
   actionFailed: '操作失败',
   actionDone: '操作已提交',
   offline: '设备离线，显示最后一次已知状态',
