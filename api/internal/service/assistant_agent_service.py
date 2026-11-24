@@ -1414,7 +1414,9 @@ class AssistantAgentService(BaseService):
                             base_tools=tools,
                             execution_target=execution_target,
                         ),
-                        event_emitter=lambda thought: sse_collected_thoughts.append(thought),
+                        # 子代理进度事件经执行器注入本轮实时 SSE（前端子代理卡）；
+                        # 原始子代理 thought 不直接转发，避免串台成主步骤
+                        event_emitter=executor.push_external_thought,
                         identity_resolver=self._build_subagent_identity_resolver(
                             account=account, execution_target=execution_target
                         ),

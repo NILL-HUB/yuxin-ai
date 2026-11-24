@@ -321,6 +321,9 @@ class SubagentControlService:
             daemon=True,
         )
         thread.start()
+        # 用户面：派发名册（前端据 dispatch 预建子代理卡）+ 初始状态
+        self._emit_dispatch(host, subagent_id, snap)
+        self._emit_progress(host, snap)
         return {"ok": True, "subagent_id": subagent_id, "status": STATUS_ACCEPTED}
 
     def _run_subagent(self, subagent_id: str, host: SubagentHostContext, prompt: str, agent_id: str) -> None:
@@ -337,6 +340,7 @@ class SubagentControlService:
 
         self._transition(subagent_id, status=STATUS_QUEUED)
         snap = self.get(subagent_id)
+        self._emit_progress(host, snap)
         item = TaskPlanItem(
             task_id=subagent_id,
             title=(snap.name if snap else prompt[:24]),
@@ -355,13 +359,18 @@ class SubagentControlService:
                 identity = host.identity_resolver(item.agent_id)
 
             def _emit(thought) -> None:
-                # 子代理事件经宿主转发（进度/交互类由宿主决定放行哪些）
+                # 子代理原始事件不直接转发（其工具步骤无 agent_id，会在主消息里
+                # 串台成主智能体步骤）；这里只推进状态与活跃时间，用户面事件由
+                # _emit_progress 构造（带 agent_id，前端渲染为子代理卡）。
                 try:
-                    self._transition(subagent_id, status=STATUS_RUNNING)
+                    current = self.get(subagent_id)
+                    if current is not None and current.status != STATUS_RUNNING:
+                        updated = self._transition(subagent_id, status=STATUS_RUNNING)
+                        self._emit_progress(host, updated or current)
+                    else:
+                        self._touch(subagent_id)
                 except Exception:  # noqa: BLE001
                     pass
-                if host.event_emitter is not None:
-                    host.event_emitter(thought)
 
             # 停止令牌组合：父 run 取消 或 本子代理被单独终止，任一命中即停。
             # 子代理继承宿主 agent_config（含 conversation_id/message_id），这里只换
@@ -411,17 +420,106 @@ class SubagentControlService:
             if pending:
                 # 挂起（等用户确认）是终态之一：不继续、不判完成；审批确认后
                 # 由 ApprovalResumeService 经 resume() 复活同一 subagent_id。
-                self._transition(
+                updated = self._transition(
                     subagent_id,
                     status=STATUS_NEEDS_ATTENTION,
                     summary=answer[:2000],
                     attention={"kind": "approval", **pending},
                 )
+                self._emit_progress(host, updated)
             else:
-                self._transition(subagent_id, status=STATUS_COMPLETED, summary=answer[:4000])
+                updated = self._transition(
+                    subagent_id, status=STATUS_COMPLETED, summary=answer[:4000]
+                )
+                self._emit_progress(host, updated)
         except Exception as exc:  # noqa: BLE001
             logger.warning("子代理执行失败 id=%s", subagent_id, exc_info=True)
-            self._transition(subagent_id, status=STATUS_FAILED, error=str(exc)[:1000])
+            updated = self._transition(
+                subagent_id, status=STATUS_FAILED, error=str(exc)[:1000]
+            )
+            self._emit_progress(host, updated)
+
+    def _touch(self, subagent_id: str) -> None:
+        """只刷新活跃时间（不发信号、不推进 revision）：供停滞检测使用。"""
+        snap = self.get(subagent_id)
+        if snap is None:
+            return
+        snap.last_activity_at = time.time()
+        try:
+            self.redis.setex(
+                self._key(snap.id),
+                _TTL_SECONDS,
+                json.dumps(snap.to_dict(), ensure_ascii=False),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _emit_dispatch(host: SubagentHostContext, subagent_id: str, snap: SubagentSnapshot) -> None:
+        """派发名册（前端 dispatch 事件预建子代理卡；同轮以最后一条为准）。"""
+        emitter = getattr(host, "event_emitter", None)
+        if not callable(emitter):
+            return
+        try:
+            from uuid import UUID
+
+            from internal.core.agent.user_progress import build_dispatch_progress_thought
+
+            roster = [
+                {"id": row.id, "name": row.name, "order": index}
+                for index, row in enumerate(SubagentControlService().list_by_parent(snap.parent_run_id))
+            ]
+            if not any(row["id"] == subagent_id for row in roster):
+                roster.append({"id": subagent_id, "name": snap.name, "order": len(roster)})
+            emitter(
+                build_dispatch_progress_thought(
+                    task_id=UUID(str(host.message_id or host.parent_run_id)),
+                    agents=roster,
+                )
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("派发名册事件发送失败 id=%s", subagent_id, exc_info=True)
+
+    # 子代理状态 → 用户进度状态（前端 ChatAgentCard 支持的五态）
+    _PROGRESS_STATUS_MAP = {
+        STATUS_ACCEPTED: "pending",
+        STATUS_QUEUED: "pending",
+        STATUS_RUNNING: "running",
+        STATUS_IDLE: "running",
+        STATUS_COMPLETED: "success",
+        STATUS_INTERRUPTED: "cancelled",
+        STATUS_FAILED: "error",
+        STATUS_NEEDS_ATTENTION: "pending",
+    }
+
+    @classmethod
+    def _emit_progress(cls, host: SubagentHostContext, snap: SubagentSnapshot | None) -> None:
+        """把子代理状态作为 agent_progress 事件注入本轮实时流（前端子代理卡）。"""
+        if snap is None:
+            return
+        emitter = getattr(host, "event_emitter", None)
+        if not callable(emitter):
+            return
+        try:
+            from uuid import UUID
+
+            from internal.core.agent.user_progress import build_agent_progress_thought
+
+            text = snap.summary or snap.error or ""
+            if snap.status == STATUS_NEEDS_ATTENTION:
+                tool = str((snap.attention or {}).get("tool") or "").strip()
+                text = f"需要你确认「{tool}」后继续" if tool else "等待你确认后继续"
+            emitter(
+                build_agent_progress_thought(
+                    task_id=UUID(str(host.message_id or host.parent_run_id)),
+                    agent_id=snap.id,
+                    agent_name=snap.name,
+                    status=cls._PROGRESS_STATUS_MAP.get(snap.status, "running"),
+                    text=str(text)[:200],
+                )
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("子代理进度事件发送失败 id=%s", snap.id, exc_info=True)
 
     @staticmethod
     def _extract_pending_approval(result: dict | None) -> dict | None:

@@ -62,6 +62,20 @@ class SingleAgentExecutor:
     extra_tool_provider: object = None
     # 从断点续跑：仅执行一次 agent.resume()，不注入新的用户输入
     resume: bool = False
+    # 外部事件注入通道（子代理）：由宿主接线时挂到 SubagentHostContext.event_emitter。
+    # 只允许注入「已带 agent_id 的进度事件」，原始子代理 thought 不直接转发，
+    # 避免子代理的工具步骤在主消息里串台成主智能体步骤。
+    _live_event_emitter: object = None
+
+    def push_external_thought(self, thought) -> None:
+        """把子代理构造的进度事件并入本轮实时 SSE（线程安全：入队由 emitter 保证）。"""
+        emitter = getattr(self, "_live_event_emitter", None)
+        if not callable(emitter):
+            return
+        try:
+            emitter(thought)
+        except Exception:
+            logger.debug("子代理进度事件注入失败", exc_info=True)
 
     def execute(
         self,
@@ -112,6 +126,9 @@ class SingleAgentExecutor:
                         sse_queue.put(sse)
                 except Exception:
                     logger.debug("实时 SSE 转换失败", exc_info=True)
+
+            # 挂上实时通道：子代理（spawn_subagent）的进度事件经此并入本轮 SSE
+            self._live_event_emitter = _event_emitter
 
             def _run_coordinator() -> None:
                 try:

@@ -9,6 +9,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatCollapsibleCard from './ChatCollapsibleCard.vue'
 import ChatStepCard from './ChatStepCard.vue'
+import XiaoyuMark from './XiaoyuMark.vue'
 import AppButton from '@/shared/components/AppButton.vue'
 import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import type { TaskProgressPayload } from '@/shared/views/chat-stream'
@@ -70,7 +71,8 @@ const defaultOpen = computed(() => status.value === 'running')
     data-test="chat-agent-card"
   >
     <template #icon>
-      <icon-robot />
+      <!-- 小钰符号（玉环）：完整/运转/等人/断裂/收束五态，替代通用机器人图标 -->
+      <XiaoyuMark :status="card.status" :size="15" />
     </template>
     <div v-if="card.details.length > 0" class="chat-agent-card__details">
       <ChatStepCard
