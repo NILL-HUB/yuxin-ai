@@ -744,6 +744,7 @@ export type ApiRoute =
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/delete'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/l2'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/reassemble'
+  | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/reparse'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/segments/{segment_id}'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags/{tag_id}/delete'
@@ -1010,6 +1011,7 @@ export interface AdminCustomerUserResp {
   last_login_ip: string;
   created_at: number | null;
   sessions: Array<AdminCustomerUserSessionResp>;
+  overview: Record<string, unknown>;
   is_online: boolean;
 }
 

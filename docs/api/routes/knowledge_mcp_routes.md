@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/knowledge_mcp_routes.py`
-- 路由数：44
-- 鉴权分布：user 38、public 6
+- 路由数：45
+- 鉴权分布：user 39、public 6
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -35,6 +35,7 @@
 | POST | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/delete` | user | path(knowledge_base_id:str!, document_id:str!); body(retention_days:?, agent_id:?) | unknown | async 删除文档（进入回收站，可指定留存天数；agent 代删默认 7 天） |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/l2` | user | path(knowledge_base_id:str!, document_id:str!); body(start_sec:?, end_sec:?) | null | async 触发某素材的 L2 深度解析（按需，不做定时轮询） |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/reassemble` | user | path(knowledge_base_id:str!, document_id:str!); body(clips:?, name:?) | {task_id} | async 按时间线编排重建视频（成片编辑器提交入口） |
+| POST | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/reparse` | user | path(knowledge_base_id:str!, document_id:str!) | unknown | async 重新解析失败/卡住的文档（复用索引 Celery 任务，I-021） |
 | GET | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/segments` | user | path(knowledge_base_id:str!, document_id:str!); query(current_page:int, page_size:int, search_word:?) | {list, paginator} | async 获取文档片段分页列表 |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/segments/{segment_id}` | user | path(knowledge_base_id:str!, document_id:str!, segment_id:str!); body(enabled:?, content:?) | null | async 更新文档片段 |
 | GET | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags` | user | path(knowledge_base_id:str!, document_id:str!) | unknown | async 列出素材标签 |
