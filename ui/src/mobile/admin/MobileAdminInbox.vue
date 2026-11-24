@@ -151,7 +151,11 @@ onMounted(load)
           >
             {{ t('admin.workspace.inbox.reject') }}
           </button>
+          <!-- 失败运行不是待审批提案：「批准」语义不适用（此前会弹出
+               「批准后会立即执行或发布」，容易让管理员误以为会重跑）。
+               此类条目只保留「标记已处理」（2026-11-24 I-033）。 -->
           <button
+            v-if="item.type !== 'failed_run'"
             class="ma-btn ma-btn--primary"
             :disabled="actionId === `${item.id}:approve`"
             @click="resolve(item, 'approve')"

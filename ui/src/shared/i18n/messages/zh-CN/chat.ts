@@ -1,5 +1,7 @@
 export default  {
     untitledConversation: '新对话',
+    // 消息尾部耗时是「本轮处理耗时」（不含排队）；任务坞显示的是墙钟总时长
+    elapsedThisTurn: '本轮耗时',
     composer: {
       placeholder: '发送消息',
       uploadDisabled: '当前不支持图片上传',
