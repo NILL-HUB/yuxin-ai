@@ -1642,6 +1642,19 @@ function resolveUiIndex() {
   return path.join(__dirname, '..', 'ui', 'dist', 'index.html')
 }
 
+// 统一拦截所有窗口的 window.open / <a target="_blank">：
+// 透明无边框窗口没有标签页，Electron 默认会新建一个 BrowserWindow —— 对下载链接
+// 表现为「弹出一个空白应用窗口」（2026-11-24 实测：附件「下载附件」点一次多一个空窗）。
+// 外链统一交给系统默认浏览器（下载也在浏览器里完成），应用内一律不新建窗口。
+app.on('web-contents-created', (_event, contents) => {
+  contents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(String(url || ''))) {
+      shell.openExternal(url).catch(() => {})
+    }
+    return { action: 'deny' }
+  })
+})
+
 app.whenReady().then(async () => {
   // 第二个实例已在模块顶部 app.quit()；这里再守一道，避免 quit 与 ready 竞态时
   // 仍然去启动 worker / 绑定 9876（那正是「多开抢端口」的根因）。
