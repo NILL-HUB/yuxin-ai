@@ -1333,7 +1333,12 @@ class AssistantAgentService(BaseService):
                 user_id=account.id,
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
                 max_iteration_count=resolve_agent_max_iterations(),
-                preset_prompt=self._build_assistant_system_prompt(routing_decision),
+                preset_prompt=self._build_assistant_system_prompt(
+                    routing_decision,
+                    include_subagents=(
+                        str(invoke_from or "") != InvokeFrom.SCHEDULE.value
+                    ),
+                ),
                 enable_long_term_memory=True,
                 reasoning_effort=reasoning_effort,
                 runtime_flask_app=current_app._get_current_object(),
@@ -1629,7 +1634,12 @@ class AssistantAgentService(BaseService):
                 user_id=account.id,
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
                 max_iteration_count=resolve_agent_max_iterations(),
-                preset_prompt=self._build_assistant_system_prompt(routing_decision),
+                preset_prompt=self._build_assistant_system_prompt(
+                    routing_decision,
+                    include_subagents=(
+                        str(invoke_from or "") != InvokeFrom.SCHEDULE.value
+                    ),
+                ),
                 enable_long_term_memory=True,
                 reasoning_effort="medium",
                 runtime_flask_app=current_app._get_current_object(),
@@ -1859,7 +1869,9 @@ class AssistantAgentService(BaseService):
             user_id=account.id,
             invoke_from=invoke,
             max_iteration_count=resolve_agent_max_iterations(),
-            preset_prompt=self._build_assistant_system_prompt(None),
+            preset_prompt=self._build_assistant_system_prompt(
+                None, include_subagents=True
+            ),
             enable_long_term_memory=True,
             tools=tools,
             tool_policy=resolve_tool_policy(self.db),
@@ -1892,7 +1904,9 @@ class AssistantAgentService(BaseService):
             execution_target=execution_target,
         )
 
-    def _build_assistant_system_prompt(self, routing_decision: dict | None = None) -> str:
+    def _build_assistant_system_prompt(
+        self, routing_decision: dict | None = None, *, include_subagents: bool = False
+    ) -> str:
         """组装首页助手提示词：Markdown 规范 + 系统知识库 + 工具获取指引。
 
         ``routing_decision`` 携带工具池产出的「近失候选 + 能力域目录」，据此追加
@@ -1927,6 +1941,14 @@ class AssistantAgentService(BaseService):
         )
         if clarification:
             parts.append("## 主动澄清\n" + clarification.strip())
+        # 子代理纪律：只在真的挂了 spawn/send/wait/list 的链路注入（定时任务不派单，
+        # 直答没有工具），避免「提示里有、工具却没有」的误导。
+        if include_subagents:
+            discipline = SystemPromptLibraryService().get_prompt_or_default(
+                "subagent_discipline"
+            )
+            if discipline:
+                parts.append("## 子代理纪律\n" + discipline.strip())
         return "\n\n".join(part for part in parts if part).strip()
 
     @staticmethod

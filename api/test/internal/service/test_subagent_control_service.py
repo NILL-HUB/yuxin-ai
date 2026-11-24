@@ -320,6 +320,36 @@ def test_resume_rejects_non_attention_status(service):
     assert service.resume("ghost")["ok"] is False
 
 
+def test_spawn_emits_dispatch_and_agent_progress(service):
+    """子代理进度必须变成 agent_progress 事件（前端子代理卡据此实时渲染）。"""
+    thoughts: list = []
+    host = _host(
+        event_emitter=thoughts.append,
+        message_id="ac482cca-0c61-4145-be39-ced6d31fc68b",
+        parent_run_id="conv-1",
+    )
+    created = service.spawn(host, prompt="并行整理材料", name="并行A")
+    assert created["ok"] is True
+
+    progresses = [
+        (thought.tool_input or {}).get("progress") or {}
+        for thought in thoughts
+        if str(getattr(thought, "event", "")) in ("agent_progress", "QueueEvent.AGENT_PROGRESS")
+        or getattr(getattr(thought, "event", None), "value", "") == "agent_progress"
+    ]
+    stages = [str(item.get("stage") or "") for item in progresses]
+    assert "dispatch" in stages, stages
+    assert "agent" in stages, stages
+    # 子代理卡状态最终为 success（完成）
+    assert "success" in [str(item.get("status") or "") for item in progresses]
+    # 事件都带 agent_id（否则前端会当成主智能体步骤串台）
+    assert all(
+        str(item.get("agent_id") or "") == created["subagent_id"]
+        for item in progresses
+        if str(item.get("stage") or "") == "agent"
+    )
+
+
 def test_cancel_marks_interrupted(service):
     sub_id = _seed(service, "running", sub_id="sub-cancel")
     result = service.cancel(sub_id)
