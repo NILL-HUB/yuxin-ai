@@ -1517,7 +1517,17 @@ class MemoryRetriever:
 
         cold 层命中加「（较早记忆）」前缀：让模型知道这是远期证据，不能当成
         当前事实/现状直接断言（冷层由显式深回忆第二段召回，见 ``_append_cold_recall``）。
+
+        每条再带「（记录于 YYYY-MM-DD）」锚点（2026-11-24 I-001）：记忆原文可能
+        含「后天/下周X」，没有记录日期时模型无法换算，实测把已过去说成明天。
         """
+        from internal.core.agent.business_time import business_now
+        from internal.lib.relative_time import business_date_text
+
+        try:
+            tz = business_now().tzinfo
+        except Exception:
+            tz = None
         limit = int(max_items or getattr(settings.retrieval, "assemble_max_items", 12) or 12)
         lines = []
         for item in (results or [])[:limit]:
@@ -1525,6 +1535,11 @@ class MemoryRetriever:
             if not text:
                 continue
             metadata = getattr(item, "metadata", None) or {}
+            recorded = ""
+            if not metadata.get("timestamp_estimated"):
+                recorded = business_date_text(getattr(item, "timestamp", None), tz=tz)
+            if recorded:
+                text = f"（记录于 {recorded}）{text}"
             if metadata.get("is_old_memory"):
                 text = f"（较早记忆）{text}"
             lines.append(text)
@@ -1835,7 +1850,9 @@ class MemoryRetriever:
                     score=lex_score,
                     source="lexical",
                     timestamp=datetime.now(UTC),
-                    metadata={},
+                    # 词面倒排通道不返回记录时间：标记为「估算」，展示侧不输出
+                    # 「记录于」锚点，避免把旧记忆标成今天记录的。
+                    metadata={"timestamp_estimated": True},
                 )
         except Exception:
             logger.warning("词面通道检索失败（忽略）", exc_info=True)
@@ -2464,9 +2481,7 @@ class MemoryRetriever:
                 if not content:
                     continue
                 score = float(record.get("score", 0.0))
-                created_at = record.get("created_at") or datetime.now(UTC)
-                if not isinstance(created_at, datetime):
-                    created_at = datetime.now(UTC)
+                created_at = self._coerce_datetime(record.get("created_at"))
 
                 rr = RetrievalResult(
                     memory_id=node_id,
@@ -2588,11 +2603,15 @@ class MemoryRetriever:
 
     @staticmethod
     def _coerce_datetime(value, fallback: Optional[datetime] = None) -> datetime:
-        """把 Neo4j 的 ISO 字符串 / datetime 统一成 datetime。
+        """把 Neo4j 的 ISO 字符串 / datetime / neo4j.time.DateTime 统一成 datetime。
 
         历史缺陷：``_create_episode_node`` 把 ``created_at`` 写成 ISO 字符串，
         而 ``_tkg_recall`` 只接受 datetime，否则回退成 now → 旧记忆的时间衰减
         恒为 1.0，陈年 episode 反而压过新记忆（2026-10-24 实测）。
+
+        2026-11-24：补 ``neo4j.time.DateTime.to_native()``——驱动不会把它转成
+        stdlib datetime，历史代码把它当「无时间」回退成 now，导致「记录于」
+        锚点全部显示为当天。
         """
         if isinstance(value, datetime):
             return value
@@ -2600,6 +2619,14 @@ class MemoryRetriever:
             try:
                 return datetime.fromisoformat(value.replace("Z", "+00:00"))
             except ValueError:
+                pass
+        converter = getattr(value, "to_native", None)
+        if callable(converter):
+            try:
+                native = converter()
+                if isinstance(native, datetime):
+                    return native
+            except Exception:
                 pass
         return fallback or datetime.now(UTC)
 
@@ -2749,9 +2776,7 @@ class MemoryRetriever:
                 return None
 
             content = record.get("content") or record.get("summary") or ""
-            created_at = record.get("created_at") or datetime.now(UTC)
-            if not isinstance(created_at, datetime):
-                created_at = datetime.now(UTC)
+            created_at = self._coerce_datetime(record.get("created_at"))
 
             return {
                 "content": content,

@@ -1628,6 +1628,13 @@ class LedgerWriter:
         if not content or owner_key is None:
             return None
 
+        # 相对时间归一化（2026-11-24 I-001）：Agent 主动写入（memory_add/
+        # memory_replace）此前直接落原文，「后天上午十点」永远没有绝对日期锚点。
+        # 在去重与向量生成之前统一替换，保证存储内容、去重键与向量同一份文本。
+        from internal.lib.relative_time import normalize_relative_time
+
+        content = normalize_relative_time(str(content))
+
         # 去重：同一主体、同类型、同内容的活跃记忆只保留一条。
         # 实测缺陷：主动提醒反馈会把同一条「用户认为 X 类提醒有用」写 6 次，
         # 画像与摘要重复注入，用户会看到重复的「我记得…」。

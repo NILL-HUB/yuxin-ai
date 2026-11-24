@@ -44,6 +44,7 @@ from redis import Redis
 
 from internal.config.memory_settings import settings
 from internal.entity.memory_owner_entity import MemoryOwnerKey
+from internal.lib.relative_time import business_date_text
 from internal.service.language_model_service import LanguageModelService
 from internal.service.memory.metrics import MetricsCollector
 
@@ -381,6 +382,11 @@ class DigestManager:
 
             if not summary:
                 continue
+            # 记录日期锚点（2026-11-24 I-001）：条目里的「后天/下周一」只有在
+            # 知道「哪一天记的」时才能换算；否则模型会自己算出错误日期。
+            recorded = business_date_text(record.get("created_at"))
+            if recorded:
+                summary = f"{summary}（记录于 {recorded}）"
 
             if category == "preference" and polarity == "negative":
                 groups["厌恶"].append(summary)
@@ -692,7 +698,7 @@ class DigestManager:
             where, binds = owner.pg_sql_predicate("um")
             rows = db.session.execute(
                 sql(
-                    f"""SELECT um.content FROM user_memory um
+                    f"""SELECT um.content, um.created_at FROM user_memory um
                         WHERE {where} AND um.status='active'
                           AND um.memory_type='preference'
                           AND um.metadata->>'explicit_category' = 'meta_instruction'
@@ -700,10 +706,12 @@ class DigestManager:
                 ),
                 binds,
             ).fetchall()
-            for (content,) in rows:
+            for content, created_at in rows:
                 text_value = str(content or "").strip()
                 if text_value:
-                    lines.append(f"- 相处方式：{text_value[:80]}")
+                    recorded = business_date_text(created_at)
+                    anchor = f"（记录于 {recorded}）" if recorded else ""
+                    lines.append(f"- 相处方式：{text_value[:80]}{anchor}")
         except Exception:
             logger.warning("_fetch_relationship: 相处方式查询失败", exc_info=True)
 
@@ -728,8 +736,9 @@ class DigestManager:
                 {**binds, "cutoff": cutoff},
             ).fetchone()
             if row and row[0]:
-                day = row[1].date().isoformat() if row[1] else "近期"
-                lines.append(f"- 近况（{day}）：{str(row[0])[:80]}")
+                # 记录日期按业务时区（存储为 UTC naive），避免跨零点日期错一天
+                day = business_date_text(row[1]) or "近期"
+                lines.append(f"- 近况（记录于 {day}）：{str(row[0])[:80]}")
         except Exception:
             logger.warning("_fetch_relationship: 近况查询失败", exc_info=True)
 
@@ -760,7 +769,7 @@ class DigestManager:
                 limit_items = max(int(settings.digest.tasks_max_items) // 2, 2)
                 rows = db.session.execute(
                     _sql(
-                        """SELECT title, state FROM work_item
+                        """SELECT title, state, updated_at FROM work_item
                            WHERE owner_account_id = :o
                              AND state IN ('queued','running','waiting_person','review','blocked')
                            ORDER BY updated_at DESC
@@ -768,10 +777,12 @@ class DigestManager:
                     ),
                     {"o": str(owner.owner_account_id), "n": limit_items},
                 ).fetchall()
-                for title, state in rows:
+                for title, state, updated_at in rows:
                     title_text = str(title or "").strip()
                     if title_text:
-                        lines.append(f"- {title_text}（{state}）")
+                        recorded = business_date_text(updated_at)
+                        anchor = f"，记录于 {recorded}" if recorded else ""
+                        lines.append(f"- {title_text}（{state}{anchor}）")
         except Exception:
             logger.warning("_fetch_tasks: 工作项查询失败（忽略）", exc_info=True)
 
@@ -785,7 +796,7 @@ class DigestManager:
             WHERE {owner.neo4j_filter_condition("e")}
               AND e.type IN ['task', 'todo']
               AND e.is_active <> false
-            RETURN e.name AS name, e.summary AS summary
+            RETURN e.name AS name, e.summary AS summary, e.created_at AS created_at
             LIMIT $limit
             """
             with driver.session() as session:
@@ -797,10 +808,12 @@ class DigestManager:
             for record in records:
                 name = record.get("name", "")
                 summary = record.get("summary", "")
+                recorded = business_date_text(record.get("created_at"))
+                anchor = f"（记录于 {recorded}）" if recorded else ""
                 if summary:
-                    lines.append(f"- {name}: {summary[:80]}")
+                    lines.append(f"- {name}: {summary[:80]}{anchor}")
                 else:
-                    lines.append(f"- {name}")
+                    lines.append(f"- {name}{anchor}")
 
             return "\n".join(lines) if lines else "暂无待办任务"
         except Exception:

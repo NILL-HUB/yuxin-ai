@@ -119,7 +119,7 @@ USER_CASES = [
         WHERE e.user_id = $user_id
           AND e.type IN ['task', 'todo']
           AND e.is_active <> false
-        RETURN e.name AS name, e.summary AS summary
+        RETURN e.name AS name, e.summary AS summary, e.created_at AS created_at
         LIMIT $limit
         """,
     ),

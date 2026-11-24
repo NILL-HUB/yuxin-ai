@@ -215,12 +215,22 @@ def start_user_memory_recall(
                         str(query or "")[:30],
                         need.reason,
                     )
-                    box["outcome"] = _profile_only_outcome(
-                        owner_key=owner_key, max_chars=char_budget
+                    box["outcome"] = _with_source_trace(
+                        _profile_only_outcome(
+                            owner_key=owner_key, max_chars=char_budget
+                        ),
+                        plan=plan,
+                        owner_key=owner_key,
+                        max_chars=char_budget,
                     )
                     f_recall.cancel()
                     return
-                box["outcome"] = f_recall.result()
+                box["outcome"] = _with_source_trace(
+                    f_recall.result(),
+                    plan=plan,
+                    owner_key=owner_key,
+                    max_chars=char_budget,
+                )
         except Exception:
             logger.warning("对话记忆召回失败，静默降级（不影响主流程）", exc_info=True)
 
@@ -238,6 +248,44 @@ def start_user_memory_recall(
     )
 
 
+def _with_source_trace(
+    outcome: MemoryRecallOutcome,
+    *,
+    plan,
+    owner_key: str,
+    max_chars: int,
+) -> MemoryRecallOutcome:
+    """自我指涉查询：追加「可核对的真实记录」段（失败不影响主链路）。
+
+    为什么只在自我指涉时追加（2026-11-24 I-001）：用户问「你从哪看到的」时，
+    画像 Digest 不含刚提到的日程/任务，模型会把真实数据当幻觉否认。这里补上
+    未完成的定时任务与近 3 天日记，并标注「系统数据，非模型推断」。
+    普通任务/外部资讯查询不追加，避免无关日程挤占上下文。
+    """
+    try:
+        if plan is None or not bool(getattr(plan, "self_reference", False)):
+            return outcome
+        from internal.lib.runtime_context import app_session_scope
+        from internal.service.memory.recall_source_trace import build_source_trace
+
+        with app_session_scope():
+            trace = build_source_trace(
+                owner_key, topic_terms=getattr(plan, "topic_terms", ())
+            )
+        if not trace:
+            return outcome
+        base = str(outcome.text or "").strip()
+        # 来源段是「自证」材料，不能被截断：先给正文留位，再追加完整来源段。
+        room = max(int(max_chars) - len(trace) - 2, 0)
+        if base and room:
+            base = base[:room].rstrip()
+        outcome.text = f"{base}\n\n{trace}".strip() if base else trace
+        return outcome
+    except Exception:
+        logger.warning("自我指涉召回来源追溯失败（不影响主链路）", exc_info=True)
+        return outcome
+
+
 def digest_partial_outcome(
     *, owner_key: str, query: str, max_chars: int, plan=None
 ) -> MemoryRecallOutcome:
@@ -246,6 +294,9 @@ def digest_partial_outcome(
     只做一次 Redis 读取（毫秒级），不触碰 Neo4j/向量库；深检超出预算时由
     ``MemoryRecallHandle.result`` 返回这份结果，保证「记忆变多、深检变慢」不会
     让整轮记忆注入直接降级为空。不满足摘要闸门（无关主题/外部资讯）时返回空。
+
+    自我指涉查询即使 Digest 为空/不可用，也追加来源追溯段（否则超时兜底时
+    模型仍然拿不到任何可核对来源）。
     """
     try:
         from app.http import asgi_app as a
@@ -255,14 +306,17 @@ def digest_partial_outcome(
 
         if plan is None:
             plan = MemoryRecallPolicy.build(query)
-        if not plan.allow_digest_fallback:
-            return MemoryRecallOutcome()
-        digest = a._get_service(DigestManager).get_digest(owner_key) or ""
-        if not digest or not digest_has_substance(digest):
-            return MemoryRecallOutcome()
-        if not plan.digest_allowed(digest):
-            return MemoryRecallOutcome()
-        return MemoryRecallOutcome(text=str(digest)[:max_chars])
+        text = ""
+        if plan.allow_digest_fallback:
+            digest = a._get_service(DigestManager).get_digest(owner_key) or ""
+            if digest and digest_has_substance(digest) and plan.digest_allowed(digest):
+                text = str(digest)[:max_chars]
+        return _with_source_trace(
+            MemoryRecallOutcome(text=text),
+            plan=plan,
+            owner_key=owner_key,
+            max_chars=max_chars,
+        )
     except Exception:
         return MemoryRecallOutcome()
 

@@ -3010,6 +3010,49 @@ episodes=0 / diaries=3`；`POST /admin/memory/gdpr-delete` 按主体清除后归
 
 ---
 
+### 6.7 召回文本时间锚点与自我指涉来源追溯（2026-11-24）
+
+**问题**（I-001）：记忆原文含「后天上午十点」这类相对时间，召回文本却不带
+「哪一天记录的」；模型无法换算，且用户追问「你从哪看到的」时只拿到画像
+Digest（不含日程/任务），于是把真实存在的定时任务当幻觉否认。
+
+**a) 每条召回记忆带记录日期**
+
+- `MemoryRetriever._assemble_text` 为每条结果加前缀
+  `（记录于 YYYY-MM-DD）`（业务时区；cold 命中保留「（较早记忆）」）。
+- 时间来源不可信的通道不伪造锚点：词面倒排（lexical）拿不到 `created_at`，
+  构造结果时标 `metadata["timestamp_estimated"]=True`，展示侧跳过锚点。
+- `_coerce_datetime` 补 `neo4j.time.DateTime.to_native()`：此前驱动返回的
+  时间对象被当成「无时间」回退成 now，「记录于」会全部显示为当天。
+- `DigestManager` 的条目渲染同样带锚点：显式画像分组
+  （`_render_explicit_profile`）、相处方式/近况（`_fetch_relationship`）、
+  工作项与图任务（`_fetch_tasks`）均在条目末尾追加 `（记录于 YYYY-MM-DD）`。
+
+**b) 自我指涉查询追加「可核对的真实记录」**
+
+`MemoryRecallPolicy` 判出 `plan.self_reference=True` 时，
+`user_memory_recall._with_source_trace` 在召回结果后追加
+`api/internal/service/memory/recall_source_trace.py` 的
+`build_source_trace(owner_key, topic_terms=...)`：
+
+| 数据 | 查询条件 | 条数 |
+|---|---|---|
+| 未完成定时任务 | `owner_type='user'` + `enabled` + `status='active'` + `next_run_at IS NOT NULL`，按 `next_run_at` 升序 | 最多 3 |
+| 近 3 天日记 | `user_memory.memory_type='diary'` + `status='active'` + `created_at >= now-3d` | 补足到总上限 5 |
+
+- 段落标题固定为「以下是可核对的真实记录（系统数据，非模型推断）：」，
+  条目带绝对执行时间与记录日期；
+- 有 `topic_terms` 时优先只保留与查询主题相关的记录（一条都不相关则回退
+  最近记录，保证「你从哪看到的」这类无主题追问仍有来源可查）；重复行去重；
+- 敏感内容先经 `text_redaction.redact_sensitive_text` 脱敏，再按
+  `sensitivity.classify` 判定，机密条目不注入；
+- 两段查询各自 try/except + 日志，任一失败只少一段，绝不影响主召回；
+- 接线点覆盖三条出口：`digest_partial_outcome`（超时兜底）、
+  `_profile_only_outcome`（profile 档）、完整检索结果（full 档），
+  统一经 `start_user_memory_recall` / `recall_user_memory_for_chat` 生效。
+
+---
+
 ## 图可视化与用户记忆管理
 
 用户通过图数据库可视化界面管理自己的记忆，无需逐条确认。这是新系统利用图数据库天然优势提供的能力，旧系统的扁平列表无法实现。

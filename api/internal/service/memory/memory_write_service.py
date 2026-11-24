@@ -265,6 +265,32 @@ class MemoryWriteService:
         except Exception:
             return event
 
+    @staticmethod
+    def _normalize_relative_times(event: MemoryEvent) -> MemoryEvent:
+        """把 content 与 metadata 里的相对时间表述归一化为绝对日期（写入时一次完成）。
+
+        覆盖对话正文（User/Assistant）与 metadata 的 query/answer：日记 summary
+        从 metadata.query 生成，若只改 content 会漏掉日记路径。
+        任何异常都保留原文——归一化是增强项，绝不阻断写入。
+        """
+        try:
+            from internal.lib.relative_time import normalize_relative_time
+
+            metadata = dict(event.metadata or {})
+            for key in ("query", "answer"):
+                value = metadata.get(key)
+                if value:
+                    metadata[key] = normalize_relative_time(str(value))
+            return event.model_copy(
+                update={
+                    "content": normalize_relative_time(event.content or ""),
+                    "metadata": metadata,
+                }
+            )
+        except Exception:
+            logger.warning("相对时间归一化失败，保留原文", exc_info=True)
+            return event
+
     def write_from_event(
         self,
         event: MemoryEvent,
@@ -295,6 +321,10 @@ class MemoryWriteService:
 
         # 持久化前脱敏（邮箱/密码/手机号/API Key）：记忆与日记绝不能落原文
         event = self._redact_event(event)
+        # 相对时间归一化（2026-11-24 I-001）：写入时把「后天上午十点」替换为
+        # 「2026-11-26（后天）10:00」。否则记忆只有相对词、没有绝对锚点，
+        # 召回时模型自己换算会错（实测把已过去说成明天）。
+        event = self._normalize_relative_times(event)
 
         try:
             # ===== 零成本预筛：寒暄/极短轮次直接不写（省掉后面 4 次 LLM 评分） =====
