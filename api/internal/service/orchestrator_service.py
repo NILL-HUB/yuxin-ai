@@ -526,6 +526,39 @@ class OrchestratorService:
         # 选择器之前，确保选择为空时回退的默认排序也不会把被排除的工具带回来。
         candidates = filter_tools_for_query_intent(query, candidates)
 
+        # 候选按执行位置预过滤（2026-11-24 工具池化配套）：云端会话不该在候选/
+        # 近失/能力域目录里看到本机工具——否则模型申请后被装配层剔除，提示文案
+        # 变成「已在当前列表中/没有新增」，语义失真。过滤只在有执行目标时生效；
+        # 池查询失败按全量继续（fail-open，装配层仍是最终防线）。
+        try:
+            from internal.core.agent.execution_target_context import (
+                current_execution_target,
+            )
+            from internal.service.tool_sub_pool_service import (
+                LOCAL_DEVICE_POOL_NAME,
+                TOOL_POOL_TYPE,
+                ToolSubPoolService,
+            )
+
+            target = current_execution_target()
+            if target is not None and target.is_cloud:
+                local_names = ToolSubPoolService().list_tool_names_in_pool(
+                    TOOL_POOL_TYPE, LOCAL_DEVICE_POOL_NAME
+                )
+                if local_names:
+                    candidates = [
+                        candidate
+                        for candidate in candidates
+                        if str(
+                            candidate.get("name")
+                            or candidate.get("runtime_name")
+                            or ""
+                        )
+                        not in local_names
+                    ]
+        except Exception:
+            logger.debug("候选执行位置过滤失败（按全量继续）", exc_info=True)
+
         # 工具选择器：关键词快通道 + LLM 语义兜底（覆盖全 source_type）
         # 同时产出「近失候选」与「能力域目录」：两者随子集一起回传，由入口拼进系统提示词，
         # 让 Agent 知道"平台还有什么、怎么拿"（否则缺能力时只会用通用工具绕远路）。
