@@ -2731,3 +2731,42 @@ langgraph async checkpointer）。
 
 `multi_agent_parallel` 枚举与执行分支保留（显式指定/历史数据兼容），但 routing
 不再产出；`multi_agent_sequential` 与 `single_agent`/`deep_thinking` 不受影响。
+
+## 过程叙述：干一段 → 汇报一句 → 再干一段（2026-11-25）
+
+用户反馈「叙述层的流会被覆盖和丢失，缺少 ZCode 式的分段汇报」。根因两层，均已修：
+
+### 1. 数据契约：叙述 event_id 按「任务 + 迭代」唯一
+
+`resolve_thought_event_id(task_id, *, iteration)` → `thought:{task_id}:{iteration}`。
+- 同一迭代内：`partial(running)` → `success` / 异步摘要补全（`revision` 单调）
+  共用同一 id，**原地更新**（不重复出条）；
+- 跨迭代：不同 id，**各占一条**（时间线保留完整工作记录）。
+
+旧实现整轮共用 `thought:{task_id}`，每次迭代原地覆盖，前端按 event_id 去重只剩
+最后一句——这是「汇报被覆盖」的直接原因。调用点：`function_call_agent._llm_node`
+（当前 `iteration_count`）、异步摘要 `schedule_turn_summary`（同迭代 id，避免用更高
+revision 覆盖历史轮次）。
+
+### 2. 展示层：无文本但有下一步工具 → 动作句
+
+`ChatNarration.renderLine` 对 `thought`：
+- 有模型前言/推理摘要（`text`）→ 正常显示；`source=async_summary` 直接整段；
+- 无文本但 `tool_label` 有值 → 显示「接下来用 X」（zh）/ "Next: X"（en），
+  接住节奏且不说空话；
+- 两者都无 → 静默（「先理一下你的需求」这类机械句仍不显示）。
+
+### 已知边界
+
+`multi_agent` 路径的叙述经 `stamp_agent_progress` 盖 `agent_id` 后归入子代理卡明细
+（不进主时间线）——并行任务的过程在卡片里看，主线只有汇总。并行请求已归一为
+`single_agent + spawn_subagent`，主路径（含 `multi_agent_sequential` 之外的常规任务）
+走向上叙述。
+
+### 实测
+
+- 单链路多步任务：落库 4 条 thought / 3 个不同 event_id（修复前同一 id），
+  前端 4 行叙述（含「接下来用 统一网页搜索」动作句 + 两段异步摘要口语）；
+- 探针流：17 条叙述 / 9 个 event_id、8 条带真实口语汇报；
+- 测试：后端 `test_user_progress` +2（按迭代唯一、同迭代稳定）；前端
+  `ChatNarration` +3（动作句 / 静默 / 多轮各占一行）。
