@@ -1015,6 +1015,7 @@ onUnmounted(() => {
                         : []
                   "
                   :loading="item.id === message_id && webAppChatLoading"
+                  :stopped="String(item.status || '') === 'stop' || Boolean(item.stopped)"
                   :latency="0"
                   :total_token_count="0"
                   @select-suggested-question="handleSubmitQuestion"

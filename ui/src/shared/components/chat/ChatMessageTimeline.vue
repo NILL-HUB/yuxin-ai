@@ -118,6 +118,7 @@ defineExpose({ scrollToBottom })
             :app="props.app"
             :suggested_questions="item.suggested_questions || []"
             :loading="props.loading && item.id === props.messages[0]?.id"
+            :stopped="String(item.status || '') === 'stop' || Boolean(item.stopped)"
             :latency="item.latency || 0"
             :total_token_count="item.total_token_count || 0"
             @select-suggested-question="(question: string) => emit('selectSuggestedQuestion', question)"

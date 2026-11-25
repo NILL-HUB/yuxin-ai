@@ -311,6 +311,9 @@ export type StreamMessage = {
   latency: number
   total_token_count: number
   agent_thoughts: ChatThought[]
+  /** 消息终态：normal / stop / timeout / error（历史消息用于还原进度卡终态） */
+  status?: string
+  stopped?: boolean
 }
 
 export type MessageFeedbackEcho = {
