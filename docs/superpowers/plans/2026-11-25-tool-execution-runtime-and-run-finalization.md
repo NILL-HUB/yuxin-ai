@@ -1,8 +1,9 @@
 # 全量工具执行 Runtime 与 Run 终态收口（对照 ZCode 4.0 源码，v3）
 
-> 状态：**实施中（v3）：Wave 0-1 核心已落地（2026-11-25）**——统一 ToolRuntime、
-> CancelBus、子代理 beat 巡检/停止级联、消息终态回填已完成；Wave 2-5（HttpClient 全量迁移、
-> 每工具契约/admin 编辑、进程组/远程 cancel、全端终态矩阵、可观测与 CI）按计划继续。
+> 状态：**实施中（v3，2026-11-25）**——Wave 0-1 核心已完成（ToolRuntime/CancelBus/
+> 子代理 beat 巡检/停止级联/消息终态）；Wave 2 已落地统一 HttpClient（DNS 限时 + 总 deadline）
+> 并迁移 `web_extract` / 音频 / 风格学习 / 视觉 / 本机渲染等高风险抓取；剩余 requests provider
+> 迁移、每工具契约/admin 编辑、进程组/远程 cancel、全端终态矩阵、可观测与 CI 按计划继续。
 > v1 只覆盖网络工具；v2 扩到全量但提出“通用进程隔离”；v3 对照 `zai-org/ZCode` 源码后
 > **否决通用进程隔离**，改为 ZCode 同款模型：单一 ToolExecutor + 每工具超时/取消声明 +
 > AbortSignal/CancelToken + 子进程杀树 + 后台任务 + 单一 Run 终态。

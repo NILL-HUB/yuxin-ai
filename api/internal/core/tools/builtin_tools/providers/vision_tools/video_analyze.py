@@ -19,7 +19,6 @@ import os
 import shutil
 import socket
 import tempfile
-import urllib.request
 from typing import Any
 from urllib.parse import urlparse
 
@@ -63,15 +62,17 @@ def _is_safe_video_url(url: str) -> tuple[bool, str]:
 
 
 def _download_video(url: str, destination: str) -> None:
-    request = urllib.request.Request(
+    from internal.lib.http_client import fetch_bytes
+
+    raw, _headers, _status = fetch_bytes(
         url,
         headers={
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0",
             "Accept": "video/*,*/*;q=0.8",
         },
+        timeout_total=30,
+        max_bytes=_MAX_VIDEO_BYTES + 1,
     )
-    with urllib.request.urlopen(request, timeout=30) as resp:
-        raw = resp.read(_MAX_VIDEO_BYTES + 1)
     if len(raw) > _MAX_VIDEO_BYTES:
         raise ValueError("视频超过大小限制（50MB）")
     with open(destination, "wb") as fh:

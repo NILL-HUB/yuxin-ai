@@ -19,8 +19,7 @@ import base64
 import json
 import logging
 import os
-import urllib.error
-import urllib.request
+from internal.lib.http_client import HttpFetchError
 from typing import Any
 
 from internal.service.desktop_bridge_resolver import resolve_desktop_bridge
@@ -48,19 +47,21 @@ def _normalize_text(value: Any) -> str:
 
 def _post_render(*, endpoint: str, token: str, payload: dict) -> dict:
     """POST 到本机 render worker，返回解析后的 JSON。"""
+    from internal.lib.http_client import fetch_json
+
     body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
-    request = urllib.request.Request(
+    data, _headers, _status = fetch_json(
         endpoint,
-        data=body,
         method="POST",
+        data=body,
         headers={
             "Content-Type": "application/json; charset=utf-8",
             "Authorization": f"Bearer {token}",
         },
+        timeout_total=_LOCAL_RENDER_TIMEOUT_SEC,
+        max_bytes=10 * 1024 * 1024,
     )
-    with urllib.request.urlopen(request, timeout=_LOCAL_RENDER_TIMEOUT_SEC) as response:
-        raw = response.read().decode("utf-8", errors="replace")
-        return json.loads(raw or "{}")
+    return data or {}
 
 
 def render_on_local_device(
@@ -84,17 +85,14 @@ def render_on_local_device(
 
     try:
         result = _post_render(endpoint=endpoint, token=bridge_token, payload=payload)
-    except urllib.error.HTTPError as exc:
-        try:
-            error_payload = json.loads(exc.read().decode("utf-8", errors="replace"))
-        except Exception:
-            error_payload = {"error": str(exc)}
+    except HttpFetchError as exc:
+        error_payload = {"error": str(exc)}
         # 401/502 属通道问题（bridge 鉴权失败 / worker 不在），可回退
-        if exc.code in {401, 502, 503, 504}:
+        if exc.status in {401, 502, 503, 504}:
             return {
                 "ok": False,
                 "unavailable": True,
-                "error": f"本机渲染通道不可用（HTTP {exc.code}）：{error_payload.get('error', '')}",
+                "error": f"本机渲染通道不可用（HTTP {exc.status}）：{error_payload.get('error', '')}",
             }
         return {"ok": False, "error": error_payload.get("error", str(exc))}
     except Exception as exc:  # noqa: BLE001 - 网络层失败统一按通道不可用处理
@@ -117,19 +115,21 @@ def render_on_local_device(
 
 
 def _post_artifact(*, endpoint: str, token: str, payload: dict) -> dict:
+    from internal.lib.http_client import fetch_json
+
     body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
-    request = urllib.request.Request(
+    data, _headers, _status = fetch_json(
         endpoint,
-        data=body,
         method="POST",
+        data=body,
         headers={
             "Content-Type": "application/json; charset=utf-8",
             "Authorization": f"Bearer {token}",
         },
+        timeout_total=_ARTIFACT_TIMEOUT_SEC,
+        max_bytes=10 * 1024 * 1024,
     )
-    with urllib.request.urlopen(request, timeout=_ARTIFACT_TIMEOUT_SEC) as response:
-        raw = response.read().decode("utf-8", errors="replace")
-        return json.loads(raw or "{}")
+    return data or {}
 
 
 def clean_on_local_device(
@@ -166,16 +166,13 @@ def clean_on_local_device(
 
     try:
         result = _post_render(endpoint=endpoint, token=bridge_token, payload=payload)
-    except urllib.error.HTTPError as exc:
-        try:
-            error_payload = json.loads(exc.read().decode("utf-8", errors="replace"))
-        except Exception:
-            error_payload = {"error": str(exc)}
-        if exc.code in {401, 502, 503, 504}:
+    except HttpFetchError as exc:
+        error_payload = {"error": str(exc)}
+        if exc.status in {401, 502, 503, 504}:
             return {
                 "ok": False,
                 "unavailable": True,
-                "error": f"本机执行通道不可用（HTTP {exc.code}）：{error_payload.get('error', '')}",
+                "error": f"本机执行通道不可用（HTTP {exc.status}）：{error_payload.get('error', '')}",
             }
         return {"ok": False, "error": error_payload.get("error", str(exc))}
     except Exception as exc:  # noqa: BLE001
@@ -228,16 +225,13 @@ def style_probe_on_local_device(
 
     try:
         result = _post_render(endpoint=endpoint, token=bridge_token, payload=payload)
-    except urllib.error.HTTPError as exc:
-        try:
-            error_payload = json.loads(exc.read().decode("utf-8", errors="replace"))
-        except Exception:
-            error_payload = {"error": str(exc)}
-        if exc.code in {401, 502, 503, 504}:
+    except HttpFetchError as exc:
+        error_payload = {"error": str(exc)}
+        if exc.status in {401, 502, 503, 504}:
             return {
                 "ok": False,
                 "unavailable": True,
-                "error": f"本机执行通道不可用（HTTP {exc.code}）：{error_payload.get('error', '')}",
+                "error": f"本机执行通道不可用（HTTP {exc.status}）：{error_payload.get('error', '')}",
             }
         return {"ok": False, "error": error_payload.get("error", str(exc))}
     except Exception as exc:  # noqa: BLE001
@@ -286,16 +280,13 @@ def burn_subtitles_on_local_device(
 
     try:
         result = _post_render(endpoint=endpoint, token=bridge_token, payload=payload)
-    except urllib.error.HTTPError as exc:
-        try:
-            error_payload = json.loads(exc.read().decode("utf-8", errors="replace"))
-        except Exception:
-            error_payload = {"error": str(exc)}
-        if exc.code in {401, 502, 503, 504}:
+    except HttpFetchError as exc:
+        error_payload = {"error": str(exc)}
+        if exc.status in {401, 502, 503, 504}:
             return {
                 "ok": False,
                 "unavailable": True,
-                "error": f"本机执行通道不可用（HTTP {exc.code}）：{error_payload.get('error', '')}",
+                "error": f"本机执行通道不可用（HTTP {exc.status}）：{error_payload.get('error', '')}",
             }
         return {"ok": False, "error": error_payload.get("error", str(exc))}
     except Exception as exc:  # noqa: BLE001
@@ -403,16 +394,13 @@ def finish_on_local_device(
 
     try:
         result = _post_render(endpoint=endpoint, token=bridge_token, payload=payload)
-    except urllib.error.HTTPError as exc:
-        try:
-            error_payload = json.loads(exc.read().decode("utf-8", errors="replace"))
-        except Exception:
-            error_payload = {"error": str(exc)}
-        if exc.code in {401, 502, 503, 504}:
+    except HttpFetchError as exc:
+        error_payload = {"error": str(exc)}
+        if exc.status in {401, 502, 503, 504}:
             return {
                 "ok": False,
                 "unavailable": True,
-                "error": f"本机执行通道不可用（HTTP {exc.code}）：{error_payload.get('error', '')}",
+                "error": f"本机执行通道不可用（HTTP {exc.status}）：{error_payload.get('error', '')}",
             }
         return {"ok": False, "error": error_payload.get("error", str(exc))}
     except Exception as exc:  # noqa: BLE001 - 网络层失败统一按通道不可用处理

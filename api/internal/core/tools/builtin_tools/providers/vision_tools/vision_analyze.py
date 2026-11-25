@@ -13,7 +13,6 @@ import ipaddress
 import json
 import logging
 import socket
-import urllib.request
 from typing import Any
 from urllib.parse import urlparse
 
@@ -56,11 +55,21 @@ def _resolve_image_data_uri(value: str) -> str:
     safe, reason = _is_safe_image_url(normalized)
     if not safe:
         raise ValueError(reason)
-    with urllib.request.urlopen(normalized, timeout=20) as resp:
-        raw = resp.read(8 * 1024 * 1024 + 1)
+    from internal.lib.http_client import fetch_bytes
+
+    raw, headers, _status = fetch_bytes(
+        normalized,
+        timeout_total=20,
+        max_bytes=8 * 1024 * 1024 + 1,
+    )
     if len(raw) > 8 * 1024 * 1024:
         raise ValueError("图片超过大小限制")
-    mime = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip()
+    mime = ""
+    for key, value in (headers or {}).items():
+        if str(key).lower() == "content-type":
+            mime = str(value)
+            break
+    mime = (mime or "image/jpeg").split(";")[0].strip()
     if not mime.startswith("image/"):
         mime = "image/jpeg"
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"

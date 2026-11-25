@@ -20,8 +20,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import urllib.error
-import urllib.request
 from typing import Any
 from urllib.parse import urlparse
 
@@ -65,10 +63,15 @@ def _load_account(account_id: Any):
 
 def _fetch_text(url: str, *, timeout: int = 20) -> str:
     """抓分享页 HTML（移动端 UA，跟随重定向）。"""
-    request = urllib.request.Request(url, headers={"User-Agent": _SHARE_UA})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        raw = response.read()
-    return raw.decode("utf-8", errors="replace")
+    from internal.lib.http_client import fetch_text
+
+    text, _headers, _status = fetch_text(
+        url,
+        headers={"User-Agent": _SHARE_UA},
+        timeout_total=timeout,
+        max_bytes=5 * 1024 * 1024,
+    )
+    return text
 
 
 def _normalize_candidate_url(raw: str, *, scheme: str = "https") -> str:
@@ -112,7 +115,7 @@ def resolve_video_urls(link: str, *, limit: int = 5) -> list[str]:
         return []
     try:
         html = _fetch_text(normalized)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         logger.info("抓取分享页失败 link=%s: %s", normalized, exc)
         return []
 
@@ -129,9 +132,14 @@ def resolve_video_urls(link: str, *, limit: int = 5) -> list[str]:
 
 
 def _download_bytes(url: str, *, timeout: int = 60) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": _SHARE_UA})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        data = response.read(_MAX_DOWNLOAD_BYTES + 1)
+    from internal.lib.http_client import fetch_bytes
+
+    data, _headers, _status = fetch_bytes(
+        url,
+        headers={"User-Agent": _SHARE_UA},
+        timeout_total=timeout,
+        max_bytes=_MAX_DOWNLOAD_BYTES + 1,
+    )
     if len(data) > _MAX_DOWNLOAD_BYTES:
         raise ValueError("参考视频超过 120MB 上限")
     return data

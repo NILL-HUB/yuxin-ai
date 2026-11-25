@@ -15,16 +15,14 @@ import ipaddress
 import json
 import logging
 import re
-import socket
-import threading
 import time
-import urllib.error
-import urllib.request
 from typing import Any
 from urllib.parse import urlparse
 
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
+
+from internal.lib.http_client import HttpFetchError, fetch_bytes, resolve_host_ips
 
 logger = logging.getLogger(__name__)
 
@@ -38,39 +36,12 @@ _MAX_URLS = 5
 _DNS_TIMEOUT = 3.0
 _FETCH_TOTAL_TIMEOUT = 25.0
 _BATCH_TOTAL_TIMEOUT = 60.0
-_READ_CHUNK_BYTES = 64 * 1024
 
 _BASE64_IMAGE_RE = re.compile(
     r"!\[(?P<alt>[^\]]*)\]\(\s*data:image/[^;]+;base64,[A-Za-z0-9+/=\s]+\)"
 )
 _PAREN_B64_RE = re.compile(r"\(\s*data:image/[^;]+;base64,[A-Za-z0-9+/=\s]+\)")
 _BARE_B64_RE = re.compile(r"data:image/[^;]+;base64,[A-Za-z0-9+/=]+")
-
-
-def _resolve_host_ips(host: str) -> tuple[set[str] | None, str]:
-    """带超时的 DNS 解析。
-
-    ``socket.getaddrinfo`` 没有 timeout 参数；容器 DNS 异常时它会无限阻塞，
-    把工具线程永久卡住（2026-11-25 实测 12h 未返回）。这里放到 daemon 线程里
-    限时等待：超时按失败返回，不让调用线程被解析器拖死。
-    """
-    result: dict[str, Any] = {}
-    done = threading.Event()
-
-    def _worker() -> None:
-        try:
-            result["ips"] = {item[4][0] for item in socket.getaddrinfo(host, None)}
-        except OSError as exc:
-            result["error"] = str(exc)
-        finally:
-            done.set()
-
-    threading.Thread(target=_worker, name="web-extract-dns", daemon=True).start()
-    if not done.wait(_DNS_TIMEOUT):
-        return None, "域名解析超时"
-    if "error" in result:
-        return None, "域名无法解析"
-    return result.get("ips") or set(), ""
 
 
 def _is_safe_url(url: str) -> tuple[bool, str]:
@@ -86,7 +57,7 @@ def _is_safe_url(url: str) -> tuple[bool, str]:
         return False, "URL 缺少主机名"
     if host in _BLOCKED_HOSTS or host.endswith(".local"):
         return False, "禁止访问本地地址"
-    ips, resolve_error = _resolve_host_ips(host)
+    ips, resolve_error = resolve_host_ips(host, timeout=_DNS_TIMEOUT)
     if ips is None:
         return False, resolve_error
     for ip in ips:
@@ -160,36 +131,24 @@ def _fetch_readable(url: str, deadline: float | None = None) -> tuple[bool, str]
     if deadline is None:
         deadline = time.monotonic() + _FETCH_TOTAL_TIMEOUT
     try:
-        request = urllib.request.Request(
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False, "页面读取超时"
+        payload, response_headers, _status = fetch_bytes(
             url,
             headers={
                 "User-Agent": "Mozilla/5.0 (Yujianwo WebExtract/1.0)",
                 "Accept": "text/html,application/xhtml+xml",
             },
+            timeout_total=min(float(_DEFAULT_TIMEOUT), max(0.1, remaining)),
+            max_bytes=_MAX_BYTES,
+            deadline=deadline,
         )
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False, "页面读取超时"
-        with urllib.request.urlopen(
-            request, timeout=max(1.0, min(float(_DEFAULT_TIMEOUT), remaining))
-        ) as resp:
-            raw = bytearray()
-            content_type = ""
-            try:
-                content_type = str(resp.headers.get("Content-Type", ""))
-            except Exception:
-                pass
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return False, "页面读取超时"
-                chunk = resp.read(_READ_CHUNK_BYTES)
-                if not chunk:
-                    break
-                raw.extend(chunk)
-                if len(raw) > _MAX_BYTES:
-                    return False, "页面超过大小限制"
-        payload = bytes(raw)
+        content_type = ""
+        for key, value in (response_headers or {}).items():
+            if str(key).lower() == "content-type":
+                content_type = str(value)
+                break
         if not payload:
             return True, ""
         if ("html" not in content_type) and content_type:
@@ -198,10 +157,8 @@ def _fetch_readable(url: str, deadline: float | None = None) -> tuple[bool, str]
             return True, text[:4000]
         html = payload.decode("utf-8", errors="replace")
         return True, _html_to_readable_text(html, url)
-    except urllib.error.HTTPError as exc:
-        return False, f"HTTP {exc.code}: {exc.reason}"
-    except (TimeoutError, socket.timeout):
-        return False, "页面读取超时"
+    except HttpFetchError as exc:
+        return False, str(exc)
     except Exception as exc:
         return False, str(exc)
 

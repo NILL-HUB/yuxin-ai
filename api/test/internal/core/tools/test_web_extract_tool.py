@@ -14,6 +14,7 @@ from internal.core.tools.builtin_tools.providers.web_tools.web_extract import (
 web_extract_module = importlib.import_module(
     "internal.core.tools.builtin_tools.providers.web_tools.web_extract"
 )
+http_client_module = importlib.import_module("internal.lib.http_client")
 
 
 def test_is_safe_url_rejects_localhost():
@@ -74,7 +75,7 @@ def test_is_safe_url_dns_resolution_has_timeout(monkeypatch):
         time.sleep(0.5)
         return []
 
-    monkeypatch.setattr(web_extract_module.socket, "getaddrinfo", _hang)
+    monkeypatch.setattr(http_client_module.socket, "getaddrinfo", _hang)
     started = time.monotonic()
     safe, reason = _is_safe_url("http://example.com")
     elapsed = time.monotonic() - started
@@ -101,7 +102,7 @@ def test_fetch_readable_enforces_total_deadline(monkeypatch):
             return b"<p>chunk</p>"
 
     monkeypatch.setattr(
-        web_extract_module.urllib.request, "urlopen", lambda *_args, **_kwargs: _SlowResponse()
+        http_client_module.urllib.request, "urlopen", lambda *_args, **_kwargs: _SlowResponse()
     )
     ok, payload = _fetch_readable(
         "http://example.com/page", deadline=time.monotonic() + 0.35

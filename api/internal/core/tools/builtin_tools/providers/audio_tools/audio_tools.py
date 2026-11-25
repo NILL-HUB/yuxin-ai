@@ -11,7 +11,6 @@ import io
 import json
 import logging
 import os
-import urllib.request
 from typing import Any
 
 from langchain_core.tools import BaseTool
@@ -45,8 +44,12 @@ def _fetch_audio_bytes(url_or_b64: str) -> bytes:
 
         return urllib.parse.unquote_to_bytes(payload)
     if value.startswith("http://") or value.startswith("https://"):
-        with urllib.request.urlopen(value, timeout=30) as resp:
-            return resp.read()
+        from internal.lib.http_client import fetch_bytes
+
+        payload, _headers, _status = fetch_bytes(
+            value, timeout_total=30, max_bytes=50 * 1024 * 1024
+        )
+        return payload
     # 兜底按 base64 解析
     return base64.b64decode(value)
 
