@@ -2,6 +2,7 @@
 import { useUpdateConversationName } from '@/shared/hooks/use-conversation'
 import type { Form, ValidatedError } from '@arco-design/web-vue'
 import { ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 // 1.定义自定义组件所需数据
 const props = defineProps({
@@ -22,6 +23,8 @@ const formRef = ref<InstanceType<typeof Form>>()
 const hideModal = () => emits('update:visible', false)
 
 // 3.定义表单提交函数
+const { t } = useI18n()
+
 const saveName = async ({ errors }: { errors: Record<string, ValidatedError> | undefined }) => {
   // 3.1 判断表单是否出错
   if (errors) return
@@ -75,7 +78,7 @@ watch(
           field="name"
           label="会话名称"
           asterisk-position="end"
-          :rules="[{ required: true, message: '会话名称不能为空' }]"
+          :rules="[{ required: true, message: t('common.errors.conversationNameRequired') }]"
         >
           <a-input v-model:model-value="form.name" placeholder="请输入新会话名称" />
         </a-form-item>

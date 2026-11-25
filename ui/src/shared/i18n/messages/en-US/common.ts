@@ -16,6 +16,9 @@ export default  {
       ios: 'iOS',
       unknown: 'Unknown platform',
     },
+    errors: {
+      conversationNameRequired: 'Conversation name is required',
+    },
     scheduleFreq: {
       onceAt: 'Once at {time}',
       once: 'Runs once',

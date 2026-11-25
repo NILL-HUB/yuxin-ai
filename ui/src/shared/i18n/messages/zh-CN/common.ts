@@ -16,6 +16,9 @@ export default  {
       ios: 'iOS',
       unknown: '未知平台',
     },
+    errors: {
+      conversationNameRequired: '会话名称不能为空',
+    },
     scheduleFreq: {
       onceAt: '仅执行一次：{time}',
       once: '仅执行一次',
