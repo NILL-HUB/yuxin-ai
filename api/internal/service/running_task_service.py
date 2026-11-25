@@ -474,7 +474,12 @@ class RunningTaskService(BaseService):
         for snap in rows[-10:]:
             raw_status = str(snap.get("status") or "")
             status = self._SUBAGENT_STATUS_MAP.get(raw_status, raw_status or "pending")
-            active = status in ("pending", "running")
+            # 无进展提醒：与编排器子任务的 stalled 语义一致，只是提示不终止；
+            # 超过自愈阈值后 SubagentControlService 会转 interrupted，自然消失。
+            stalled = bool(snap.get("stalled")) and status == "running"
+            if stalled:
+                status = "stalled"
+            active = status in ("pending", "running", "stalled")
             attention = snap.get("attention") or {}
             items.append(
                 {
@@ -502,6 +507,7 @@ class RunningTaskService(BaseService):
                         "last_activity_at": snap.get("last_activity_at") or 0,
                         "finished_at": snap.get("finished_at") or 0,
                         "revision": snap.get("revision") or 0,
+                        "stall_warning": stalled,
                     },
                 }
             )

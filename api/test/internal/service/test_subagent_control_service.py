@@ -5,6 +5,7 @@ AgentTaskExecutor 用替身返回固定答案。
 """
 
 import threading
+import time
 
 import pytest
 
@@ -12,6 +13,7 @@ from internal.core.agent.subagent_context import SubagentHostContext
 from internal.service import subagent_control_service as scs
 from internal.service.subagent_control_service import (
     STATUS_COMPLETED,
+    STATUS_INTERRUPTED,
     STATUS_RUNNING,
     SubagentControlService,
     SubagentSnapshot,
@@ -164,6 +166,44 @@ def test_spawn_runs_to_completed_and_lists_by_parent(service):
     listed = service.list("run-1")
     assert [row["id"] for row in listed] == [subagent_id]
     assert len(service.list("run-2")) == 1
+
+
+def _seed_running_snapshot(service, *, idle_seconds: float) -> SubagentSnapshot:
+    now = time.time()
+    snap = SubagentSnapshot(
+        id="stale-1",
+        parent_run_id="run-9",
+        name="卡住的子代理",
+        prompt="调研任务",
+        status=STATUS_RUNNING,
+        epoch="run-9",
+        started_at=now - idle_seconds - 10,
+        last_activity_at=now - idle_seconds,
+        context={"account_id": "acc-1"},
+    )
+    service._save(snap)
+    return snap
+
+
+def test_list_marks_long_stalled_subagent_interrupted(service):
+    """无进展超过自愈阈值 → interrupted，不再永远显示运行中。"""
+    _seed_running_snapshot(service, idle_seconds=scs._STALE_RUNNING_SECONDS + 60)
+
+    listed = service.list("run-9")
+
+    assert listed[0]["status"] == STATUS_INTERRUPTED
+    assert "无进展" in listed[0]["error"]
+    assert service.get("stale-1").status == STATUS_INTERRUPTED
+
+
+def test_list_exposes_stalled_without_killing_short_idle(service):
+    """短暂无进展只标 stalled（提示），不提前终止。"""
+    _seed_running_snapshot(service, idle_seconds=scs._STALL_WARNING_SECONDS + 30)
+
+    listed = service.list("run-9")
+
+    assert listed[0]["status"] == STATUS_RUNNING
+    assert listed[0]["stalled"] is True
 
 
 def test_spawn_uses_custom_agent_identity_resolver(service):

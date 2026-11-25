@@ -1514,6 +1514,21 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
   **垂类搜索保留**：arxiv / newsapi / github / youtube / 高德 POI / wikipedia / x_search
   （与通用网页搜索互补，维持工具凭证、平台承担成本）。
 
+### 10.7.1 网页内容提取（`web_extract`）的硬边界
+
+`web_extract` 是同步内置工具，**必须有整次调用的墙钟上限**，不能只依赖
+`urllib` 的 socket timeout：
+
+- DNS 解析 3s（`_resolve_host_ips` 放 daemon 线程限时等待；`getaddrinfo` 本身无 timeout）；
+- 单个 URL 25s（连接 + 分块读取共享同一个 deadline）；
+- 整批 60s（最多 5 个 URL）；单页 2MB 上限不变；
+- 超时以结构化失败返回（`{"ok": false, "error": "页面读取超时"}`），模型可换 URL/放弃。
+
+原因（2026-11-25 实测）：socket timeout 只约束单次读写，服务器「每 19 秒吐 1 字节」
+的慢速响应或容器 DNS 异常都能让工具线程无限阻塞；该线程占住同批工具后主 run 永远
+不结束，用户看到「网页内容提取」卡 12 小时。修复入口：
+`api/internal/core/tools/builtin_tools/providers/web_tools/web_extract.py`。
+
 ### 10.8 Scrapling 网页抓取（MCP stdio）
 
 平台内置 Scrapling 抓取能力，作为 MCP 目录条目（`api/internal/core/tools/mcp_tools/providers/providers.yaml` 中的 `scrapling`）接通：
@@ -2670,6 +2685,21 @@ spawn 恒返回「当前链路不支持派单」。正确做法沿用 `execution
   会话级与账号级（收起态）都可见；终止/恢复按 kind 分派到
   `SubagentControlService.cancel / resume`。运行中条目的「终止」按钮带二次确认
   （`Modal.warning`，终止不可恢复）。
+
+### 停滞与孤儿自愈（2026-11-25）
+
+`spawn_subagent` 的执行线程是 daemon thread，执行线程卡死/随进程消失后 Redis 快照
+不会自己变终态。`SubagentControlService.list_by_parent / list_for_account` 读取时做两层自愈：
+
+- **120s 无进度**（`last_activity_at`，每次工具/思考事件 `_touch`）→ 只标 `stalled`，
+  `RunningTaskService` 映射为展示态 `stalled`（可终止），不改真实状态；
+- **30min 无进度** → 写 cancel 标记并 `interrupted`（error=「长时间无进展，已自动标记中断」），
+  会话/账号名册与移动端「执行中」计数立即消失；
+- 父 run 正常结束但子代理仍在跑是允许的（任务坞账号级索引可见），不按父 run 终态误杀。
+
+配套：用户停止/看门狗强制收口时，`finalize_interrupted_message` 会把 message 落
+`stop/timeout/error` 终态，并把该消息里仍为 `running` 的 `agent_progress` 改成 `cancelled`；
+前端以 `message.status=stop` 为 `stopped` 传入进度卡，历史消息刷新后也不再显示转圈。
 
 ### 已知问题（未修，与本功能无关）
 

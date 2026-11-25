@@ -3775,6 +3775,27 @@ class AssistantAgentService(BaseService):
             self.conversation_service.bump_message_seq(conversation.id)
         except Exception:
             logger.debug("message_seq 自增失败（读取侧回退 COUNT）", exc_info=True)
+        # 消息一落库就回写 run（conversation_id + message_id）：停止请求靠
+        # run.message_id 找 message 落终态；若等 agent_start 才写，工具卡住时
+        # 用户停止会拿不到 message_id → 消息永远停在 normal（2026-11-25 实测）。
+        _early_run_id = str(getattr(req, "_run_id", "") or "")
+        if _early_run_id and getattr(message, "id", None):
+            try:
+                from app.http.module import injector as _early_injector
+
+                from internal.service.chat_run_service import ChatRunService as _EarlyRunSvc
+
+                _early_injector.get(_EarlyRunSvc).update_progress(
+                    _early_run_id,
+                    conversation_id=str(conversation.id),
+                    message_id=str(message.id),
+                )
+            except Exception:
+                logger.debug(
+                    "早期回写 run message_id 失败 run_id=%s",
+                    _early_run_id,
+                    exc_info=True,
+                )
         # B-7 单槽撤销：用户发出新指令即覆盖上一步可撤销动作。
         try:
             from internal.service.agent_undo_service import AgentUndoService

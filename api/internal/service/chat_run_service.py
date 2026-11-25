@@ -443,6 +443,22 @@ class ChatRunService:
         except Exception:
             pass
         self._publish_running_tasks_signal(saved, "force_finished")
+        # 执行线程可能已卡死、不会再走 finish 分支：这里直接把 message 终态与
+        # 残留 running 进度落库，避免前端工具卡永远停在「运行中」。
+        try:
+            from internal.service.message_finalize_service import (
+                finalize_interrupted_message,
+            )
+
+            finalize_interrupted_message(
+                message_id=status.get("message_id"),
+                status_code=status_code,
+                error=error,
+            )
+        except Exception:  # noqa: BLE001 - 收尾失败不影响 run 终态
+            logger.warning(
+                "强制收口后同步 message 终态失败 run=%s", run_id, exc_info=True
+            )
         return saved
 
     def request_cancel(self, run_id: str) -> Optional[dict]:

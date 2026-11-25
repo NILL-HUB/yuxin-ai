@@ -113,7 +113,7 @@ Key 池管理（并入模型池体系，`ModelKeyConfig`）：
 
 挂起/终止语义：
 - **主任务**：挂起 = 写 `assistant:task:pause:<message_id>`，`FunctionCallAgent._llm_node` 在节点边界等待恢复（协作式，不丢上下文、不重放步骤）；终止 = `request_cancel + stop_chat`。
-- **子代理**：挂起 = 写 `<request_id>:<task_session_id>`，`ExecutionCoordinatorService._safe_execute_item` 在子任务开始前等待（当前子任务跑完即停）；终止 = **只取消该子任务**（`SubtaskRegistryService.request_task_cancel` 写 Redis 标记，执行器事件回调 1s 节流读取后抛 `SubtaskCancelledError` → 该任务落 `cancelled`，同轮其它子任务与主 turn 继续）。任务坞保留最近一轮主消息的全部子任务（`completed / failed / cancelled / lost`），可展开结果摘要、打开子会话；`stalled` 只是「长时间无进展」的展示提醒（来自 registry 的 `last_activity_at`），**不改变任务状态、不自动终止**。
+- **子代理**：挂起 = 写 `<request_id>:<task_session_id>`，`ExecutionCoordinatorService._safe_execute_item` 在子任务开始前等待（当前子任务跑完即停）；终止 = **只取消该子任务**（`SubtaskRegistryService.request_task_cancel` 写 Redis 标记，执行器事件回调 1s 节流读取后抛 `SubtaskCancelledError` → 该任务落 `cancelled`，同轮其它子任务与主 turn 继续）。任务坞保留最近一轮主消息的全部子任务（`completed / failed / cancelled / lost`），可展开结果摘要、打开子会话；`stalled` 只是「长时间无进展」的展示提醒（来自 registry 的 `last_activity_at`），**不改变任务状态、不自动终止**。（注：`SubagentControlService` 派发的子代理另有无进展自愈：120s 标 `stalled`、30min 自动 `interrupted`，见 01 模块「停滞与孤儿自愈」。）
 - **终端**：挂起 = worker `/exec_pause`（psutil 进程树 `suspend()`，Windows NtSuspendProcess / POSIX SIGSTOP），恢复 = `/exec_resume`；终止 = `/exec_kill` 杀进程树。设备离线或不支持时返回明确错误，前端不伪装成功。
 - **待审批**：只展示与跳转，不在任务坞内决策（审批必须走确认卡/审批中心）。
 

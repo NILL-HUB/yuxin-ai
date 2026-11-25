@@ -72,6 +72,14 @@ _INDEX_PREFIX = "subagent:control:index:"
 _CANCEL_PREFIX = "subagent:control:cancel:"
 _TTL_SECONDS = 24 * 3600
 
+# 子代理健康判定（只读展示 + 孤儿自愈）：
+# - 120s 无任何进展 → stalled（对齐 SubtaskRegistryService 同名阈值，只提示不终止）；
+# - 30min 无任何进展 → 判定执行线程已卡死/随进程消失，自动标记 interrupted 并写停止
+#   标记，避免 Redis 永远显示「运行中」（2026-11-25 实测 8 个子代理卡在 running 10h+）。
+_STALL_WARNING_SECONDS = 120.0
+_STALE_RUNNING_SECONDS = 30 * 60.0
+_ACTIVE_RAW_STATUSES = (STATUS_ACCEPTED, STATUS_QUEUED, STATUS_RUNNING)
+
 
 def is_settled(status: str) -> bool:
     return str(status or "") in SETTLED_STATUSES
@@ -240,6 +248,48 @@ class SubagentControlService:
             logger.warning("子代理快照解析失败 id=%s", subagent_id, exc_info=True)
             return None
 
+    @classmethod
+    def _health(cls, snap: SubagentSnapshot) -> dict:
+        """快照 + 停滞标记（只读展示，不改状态）。"""
+        item = snap.to_dict()
+        now = time.time()
+        last = snap.last_activity_at or snap.started_at or 0.0
+        item["stalled"] = bool(
+            snap.status in _ACTIVE_RAW_STATUSES
+            and last > 0
+            and now - last > _STALL_WARNING_SECONDS
+        )
+        return item
+
+    def _reconcile_stale(self, snaps: list[SubagentSnapshot]) -> None:
+        """无进展超过阈值的活跃子代理 → interrupted（孤儿自愈）。
+
+        判据是「最后进展时间」而不是创建时长：正常子代理每个工具/思考事件都会
+        ``_touch``；30 分钟完全没有事件说明执行线程已卡死或随进程消失。
+        """
+        now = time.time()
+        for snap in snaps:
+            if snap.status not in _ACTIVE_RAW_STATUSES:
+                continue
+            last = snap.last_activity_at or snap.started_at or 0.0
+            if last <= 0 or now - last <= _STALE_RUNNING_SECONDS:
+                continue
+            try:
+                self.redis.setex(self._cancel_key(snap.id), _TTL_SECONDS, "1")
+            except Exception:  # noqa: BLE001
+                logger.warning("写入子代理终止标记失败 id=%s", snap.id, exc_info=True)
+            logger.warning(
+                "子代理长时间无进展，自动标记中断 id=%s status=%s idle=%.0fs",
+                snap.id,
+                snap.status,
+                now - last,
+            )
+            self._transition(
+                snap.id,
+                status=STATUS_INTERRUPTED,
+                error="长时间无进展，已自动标记中断（可重新派单）",
+            )
+
     def list_by_parent(self, parent_run_id: str) -> list[SubagentSnapshot]:
         try:
             ids = [i.decode() if isinstance(i, bytes) else str(i) for i in self.redis.zrange(self._index_key(parent_run_id), 0, -1)]
@@ -251,7 +301,9 @@ class SubagentControlService:
             snap = self.get(sid)
             if snap is not None:
                 out.append(snap)
-        return out
+        self._reconcile_stale(out)
+        # 重新读取，返回自愈后的最新状态
+        return [self.get(snap.id) or snap for snap in out]
 
     def list_for_account(self, account_id: str, *, active_only: bool = True) -> list[dict]:
         """账号下所有子代理（跨会话）；active_only 时只返回仍在跑或等人确认的。"""
@@ -266,11 +318,15 @@ class SubagentControlService:
         except Exception:  # noqa: BLE001
             logger.debug("子代理账号索引读取失败 account=%s", account_id, exc_info=True)
             return []
-        out: list[dict] = []
+        snaps: list[SubagentSnapshot] = []
         for sid in ids:
             snap = self.get(sid)
-            if snap is None:
-                continue
+            if snap is not None:
+                snaps.append(snap)
+        self._reconcile_stale(snaps)
+        snaps = [self.get(snap.id) or snap for snap in snaps]
+        out: list[dict] = []
+        for snap in snaps:
             if active_only and snap.status not in (
                 STATUS_ACCEPTED,
                 STATUS_QUEUED,
@@ -279,7 +335,7 @@ class SubagentControlService:
                 STATUS_NEEDS_ATTENTION,
             ):
                 continue
-            out.append(snap.to_dict())
+            out.append(self._health(snap))
         return out
 
     # -- 状态迁移 ----------------------------------------------------------
@@ -816,4 +872,4 @@ class SubagentControlService:
 
     # -- list --------------------------------------------------------------
     def list(self, parent_run_id: str) -> list[dict]:
-        return [s.to_dict() for s in self.list_by_parent(parent_run_id)]
+        return [self._health(s) for s in self.list_by_parent(parent_run_id)]
