@@ -69,6 +69,13 @@ type RuntimeDiagnostics = {
   tools: RuntimeToolStat[]
   recent: Array<{ at: number; tool: string; outcome: string; duration_ms: number; message: string }>
   active_workers: Array<{ tool: string; message_key: string; started_at: number }>
+  schedule?: {
+    batches: number
+    parallel_batches: number
+    parallel_rounds: number
+    conflict_batches: number
+    fallback_serial: number
+  }
 }
 
 type ApprovalInsightProposal = {
@@ -466,6 +473,13 @@ onMounted(loadAll)
         <div class="flex items-center gap-2">
           <span class="text-xs text-gray-500">
             {{ $t('admin.toolGovernance.runtimeDiagnostics.activeWorkers', { n: diagnostics?.active_workers?.length || 0 }) }}
+          </span>
+          <span v-if="diagnostics?.schedule" class="text-xs text-gray-500">
+            {{ $t('admin.toolGovernance.runtimeDiagnostics.schedule', {
+              parallel: diagnostics.schedule.parallel_batches,
+              fallback: diagnostics.schedule.fallback_serial,
+              conflicts: diagnostics.schedule.conflict_batches,
+            }) }}
           </span>
           <a-button size="mini" :loading="diagnosticsLoading" @click="loadDiagnostics">
             {{ $t('admin.toolGovernance.runtimeDiagnostics.refresh') }}

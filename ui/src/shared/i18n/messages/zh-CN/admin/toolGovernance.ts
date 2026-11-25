@@ -46,6 +46,7 @@ export default {
   runtimeDiagnostics: {
     title: '运行时诊断',
     refresh: '刷新',
+    schedule: '调度：并行批 {parallel} · 串行回退 {fallback} · 同资源冲突 {conflicts}',
     activeWorkers: '运行中执行线程：{n}',
     empty: '暂无工具调用记录（本进程）',
     recent: '最近异常',

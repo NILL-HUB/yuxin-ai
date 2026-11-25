@@ -267,3 +267,23 @@ def test_metrics_capture_success_and_timeout_with_stack(monkeypatch):
         assert snapshot["recent"][0]["stack"]
     finally:
         tool_metrics.reset_tool_metrics()
+
+
+def test_schedule_metrics_snapshot():
+    from internal.core.agent import tool_metrics
+
+    tool_metrics.reset_tool_metrics()
+    try:
+        tool_metrics.record_schedule_batch(
+            batch_size=3, parallel=True, rounds=2, conflicts=True
+        )
+        tool_metrics.record_schedule_batch(batch_size=2, parallel=False)
+
+        schedule = tool_metrics.tool_metrics_snapshot()["schedule"]
+        assert schedule["batches"] == 2
+        assert schedule["parallel_batches"] == 1
+        assert schedule["parallel_rounds"] == 2
+        assert schedule["conflict_batches"] == 1
+        assert schedule["fallback_serial"] == 1
+    finally:
+        tool_metrics.reset_tool_metrics()

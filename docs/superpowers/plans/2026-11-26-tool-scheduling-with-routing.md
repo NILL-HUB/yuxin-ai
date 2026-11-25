@@ -1,6 +1,7 @@
 # 工具批内调度：结合 Conductor 路由与工具池的 ZCode 式优化（P1 设计）
 
-> 状态：**设计待评审（2026-11-26）**，尚未改代码。
+> 状态：**P1–P3 已落地（2026-11-26）**——调度判定、批内分轮、跨 Agent 资源锁与诊断指标已接入；
+> 路由层/工具池层零改动。落地边界见文末。
 > 关联：`2026-11-25-tool-execution-runtime-and-run-finalization.md` 第十节偏差 2；
 > `docs/prd/modules/03-orchestration-infra.md`（Conductor/ExecutionCoordinator）、
 > `docs/prd/modules/01-agent-tool-pool.md` §10.7.2（ToolRuntime）。
@@ -126,9 +127,49 @@ class ScheduleHint:
 - 不引入 Redis 分布式资源锁（共享设备由设备端队列保证）；
 - 不改变审批、计费、工具选择与 Conductor 计划结构。
 
-## 九、待确认（评审点）
+## 九、最终评审结论（2026-11-26，调研后确定）
 
-1. 治理表新增 3 列（`read_only/concurrent_safe/side_effect_scope`）是否接受；
-2. `scope_key` 的解析字段以哪套参数为准（文档/知识库/设备各自命名不同）——
-   建议以本设计的“家族映射”为唯一入口，后续新工具只补映射；
-3. 审批整批串行是否满足预期（建议保留，避免并行轮绕过确认）。
+调研范围：`FunctionCallAgent._tools_node` 串行主循环（审批/挂起/状态回写）、
+`tool_policy.requires_confirmation` 分档、MCP/技能工具 metadata、`ExecutionCoordinatorService`
+多 Agent 波次、内置 119 个工具清单。
+
+结论：
+
+1. **不新增治理表字段**（原待确认 1 取消）。调度判定以「工具自身 metadata + MCP
+   annotations + 中央分类器」为唯一入口；避免再开一套 admin 配置面与迁移。若日后出现
+   分类错误，只改分类器并补测试（集中一处），不散落到工具。
+2. **审批/状态类整批回退串行**（原待确认 3 保留）：只要批内任一调用
+   `requires_confirmation` / dangerous / 属于状态工具（todo、子代理、审批、澄清、技能加载、
+   `os_file_task`/`os_snapshot`/`os_workspace_scope`、终端/后台任务、浏览器/电脑控制、
+   视频/图像生成等），整批走现有串行主循环，不并行。
+3. **调度只覆盖“可安全并行”的子集**：检索/读取、文档编辑（不同 entry）、知识库上传
+   （不同 kb）、账号/日程/平台草稿（按资源键）、MCP/API 工具（读按注解；写按服务/未知域）。
+   终端、浏览器、GUI、视频/图像生成、技能、子代理继续串行，保证既有行为不退化。
+4. **跨 Agent 资源锁放在 Agent 调用层**（`_invoke_tool_with_retry`）：按 `scope_key` 获取
+   进程级锁，取消令牌可打断等待；`workflow/admin` 直接调用 ToolRuntime 不在本层加锁
+   （已知边界，写入文档）。
+5. **工具池/Conductor 零改动**：调度器只消费已选出的工具，不参与选池、选模、波次规划；
+   不按 provider/pool 串行，避免“工具池作用被削弱”。
+6. **失败不阻断**：同批某工具失败只影响自身结果，后续轮次继续；取消则不再启动新轮次。
+
+
+## 十、落地记录（2026-11-26）
+
+| 产物 | 位置 | 说明 |
+|---|---|---|
+| 调度判定 | `api/internal/core/agent/tool_scheduling.py` | `ScheduleHint` / `resolve_schedule_hint` / `build_rounds` / `batch_fallback_reason`；MCP annotations + 工具 metadata + 家族映射 |
+| 批内分轮 | `FunctionCallAgent._plan_scheduled_rounds` / `_run_scheduled_tools` | 读读并行、写不同 scope 并行、同 scope 写串行；轮次内保持 ToolMessage/进度原顺序 |
+| 跨 Agent 锁 | `api/internal/core/agent/resource_locks.py` | `resource_scope(scope_key, cancel_token=...)`；refcount 自动回收；等待可被取消打断 |
+| 锁接入点 | `FunctionCallAgent._invoke_tool_with_retry` | 写操作按 `scope_key` 加锁（读操作不加）；`workflow/admin` 直调 ToolRuntime 不在本层加锁（已知边界） |
+| 调度指标 | `api/internal/core/agent/tool_metrics.py` | 并行批/轮数/同资源冲突/串行回退；诊断接口附带 `active_scope_keys` |
+| 管理端 | `/admin/tool-governance` 运行时诊断卡片 | 显示并行批/串行回退/冲突统计 |
+| 测试 | `test_tool_scheduling.py` / `test_resource_locks.py` / `test_function_call_and_react_agent.py` | 判定矩阵、跨 entry 并行、同 entry 串行、读+写并行、审批/状态回退、硬停止 |
+
+落地边界：
+
+1. **未知写工具仍然串行**（`serial_reason=unknown_write`）：无法判断副作用边界时不调度；
+2. **媒体/终端/浏览器/GUI/技能/子代理不做批内并行**（保持既有行为）；媒体生成**不加跨 Agent 锁**，
+   避免误伤「多 Agent 并行出多个视频」；
+3. `wait_subagent` 等纯状态工具不加资源锁，避免父子互锁；
+4. 硬停止（`hard_stop`）在调度路径同样生效：同轮已启动的无法回滚，后续轮次不再执行，并发布终止答案；
+5. 资源锁是**进程内**的；不同 Celery 进程之间不做分布式锁（不同进程对应不同用户任务，共享设备由设备端队列保证）。

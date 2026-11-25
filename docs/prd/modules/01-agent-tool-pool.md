@@ -1553,6 +1553,11 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
   绝不允许残留到同线程后续工具。
 - **并发闸门**：`max_concurrency` 命中上限抛 `ToolConcurrencyError`（本次未执行、不自动重试），
   与全局 worker 槽位互补。
+- **批内调度**：`internal/core/agent/tool_scheduling.py` 为唯一判定入口——读操作与任何调用并行，
+  写操作只与**同 `scope_key`**（同文件/entry/kb/设备/浏览器/服务）的写冲突；审批/状态/终端/
+  媒体/技能整批回退串行主循环；未知写工具保守串行。跨 Agent 写操作经
+  `resource_locks.resource_scope` 加进程级锁（取消可打断），避免不同子任务同写一资源。
+  **不按 provider/工具池做并发隔离**，工具池/Conductor 选择逻辑零改动。
 - **取消总线**：`ChatRunService.request_cancel/force_finish` 调 `abort_tools_for_message`；
   `CancelSignal` 支持 abort 回调，停止时立即关闭阻塞句柄（HTTP/设备 NDJSON 流）、
   杀子进程组、销毁一次性沙箱，而不是等工具下一次检查点。用户停止同时级联取消子代理。

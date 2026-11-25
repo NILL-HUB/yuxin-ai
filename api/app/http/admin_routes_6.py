@@ -772,11 +772,13 @@ def register_routes(quart_app):
     @quart_app.get("/admin/tool-governance/runtime-diagnostics")
     async def admin_tool_governance_runtime_diagnostics():
         from app.http import asgi_app as a
+        from internal.core.agent.resource_locks import active_scope_keys
         from internal.core.agent.tool_metrics import tool_metrics_snapshot
         from internal.core.agent.tool_runtime import active_worker_snapshot
 
         payload = tool_metrics_snapshot(limit=50)
         payload["active_workers"] = active_worker_snapshot()
+        payload["active_scope_keys"] = active_scope_keys()
         return a._ok(payload)
 
     @quart_app.get("/admin/tool-governance/<uuid:policy_id>")

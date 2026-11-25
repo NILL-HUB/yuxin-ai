@@ -46,6 +46,7 @@ export default {
   runtimeDiagnostics: {
     title: 'Runtime diagnostics',
     refresh: 'Refresh',
+    schedule: 'Scheduling: parallel batches {parallel} · serial fallback {fallback} · scope conflicts {conflicts}',
     activeWorkers: 'Active tool threads: {n}',
     empty: 'No tool calls recorded in this process',
     recent: 'Recent problems',

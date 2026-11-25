@@ -97,6 +97,9 @@
   （本次未执行）。超时结果标 `uncertain`，**禁止自动重试写操作**；取消必须经
   `ChatRunService.request_cancel/force_finish` 的 CancelBus（工具可用
   `register_tool_cancel_handler` 注册句柄关闭/杀树回调）。
+- **批内调度唯一入口** `internal/core/agent/tool_scheduling.py`：读并行、写同 `scope_key` 串行；
+  不得按 provider/工具池加并发限制（会削弱工具池），也不得在调用点写“某工具不可并发”的特判；
+  跨 Agent 写操作经 `internal/core/agent/resource_locks.py` 加锁，新增资源类型只补分类器映射。
 - **子进程唯一出口** `internal/lib/process_runner.py`（进程组 + 超时杀树 + 停止联动 + 输出截断）；
   `internal/` 内禁止裸 `subprocess.run/Popen`（迁移图运维脚本与 skills catalog 第三方脚本除外），
   守卫为 `test/internal/core/agent/test_tool_runtime_contract.py`。

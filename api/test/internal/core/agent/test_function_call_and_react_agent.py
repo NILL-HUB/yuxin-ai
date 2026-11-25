@@ -2240,7 +2240,7 @@ def test_parallel_safe_tools_run_concurrently_and_keep_order():
 
 
 def test_non_safe_tool_prevents_parallel_branch():
-    """有副作用/终端类工具在同批时不得并行：判定函数必须拒绝。"""
+    """有副作用/终端类工具在同批时不得并行：调度计划必须返回 None。"""
     from internal.core.agent.entities.tool_policy_entity import ToolPolicy
 
     class _Tool2:
@@ -2253,12 +2253,27 @@ def test_non_safe_tool_prevents_parallel_branch():
     by_name = {t.name: t for t in config.tools}
     policy = getattr(config, "tool_policy", None) or ToolPolicy()
 
-    assert agent._is_parallel_safe_tool_call(
-        {"name": "web_search", "args": {}}, policy, by_name, {}
-    ) is True
-    assert agent._is_parallel_safe_tool_call(
-        {"name": "os_terminal", "args": {}}, policy, by_name, {}
-    ) is False
+    assert agent._plan_scheduled_rounds(
+        [
+            {"name": "web_search", "args": {"q": "x"}},
+            {"name": "os_terminal", "args": {"command": "echo hi"}},
+        ],
+        by_name,
+        {},
+        policy,
+    ) is None
+
+    planned = agent._plan_scheduled_rounds(
+        [
+            {"name": "web_search", "args": {"q": "a"}},
+            {"name": "web_search", "args": {"q": "b"}},
+        ],
+        by_name,
+        {},
+        policy,
+    )
+    assert planned is not None
+    assert planned[0] == [[0, 1]]
 
 
 def test_inject_pending_skill_prompts_should_prepend_to_user_message():
@@ -2289,3 +2304,187 @@ def test_inject_pending_skill_prompts_should_prepend_to_user_message():
     assert result[-1].content.endswith("本轮问题")
     assert "技能全文" in result[-1].content
     assert "历史问题" not in result[-1].content
+
+
+def test_scheduled_writes_to_different_entries_run_concurrently():
+    """不同 entry 的文档编辑属于不同资源：应同轮并行，而不是整批串行。"""
+    import threading
+
+    barrier = threading.Barrier(2, timeout=2)
+
+    class _EditTool:
+        name = "edit_document"
+        metadata = {}
+
+        def invoke(self, args):
+            barrier.wait()
+            return json.dumps({"ok": True, "entry_id": args.get("entry_id")})
+
+    config = _build_agent_config(
+        tools=[_EditTool(), _EditTool()],
+    )
+    agent = _new_function_call_agent(_NodeLLM(features=[]), config)
+    ai_message = AIMessage(
+        content="",
+        tool_calls=[
+            {"id": "1", "name": "edit_document", "args": {"entry_id": "e-1"}},
+            {"id": "2", "name": "edit_document", "args": {"entry_id": "e-2"}},
+        ],
+    )
+
+    result = agent._tools_node({"task_id": uuid4(), "messages": [ai_message]})
+
+    messages = result["messages"]
+    assert len(messages) == 2
+    assert json.loads(messages[0].content)["entry_id"] == "e-1"
+    assert json.loads(messages[1].content)["entry_id"] == "e-2"
+
+
+def test_scheduled_writes_to_same_entry_are_serialized():
+    """同一 entry 的两次写操作必须串行（即使模型把它们放进同一批）。"""
+    import threading
+    import time
+
+    intervals: list[tuple[float, float]] = []
+    guard = threading.Lock()
+
+    class _EditTool:
+        name = "edit_document"
+        metadata = {}
+
+        def invoke(self, args):
+            started = time.perf_counter()
+            time.sleep(0.15)
+            with guard:
+                intervals.append((started, time.perf_counter()))
+            return json.dumps({"ok": True, "entry_id": args.get("entry_id")})
+
+    config = _build_agent_config(tools=[_EditTool(), _EditTool()])
+    agent = _new_function_call_agent(_NodeLLM(features=[]), config)
+    ai_message = AIMessage(
+        content="",
+        tool_calls=[
+            {"id": "1", "name": "edit_document", "args": {"entry_id": "same"}},
+            {"id": "2", "name": "edit_document", "args": {"entry_id": "same"}},
+        ],
+    )
+
+    agent._tools_node({"task_id": uuid4(), "messages": [ai_message]})
+
+    assert len(intervals) == 2
+    first, second = sorted(intervals)
+    assert first[1] <= second[0] + 0.02
+
+
+def test_scheduled_read_and_write_with_different_scope_run_concurrently():
+    """读操作不参与资源冲突：与写操作同轮并行。"""
+    import threading
+
+    barrier = threading.Barrier(2, timeout=2)
+
+    class _ReadTool:
+        name = "web_search"
+        metadata = {}
+
+        def invoke(self, _args):
+            barrier.wait()
+            return json.dumps({"ok": True})
+
+    class _EditTool:
+        name = "edit_document"
+        metadata = {}
+
+        def invoke(self, _args):
+            barrier.wait()
+            return json.dumps({"ok": True})
+
+    config = _build_agent_config(tools=[_ReadTool(), _EditTool()])
+    agent = _new_function_call_agent(_NodeLLM(features=[]), config)
+    ai_message = AIMessage(
+        content="",
+        tool_calls=[
+            {"id": "1", "name": "web_search", "args": {"q": "x"}},
+            {"id": "2", "name": "edit_document", "args": {"entry_id": "e-1"}},
+        ],
+    )
+
+    result = agent._tools_node({"task_id": uuid4(), "messages": [ai_message]})
+
+    assert len(result["messages"]) == 2
+
+
+def test_planner_falls_back_for_approval_and_stateful_tools():
+    from internal.core.agent.entities.tool_policy_entity import ToolPolicy
+
+    class _Tool:
+        def __init__(self, name):
+            self.name = name
+            self.metadata = {}
+
+    config = _build_agent_config(
+        tools=[_Tool("execute_code"), _Tool("todo"), _Tool("web_search")]
+    )
+    agent = _new_function_call_agent(_NodeLLM(features=[]), config)
+    by_name = {tool.name: tool for tool in config.tools}
+    policy = getattr(config, "tool_policy", None) or ToolPolicy()
+
+    assert agent._plan_scheduled_rounds(
+        [
+            {"name": "execute_code", "args": {"command": "python -V"}},
+            {"name": "web_search", "args": {"q": "x"}},
+        ],
+        by_name,
+        {},
+        policy,
+    ) is None
+    assert agent._plan_scheduled_rounds(
+        [
+            {"name": "todo", "args": {"todos": []}},
+            {"name": "web_search", "args": {"q": "x"}},
+        ],
+        by_name,
+        {},
+        policy,
+    ) is None
+
+
+def test_scheduled_batch_honors_hard_stop_result():
+    """可调度批次里出现 hard_stop 结果：停止后续轮次并向上抛出终止信号。"""
+    class _HardStopSearch:
+        name = "web_extract"
+        metadata = {}
+
+        def invoke(self, _args):
+            return json.dumps(
+                {
+                    "ok": False,
+                    "hard_stop": True,
+                    "error": "桌面端不可用",
+                    "fallback_forbidden": ["os_terminal"],
+                },
+                ensure_ascii=False,
+            )
+
+    class _Search:
+        name = "web_search"
+        metadata = {}
+
+        def invoke(self, _args):
+            return json.dumps({"ok": True})
+
+    config = _build_agent_config(tools=[_HardStopSearch(), _Search()])
+    agent = _new_function_call_agent(_NodeLLM(features=[]), config)
+    ai_message = AIMessage(
+        content="",
+        tool_calls=[
+            {"id": "1", "name": "web_extract", "args": {"url": "https://x"}},
+            {"id": "2", "name": "web_search", "args": {"q": "x"}},
+        ],
+    )
+
+    result = agent._tools_node({"task_id": uuid4(), "messages": [ai_message]})
+
+    from langgraph.graph import END
+
+    assert result["hard_stop"] is True
+    assert FunctionCallAgent._tools_after_condition(result) == END

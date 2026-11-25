@@ -149,11 +149,6 @@ class FunctionCallAgent(BaseAgent):
     # 终端增量输出的回传节流（秒）：长命令 stdout/stderr 可能非常密集，
     # 每 0.5s 合并成一帧用户面进度（有界预览），避免 SSE/前端被刷爆。
     _TOOL_OUTPUT_THROTTLE_SECONDS: ClassVar[float] = 0.5
-    # 只读检索类工具：同一批里出现多个时可并行执行（无副作用、无审批、无状态变更）。
-    # 其它工具（终端/文件/浏览器/审批/todo/skill）仍走串行主循环，绝不并发。
-    _PARALLEL_SAFE_TOOL_NAMES: ClassVar[frozenset[str]] = frozenset(
-        {"web_search", "search_knowledge_base", "recall_dataset"}
-    )
 
     def _build_agent(self) -> CompiledStateGraph:
         """构建LangGraph图结构编译程序"""
@@ -1463,31 +1458,50 @@ class FunctionCallAgent(BaseAgent):
         declaration = cls._extract_result_declaration(tool_result, "disk_card", discriminator="kind")
         return declaration
 
-    def _is_parallel_safe_tool_call(
-        self, tool_call: dict, tool_policy: ToolPolicy, tools_by_name: dict, tools_by_alias: dict
-    ) -> bool:
-        """只读检索类工具判定：同一批全为真时才允许并行执行。
+    def _plan_scheduled_rounds(
+        self,
+        tool_calls: list[dict],
+        tools_by_name: dict,
+        tools_by_alias: dict,
+        tool_policy: ToolPolicy,
+    ):
+        """批内调度计划：返回 (rounds, hints)；None 表示整批回退串行主循环。
 
-        优先读工具 metadata.parallel_safe（显式声明），否则按内置只读检索工具名
-        兜底。危险工具一律不并行。
+        回退条件（任一命中）：工具缺失、危险工具、需要确认、技能加载提示、
+        以及分类器标记 serial_reason 的工具（终端/设备/媒体/子代理/状态变更）。
         """
-        name = str(tool_call.get("name") or "")
-        if not name or tool_policy.is_dangerous_tool(name):
-            return False
-        tool = self._resolve_tool(name, tools_by_name, tools_by_alias)
-        if tool is None:
-            return False
-        metadata = getattr(tool, "metadata", None)
-        if isinstance(metadata, dict) and metadata.get("parallel_safe") is True:
-            return True
-        retrieval_name = str(
-            getattr(tool_policy, "dataset_retrieval_tool_name", "dataset_retrieval") or ""
-        )
-        return name in self._PARALLEL_SAFE_TOOL_NAMES or (
-            bool(retrieval_name) and name == retrieval_name
+        from internal.core.agent.tool_scheduling import (
+            batch_fallback_reason,
+            build_rounds,
+            resolve_schedule_hint,
         )
 
-    def _run_parallel_safe_tools(
+        hints = []
+        for tool_call in tool_calls:
+            name = str(tool_call.get("name") or "")
+            tool = self._resolve_tool(name, tools_by_name, tools_by_alias)
+            if tool is None:
+                return None
+            if tool_policy.is_dangerous_tool(name):
+                return None
+            if tool_policy.is_hard_fail_tool(name):
+                return None
+            args = tool_call.get("args") or {}
+            if tool_policy.requires_confirmation(name, args):
+                return None
+            if self._is_prompt_only_skill_loader_tool(name):
+                return None
+            hints.append(resolve_schedule_hint(tool, name, args))
+
+        if batch_fallback_reason(hints):
+            return None
+        rounds = build_rounds(hints)
+        # 没有真正的并行收益时走串行主循环：保留审批/状态回写等既有语义
+        if all(len(bucket) <= 1 for bucket in rounds):
+            return None
+        return rounds, hints
+
+    def _run_scheduled_tools(
         self,
         state: AgentState,
         tool_calls: list[dict],
@@ -1495,10 +1509,11 @@ class FunctionCallAgent(BaseAgent):
         tools_by_alias: dict,
         tool_policy: ToolPolicy,
         batch_group: str,
+        rounds: list[list[int]],
     ) -> AgentState:
-        """并行执行一批只读检索工具；ToolMessage 与终态进度按**原调用顺序**回填。
+        """按资源冲突分轮执行；ToolMessage 与终态进度按**原调用顺序**回填。
 
-        并发边界：只把 ``tool.invoke`` 放进线程池；进度发布仍在当前线程按顺序执行，
+        并发边界：只把 ``tool.invoke`` 放进线程池；进度发布仍在当前线程按轮次/顺序执行，
         因此事件顺序确定、便于前端按 event_id 合并。每个任务经
         ``run_in_app_context`` 获得独立 app context 与调用方 contextvars。
         """
@@ -1514,24 +1529,9 @@ class FunctionCallAgent(BaseAgent):
             for tc in tool_calls
         ]
 
-        # 1.整批先上 running（同批 i/N），用户能看到它们同时开始
-        for index, tool_call in enumerate(tool_calls):
-            self._publish_tool_progress(
-                state,
-                event_ids[index],
-                tool_call,
-                status=ProgressStatus.RUNNING,
-                tool=resolved_tools[index],
-                display=build_tool_call_display_payload(
-                    str(tool_call.get("name") or ""), tool_call.get("args")
-                ),
-                parallel_group=batch_group,
-                parallel_index=index + 1,
-                parallel_total=batch_total,
-            )
-
-        # 2.并发执行（run_in_app_context 必须每次在派发线程内新建 wrapper：
-        #    contextvars 快照在包装时捕获，复用同一 Context 会并发进入报错）
+        # 1.按轮执行：每轮先上 running（同批 i/N），再并发；取消后不再启动新轮次
+        #    run_in_app_context 必须每次在派发线程内新建 wrapper：contextvars 快照
+        #    在包装时捕获，复用同一 Context 会并发进入报错。
         def _make_job(index: int, tool_call: dict):
             tool = resolved_tools[index]
 
@@ -1588,38 +1588,110 @@ class FunctionCallAgent(BaseAgent):
 
             return _job
 
-        outcomes: list[dict[str, Any]] = []
-        with ThreadPoolExecutor(
-            max_workers=min(4, batch_total), thread_name_prefix="agent-parallel-tool"
-        ) as pool:
-            futures = [
-                pool.submit(run_in_app_context(_make_job(index, tool_call)))
-                for index, tool_call in enumerate(tool_calls)
-            ]
-            for future in futures:
-                try:
-                    outcomes.append(future.result())
-                except Exception as exc:  # noqa: BLE001 - wrapper 自身异常
-                    outcomes.append({"ok": False, "error": exc, "duration_ms": 0})
+        outcomes: dict[int, dict[str, Any]] = {}
+        cancelled_mid_batch = False
+        hard_stop = False
+        hard_stop_answer = ""
+        for round_indices in rounds:
+            if cancel_token is not None and cancel_token.is_cancelled():
+                cancelled_mid_batch = True
+                break
+            for index in round_indices:
+                self._publish_tool_progress(
+                    state,
+                    event_ids[index],
+                    tool_calls[index],
+                    status=ProgressStatus.RUNNING,
+                    tool=resolved_tools[index],
+                    display=build_tool_call_display_payload(
+                        str(tool_calls[index].get("name") or ""),
+                        tool_calls[index].get("args"),
+                    ),
+                    parallel_group=batch_group,
+                    parallel_index=index + 1,
+                    parallel_total=batch_total,
+                )
+            with ThreadPoolExecutor(
+                max_workers=min(4, len(round_indices)),
+                thread_name_prefix="agent-parallel-tool",
+            ) as pool:
+                futures = {
+                    pool.submit(
+                        run_in_app_context(_make_job(index, tool_calls[index]))
+                    ): index
+                    for index in round_indices
+                }
+                for future, index in futures.items():
+                    try:
+                        outcomes[index] = future.result()
+                    except Exception as exc:  # noqa: BLE001 - wrapper 自身异常
+                        outcomes[index] = {
+                            "ok": False,
+                            "error": exc,
+                            "duration_ms": 0,
+                        }
+
+            # 硬停止（依赖能力不可用）：同轮内已启动的无法回滚，但后续轮次不再执行
+            for index, outcome in outcomes.items():
+                if not outcome.get("ok"):
+                    continue
+                answer = self._extract_hard_stop_answer(outcome.get("value"))
+                if answer:
+                    hard_stop = True
+                    hard_stop_answer = answer
+                    break
+            if hard_stop:
+                break
+
+        for index in range(batch_total):
+            if index in outcomes:
+                continue
+            if cancelled_mid_batch:
+                outcomes[index] = {
+                    "ok": False,
+                    "error": "用户已停止",
+                    "duration_ms": 0,
+                    "cancelled": True,
+                }
+            elif hard_stop:
+                outcomes[index] = {
+                    "ok": False,
+                    "error": "依赖能力不可用，未执行",
+                    "duration_ms": 0,
+                    "cancelled": True,
+                    "cancelled_reason": "因依赖能力不可用，本批剩余工具未执行。",
+                }
+            else:
+                outcomes[index] = {
+                    "ok": False,
+                    "error": RuntimeError("调度执行结果缺失"),
+                    "duration_ms": 0,
+                }
 
         # 3.按原调用顺序组装 ToolMessage / 技术事件 / 终态进度
         messages = []
+        narration_actions = list(state.get("narration_actions") or [])
         retrieval_names = {
             str(getattr(tool_policy, "dataset_retrieval_tool_name", "dataset_retrieval") or ""),
             "search_knowledge_base",
             "recall_dataset",
         }
         for index, tool_call in enumerate(tool_calls):
-            outcome = (
-                outcomes[index]
-                if index < len(outcomes)
-                else {"ok": False, "error": RuntimeError("并行执行结果缺失"), "duration_ms": 0}
-            )
+            outcome = outcomes.get(index) or {
+                "ok": False,
+                "error": RuntimeError("调度执行结果缺失"),
+                "duration_ms": 0,
+            }
             event_id = event_ids[index]
             tool = resolved_tools[index]
             tool_name = str(tool_call.get("name") or "")
+            cancelled = bool(outcome.get("cancelled"))
             tool_failed = not outcome.get("ok")
-            if tool_failed:
+            if cancelled:
+                tool_result = str(
+                    outcome.get("cancelled_reason") or "用户已停止，本工具未执行"
+                )
+            elif tool_failed:
                 tool_result = self._append_alternative_tool_hint(
                     f"工具执行出错: {outcome.get('error')}", tool_name
                 )
@@ -1664,20 +1736,25 @@ class FunctionCallAgent(BaseAgent):
                     latency=duration_ms / 1000,
                 ),
             )
+            tool_display = build_tool_display_payload(
+                tool_name,
+                tool_result,
+                tool_args=tool_call.get("args"),
+                duration_ms=duration_ms,
+            )
             self._publish_tool_progress(
                 state,
                 event_id,
                 tool_call,
-                status=ProgressStatus.ERROR if tool_failed else ProgressStatus.SUCCESS,
-                tool=tool,
-                reason="error" if tool_failed else "",
-                duration_ms=duration_ms,
-                display=build_tool_display_payload(
-                    tool_name,
-                    tool_result,
-                    tool_args=tool_call.get("args"),
-                    duration_ms=duration_ms,
+                status=(
+                    ProgressStatus.CANCELLED
+                    if cancelled
+                    else (ProgressStatus.ERROR if tool_failed else ProgressStatus.SUCCESS)
                 ),
+                tool=tool,
+                reason="cancelled" if cancelled else ("error" if tool_failed else ""),
+                duration_ms=duration_ms,
+                display=tool_display,
                 user_action=self._extract_user_action(tool_result),
                 workbench=self._extract_workbench(tool_result),
                 disk_card=self._extract_disk_card(tool_result),
@@ -1685,6 +1762,15 @@ class FunctionCallAgent(BaseAgent):
                 parallel_index=index + 1,
                 parallel_total=batch_total,
             )
+            if not cancelled:
+                narration_actions.append(
+                    {
+                        "tool_label": resolve_tool_label(tool_name, tool),
+                        "status": "error" if tool_failed else "success",
+                        "summary": str((tool_display or {}).get("summary") or ""),
+                        "tool_kind": str((tool_display or {}).get("tool_kind") or ""),
+                    }
+                )
 
         try:
             from internal.core.context_compression import compress_langchain_tool_messages
@@ -1695,6 +1781,36 @@ class FunctionCallAgent(BaseAgent):
 
         messages = self._apply_tool_result_policy(messages, self.agent_config)
 
+        if hard_stop and hard_stop_answer:
+            self.agent_queue_manager.publish(
+                state["task_id"],
+                AgentThought(
+                    id=uuid.uuid4(),
+                    task_id=state["task_id"],
+                    event=QueueEvent.AGENT_MESSAGE.value,
+                    thought="",
+                    message=messages_to_dict(state["messages"] + messages),
+                    answer=hard_stop_answer,
+                    latency=0,
+                ),
+            )
+            self.agent_queue_manager.publish(
+                state["task_id"],
+                AgentThought(
+                    id=uuid.uuid4(),
+                    task_id=state["task_id"],
+                    event=QueueEvent.AGENT_END.value,
+                ),
+            )
+
+        todo_steps = list(state.get("todo_steps") or [])
+        narration_revision = self._schedule_turn_narration(
+            state,
+            narration_actions=narration_actions,
+            todo_steps=todo_steps,
+            narration_revision=int(state.get("narration_revision") or 0),
+        )
+
         return {
             "messages": messages,
             "pending_skill_prompts": self._deduplicate_pending_skill_prompts(
@@ -1703,9 +1819,88 @@ class FunctionCallAgent(BaseAgent):
             "authorized_tools": list(state.get("authorized_tools") or []),
             "denied_tools": list(state.get("denied_tools") or []),
             "loaded_skill_prompt_keys": list(state.get("loaded_skill_prompt_keys") or []),
-            "todo_steps": list(state.get("todo_steps") or []),
+            "todo_steps": todo_steps,
+            "narration_actions": narration_actions,
+            "narration_revision": narration_revision,
+            "hard_stop": hard_stop,
             "approval_suspended": False,
         }
+
+    def _schedule_turn_narration(
+        self,
+        state: AgentState,
+        *,
+        narration_actions: list[dict],
+        todo_steps: list[dict],
+        narration_revision: int,
+        blocked: bool = False,
+    ) -> int:
+        """本批工具结束后异步生成整轮动作摘要；返回新的 narration revision。"""
+        if (
+            not narration_actions
+            or blocked
+            or not bool(getattr(self.agent_config, "enable_long_term_memory", False))
+        ):
+            return narration_revision
+        narration_revision += 1
+        query = ""
+        for history_message in reversed(state.get("messages") or []):
+            if getattr(history_message, "type", "") != "human":
+                continue
+            content = getattr(history_message, "content", "")
+            if isinstance(content, str):
+                query = content.strip()
+            elif isinstance(content, list):
+                query = " ".join(
+                    str(part.get("text") or "")
+                    for part in content
+                    if isinstance(part, dict)
+                ).strip()
+            if query:
+                break
+        plan_steps = [
+            str(item.get("content") or item.get("title") or "").strip()
+            for item in todo_steps
+            if isinstance(item, dict)
+        ]
+        plan_steps = [item for item in plan_steps if item]
+        try:
+            from internal.core.agent.turn_narration_summarizer import (
+                schedule_turn_summary,
+            )
+
+            # 异步摘要只补全「本轮迭代」的叙述：用同一 iteration 的 event_id，
+            # 否则会用更高 revision 覆盖掉历史轮次（旧实现的跨轮丢汇报根因）。
+            summary_event_id = resolve_thought_event_id(
+                state["task_id"], iteration=int(state.get("iteration_count") or 0)
+            )
+
+            def _publish_summary(_task_id: str, text: str, revision: int) -> None:
+                self.agent_queue_manager.publish(
+                    state["task_id"],
+                    build_thought_progress_thought(
+                        task_id=state["task_id"],
+                        event_id=summary_event_id,
+                        status=ProgressStatus.SUCCESS,
+                        text=text,
+                        revision=revision,
+                        source="async_summary",
+                    ),
+                )
+
+            schedule_turn_summary(
+                task_id=state["task_id"],
+                event_id=summary_event_id,
+                query=query,
+                plan_steps=plan_steps,
+                actions=narration_actions,
+                revision=narration_revision,
+                publisher=_publish_summary,
+            )
+        except Exception:
+            logger.warning("提交异步思考摘要失败（不影响主流程）", exc_info=True)
+
+        return narration_revision
 
     def _tools_node(self, state: AgentState) -> AgentState:
         """工具执行节点"""
@@ -1751,18 +1946,47 @@ class FunctionCallAgent(BaseAgent):
                 "approval_suspended": False,
             }
 
-        # 3.1 并行快路径：同一批**全是只读检索类**工具时并发执行（无副作用/无审批/
-        #     无状态变更）。有副作用、需审批、会改 todo/skill 状态的工具仍走下方串行主循环。
-        if len(tool_calls) >= 2 and all(
-            self._is_parallel_safe_tool_call(
-                tool_call, tool_policy, tools_by_name, tools_by_alias
+        # 3.1 批内调度：按资源冲突分轮（读可并行、写同资源串行），
+        #     审批/状态变更/设备/媒体/技能类整批回退下方串行主循环。
+        if len(tool_calls) >= 2:
+            planned = self._plan_scheduled_rounds(
+                tool_calls, tools_by_name, tools_by_alias, tool_policy
             )
-            for tool_call in tool_calls
-        ):
-            logger.info("并行执行 %s 个只读检索工具", len(tool_calls))
-            return self._run_parallel_safe_tools(
-                state, tool_calls, tools_by_name, tools_by_alias, tool_policy, batch_group
-            )
+            if planned is not None:
+                rounds, hints = planned
+                try:
+                    from internal.core.agent.tool_metrics import record_schedule_batch
+                    from internal.core.agent.tool_scheduling import has_scope_conflict
+
+                    record_schedule_batch(
+                        batch_size=len(tool_calls),
+                        parallel=True,
+                        rounds=len(rounds),
+                        conflicts=has_scope_conflict(hints),
+                    )
+                except Exception:  # noqa: BLE001 - 指标失败不影响执行
+                    logger.debug("记录调度指标失败", exc_info=True)
+                logger.info(
+                    "调度执行 %s 个工具：%s 轮（最大并行 %s）",
+                    len(tool_calls),
+                    len(rounds),
+                    max(len(bucket) for bucket in rounds),
+                )
+                return self._run_scheduled_tools(
+                    state,
+                    tool_calls,
+                    tools_by_name,
+                    tools_by_alias,
+                    tool_policy,
+                    batch_group,
+                    rounds,
+                )
+            try:
+                from internal.core.agent.tool_metrics import record_schedule_batch
+
+                record_schedule_batch(batch_size=len(tool_calls), parallel=False)
+            except Exception:  # noqa: BLE001
+                logger.debug("记录调度指标失败", exc_info=True)
 
         # 3.循环执行工具组装工具消息
         messages = []
@@ -2857,73 +3081,15 @@ class FunctionCallAgent(BaseAgent):
         except Exception:
             logger.exception("context compression skipped for agent tool messages")
 
-        # 异步思考摘要：本批工具全部结束后触发一次，快照是**整轮动作台账**
-        # （含本批的工具调用 + 写文件等），因此不会只总结第一个工具。
-        # 每批都生成（即使模型给了前言也用摘要统一语气，避免「前言 + 播报」
-        # 两种风格混排）；不阻塞后面的 LLM 回流。
-        if (
-            narration_actions
-            and not clarification_pending
-            and not hard_stop
-            and bool(getattr(self.agent_config, "enable_long_term_memory", False))
-        ):
-            narration_revision += 1
-            query = ""
-            for history_message in reversed(state.get("messages") or []):
-                if getattr(history_message, "type", "") != "human":
-                    continue
-                content = getattr(history_message, "content", "")
-                if isinstance(content, str):
-                    query = content.strip()
-                elif isinstance(content, list):
-                    query = " ".join(
-                        str(part.get("text") or "")
-                        for part in content
-                        if isinstance(part, dict)
-                    ).strip()
-                if query:
-                    break
-            plan_steps = [
-                str(item.get("content") or item.get("title") or "").strip()
-                for item in todo_steps
-                if isinstance(item, dict)
-            ]
-            plan_steps = [item for item in plan_steps if item]
-            try:
-                from internal.core.agent.turn_narration_summarizer import (
-                    schedule_turn_summary,
-                )
-
-                # 异步摘要只补全「本轮迭代」的叙述：用同一 iteration 的 event_id，
-                # 否则会用更高 revision 覆盖掉历史轮次（旧实现的跨轮丢汇报根因）。
-                summary_event_id = resolve_thought_event_id(
-                    state["task_id"], iteration=int(state.get("iteration_count") or 0)
-                )
-
-                def _publish_summary(_task_id: str, text: str, revision: int) -> None:
-                    self.agent_queue_manager.publish(
-                        state["task_id"],
-                        build_thought_progress_thought(
-                            task_id=state["task_id"],
-                            event_id=summary_event_id,
-                            status=ProgressStatus.SUCCESS,
-                            text=text,
-                            revision=revision,
-                            source="async_summary",
-                        ),
-                    )
-
-                schedule_turn_summary(
-                    task_id=state["task_id"],
-                    event_id=summary_event_id,
-                    query=query,
-                    plan_steps=plan_steps,
-                    actions=narration_actions,
-                    revision=narration_revision,
-                    publisher=_publish_summary,
-                )
-            except Exception:
-                logger.warning("提交异步思考摘要失败（不影响主流程）", exc_info=True)
+        # 异步思考摘要：本批工具全部结束后触发一次，快照是整轮动作台账
+        # （串行与调度路径共用同一实现，避免两套摘要逻辑）。
+        narration_revision = self._schedule_turn_narration(
+            state,
+            narration_actions=narration_actions,
+            todo_steps=todo_steps,
+            narration_revision=narration_revision,
+            blocked=clarification_pending or hard_stop,
+        )
 
         messages = self._apply_tool_result_policy(messages, self.agent_config)
 
@@ -3640,6 +3806,37 @@ class FunctionCallAgent(BaseAgent):
         cancel_token: Any = None,
         message_id: str = "",
     ) -> Any:
+        """执行工具（带重试）并在写操作外层持有进程级资源锁。
+
+        批内调度负责同批冲突分轮；本层锁覆盖 multi-agent 波次里不同 Agent
+        同时写同一文件/同一设备的场景。只读调用不加锁。
+        """
+        from internal.core.agent.resource_locks import resource_scope
+        from internal.core.agent.tool_scheduling import resolve_schedule_hint
+
+        name = str(tool_call.get("name") or "")
+        args = tool_call.get("args") or {}
+        hint = resolve_schedule_hint(tool, name, args)
+        with resource_scope(
+            "" if hint.read_only else hint.scope_key,
+            tool_name=name,
+            cancel_token=cancel_token,
+        ):
+            return FunctionCallAgent._invoke_tool_with_retry_unlocked(
+                tool,
+                tool_call,
+                cancel_token=cancel_token,
+                message_id=message_id,
+            )
+
+    @staticmethod
+    def _invoke_tool_with_retry_unlocked(
+        tool: Any,
+        tool_call: dict,
+        *,
+        cancel_token: Any = None,
+        message_id: str = "",
+    ) -> Any:
         """执行工具，仅对「瞬时错误 + 幂等调用」自动重试。
 
         设计取舍（参照 ZCode 运行时）：
@@ -3703,6 +3900,10 @@ class FunctionCallAgent(BaseAgent):
                     )
                     continue
                 raise
+
+            # 硬停止（依赖能力不可用）不是瞬时故障：直接返回，禁止自动重试
+            if FunctionCallAgent._extract_hard_stop_answer(result):
+                return result
 
             info = classify_tool_payload(result, tool_name=name)
             if (
