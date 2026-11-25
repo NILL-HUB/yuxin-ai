@@ -6,7 +6,7 @@
  * （左：上传 / 语音 / 清空；右：发送，流式中变停止）。
  * 视觉一律走主题 token（--aicss-*），无玻璃/渐变/硬编码色值。
  */
-import { computed, ref, type PropType } from 'vue'
+import { computed, ref, watch, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatQueueBar from '@/shared/components/ChatQueueBar.vue'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
@@ -84,6 +84,17 @@ const { t } = useI18n()
 
 const isFocused = ref(false)
 const isDragOver = ref(false)
+// 上传图片入口的 <input type=file>：宿主（HomeView）通过 fileInputRefSetter 拿 ref
+// 后调用 click() 打开文件框。此前组件里缺这个元素，ref 恒为 null → 点「上传图片」
+// 不弹文件框（2026-11-26 QC 发现的断链）。
+const fileInputRef = ref<HTMLInputElement | null>(null)
+watch(
+  fileInputRef,
+  (element) => props.fileInputRefSetter?.(element),
+  { immediate: true },
+)
+
+const onFileInputChange = (event: Event) => emit('file-change', event)
 const localTextareaRef = ref<HTMLTextAreaElement | null>(null)
 
 const isCompact = computed(() => props.size === 'compact')
@@ -417,6 +428,15 @@ const handleBlur = (event: FocusEvent) => {
         </div>
       </div>
     </div>
+
+    <!-- 上传图片入口（隐藏）：由宿主 triggerFileInput() 触发 click -->
+    <input
+      ref="fileInputRef"
+      type="file"
+      accept="image/*"
+      class="chat-composer__file"
+      @change="onFileInputChange"
+    />
   </div>
 </template>
 
@@ -501,6 +521,10 @@ const handleBlur = (event: FocusEvent) => {
 .chat-composer__attachment-remove:hover {
   background: var(--aicss-danger);
   color: var(--aicss-surface);
+}
+
+.chat-composer__file {
+  display: none;
 }
 
 .chat-composer__textarea {
