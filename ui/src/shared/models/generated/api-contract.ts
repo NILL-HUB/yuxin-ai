@@ -195,6 +195,7 @@ export type ApiRoute =
   | 'GET /admin/tool-catalog'
   | 'GET /admin/tool-catalog/stats'
   | 'GET /admin/tool-governance'
+  | 'GET /admin/tool-governance/runtime-diagnostics'
   | 'GET /admin/tool-governance/stats'
   | 'GET /admin/tool-governance/{policy_id}'
   | 'GET /admin/tool-lifecycle/config'

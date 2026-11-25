@@ -501,7 +501,9 @@ def _run_worker(
             message_key,
             thread.name,
         )
-        raise ToolTimeoutError(policy.name, policy.timeout_ms)
+        timeout_error = ToolTimeoutError(policy.name, policy.timeout_ms)
+        timeout_error.thread_stack = _format_thread_stack(thread)
+        raise timeout_error
     if cancel_event.is_set():
         # 取消已置位：即使 worker 恰好同时返回，也按“已停止”收口——
         # 关闭句柄会让阻塞中的工具立刻返回，结果可能是被截断的半成品。
@@ -552,8 +554,15 @@ def invoke_tool(
     cancel_event = CancelSignal()
     if policy.cancellation_supported and key:
         register_cancel_event(key, cancel_event)
-    slot = _acquire_tool_slot(policy)
+    from internal.core.agent.tool_metrics import record_tool_execution
+
+    started_at = time.monotonic()
+    outcome = "error"
+    problem_message = ""
+    problem_stack = ""
+    slot: threading.BoundedSemaphore | None = None
     try:
+        slot = _acquire_tool_slot(policy)
         if policy.execution_mode == "worker" and policy.timeout_kind == "timed":
             effective_ms = int(timeout_ms or policy.timeout_ms)
             if effective_ms <= 0:
@@ -568,7 +577,7 @@ def invoke_tool(
                 uncertain_on_timeout=policy.uncertain_on_timeout,
                 max_concurrency=policy.max_concurrency,
             )
-            return _run_worker(
+            result = _run_worker(
                 tool,
                 args,
                 policy=worker_policy,
@@ -576,6 +585,8 @@ def invoke_tool(
                 message_key=key,
                 tool_call_id=str(tool_call_id or ""),
             )
+            outcome = "success"
+            return result
 
         # inline：不换线程，保持 DB/上下文语义；deadline 只能置位取消事件，
         # 工具若在 I/O 检查点读取 is_tool_cancelled() 才能提前退出。
@@ -608,12 +619,51 @@ def invoke_tool(
             raise ToolTimeoutError(name, int(timeout_ms or policy.timeout_ms))
         if cancel_event.is_set():
             raise ToolCancelledError(name, policy.cancel_message)
+        outcome = "success"
         return result
+    except ToolTimeoutError as exc:
+        outcome = "timeout"
+        problem_message = str(exc)
+        problem_stack = str(getattr(exc, "thread_stack", "") or "")
+        raise
+    except ToolCancelledError as exc:
+        outcome = "cancelled"
+        problem_message = str(exc)
+        raise
+    except ToolConcurrencyError as exc:
+        outcome = "concurrency_rejected"
+        problem_message = str(exc)
+        raise
+    except Exception as exc:
+        outcome = "error"
+        problem_message = str(exc)
+        raise
     finally:
+        record_tool_execution(
+            name,
+            outcome=outcome,
+            duration_ms=int((time.monotonic() - started_at) * 1000),
+            message=problem_message,
+            stack=problem_stack,
+        )
         if slot is not None:
             slot.release()
         if policy.cancellation_supported and key:
             unregister_cancel_event(key, cancel_event)
+
+
+def _format_thread_stack(thread: threading.Thread) -> str:
+    """抓取 worker 线程当前调用栈（超时诊断：工具卡在哪个库/哪一行）。"""
+    try:
+        import sys
+        import traceback
+
+        frame = sys._current_frames().get(thread.ident)
+        if frame is None:
+            return ""
+        return "".join(traceback.format_stack(frame, limit=30))
+    except Exception:  # noqa: BLE001 - 诊断信息不能影响主流程
+        return ""
 
 
 def _acquire_tool_slot(policy: ToolPolicy) -> threading.BoundedSemaphore | None:

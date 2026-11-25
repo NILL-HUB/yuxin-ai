@@ -147,3 +147,24 @@ def test_consume_stream_cancelled_closes_generator(monkeypatch):
 def test_build_stream_rejects_unknown_entry_kind():
     with pytest.raises(ValueError):
         chat_run_tasks._build_stream({"entry_kind": "unknown"}, SimpleNamespace())
+
+
+def test_consume_stream_finalizes_message_on_failure(monkeypatch):
+    """外部入口失败必须写 message 终态，否则会话永久停在“思考中”。"""
+    calls = []
+    monkeypatch.setattr(
+        "internal.service.message_finalize_service.finalize_interrupted_message",
+        lambda **kwargs: calls.append(kwargs),
+    )
+    service = _FakeRunService()
+    stream = iter(
+        [
+            _frame("agent_start", {"conversation_id": "c1", "message_id": "m1"}),
+            _frame("error", {"observation": "模型不可用"}),
+        ]
+    )
+
+    result = chat_run_tasks._consume_stream(service, "run-1", stream, "app_debug")
+
+    assert result["status"] == "failed"
+    assert calls == [{"message_id": "m1", "status_code": "failed", "error": "模型不可用"}]

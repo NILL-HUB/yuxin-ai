@@ -522,8 +522,17 @@ def _execute_chat_run(
                 finalize_interrupted_message,
             )
 
+            # 超时是独立的用户可见终态：run 仍记 failed + failure_kind=timeout，
+            # 但 message 用 TIMEOUT，前端/历史列表才能区分“超时”与“报错”。
+            from internal.service.message_finalize_service import (
+                message_status_for_failure,
+            )
+
+            message_status_code = message_status_for_failure(
+                status_code, last_failure_kind
+            )
             finalize_interrupted_message(
-                message_id=message_id, status_code=status_code, error=error
+                message_id=message_id, status_code=message_status_code, error=error
             )
         _send_email_reply_if_needed(
             email_outbox_id=email_outbox_id,

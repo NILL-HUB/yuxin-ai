@@ -222,3 +222,48 @@ def test_inline_timeout_does_not_leak_cancel_state_to_next_tool(monkeypatch):
     assert runtime.current_tool_cancel_event() is None
     assert runtime.is_tool_cancelled() is False
     assert runtime.current_tool_name() == ""
+
+
+def test_metrics_capture_success_and_timeout_with_stack(monkeypatch):
+    """指标：成功/超时计数 + 超时抓 worker 线程栈（诊断能看到卡在哪一行）。"""
+    import contextvars
+    import time as _time
+
+    from internal.core.agent import tool_metrics
+
+    tool_metrics.reset_tool_metrics()
+    try:
+
+        class _OkTool:
+            name = "ok_tool"
+
+            def invoke(self, _args):
+                return "ok"
+
+        assert runtime.invoke_tool(_OkTool(), {}, tool_name="ok_tool") == "ok"
+
+        def _capture(fn):
+            ctx = contextvars.copy_context()
+            return lambda: ctx.run(fn)
+
+        monkeypatch.setattr("internal.lib.runtime_context.run_in_app_context", _capture)
+
+        class _SlowTool:
+            name = "slow_tool"
+            timeout_seconds = 0.2
+
+            def invoke(self, _args):
+                _time.sleep(0.8)
+                return "late"
+
+        with pytest.raises(runtime.ToolTimeoutError):
+            runtime.invoke_tool(_SlowTool(), {}, tool_name="slow_tool")
+
+        snapshot = tool_metrics.tool_metrics_snapshot()
+        stats = {item["tool"]: item for item in snapshot["tools"]}
+        assert stats["ok_tool"]["success"] == 1
+        assert stats["slow_tool"]["timeout"] == 1
+        assert snapshot["recent"][0]["tool"] == "slow_tool"
+        assert snapshot["recent"][0]["stack"]
+    finally:
+        tool_metrics.reset_tool_metrics()

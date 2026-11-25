@@ -162,7 +162,17 @@ class ToolNode(BaseNode):
             result = self._dispatch_invoke(inputs_dict, config)
         except FailException:
             raise
-        except Exception:
+        except Exception as exc:
+            # 超时/停止的原始文案必须保留（含“结果未知，勿直接重试写操作”），
+            # 不能被通用提示吞掉；否则运行记录无法区分业务失败与执行预算耗尽。
+            from internal.core.agent.tool_runtime import (
+                ToolCancelledError,
+                ToolConcurrencyError,
+                ToolTimeoutError,
+            )
+
+            if isinstance(exc, (ToolTimeoutError, ToolCancelledError, ToolConcurrencyError)):
+                raise FailException(str(exc)) from exc
             raise FailException("扩展插件执行失败，请稍后尝试")
 
         # 3.检测result是否为字符串，如果不是则转换
@@ -288,7 +298,15 @@ class ToolNode(BaseNode):
         tools = mcp_factory.get_tools([binding])
         if not tools:
             raise FailException("MCP工具加载失败或无可执行工具，请核实后重试")
-        return tools[0].invoke(inputs_dict)
+        from internal.core.agent.tool_runtime import invoke_tool
+
+        tool = tools[0]
+        return invoke_tool(
+            tool,
+            inputs_dict,
+            tool_name=str(getattr(tool, "name", "") or ""),
+            tool_call_id=str(getattr(self.node_data, "id", "") or ""),
+        )
 
     def _build_mcp_binding(self) -> dict[str, Any]:
         """从 node_data 构造 MCP binding 字典。
@@ -379,7 +397,15 @@ class ToolNode(BaseNode):
         )
         if not tools:
             raise FailException("技能工具加载失败或无可执行工具，请核实后重试")
-        return tools[0].invoke(inputs_dict)
+        from internal.core.agent.tool_runtime import invoke_tool
+
+        tool = tools[0]
+        return invoke_tool(
+            tool,
+            inputs_dict,
+            tool_name=str(getattr(tool, "name", "") or ""),
+            tool_call_id=str(getattr(self.node_data, "id", "") or ""),
+        )
 
     def _invoke_workflow_tool(self, inputs_dict: dict[str, Any], config: Optional[RunnableConfig]) -> Any:
         """复用 AppConfigService 加载嵌套 Workflow 并执行（带环检测）。

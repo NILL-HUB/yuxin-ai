@@ -17530,6 +17530,32 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/tool-governance/runtime-diagnostics:
+    get:
+      tags:
+      - admin_routes_6
+      operationId: admin_tool_governance_runtime_diagnostics
+      summary: admin_tool_governance_runtime_diagnostics
+      x-auth: admin
+      x-handler: admin_tool_governance_runtime_diagnostics
+      x-source: app/http/admin_routes_6.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /admin/tool-governance/stats:
     get:
       tags:

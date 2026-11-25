@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/admin_routes_6.py`
-- 路由数：37
-- 鉴权分布：admin(rbac) 36、public 1
+- 路由数：38
+- 鉴权分布：admin(rbac) 37、public 1
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -45,6 +45,7 @@
 | GET | `/admin/tool-governance` | admin(rbac) | query(current_page:int, page_size:int, source_type:?, risk_level:?, enabled:?, keyword:?) | AdminToolGovernancePolicyPageResp | — |
 | POST | `/admin/tool-governance` | admin(rbac) | — | AdminToolGovernancePolicyResp | — |
 | POST | `/admin/tool-governance/batch-risk` | admin(rbac) | body(policy_ids:?, risk_level:?) | AdminToolGovernanceBatchRiskResp | — |
+| GET | `/admin/tool-governance/runtime-diagnostics` | admin(rbac) | — | unknown | — |
 | GET | `/admin/tool-governance/stats` | admin(rbac) | — | AdminToolGovernanceStatsResp | — |
 | DELETE | `/admin/tool-governance/{policy_id}` | admin(rbac) | path(policy_id:str!) | null | — |
 | GET | `/admin/tool-governance/{policy_id}` | admin(rbac) | path(policy_id:str!) | AdminToolGovernancePolicyResp | — |

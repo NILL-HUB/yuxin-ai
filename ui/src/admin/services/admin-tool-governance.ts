@@ -18,3 +18,4 @@ export const batchUpdateRisk = (ids: string[], riskLevel: string) =>
 export const getToolGovernanceStats = () => get('/admin/tool-governance/stats')
 export const getApprovalInsights = (days = 90) =>
   get('/admin/approval-insights', { params: { days } })
+export const getToolRuntimeDiagnostics = () => get('/admin/tool-governance/runtime-diagnostics')

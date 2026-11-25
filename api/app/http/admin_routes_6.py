@@ -769,6 +769,16 @@ def register_routes(quart_app):
         resp = AdminToolGovernancePolicyResp()
         return a._ok(resp.dump(result))
 
+    @quart_app.get("/admin/tool-governance/runtime-diagnostics")
+    async def admin_tool_governance_runtime_diagnostics():
+        from app.http import asgi_app as a
+        from internal.core.agent.tool_metrics import tool_metrics_snapshot
+        from internal.core.agent.tool_runtime import active_worker_snapshot
+
+        payload = tool_metrics_snapshot(limit=50)
+        payload["active_workers"] = active_worker_snapshot()
+        return a._ok(payload)
+
     @quart_app.get("/admin/tool-governance/<uuid:policy_id>")
     async def admin_tool_governance_get(policy_id):
         from app.http import asgi_app as a

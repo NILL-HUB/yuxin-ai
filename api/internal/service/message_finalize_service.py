@@ -85,6 +85,13 @@ def _cancel_running_progress(message_id) -> bool:
     return changed
 
 
+def message_status_for_failure(status_code: str, failure_kind: str = "") -> str:
+    """失败原因 → message 终态码（timeout 是独立终态，不并入普通报错）。"""
+    if str(failure_kind or "").strip() == "timeout":
+        return "timeout"
+    return str(status_code or "failed")
+
+
 def _target_message_status(status_code: str):
     from internal.entity.conversation_entity import MessageStatus
 

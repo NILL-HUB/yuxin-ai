@@ -172,6 +172,19 @@ def _consume_stream(run_service, run_id: str, chat_stream, entry_kind: str) -> d
         conversation_id=conversation_id,
         message_id=message_id,
     )
+    # 外部入口（我的应用 / Web App / 管理端调试）不写 message 终态时，用户回到会话
+    # 看到的是永远「正在思考中」。与主入口一致：非 completed 一律收口。
+    if status_code != "completed" and message_id:
+        try:
+            from internal.service.message_finalize_service import (
+                finalize_interrupted_message,
+            )
+
+            finalize_interrupted_message(
+                message_id=message_id, status_code=status_code, error=last_error
+            )
+        except Exception:  # noqa: BLE001 - 收尾失败不影响 run 终态
+            logger.warning("外部入口 run 收口 message 失败 run_id=%s", run_id, exc_info=True)
     return {
         "executed": True,
         "status": status_code,

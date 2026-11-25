@@ -8,6 +8,7 @@ import {
   deleteToolPolicy,
   getApprovalInsights,
   getToolGovernanceStats,
+  getToolRuntimeDiagnostics,
   listToolPolicies,
   setToolPolicyStatus,
   updateToolPolicy,
@@ -51,6 +52,25 @@ type GovernanceStats = {
   source_distribution: Record<string, number>
 }
 
+type RuntimeToolStat = {
+  tool: string
+  calls: number
+  success: number
+  error: number
+  timeout: number
+  cancelled: number
+  concurrency_rejected: number
+  avg_ms: number
+  max_ms: number
+  last_problem: string
+}
+
+type RuntimeDiagnostics = {
+  tools: RuntimeToolStat[]
+  recent: Array<{ at: number; tool: string; outcome: string; duration_ms: number; message: string }>
+  active_workers: Array<{ tool: string; message_key: string; started_at: number }>
+}
+
 type ApprovalInsightProposal = {
   tool_name: string
   approved_count: number
@@ -86,6 +106,8 @@ const actionLoading = ref(false)
 const policies = ref<ToolPolicy[]>([])
 const agentPools = ref<SubPoolDefinition[]>([])
 const insights = ref<ApprovalInsights | null>(null)
+const diagnostics = ref<RuntimeDiagnostics | null>(null)
+const diagnosticsLoading = ref(false)
 const insightsLoading = ref(false)
 const insightsDays = ref(90)
 const stats = ref<GovernanceStats>({
@@ -221,6 +243,18 @@ const loadAgentPools = async () => {
   }
 }
 
+const loadDiagnostics = async () => {
+  diagnosticsLoading.value = true
+  try {
+    const result = await getToolRuntimeDiagnostics()
+    diagnostics.value = (result as { data?: RuntimeDiagnostics }).data || null
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.toolGovernance.messages.loadStatsFailed')))
+  } finally {
+    diagnosticsLoading.value = false
+  }
+}
+
 const loadInsights = async () => {
   insightsLoading.value = true
   try {
@@ -234,7 +268,7 @@ const loadInsights = async () => {
 }
 
 const loadAll = async () => {
-  await Promise.all([loadPolicies(), loadStats(), loadAgentPools()])
+  await Promise.all([loadPolicies(), loadStats(), loadAgentPools(), loadDiagnostics()])
 }
 
 const openCreate = () => {
@@ -425,6 +459,48 @@ onMounted(loadAll)
         </div>
       </article>
     </div>
+
+    <section class="rounded-lg border bg-white p-4">
+      <header class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="text-base font-semibold text-gray-900">{{ $t('admin.toolGovernance.runtimeDiagnostics.title') }}</h2>
+        <div class="flex items-center gap-2">
+          <span class="text-xs text-gray-500">
+            {{ $t('admin.toolGovernance.runtimeDiagnostics.activeWorkers', { n: diagnostics?.active_workers?.length || 0 }) }}
+          </span>
+          <a-button size="mini" :loading="diagnosticsLoading" @click="loadDiagnostics">
+            {{ $t('admin.toolGovernance.runtimeDiagnostics.refresh') }}
+          </a-button>
+        </div>
+      </header>
+      <a-table
+        class="mt-3"
+        :data="diagnostics?.tools || []"
+        row-key="tool"
+        :pagination="false"
+        :bordered="{ wrapper: true, cell: true }"
+      >
+        <template #empty>{{ $t('admin.toolGovernance.runtimeDiagnostics.empty') }}</template>
+        <template #columns>
+          <a-table-column :title="$t('admin.toolGovernance.runtimeDiagnostics.columns.tool')" data-index="tool" />
+          <a-table-column :title="$t('admin.toolGovernance.runtimeDiagnostics.columns.calls')" data-index="calls" :width="80" />
+          <a-table-column :title="$t('admin.toolGovernance.runtimeDiagnostics.columns.success')" data-index="success" :width="80" />
+          <a-table-column :title="$t('admin.toolGovernance.runtimeDiagnostics.columns.timeout')" data-index="timeout" :width="80" />
+          <a-table-column :title="$t('admin.toolGovernance.runtimeDiagnostics.columns.cancelled')" data-index="cancelled" :width="80" />
+          <a-table-column :title="$t('admin.toolGovernance.runtimeDiagnostics.columns.error')" data-index="error" :width="80" />
+          <a-table-column :title="$t('admin.toolGovernance.runtimeDiagnostics.columns.avgMs')" data-index="avg_ms" :width="100" />
+          <a-table-column :title="$t('admin.toolGovernance.runtimeDiagnostics.columns.maxMs')" data-index="max_ms" :width="100" />
+        </template>
+      </a-table>
+      <div class="mt-3">
+        <p class="text-xs font-medium text-gray-600">{{ $t('admin.toolGovernance.runtimeDiagnostics.recent') }}</p>
+        <div v-if="diagnostics?.recent?.length" class="mt-1 space-y-1">
+          <p v-for="item in diagnostics.recent.slice(0, 5)" :key="`${item.at}-${item.tool}`" class="text-xs text-gray-500">
+            {{ item.tool }} · {{ item.outcome }} · {{ item.duration_ms }}ms · {{ item.message }}
+          </p>
+        </div>
+        <p v-else class="mt-1 text-xs text-gray-400">{{ $t('admin.toolGovernance.runtimeDiagnostics.noRecent') }}</p>
+      </div>
+    </section>
 
     <section class="rounded-lg border bg-white p-4">
       <header class="flex flex-wrap items-start justify-between gap-3">
