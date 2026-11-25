@@ -1,6 +1,6 @@
 """百炼视频生成服务单测：异步三段式（提交 / 查状态 / 下载）与入库。
 
-隔离真实 `bl` 调用与成品库写入：subprocess 与 injector 均以替身注入，
+隔离真实 `bl` 调用与成品库写入：子进程执行与 injector 均以替身注入，
 只验证服务自身的契约（命令拼装、env 注入、状态归一、入库调用与返回结构）。
 
 背景（2026-10-13）：同步 `generate_video`（`--download` 一路等到底）已删除——
@@ -46,7 +46,7 @@ def test_submit_task_builds_async_cli_command(monkeypatch):
         calls["env"] = kwargs.get("env") or {}
         return _FakeProc(stdout='{"task_id": "task-abc"}')
 
-    monkeypatch.setattr("subprocess.run", _fake_run)
+    monkeypatch.setattr("internal.lib.process_runner.run_command", _fake_run)
     monkeypatch.setattr(service, "_resolve_api_key", lambda: "sk-test")
 
     result = service.submit_task(
@@ -72,7 +72,7 @@ def test_submit_task_raises_readable_error_without_task_id(monkeypatch):
     service = BailianVideoService()
     monkeypatch.setattr(service, "_resolve_api_key", lambda: "sk-test")
     monkeypatch.setattr(
-        "subprocess.run",
+        "internal.lib.process_runner.run_command",
         lambda cmd, **kwargs: _FakeProc(stdout="", stderr="boom: model unavailable", returncode=1),
     )
 
@@ -90,7 +90,7 @@ def test_submit_task_reports_cli_missing(monkeypatch):
     def _boom(cmd, **kwargs):
         raise FileNotFoundError("bl")
 
-    monkeypatch.setattr("subprocess.run", _boom)
+    monkeypatch.setattr("internal.lib.process_runner.run_command", _boom)
     with pytest.raises(BailianVideoError, match="bailian-cli"):
         service.submit_task(prompt="测试")
 
@@ -106,7 +106,7 @@ def test_query_task_normalizes_status_and_extracts_url(monkeypatch):
             stdout='{"task_status": "SUCCEEDED", "video_url": "https://cdn/v.mp4", "message": ""}'
         )
 
-    monkeypatch.setattr("subprocess.run", _fake_run)
+    monkeypatch.setattr("internal.lib.process_runner.run_command", _fake_run)
 
     result = service.query_task("task-abc")
 
@@ -142,7 +142,7 @@ def test_download_task_rejects_empty_output(monkeypatch, tmp_path):
         # 退出码 0 但没有产物（bl 可能如此）——必须判失败，不能当成功
         return _FakeProc(returncode=0)
 
-    monkeypatch.setattr("subprocess.run", _fake_run)
+    monkeypatch.setattr("internal.lib.process_runner.run_command", _fake_run)
 
     with pytest.raises(BailianVideoError, match="下载失败"):
         service.download_task("task-abc", tmp_path / "out.mp4")
@@ -159,7 +159,7 @@ def test_download_task_returns_path_when_output_present(monkeypatch, tmp_path):
         Path(cmd[idx + 1]).write_bytes(b"x" * 4096)
         return _FakeProc(returncode=0)
 
-    monkeypatch.setattr("subprocess.run", _fake_run)
+    monkeypatch.setattr("internal.lib.process_runner.run_command", _fake_run)
 
     out = service.download_task("task-abc", tmp_path / "out.mp4")
     assert out.is_file()

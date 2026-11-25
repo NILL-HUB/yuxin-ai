@@ -6,7 +6,6 @@
 
 import logging
 import os
-import subprocess
 from typing import Any
 
 from internal.context import current_app
@@ -90,10 +89,10 @@ class OrchestrationReleaseCheckService:
 
         try:
             # 尝试运行后端快速测试
-            result = subprocess.run(
+            from internal.lib.process_runner import run_command
+
+            result = run_command(
                 ["python", "-m", "pytest", "test/", "-x", "--timeout=30", "-q"],
-                capture_output=True,
-                text=True,
                 timeout=60,
             )
             status["backend"] = "pass" if result.returncode == 0 else "fail"

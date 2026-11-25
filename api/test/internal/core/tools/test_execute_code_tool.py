@@ -439,3 +439,60 @@ def test_prefetch_rejects_high_risk_tools():
     assert called["value"] is False
     assert results[0]["ok"] is False
     assert results[0]["error"] == "tool_not_allowed_for_prefetch"
+
+
+def test_tool_cancel_destroys_sandbox_and_stops_blocked_execute(monkeypatch):
+    """用户停止：关闭一次性沙箱以断开阻塞的远端 execute。"""
+    import contextvars
+    import threading
+
+    from internal.core.agent import tool_runtime
+
+    monkeypatch.setenv("ENABLE_CODE_EXECUTION_TOOL", "1")
+    started = threading.Event()
+    closed = threading.Event()
+    backend_state = {}
+
+    class _BlockingBackend:
+        def __init__(self, *_args, **_kwargs):
+            self._event = threading.Event()
+            backend_state["event"] = self._event
+
+        def execute(self, _command):
+            started.set()
+            self._event.wait(3.0)
+            return SimpleNamespace(exit_code=0, output="late", truncated=False, error=None)
+
+        def close(self):
+            closed.set()
+            self._event.set()
+
+    module = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.code_execution_tool.execute_code"
+    )
+    monkeypatch.setattr(module, "_BACKEND_CLS", _BlockingBackend)
+
+    def _capture(fn):
+        ctx = contextvars.copy_context()
+        return lambda: ctx.run(fn)
+
+    monkeypatch.setattr("internal.lib.runtime_context.run_in_app_context", _capture)
+
+    tool = ExecuteCodeTool()
+    errors = {}
+
+    def _run():
+        try:
+            tool_runtime.invoke_tool(tool, {"command": "sleep 3"}, tool_name="execute_code", message_id="sbx-m1")
+        except Exception as exc:  # noqa: BLE001
+            errors["error"] = exc
+
+    with _code_interpreter_runtime(enabled=True):
+        thread = threading.Thread(target=_run)
+        thread.start()
+        assert started.wait(2.0) is True
+        assert tool_runtime.abort_tools_for_message("sbx-m1") == 1
+        thread.join(timeout=3.0)
+
+    assert closed.is_set() is True
+    assert isinstance(errors.get("error"), tool_runtime.ToolCancelledError)

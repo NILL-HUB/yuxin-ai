@@ -54,3 +54,29 @@ def test_builtin_providers_use_shared_http_client():
         "以下工具绕过统一网络出口（改用 internal.lib.http_client / http_compat）：\n"
         + "\n".join(offenders)
     )
+
+
+def test_subprocess_execution_uses_process_runner():
+    """子进程必须走 process_runner（进程组 + 超时杀树 + 停止联动）。"""
+    allowed = {
+        "internal/lib/process_runner.py",
+        # alembic heads/upgrade 为一次性运维命令，不承载用户取消与长任务
+        "internal/migration/graph_guard.py",
+    }
+    pattern = re.compile(r"subprocess\.(?:run|Popen)\(")
+    offenders: list[str] = []
+    for path in (API_ROOT / "internal").rglob("*.py"):
+        parts = set(path.parts)
+        if "test" in parts or "__pycache__" in parts or "catalog" in parts:
+            # catalog 是第三方技能脚本，运行在 skill_executor 托管的独立进程组内
+            continue
+        relative = path.relative_to(API_ROOT).as_posix()
+        if relative in allowed:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if pattern.search(text):
+            offenders.append(relative)
+    assert offenders == [], (
+        "以下位置直接调用 subprocess，缺少进程组超时/杀树/停止联动；"
+        "请改用 internal.lib.process_runner.run_command：\n" + "\n".join(offenders)
+    )

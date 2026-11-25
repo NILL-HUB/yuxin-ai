@@ -38,7 +38,7 @@ class TestExtractFramesInRange:
             return _R()
 
         monkeypatch.setattr(vision_invoke, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
-        monkeypatch.setattr(vision_invoke.subprocess, "run", _fake_run)
+        monkeypatch.setattr(vision_invoke, "_run_process", _fake_run)
 
         frames = vision_invoke.extract_video_frames_in_range(
             "v.mp4", out_dir, start_sec=20.0, duration_sec=10.0
@@ -66,7 +66,7 @@ class TestExtractFramesInRange:
             return _R()
 
         monkeypatch.setattr(vision_invoke, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
-        monkeypatch.setattr(vision_invoke.subprocess, "run", _fake_run)
+        monkeypatch.setattr(vision_invoke, "_run_process", _fake_run)
 
         vision_invoke.extract_video_frames_in_range(
             "v.mp4", out_dir, start_sec=12.0, duration_sec=2.0
@@ -93,7 +93,7 @@ class TestExtractFramesInRange:
             return _R()
 
         monkeypatch.setattr(vision_invoke, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
-        monkeypatch.setattr(vision_invoke.subprocess, "run", _fake_run)
+        monkeypatch.setattr(vision_invoke, "_run_process", _fake_run)
 
         vision_invoke.extract_video_frames_in_range(
             "v.mp4", out_dir, start_sec=0.0, duration_sec=3600.0, frame_count=600
@@ -111,7 +111,7 @@ class TestExtractFramesInRange:
             return _R()
 
         monkeypatch.setattr(vision_invoke, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
-        monkeypatch.setattr(vision_invoke.subprocess, "run", _fake_run)
+        monkeypatch.setattr(vision_invoke, "_run_process", _fake_run)
 
         import pytest
 

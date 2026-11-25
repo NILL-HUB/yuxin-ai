@@ -150,7 +150,9 @@ def probe_duration_sec(video_path: Path, settings: Any) -> float:
         str(video_path),
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        from internal.lib.process_runner import run_command
+
+        result = run_command(cmd, timeout=120)
     except (OSError, subprocess.SubprocessError):
         logger.warning("ffprobe 探测失败 path=%s", video_path, exc_info=True)
         return 0.0
@@ -206,11 +208,12 @@ def render_composition(
     cmd = build_render_command(
         settings, output_path=output_path, quality=quality, fps=fps
     )
-    run = runner or (
-        lambda command, cwd, env, timeout: subprocess.run(
-            command, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout
-        )
-    )
+    def _default_runner(command, cwd, env, timeout):
+        from internal.lib.process_runner import run_command
+
+        return run_command(command, cwd=cwd, env=env, timeout=timeout)
+
+    run = runner or _default_runner
     if prober is None:
         prober = lambda path: probe_duration_sec(path, settings)
 

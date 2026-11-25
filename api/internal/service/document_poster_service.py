@@ -293,10 +293,9 @@ class DocumentPosterService(BaseService):
         self, *, key: str, start: float, duration: float, frames: int
     ) -> bytes:
         """多帧胶片：下载素材 → ffmpeg `tile=Nx1` 一次拼出长条图。"""
-        import subprocess
-
         from app.http.module import injector
         from internal.core.vision.vision_invoke import _resolve_ffmpeg_exe
+        from internal.lib.process_runner import run_command
         from internal.service.storage.runtime_storage_service import RuntimeStorageProxy
 
         work_dir = tempfile.mkdtemp(prefix="strip-")
@@ -316,7 +315,7 @@ class DocumentPosterService(BaseService):
                 "-q:v", "4",
                 out_path,
             ]
-            subprocess.run(cmd, capture_output=True, timeout=120, check=True)
+            run_command(cmd, timeout=120, check=True)
             with open(out_path, "rb") as fh:
                 return fh.read()
         except Exception as exc:  # noqa: BLE001 - ffmpeg 各类失败统一可读化

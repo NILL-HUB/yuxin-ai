@@ -82,7 +82,9 @@ class VideoEditService:
 
     def _run_ffmpeg(self, cmd: list[str], timeout: int = _EDIT_TIMEOUT_SEC) -> None:
         """执行 ffmpeg；失败抛 CalledProcessError（由调用方包装为可读错误）。"""
-        subprocess.run(cmd, capture_output=True, timeout=timeout, check=True)
+        from internal.lib.process_runner import run_command
+
+        run_command(cmd, timeout=timeout, check=True)
 
     def _ensure_source(self, path: str | Path) -> Path:
         source = Path(path)

@@ -5,8 +5,6 @@ import logging
 import os
 import re
 import shlex
-import signal
-import subprocess
 import sys
 import textwrap
 import tempfile
@@ -531,48 +529,20 @@ class SkillSandboxExecutor:
         self, work_dir: Path, child_env: dict[str, str]
     ) -> tuple[str, str, int]:
         """在独立进程组内运行 runner，返回 (stdout, stderr, exit_code)；超时整组强杀。"""
+        from internal.lib.process_runner import CommandTimeout, run_command
+
         command = [sys.executable or "python3", str(work_dir / "_skill_runner.py")]
         timeout = _normalize_timeout(self._resolve_timeouts(self._runtime()), default=60)
-        process = subprocess.Popen(
-            command,
-            cwd=str(work_dir),
-            env=child_env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            self._terminate_process_group(process)
-            raise FailException(f"技能本地执行超时（>{timeout}s），已终止子进程")
-        return stdout or "", stderr or "", process.returncode or 0
-
-    @staticmethod
-    def _terminate_process_group(process: subprocess.Popen) -> None:
-        """强杀整个子进程组（含其 fork 出的后代），并回收。
-
-        Windows 没有 killpg/getpgid（此前超时分支会在此抛 AttributeError，
-        导致子进程与临时目录泄漏），改用 taskkill /T 终止整棵进程树。
-        """
-        if os.name == "nt":
-            with contextlib.suppress(Exception):
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                    capture_output=True,
-                    check=False,
-                )
-        else:
-            try:
-                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                pass
-        with contextlib.suppress(Exception):
-            process.kill()
-        with contextlib.suppress(Exception):
-            process.wait(timeout=5)
+            result = run_command(
+                command,
+                cwd=work_dir,
+                env=child_env,
+                timeout=timeout,
+            )
+        except CommandTimeout:
+            raise FailException(f"技能本地执行超时（>{timeout}s），已终止子进程") from None
+        return result.stdout, result.stderr, result.returncode
 
     def _build_runner_script(self) -> str:
         return textwrap.dedent(

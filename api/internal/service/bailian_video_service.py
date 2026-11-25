@@ -24,7 +24,6 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -230,16 +229,15 @@ class BailianVideoService:
         每次调用都是**短任务**（提交/查询秒级；下载分钟级且已确认成功）——异步化后
         不再存在「一个 worker 被排队等待绑住 25~55 分钟」的情况。
         """
+        from internal.lib.process_runner import CommandTimeout, run_command
+
         try:
-            proc = subprocess.run(
-                cmd, capture_output=True, timeout=timeout, env=env,
-                text=True, encoding="utf-8", errors="replace",
-            )
+            proc = run_command(cmd, timeout=timeout, env=env)
         except FileNotFoundError as exc:
             raise BailianVideoError(
                 "百炼 CLI（bl）不可用：当前环境未安装 bailian-cli，请检查镜像构建"
             ) from exc
-        except subprocess.TimeoutExpired as exc:
+        except CommandTimeout as exc:
             raise BailianVideoError(
                 f"百炼{action}超时（>{timeout // 60} 分钟），请稍后重试"
             ) from exc

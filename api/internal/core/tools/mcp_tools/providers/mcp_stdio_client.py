@@ -236,7 +236,7 @@ class McpStdioClient:
                 "isError": True,
                 "content": [{"type": "text", "text": f"CLI 工具未声明: {tool_name}"}],
             }
-        import subprocess
+        from internal.lib.process_runner import CommandTimeout, run_command
 
         # 参数构建放进 try：缺 command（ValueError）或 env 非空明文（decrypt_env
         # 抛 ValueError）也要返回结构化错误，而不是冒泡到工厂的通用兜底文案。
@@ -251,14 +251,12 @@ class McpStdioClient:
                 "content": [{"type": "text", "text": f"CLI 参数构建失败: {exc}"}],
             }
         try:
-            completed = subprocess.run(
+            completed = run_command(
                 [executable, *extra_args],
                 env=env,
-                capture_output=True,
-                text=True,
                 timeout=timeout,
             )
-        except subprocess.TimeoutExpired:
+        except CommandTimeout:
             return {
                 "isError": True,
                 "content": [{"type": "text", "text": f"CLI 执行超时（{timeout}s）: {tool_name}"}],

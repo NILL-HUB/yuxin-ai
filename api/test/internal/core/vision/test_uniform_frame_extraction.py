@@ -38,7 +38,7 @@ class TestExtractVideoFramesWithOffsets:
 
         monkeypatch.setattr(vision_invoke, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
         monkeypatch.setattr(vision_invoke, "probe_duration_sec", lambda p: 60.0)
-        monkeypatch.setattr(vision_invoke.subprocess, "run", _fake_run)
+        monkeypatch.setattr(vision_invoke, "_run_process", _fake_run)
 
         frames = vision_invoke.extract_video_frames_with_offsets("v.mp4", out_dir)
 
@@ -69,7 +69,7 @@ class TestExtractVideoFramesWithOffsets:
 
         monkeypatch.setattr(vision_invoke, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
         monkeypatch.setattr(vision_invoke, "probe_duration_sec", lambda p: 60.0)
-        monkeypatch.setattr(vision_invoke.subprocess, "run", _fake_run)
+        monkeypatch.setattr(vision_invoke, "_run_process", _fake_run)
 
         frames = vision_invoke.extract_video_frames_with_offsets("v.mp4", out_dir)
 
@@ -93,7 +93,7 @@ class TestExtractVideoFramesWithOffsets:
 
         monkeypatch.setattr(vision_invoke, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
         monkeypatch.setattr(vision_invoke, "probe_duration_sec", lambda p: 60.0)
-        monkeypatch.setattr(vision_invoke.subprocess, "run", _fake_run)
+        monkeypatch.setattr(vision_invoke, "_run_process", _fake_run)
 
         frames = vision_invoke.extract_video_frames_with_offsets("v.mp4", out_dir)
 
@@ -135,7 +135,7 @@ class TestExtractVideoFramesWithOffsets:
 
         monkeypatch.setattr(vision_invoke, "_resolve_ffmpeg_exe", lambda: "ffmpeg")
         monkeypatch.setattr(vision_invoke, "probe_duration_sec", lambda p: 30.0)
-        monkeypatch.setattr(vision_invoke.subprocess, "run", _fake_run)
+        monkeypatch.setattr(vision_invoke, "_run_process", _fake_run)
         monkeypatch.setattr(vision_invoke, "_dump_first_frame", _fake_dump)
 
         import pytest

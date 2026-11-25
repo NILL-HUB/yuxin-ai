@@ -133,7 +133,14 @@ class ExecuteCodeTool(BaseTool):
                 + "; "
             )
         backend = None
+        close_on_cancel = None
         try:
+            from internal.core.agent.tool_runtime import (
+                is_tool_cancelled,
+                register_tool_cancel_handler,
+                unregister_tool_cancel_handler,
+            )
+
             runtime = get_sandbox_runtime(CAPABILITY_CODE_INTERPRETER)
             backend_cls = globals().get("_BACKEND_CLS")
             backend = (
@@ -144,6 +151,18 @@ class ExecuteCodeTool(BaseTool):
             if backend is None:
                 raise RuntimeError(
                     f"沙箱后端不可用：backend={runtime.backend} reason={runtime.reason}"
+                )
+            # 停止时直接销毁本次独立沙箱：远端 execute 是阻塞调用，
+            # 只有断开沙箱才能让调用立即返回（沙箱本就是一次性的）。
+            def _close_on_cancel(backend: Any = backend) -> None:
+                _close_backend(backend)
+
+            close_on_cancel = _close_on_cancel
+            register_tool_cancel_handler(close_on_cancel)
+            if is_tool_cancelled():
+                return json.dumps(
+                    {"ok": False, "cancelled": True, "error": "用户已停止，未执行"},
+                    ensure_ascii=False,
                 )
             # 输入文件注入必须在产物标记之前：标记只认其后新增的文件（输入不会被回收）
             injected_inputs = self._upload_input_files(
@@ -172,6 +191,12 @@ class ExecuteCodeTool(BaseTool):
             }
             if injected_inputs:
                 payload["input_files"] = injected_inputs
+            if is_tool_cancelled():
+                # 沙箱已被停止回调销毁：结果不可信，也不再回收产物
+                payload["cancelled"] = True
+                payload["ok"] = False
+                payload["error"] = "用户已停止，沙箱已销毁（命令可能已部分执行）"
+                return json.dumps(payload, ensure_ascii=False)
             if collect_artifacts:
                 artifacts, artifact_failures = self._collect_artifacts(
                     backend=backend,
@@ -187,6 +212,8 @@ class ExecuteCodeTool(BaseTool):
             logger.warning("代码执行失败", exc_info=True)
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
         finally:
+            if close_on_cancel is not None:
+                unregister_tool_cancel_handler(close_on_cancel)
             _close_backend(backend)
 
     def _upload_input_files(

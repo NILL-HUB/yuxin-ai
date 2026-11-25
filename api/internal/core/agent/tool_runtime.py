@@ -185,6 +185,13 @@ def register_tool_cancel_handler(handler: Any) -> None:
         signal.add_abort_handler(handler)
 
 
+def unregister_tool_cancel_handler(handler: Any) -> None:
+    """注销停止回调（句柄已正常关闭时调用，避免误杀复用 pid/连接）。"""
+    signal = current_tool_cancel_event()
+    if signal is not None:
+        signal.remove_abort_handler(handler)
+
+
 # ---------------------------------------------------------------------------
 # CancelBus：按 message_id 管理运行中的工具
 # ---------------------------------------------------------------------------
@@ -218,6 +225,14 @@ class CancelSignal:
             handler()
         except Exception:  # noqa: BLE001 - 关闭句柄失败不阻断停止链路
             logger.debug("工具取消回调执行失败", exc_info=True)
+
+    def remove_abort_handler(self, handler: Any) -> None:
+        """注销回调：子进程/流正常结束后必须移除，避免停止时误杀已复用的句柄。"""
+        with self._lock:
+            try:
+                self._handlers.remove(handler)
+            except ValueError:
+                pass
 
     def set(self) -> None:
         self._event.set()

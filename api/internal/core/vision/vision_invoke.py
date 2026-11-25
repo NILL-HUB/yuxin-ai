@@ -112,6 +112,13 @@ def _resolve_ffmpeg_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
+def _run_process(command, *, timeout, check=False):
+    """统一子进程出口：进程组超时杀树 + 用户停止联动（见 internal.lib.process_runner）。"""
+    from internal.lib.process_runner import run_command
+
+    return run_command(command, timeout=timeout, check=check)
+
+
 def _duration_to_ms(duration: str) -> int:
     parts = str(duration).split(":")
     try:
@@ -125,7 +132,7 @@ def _duration_to_ms(duration: str) -> int:
 
 def _run_ffmpeg_probe(exe: str, video_path: str):
     """执行 ffmpeg 探测（独立方法便于测试替换，避免单测依赖真实 ffmpeg）。"""
-    return subprocess.run(
+    return _run_process(
         [exe, "-i", video_path], capture_output=True, timeout=_FRAME_TIMEOUT
     )
 
@@ -139,7 +146,12 @@ def probe_duration_sec(video_path: str) -> float:
     try:
         exe = _resolve_ffmpeg_exe()
         result = _run_ffmpeg_probe(exe, video_path)
-        stderr = (result.stderr or b"").decode("utf-8", errors="replace")
+        raw_stderr = result.stderr or ""
+        stderr = (
+            raw_stderr.decode("utf-8", errors="replace")
+            if isinstance(raw_stderr, bytes)
+            else str(raw_stderr)
+        )
     except Exception:
         logger.warning("视频时长探测失败 path=%s", video_path, exc_info=True)
         return 0.0
@@ -182,7 +194,7 @@ def extract_video_audio(video_path: str, target_path: str) -> str:
         target_path,
     ]
     try:
-        subprocess.run(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 3, check=True)
+        _run_process(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 3, check=True)
     except subprocess.CalledProcessError as exc:
         stderr = getattr(exc, "stderr", b"") or b""
         stderr_text = (
@@ -251,7 +263,7 @@ def _extract_frames_by_interval(
         "-frames:v", str(max_frames),
         "-q:v", "4", pattern,
     ]
-    subprocess.run(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 6, check=True)
+    _run_process(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 6, check=True)
 
 
 def extract_video_frames_with_offsets(
@@ -352,7 +364,7 @@ def extract_video_frames_in_range(
         "-frames:v", str(count),
         "-q:v", "4", pattern,
     ]
-    subprocess.run(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 6, check=True)
+    _run_process(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 6, check=True)
 
     paths = _list_frame_files(out_dir)
     if not paths:
@@ -375,7 +387,7 @@ def _extract_frames_to_dir_ffmpeg(video_path: str, frame_count: int, out_dir: st
         "-q:v", "4", pattern,
     ]
     try:
-        subprocess.run(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 3, check=True)
+        _run_process(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 3, check=True)
     except subprocess.CalledProcessError as exc:
         logger.warning("ffmpeg 抽帧失败: %s", getattr(exc, "stderr", b"")[:200])
     frames = _list_frame_files(out_dir)
@@ -396,7 +408,7 @@ def _extract_frames_to_dir_imageio(
     pattern = os.path.join(out_dir, "frame_%03d.jpg")
     cmd = [exe, "-y", "-i", video_path, "-frames:v", str(frame_count), "-q:v", "4", pattern]
     try:
-        subprocess.run(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 3, check=True)
+        _run_process(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 3, check=True)
     except subprocess.CalledProcessError as exc:
         logger.warning("imageio_ffmpeg 抽帧失败: %s", getattr(exc, "stderr", b"")[:200])
     frames = _list_frame_files(out_dir)
@@ -422,7 +434,7 @@ def _dump_first_frame(video_path: str, target_path: str, exe: str) -> str:
     损坏/空帧必须抛出而不是当作成功，否则下游视觉模型会收到空图静默失败。
     """
     try:
-        subprocess.run(
+        _run_process(
             [exe, "-y", "-i", video_path, "-frames:v", "1", "-q:v", "4", target_path],
             capture_output=True, timeout=_FRAME_TIMEOUT, check=True,
         )
@@ -445,11 +457,15 @@ def _extract_frames_ffmpeg(video_path: str, frame_count: int) -> list[str]:
             "-q:v", "4", pattern,
         ]
         try:
-            probe = subprocess.run(
+            probe = _run_process(
                 ["ffmpeg", "-i", video_path],
                 capture_output=True, timeout=_FRAME_TIMEOUT,
             )
-            stderr = probe.stderr.decode("utf-8", errors="replace")
+            stderr = (
+                probe.stderr.decode("utf-8", errors="replace")
+                if isinstance(probe.stderr, bytes)
+                else str(probe.stderr or "")
+            )
             duration = None
             for line in stderr.splitlines():
                 if "Duration:" in line:
@@ -468,7 +484,7 @@ def _extract_frames_ffmpeg(video_path: str, frame_count: int) -> list[str]:
         except Exception:
             pass
 
-        subprocess.run(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 3, check=True)
+        _run_process(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 3, check=True)
         frames = sorted(
             os.path.join(out_dir, name)
             for name in os.listdir(out_dir)
@@ -494,7 +510,7 @@ def _last_resort_first_frame(video_path: str) -> list[str]:
         with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as handle:
             out = handle.name
         try:
-            subprocess.run(
+            _run_process(
                 ["ffmpeg", "-y", "-i", video_path, "-frames:v", "1", "-q:v", "4", out],
                 capture_output=True, timeout=_FRAME_TIMEOUT, check=True,
             )
@@ -519,7 +535,7 @@ def _extract_frames_imageio(video_path: str, frame_count: int) -> list[str]:
     try:
         pattern = os.path.join(out_dir, "frame_%03d.jpg")
         cmd = [exe, "-y", "-i", video_path, "-frames:v", str(frame_count), "-q:v", "4", pattern]
-        subprocess.run(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 3, check=True)
+        _run_process(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 3, check=True)
         frames = sorted(
             os.path.join(out_dir, name)
             for name in os.listdir(out_dir)

@@ -20,7 +20,6 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -801,10 +800,10 @@ class TalkingVideoService:
     @staticmethod
     def _font_path() -> str:
         try:
-            result = subprocess.run(
+            from internal.lib.process_runner import run_command
+
+            result = run_command(
                 ["fc-match", "-f", "%{file}", "Noto Sans CJK SC"],
-                capture_output=True,
-                text=True,
                 timeout=10,
             )
             path = (result.stdout or "").strip()
@@ -814,13 +813,13 @@ class TalkingVideoService:
 
     @staticmethod
     def _run(command: list[str], *, timeout: int, action: str) -> str:
+        from internal.lib.process_runner import CommandTimeout, run_command
+
         try:
-            result = subprocess.run(
-                command, capture_output=True, text=True, timeout=timeout
-            )
+            result = run_command(command, timeout=timeout)
         except FileNotFoundError:
             raise FailException(f"{action}失败：缺少可执行文件 {command[0]}") from None
-        except subprocess.TimeoutExpired:
+        except CommandTimeout:
             raise FailException(f"{action}超时（{timeout}s）") from None
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()[:300]
