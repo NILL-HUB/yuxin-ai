@@ -307,24 +307,26 @@ def _run_worker(
     box: dict[str, Any] = {}
     done = threading.Event()
 
-    def _target() -> None:
-        from internal.lib.runtime_context import run_in_app_context
+    # 关键：contextvars 不会自动继承到新线程。必须在**调用线程**先写入取消事件/
+    # 工具名，再创建 run_in_app_context 包装器（它在创建时复制整套上下文——
+    # emitter/registrar/execution_target/subagent_host 都在内），worker 只执行这个
+    # 已捕获上下文的包装器。否则 worker 里的工具会丢进度/执行目标/子代理宿主。
+    from internal.lib.runtime_context import run_in_app_context
 
+    cancel_token_ctx = _tool_cancel_event.set(cancel_event)
+    name_token_ctx = _tool_name_var.set(policy.name)
+    try:
+        wrapper = run_in_app_context(lambda: tool.invoke(args))
+    finally:
+        _tool_cancel_event.reset(cancel_token_ctx)
+        _tool_name_var.reset(name_token_ctx)
+
+    def _target() -> None:
         try:
-            _tool_cancel_event.set(cancel_event)
-            _tool_name_var.set(policy.name)
-            # run_in_app_context 在创建时复制 contextvars（emitter/registrar/execution target
-            # 都在内），并在线程退出时归还 DB session。
-            wrapper = run_in_app_context(lambda: tool.invoke(args))
             box["result"] = wrapper()
         except BaseException as exc:  # noqa: BLE001 - 原样回传调用线程
             box["error"] = exc
         finally:
-            try:
-                _tool_cancel_event.reset()
-                _tool_name_var.reset()
-            except Exception:
-                pass
             with _active_lock:
                 _active_workers.pop(worker_key, None)
             done.set()

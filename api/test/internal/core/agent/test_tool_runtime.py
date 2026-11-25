@@ -1,6 +1,7 @@
 """ToolRuntime 单元测试（超时 / 取消 / 策略解析）。"""
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 
@@ -102,6 +103,33 @@ def test_cancel_bus_wakes_worker_before_deadline():
 
     assert thread.is_alive() is False
     assert isinstance(result.get("error"), runtime.ToolCancelledError)
+
+
+def test_worker_preserves_parent_contextvars(monkeypatch):
+    """worker 线程必须继承调用线程的 emitter/registrar 等 ContextVar。"""
+    marker = contextvars.ContextVar("marker", default="")
+
+    def _capture(fn):
+        ctx = contextvars.copy_context()
+        return lambda: ctx.run(fn)
+
+    monkeypatch.setattr("internal.lib.runtime_context.run_in_app_context", _capture)
+
+    class _ContextTool:
+        name = "demo"
+
+        def invoke(self, _args):
+            return marker.get()
+
+    token = marker.set("parent-value")
+    try:
+        tool = _ContextTool()
+        tool.timeout_seconds = 2
+        result = runtime.invoke_tool(tool, {}, tool_name="demo")
+    finally:
+        marker.reset(token)
+
+    assert result == "parent-value"
 
 
 def test_inline_timeout_marks_timeout_after_tool_returns():
