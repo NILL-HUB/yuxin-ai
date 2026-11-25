@@ -416,7 +416,16 @@ def stream_host_worker(
             if "ndjson" not in content_type:
                 # 旧桥/旧 worker 对未知路由返回 JSON（404/错误）：命令未执行，可安全回退
                 return {"ok": False, "error": "streaming_not_supported", "fallback": "exec"}
+            from internal.core.agent.tool_runtime import is_tool_cancelled
+
             for raw_line in response:
+                if is_tool_cancelled():
+                    # 用户停止：关闭流并返回明确结果；命令可能已执行，不能自动重跑
+                    return {
+                        "ok": False,
+                        "error": f"{error_prefix}：用户已停止（命令可能已执行，请勿直接重试）",
+                        "cancelled": True,
+                    }
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
