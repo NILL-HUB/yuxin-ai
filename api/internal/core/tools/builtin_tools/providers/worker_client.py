@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import urllib.error
 import urllib.request
+import uuid
 from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
@@ -358,6 +360,27 @@ def call_host_worker(
         }
 
 
+def _kill_remote_stream_task(payload: dict[str, Any], task_id: str) -> None:
+    """请求设备终止流式命令（杀整棵进程树）；失败只记日志，不阻断停止流程。"""
+    try:
+        result = call_host_worker(
+            {
+                "task_id": task_id,
+                "requester": str(payload.get("requester") or ""),
+                "device_id": str(payload.get("device_id") or ""),
+            },
+            purpose="/exec_kill",
+            error_prefix="停止设备命令失败",
+            timeout=10,
+        )
+        if not result.get("ok"):
+            logger.warning(
+                "设备命令停止未确认 task_id=%s result=%s", task_id, result
+            )
+    except Exception:  # noqa: BLE001 - 停止是尽力而为，异常不应冒泡
+        logger.warning("设备命令停止请求失败 task_id=%s", task_id, exc_info=True)
+
+
 def stream_host_worker(
     payload: dict[str, Any],
     *,
@@ -395,6 +418,10 @@ def stream_host_worker(
     if isinstance(target, dict):
         return {**target, "fallback": "exec"}
     url, token = target
+    # 停止协议：服务端预生成 task_id 随请求下发；用户点停止时调用 /exec_kill，
+    # 设备端据此杀掉整棵进程树（不依赖流是否还在读）。
+    stream_task_id = str(payload.get("task_id") or "").strip() or uuid.uuid4().hex
+    payload = {**payload, "task_id": stream_task_id}
 
     body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
     request = urllib.request.Request(
@@ -410,14 +437,26 @@ def stream_host_worker(
     # started：是否已收到任一帧（含 start）。一旦开始，就说明命令已在用户机器上
     # 执行，任何后续失败都不能回退重跑（防重复副作用）。
     started = False
+    abort_handler: Any = None
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             from internal.core.agent.tool_runtime import register_tool_cancel_handler
 
-            # 取消时关闭阻塞中的 NDJSON 流，让 for 循环立刻退出（真实 urllib 响应必有 close）
             close_stream = getattr(response, "close", None)
-            if callable(close_stream):
-                register_tool_cancel_handler(close_stream)
+
+            def _abort_stream() -> None:
+                """停止：关本地流 + 通知设备杀进程树（异步，不拖慢停止响应）。"""
+                if callable(close_stream):
+                    close_stream()
+                threading.Thread(
+                    target=_kill_remote_stream_task,
+                    args=(payload, stream_task_id),
+                    daemon=True,
+                    name="exec-stream-kill",
+                ).start()
+
+            abort_handler = _abort_stream
+            register_tool_cancel_handler(abort_handler)
             content_type = str(response.headers.get("Content-Type") or "").lower()
             if "ndjson" not in content_type:
                 # 旧桥/旧 worker 对未知路由返回 JSON（404/错误）：命令未执行，可安全回退
@@ -464,6 +503,11 @@ def stream_host_worker(
             "ok": False,
             "error": f"{error_prefix}（增量输出中断，命令可能已在用户机器上执行完成）: {exc}",
         }
+    finally:
+        if abort_handler is not None:
+            from internal.core.agent.tool_runtime import unregister_tool_cancel_handler
+
+            unregister_tool_cancel_handler(abort_handler)
 
     if final is None:
         if not started:

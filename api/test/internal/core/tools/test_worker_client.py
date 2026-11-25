@@ -212,3 +212,66 @@ def test_inject_session_scopes_skips_invalid_account_id():
     payload = {"requester": "user", "session_id": "conv-1", "op": "read"}
 
     assert _inject_session_scopes(payload) == payload
+
+
+def test_stream_host_worker_preassigns_task_id_for_remote_stop(monkeypatch):
+    """停止协议：请求体必须带服务端预生成的 task_id，设备端据此杀进程树。"""
+    from internal.core.tools.builtin_tools.providers import worker_client
+
+    _patch_stream_target(monkeypatch, worker_client)
+    captured = {}
+
+    class _Response:
+        headers = {"Content-Type": "application/x-ndjson"}
+
+        def __iter__(self):
+            return iter(
+                [
+                    _ndjson(
+                        {
+                            "type": "result",
+                            "result": {"ok": True, "exit_code": 0, "stdout": ""},
+                        }
+                    )
+                ]
+            )
+
+        def close(self):
+            pass
+
+    def _urlopen(request, **_kwargs):
+        import json
+
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return _Response()
+
+    monkeypatch.setattr(worker_client.urllib.request, "urlopen", _urlopen)
+
+    worker_client.stream_host_worker({"requester": "acc-1"}, on_frame=lambda _f: None)
+
+    assert captured["payload"]["task_id"]
+    assert len(captured["payload"]["task_id"]) == 32
+
+
+def test_kill_remote_stream_task_calls_exec_kill(monkeypatch):
+    from internal.core.tools.builtin_tools.providers import worker_client
+
+    captured = {}
+
+    def _call(payload, **kwargs):
+        captured["payload"] = payload
+        captured.update(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setattr(worker_client, "call_host_worker", _call)
+
+    worker_client._kill_remote_stream_task(
+        {"requester": "acc-1", "device_id": "dev-9"}, "task-abc"
+    )
+
+    assert captured["purpose"] == "/exec_kill"
+    assert captured["payload"] == {
+        "task_id": "task-abc",
+        "requester": "acc-1",
+        "device_id": "dev-9",
+    }

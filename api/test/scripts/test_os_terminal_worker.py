@@ -1032,3 +1032,46 @@ def test_background_exec_kill_terminates_task(tmp_path, monkeypatch):
         time.sleep(0.2)
 
     assert status["status"] == "error", status
+
+
+def test_stream_exec_can_be_killed_by_preassigned_task_id(tmp_path, monkeypatch):
+    """前台流式命令支持远程停止：/exec_kill 杀掉整棵进程树并标记 cancelled。"""
+    import threading
+    import time
+
+    from scripts.os_automation_worker import (
+        _exec_background_kill,
+        _exec_stream_operation,
+    )
+
+    monkeypatch.setenv("OS_AUTOMATION_SAFE_ROOT", str(tmp_path))
+    frames = []
+    result = {}
+
+    payload = {
+        "task_id": "stream-kill-1",
+        "command": "sleep 30",
+        "shell": _native_shell(),
+        "working_dir": str(tmp_path),
+        "timeout_seconds": 60,
+    }
+
+    def _run():
+        result["value"] = _exec_stream_operation(payload, frames.append)
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if any(frame.get("type") == "start" for frame in frames):
+            break
+        time.sleep(0.05)
+
+    killed = _exec_background_kill({"task_id": "stream-kill-1"})
+    thread.join(timeout=15)
+
+    assert killed["ok"] is True
+    assert result["value"]["cancelled"] is True
+    assert result["value"]["ok"] is False
+    assert any(frame.get("type") == "result" for frame in frames)

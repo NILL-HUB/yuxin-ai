@@ -2962,17 +2962,32 @@ def _exec_operation(
 def _exec_stream_operation(payload: dict[str, Any], write_frame: Any) -> dict[str, Any]:
     """/exec_stream 端点：与 /exec 同一执行语义，额外按 NDJSON 回传增量输出。
 
-    帧序列：``start``（命令/目录/Shell）→ 若干 ``stdout``/``stderr``（逐行）→
+    帧序列：``start``（命令/目录/Shell/task_id）→ 若干 ``stdout``/``stderr``（逐行）→
     ``result``（与 /exec 完全一致的最终 JSON）。快照、删除守卫、超时、改动清单
     全部复用 ``_exec_operation``，不维护第二套执行逻辑。
+
+    ``task_id`` 用于远程停止：服务端在请求体里预生成 id，用户点停止时调用
+    ``/exec_kill``，本端杀整棵进程树（与后台任务共用终止入口）。
     """
     command = str(payload.get("command") or "").strip()
     shell = str(payload.get("shell") or "gitbash").strip().lower() or "gitbash"
+    task_id = str(payload.get("task_id") or "").strip() or uuid.uuid4().hex
+    task: dict[str, Any] = {
+        "id": task_id,
+        "status": "running",
+        "proc": None,
+        "kill_requested": False,
+        "started_at": time.time(),
+    }
+    with _BACKGROUND_EXEC_LOCK:
+        _STREAM_EXEC_TASKS[task_id] = task
+
     _root, working_dir, _allowed_roots, denied = _resolve_scope_context(payload)
     if not denied:
         write_frame(
             {
                 "type": "start",
+                "task_id": task_id,
                 "command": command,
                 "shell": shell,
                 "cwd": working_dir,
@@ -2984,7 +2999,26 @@ def _exec_stream_operation(payload: dict[str, Any], write_frame: Any) -> dict[st
         if text:
             write_frame({"type": kind, "data": text})
 
-    result = _exec_operation(payload, stream_callback=_on_output)
+    def _on_started(proc: Any) -> None:
+        with _BACKGROUND_EXEC_LOCK:
+            task["proc"] = proc
+            kill_requested = bool(task.get("kill_requested"))
+        if kill_requested:
+            _kill_process_tree(proc)
+
+    try:
+        result = _exec_operation(
+            payload, stream_callback=_on_output, on_started=_on_started
+        )
+        if task.get("kill_requested"):
+            result["cancelled"] = True
+            result["ok"] = False
+            result["error"] = result.get("error") or "命令已被用户停止"
+    finally:
+        with _BACKGROUND_EXEC_LOCK:
+            task["proc"] = None
+            task["status"] = "finished"
+            _STREAM_EXEC_TASKS.pop(task_id, None)
     write_frame({"type": "result", "result": result})
     return result
 
@@ -2998,6 +3032,8 @@ def _exec_stream_operation(payload: dict[str, Any], write_frame: Any) -> dict[st
 # ──────────────────────────────────────────────────────────────────────────────
 
 _BACKGROUND_EXEC_TASKS: dict[str, dict[str, Any]] = {}
+# 前台流式执行的在跑命令（/exec_stream）：只用于远程停止，执行结束即摘除。
+_STREAM_EXEC_TASKS: dict[str, dict[str, Any]] = {}
 _BACKGROUND_EXEC_LOCK = threading.Lock()
 _BACKGROUND_EXEC_TTL_SECONDS = 1800
 _BACKGROUND_EXEC_PREVIEW_CHARS = 2000
@@ -3194,9 +3230,10 @@ def _exec_background_kill(payload: dict[str, Any]) -> dict[str, Any]:
     if not task_id:
         return {"ok": False, "error": "task_id 不能为空"}
     with _BACKGROUND_EXEC_LOCK:
-        task = _BACKGROUND_EXEC_TASKS.get(task_id)
+        # 前台流式与后台任务共用终止入口：两者的执行/杀树语义完全一致
+        task = _BACKGROUND_EXEC_TASKS.get(task_id) or _STREAM_EXEC_TASKS.get(task_id)
         if task is None:
-            return {"ok": False, "error": "后台任务不存在或已过期"}
+            return {"ok": False, "error": "任务不存在或已结束"}
         if task.get("status") != "running":
             return {"ok": True, "task_id": task_id, "status": task.get("status")}
         task["kill_requested"] = True
@@ -3243,9 +3280,10 @@ def _exec_background_pause(payload: dict[str, Any], *, resume: bool) -> dict[str
     if not task_id:
         return {"ok": False, "error": "task_id 不能为空"}
     with _BACKGROUND_EXEC_LOCK:
-        task = _BACKGROUND_EXEC_TASKS.get(task_id)
+        # 前台流式与后台任务共用终止入口：两者的执行/杀树语义完全一致
+        task = _BACKGROUND_EXEC_TASKS.get(task_id) or _STREAM_EXEC_TASKS.get(task_id)
         if task is None:
-            return {"ok": False, "error": "后台任务不存在或已过期"}
+            return {"ok": False, "error": "任务不存在或已结束"}
         if task.get("status") != "running":
             return {"ok": True, "task_id": task_id, "status": task.get("status")}
         suspended = bool(task.get("suspended"))
