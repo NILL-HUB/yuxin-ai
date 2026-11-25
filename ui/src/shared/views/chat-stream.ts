@@ -43,6 +43,8 @@ const imageLabelForTool = (toolName: string): string => {
 
 type StreamEventData = {
   id?: string
+  /** 错误帧的说明文本（部分事件用 error，历史数据也有 errors） */
+  error?: string
   message_id?: string
   task_id?: string
   conversation_id?: string
@@ -138,6 +140,8 @@ export type TaskProgressPayload = {
   output_lines?: number
   /** 输出是否被截断（仅显示末尾预览） */
   output_truncated?: boolean
+  /** 设备长任务已超出软预算（只提示，不终止） */
+  over_budget?: boolean
   /** 同一批工具（同一个 AI 消息里的多个 tool_calls）的稳定分组键 */
   parallel_group?: string
   /** 本工具在该批中的序号（从 1 开始） */

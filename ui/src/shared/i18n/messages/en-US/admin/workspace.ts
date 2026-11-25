@@ -141,7 +141,6 @@ export default {
     loginTitle: 'Admin login',
     logout: 'Sign out',
     theme: 'Theme',
-    noAgent: 'No agents yet',
     selectAgent: 'Choose an agent',
     inputPlaceholder: 'Tell the agent what to do…',
     send: 'Send',

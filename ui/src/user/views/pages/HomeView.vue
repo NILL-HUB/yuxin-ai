@@ -495,7 +495,20 @@ const reloadAssistantMessages = async (
   init: boolean,
   conversation_id: string = selectedConversationId.value,
 ) => {
+  // 停止/收尾竞态保护：worker 可能尚未落库，init 重载拿到空列表时如果直接覆盖，
+  // 用户刚看到的对话会瞬间变成首页欢迎态（2026-11-25 前端 QC 长回答停止复现）。
+  // 这里保留当前已展示内容并延迟重试一次，等落库完成再刷新。
+  const previous = init ? [...messages.value] : []
   await loadAssistantAgentMessages(init, conversation_id)
+  if (init && conversation_id && previous.length > 0 && messages.value.length === 0) {
+    messages.value = previous
+    window.setTimeout(() => {
+      if (selectedConversationId.value === conversation_id) {
+        void loadAssistantAgentMessages(true, conversation_id)
+      }
+    }, 3000)
+    return
+  }
   normalizeAllMessageMetrics()
   // 历史会话的算力回显（每条消息 + 会话累计）
   await loadConversationCredits(conversation_id)

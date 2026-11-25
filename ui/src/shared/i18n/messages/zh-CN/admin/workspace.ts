@@ -141,7 +141,6 @@ export default {
     loginTitle: '管理员登录',
     logout: '退出登录',
     theme: '主题与外观',
-    noAgent: '还没有 Agent',
     selectAgent: '选择 Agent',
     inputPlaceholder: '输入要 Agent 执行的任务…',
     send: '发送',

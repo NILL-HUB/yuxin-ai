@@ -35,6 +35,7 @@ const onToggle = (value: boolean) => {
     :visible="visible"
     :title="t('chat.queue.choiceTitle')"
     hide-footer
+    unmount-on-close
     :width="'min(440px, 92vw)'"
     @update:visible="onToggle"
   >

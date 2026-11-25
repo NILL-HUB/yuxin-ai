@@ -19,6 +19,12 @@ withDefaults(
     /** 隐藏底部操作区（纯展示弹窗） */
     hideFooter?: boolean
     width?: number | string
+    /**
+     * 关闭即销毁内容。默认 false（保留表单草稿）；
+     * 选择类/一次交互弹窗应开 true——隐藏后的按钮仍可被 Tab 聚焦、被读屏朗读
+     * （2026-11-25 前端 QC：「立即发送（打断）」在零高度弹窗里仍可聚焦）。
+     */
+    unmountOnClose?: boolean
   }>(),
   {
     title: '',
@@ -28,6 +34,7 @@ withDefaults(
     loading: false,
     hideFooter: false,
     width: undefined,
+    unmountOnClose: false,
   },
 )
 
@@ -39,7 +46,14 @@ const close = () => emit('update:visible', false)
 </script>
 
 <template>
-  <a-modal :visible="visible" :title="title" :footer="false" :width="width" @cancel="close">
+  <a-modal
+    :visible="visible"
+    :title="title"
+    :footer="false"
+    :width="width"
+    :unmount-on-close="unmountOnClose"
+    @cancel="close"
+  >
     <slot />
     <div v-if="!hideFooter" class="app-modal__footer">
       <AppButton variant="text" @click="close">

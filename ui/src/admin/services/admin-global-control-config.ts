@@ -125,6 +125,14 @@ export interface RuntimeLimitsConfig {
   schedule_stale_run_hours: number
   /** 业务时区（IANA 名称，cron 表达式按该时区解释） */
   app_timezone: string
+  /** 设备后台任务硬天花板（秒） */
+  device_background_max_timeout_seconds?: number
+  /** 设备后台任务软预算（秒，超过只提示不杀） */
+  device_background_soft_budget_seconds?: number
+  /** 设备磁盘整理上限（秒） */
+  device_defrag_max_timeout_seconds?: number
+  /** 设备应用/目录搬移上限（秒） */
+  device_mover_timeout_seconds?: number
 }
 
 /** 模型路由与工具披露预算（对应后端 `model_routing` section） */
