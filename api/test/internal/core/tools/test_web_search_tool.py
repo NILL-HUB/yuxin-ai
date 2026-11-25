@@ -93,7 +93,7 @@ def _fake_bocha_ok(monkeypatch, captured=None):
             }
         )
 
-    import requests
+    from internal.lib import http_compat as requests
 
     monkeypatch.setattr(requests, "post", _post)
 
@@ -180,7 +180,7 @@ def test_search_zero_result_skips_billing_but_records_key(model_pool_db, monkeyp
     def _post(url, headers=None, json=None, timeout=None):
         return _FakeResp({"code": 200, "data": {"webPages": {"value": []}}})
 
-    import requests
+    from internal.lib import http_compat as requests
 
     monkeypatch.setattr(requests, "post", _post)
 

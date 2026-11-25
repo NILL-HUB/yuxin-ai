@@ -19,7 +19,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlparse
 
-import requests
+from internal.lib import http_compat as requests
 
 from internal.core.ports.storage_port import ObjectStoragePort
 from internal.exception import FailException

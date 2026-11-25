@@ -1,6 +1,6 @@
 import json
 from typing import Any, Type
-import requests
+from internal.lib import http_compat as requests
 from pydantic import BaseModel, Field
 from langchain_core.tools import BaseTool
 from internal.lib.helper import add_attribute

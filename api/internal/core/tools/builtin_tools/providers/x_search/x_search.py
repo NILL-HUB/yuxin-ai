@@ -122,7 +122,7 @@ class XSearchTool(BaseTool):
         }
 
         try:
-            import requests as _requests
+            from internal.lib import http_compat as _requests
 
             response = _requests.post(
                 f"{_DEFAULT_XAI_BASE_URL}/responses",

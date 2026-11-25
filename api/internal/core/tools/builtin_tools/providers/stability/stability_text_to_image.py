@@ -1,4 +1,4 @@
-import requests
+from internal.lib import http_compat as requests
 from langchain_core.tools import Tool
 from pydantic import BaseModel, Field
 from internal.lib.helper import add_attribute

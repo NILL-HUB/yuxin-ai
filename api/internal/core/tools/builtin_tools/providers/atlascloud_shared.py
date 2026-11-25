@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 
-import requests
+from internal.lib import http_compat as requests
 
 from internal.exception import FailException
 from internal.service.tool_credential_resolver import get_tool_credential, get_tool_setting

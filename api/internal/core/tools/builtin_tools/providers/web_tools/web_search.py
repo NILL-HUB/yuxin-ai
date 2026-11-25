@@ -97,7 +97,7 @@ def _bocha_search(query: str, max_results: int, api_key: str) -> list[dict] | No
     if not api_key:
         return None
     try:
-        import requests
+        from internal.lib import http_compat as requests
 
         resp = requests.post(
             "https://api.bochaai.com/v1/web-search",
@@ -121,7 +121,7 @@ def _tavily_search(query: str, max_results: int, api_key: str) -> list[dict] | N
     if not api_key:
         return None
     try:
-        import requests
+        from internal.lib import http_compat as requests
 
         resp = requests.post(
             "https://api.tavily.com/search",
@@ -139,7 +139,7 @@ def _exa_search(query: str, max_results: int, api_key: str) -> list[dict] | None
     if not api_key:
         return None
     try:
-        import requests
+        from internal.lib import http_compat as requests
 
         resp = requests.post(
             "https://api.exa.ai/search",
@@ -158,7 +158,7 @@ def _serpapi_search(query: str, max_results: int, api_key: str) -> list[dict] | 
     if not api_key:
         return None
     try:
-        import requests
+        from internal.lib import http_compat as requests
 
         resp = requests.get(
             "https://serpapi.com/search",
@@ -177,7 +177,7 @@ def _brave_search(query: str, max_results: int, api_key: str) -> list[dict] | No
     if not api_key:
         return None
     try:
-        import requests
+        from internal.lib import http_compat as requests
 
         resp = requests.get(
             "https://api.search.brave.com/res/v1/web/search",

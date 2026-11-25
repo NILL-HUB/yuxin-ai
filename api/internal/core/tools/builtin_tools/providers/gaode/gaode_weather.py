@@ -2,7 +2,7 @@ import json
 import logging
 from typing import Any, Type
 
-import requests
+from internal.lib import http_compat as requests
 from internal.lib.helper import add_attribute
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field

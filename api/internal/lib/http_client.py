@@ -65,6 +65,7 @@ def fetch_bytes(
     deadline: float | None = None,
     method: str = "GET",
     data: bytes | None = None,
+    allow_http_errors: bool = False,
 ) -> tuple[bytes, dict[str, str], int]:
     """抓取 URL，返回 (body, headers, status)。
 
@@ -112,6 +113,13 @@ def fetch_bytes(
                     raise HttpFetchError(f"响应超过大小上限（{max_bytes} bytes）")
             return bytes(body), response_headers, status
     except urllib.error.HTTPError as exc:
+        if allow_http_errors:
+            body = exc.read()
+            headers = {
+                str(key): str(value)
+                for key, value in (exc.headers.items() if exc.headers else [])
+            }
+            return body, headers, int(exc.code)
         raise HttpFetchError(
             f"HTTP {exc.code}: {exc.reason}", status=int(exc.code)
         ) from exc

@@ -1,4 +1,4 @@
-import requests
+from internal.lib import http_compat as requests
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from internal.exception import FailException

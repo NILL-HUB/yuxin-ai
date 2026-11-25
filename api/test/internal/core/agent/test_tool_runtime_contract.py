@@ -37,3 +37,20 @@ def test_tool_invoke_only_in_runtime_or_allowlisted_workflow_nodes():
         "以下文件绕过 ToolRuntime 直接调用工具；请改走 "
         "internal.core.agent.tool_runtime.invoke_tool：\n" + "\n".join(offenders)
     )
+
+
+def test_builtin_providers_use_shared_http_client():
+    """内置工具不得直连 requests/urllib；统一走 http_client/http_compat。"""
+    allowed = {"worker_client.py"}  # 设备 NDJSON 流式读取需要逐行消费
+    root = API_ROOT / "internal/core/tools/builtin_tools/providers"
+    offenders: list[str] = []
+    for path in root.rglob("*.py"):
+        if path.name in allowed:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if "import requests" in text or "urllib.request.urlopen" in text:
+            offenders.append(path.relative_to(API_ROOT).as_posix())
+    assert offenders == [], (
+        "以下工具绕过统一网络出口（改用 internal.lib.http_client / http_compat）：\n"
+        + "\n".join(offenders)
+    )
