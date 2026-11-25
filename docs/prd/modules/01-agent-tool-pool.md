@@ -1561,7 +1561,7 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
   本机 ffmpeg 全部走它；`test_tool_runtime_contract` 禁止 internal 内裸 `subprocess.run/Popen`
   （迁移图运维脚本与 catalog 第三方脚本除外）。
 - **设备/浏览器远程停止**：设备终端流由服务端预生成 `task_id`，停止时调用 `/exec_kill`
-  杀整棵进程树（旧 worker 忽略字段时降级为仅断流）；浏览器动作经 worker `cancel` 关闭页面；
+  杀整棵进程树（服务端预生成 task_id，start 帧必须回传；协议不匹配直接报错，不回退重跑）；浏览器动作经 worker `cancel` 关闭页面；
   沙箱命令停止时关闭一次性沙箱并跳过产物回收。
 - **全端终态**：会话/外部入口 run 失败补写 message 终态；超时映射独立 `TIMEOUT`；
   工作流工具节点保留 ToolTimeout/Cancelled/Concurrency 原始文案；子代理由 beat 巡检自愈。
@@ -1571,8 +1571,9 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
 
 已知边界：
 1. Python 线程不能安全强杀，worker 超时后慢线程在后台收尾（已从调用方语义中剔除）；
-2. 设备远程杀树需重新打包设备端 worker（`api/scripts/os_automation_worker.py`）后生效，
-   旧 worker 降级为仅断开读取流；
+2. 设备远程杀树要求设备端 worker 与当前协议同版本（`start` 帧回传 `task_id`）；
+   非流式/缺 task_id 的 worker 会被明确拒绝（`worker_protocol_mismatch`），**不保留旧 worker 兼容层**；
+   发布前需重新打包设备端 worker；
 3. Bash 超时自动转后台未实现（现有 worker 超时即杀树；自动交接需改流式协议，避免重跑副作用），
    长任务请显式 `background=true` / `host_background_job`；
 4. 完整 ToolScheduler 并行分组（readOnly/destructive 拓扑排序）仍待后续，当前并行批由调用方

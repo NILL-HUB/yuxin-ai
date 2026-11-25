@@ -2971,7 +2971,15 @@ def _exec_stream_operation(payload: dict[str, Any], write_frame: Any) -> dict[st
     """
     command = str(payload.get("command") or "").strip()
     shell = str(payload.get("shell") or "gitbash").strip().lower() or "gitbash"
-    task_id = str(payload.get("task_id") or "").strip() or uuid.uuid4().hex
+    task_id = str(payload.get("task_id") or "").strip()
+    if not task_id:
+        # 新协议：流式执行必须由服务端下发停止句柄；缺省直接拒绝，
+        # 不生成临时 id（否则停止请求无 id 可杀，等于没有停止能力）。
+        return {
+            "ok": False,
+            "error": "缺少 task_id：/exec_stream 必须携带服务端预生成的停止句柄",
+            "error_code": "task_id_required",
+        }
     task: dict[str, Any] = {
         "id": task_id,
         "status": "running",

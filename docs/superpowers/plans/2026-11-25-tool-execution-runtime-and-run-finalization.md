@@ -242,8 +242,9 @@ RunFinalizer：finish/force_finish/cleanup/异常 → 唯一终态入口
 
 ## 九、已决策（原待确认项，2026-11-26 实施时确定）
 
-1. 远程 cancel：设备流预生成 `task_id` 并调用 `/exec_kill`；旧 worker 忽略该字段时降级为
-   “仅断开本地流”，结果不谎报成功（cancelled/unknown 由调用方语义决定）。
+1. 远程 cancel：设备流预生成 `task_id` 并调用 `/exec_kill`；`start` 帧必须回传同一
+   `task_id`，否则按协议不匹配明确失败。新系统不保留旧 worker/旧桥兼容层（无真实用户），
+   设备端 worker 必须同版本发布。
 2. 视频/口播/批量分析继续走既有长任务/后台 job 模型，不并入前台预算。
 3. 工具契约字段已进 admin 工具治理页（含范围校验、审计日志与本进程缓存失效）。
 
@@ -253,8 +254,32 @@ RunFinalizer：finish/force_finish/cleanup/异常 → 唯一终态入口
    自动转后台需要把仍在运行的进程连同输出句柄移交给后台注册表，否则只能“重跑”，
    会产生重复副作用。当前替代路径：`os_terminal(background=true)` / `host_background_job`
    显式后台执行 + 前台 300s 预算；本次不引入自动重跑。
-2. **ToolScheduler 并行分组未接入**：当前并行批已按 `concurrentSafe` 语义由调用方分批，
-   且工具契约中的 `max_concurrency` 已在 Runtime 侧生效（超限直接返回未执行）。
-   完整调度器（拓扑排序 + 只读/破坏性分组）留后续，不在本次扩大改动面。
+2. **ToolScheduler 并行分组未接入**：当前并行批是“全有或全无”（仅只读白名单），
+   `max_concurrency` 已在 Runtime 侧生效。适配我们路由架构的调度设计见
+   `2026-11-26-tool-scheduling-with-routing.md`（待评审）：不套“不可并发=全局串行”，
+   改按 `scope_key` 资源冲突分轮，路由/工具池层零改动。
 3. **远程取消 ack 的边界**：浏览器 `cancel` 动作与设备 `/exec_kill` 均为“请求已发送”，
    worker 侧最终状态通过结果帧/查询回传；超时结果统一标记 uncertain，不自动重试写操作。
+4. **旧协议兼容已删除**（2026-11-26）：非 NDJSON、缺 `task_id`、start 帧不回传停止句柄
+   一律返回 `worker_protocol_mismatch`，不回退 `/exec` 重跑（避免重复副作用）。
+
+## 十一、Bash 超时转后台收益评估（2026-11-26）
+
+数据源：`message_agent_thought`（截至 2026-11-26，`tool='os_terminal'` 全部历史 1060 次）：
+
+| 指标 | 实测 |
+|---|---|
+| 前台命令耗时 ≥60s | 3 次（75s / 101s / 66s） |
+| ≥120s | 0 次 |
+| ≥240s | 0 次（前台预算上界 300s） |
+| 显式 `background=true` | 1 次 |
+| `host_background_job` 调用 | 0 次 |
+| `timeout_seconds` 分布 | 空（默认 300s）763、60s 92、90s 82、300s 1 |
+
+结论：实际使用中前台命令几乎不接近 300s 预算，历史 0 次因前台超时被杀；自动转后台
+收益低，而“自动交接”需要改 `/exec_stream`（超时不杀、把 Popen/reader/输出缓冲移交后台
+任务表），触及历史上最脆弱的双 reader/PIPE 并发层，风险大于收益。**决定暂不实现**，
+保留显式 `background=true` / `host_background_job` 路径。
+
+复查条件（满足任一再立项）：管理端「运行时诊断」中 `os_terminal` 超时 ≥5 次/周，
+或超时率 ≥1%；或有明确业务场景需要“未预判到长任务也不被杀”。

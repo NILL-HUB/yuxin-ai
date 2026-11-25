@@ -1075,3 +1075,25 @@ def test_stream_exec_can_be_killed_by_preassigned_task_id(tmp_path, monkeypatch)
     assert result["value"]["cancelled"] is True
     assert result["value"]["ok"] is False
     assert any(frame.get("type") == "result" for frame in frames)
+
+
+def test_stream_exec_requires_server_provided_task_id(tmp_path, monkeypatch):
+    """新协议不留旧客户端兼容：缺 task_id 直接拒绝，不生成临时句柄。"""
+    from scripts.os_automation_worker import _exec_stream_operation
+
+    monkeypatch.setenv("OS_AUTOMATION_SAFE_ROOT", str(tmp_path))
+    frames = []
+
+    result = _exec_stream_operation(
+        {
+            "command": "echo hi",
+            "shell": _native_shell(),
+            "working_dir": str(tmp_path),
+            "timeout_seconds": 30,
+        },
+        frames.append,
+    )
+
+    assert result["ok"] is False
+    assert result["error_code"] == "task_id_required"
+    assert frames == []

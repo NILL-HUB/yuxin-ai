@@ -394,15 +394,16 @@ def stream_host_worker(
 ) -> dict[str, Any]:
     """流式调用 worker 的 NDJSON 端点，逐帧回调并返回最终 result 帧。
 
-    返回 dict 语义（调用方必须区分，避免重复执行副作用）：
-    - 成功：与 ``/exec`` 同形的最终结果（ok/exit_code/stdout/stderr/changes…）；
-    - ``fallback: "exec"``：本次**未开始执行**（旧桥无该路由 / 网关模式 / 连接失败），
-      调用方应回退 ``call_host_worker`` 的非流式调用；
-    - 其他 ``ok: False``：执行已开始但流中断——**禁止回退重跑**（命令可能已在
-      用户机器上执行完成），把错误如实返回给模型/用户。
+    协议要求（新系统不保留旧 worker 兼容层）：
+    - 请求体必须携带服务端预生成的 ``task_id``；
+    - ``start`` 帧必须回传同一 ``task_id``（停止句柄已登记）；
+    - 非 NDJSON / 缺 ``task_id`` / 流未返回任何帧 → 明确报错，**不回退、不重跑**
+      （回退重跑可能重复执行命令，副作用不可控）。
 
-    设备网关（Redis 请求/响应）不支持流式：``gateway_mode=prefer`` 时直接返回
-    fallback，由调用方走非流式路径，保证能力降级而不是报错。
+    返回 dict 语义（调用方必须区分）：
+    - 成功：与 ``/exec`` 同形的最终结果（ok/exit_code/stdout/stderr/changes…）；
+    - ``fallback: "exec"`` **仅用于设备网关模式**（Redis 请求/响应无法承载 NDJSON）；
+    - 其他 ``ok: False``：执行已开始或协议不匹配，禁止回退重跑。
     """
     payload = _inject_session_scopes(payload)
     if _resolve_gateway_mode() == "prefer":
@@ -416,7 +417,7 @@ def stream_host_worker(
         unavailable_error=unavailable_error,
     )
     if isinstance(target, dict):
-        return {**target, "fallback": "exec"}
+        return target
     url, token = target
     # 停止协议：服务端预生成 task_id 随请求下发；用户点停止时调用 /exec_kill，
     # 设备端据此杀掉整棵进程树（不依赖流是否还在读）。
@@ -459,10 +460,15 @@ def stream_host_worker(
             register_tool_cancel_handler(abort_handler)
             content_type = str(response.headers.get("Content-Type") or "").lower()
             if "ndjson" not in content_type:
-                # 旧桥/旧 worker 对未知路由返回 JSON（404/错误）：命令未执行，可安全回退
-                return {"ok": False, "error": "streaming_not_supported", "fallback": "exec"}
+                # 非流式响应 = worker 未实现停止协议：明确失败，不回退执行第二遍
+                return {
+                    "ok": False,
+                    "error": f"{error_prefix}：设备端 worker 未实现流式停止协议，请升级桌面端",
+                    "error_code": "worker_protocol_mismatch",
+                }
             from internal.core.agent.tool_runtime import is_tool_cancelled
 
+            protocol_error = ""
             for raw_line in response:
                 if is_tool_cancelled():
                     # 用户停止：关闭流并返回明确结果；命令可能已执行，不能自动重跑
@@ -480,10 +486,21 @@ def stream_host_worker(
                     continue
                 if not isinstance(frame, dict):
                     continue
-                if str(frame.get("type") or "") == "result":
+                frame_type = str(frame.get("type") or "")
+                if frame_type == "result":
                     result = frame.get("result")
                     final = result if isinstance(result, dict) else None
                     continue
+                if frame_type == "start":
+                    frame_task_id = str(frame.get("task_id") or "")
+                    if frame_task_id != stream_task_id:
+                        protocol_error = (
+                            f"{error_prefix}：设备端 worker 未回传停止句柄（task_id 不匹配），"
+                            "请升级桌面端；命令可能已在执行"
+                        )
+                        if callable(close_stream):
+                            close_stream()
+                        break
                 started = True
                 try:
                     on_frame(frame)
@@ -491,14 +508,23 @@ def stream_host_worker(
                     pass
     except urllib.error.HTTPError as exc:
         if not started:
-            return {"ok": False, "error": f"streaming_http_{exc.code}", "fallback": "exec"}
+            hint = "（worker 未实现流式停止协议）" if exc.code in (404, 405) else ""
+            return {
+                "ok": False,
+                "error": f"{error_prefix}：流式执行启动失败 HTTP {exc.code}{hint}",
+                "error_code": "worker_protocol_mismatch" if exc.code in (404, 405) else "stream_http_error",
+            }
         return {
             "ok": False,
             "error": f"{error_prefix}（增量输出中断，命令可能已执行）: HTTP {exc.code}",
         }
     except Exception as exc:  # noqa: BLE001 - 连接/读取异常按中断处理
         if not started:
-            return {"ok": False, "error": f"{error_prefix}: {exc}", "fallback": "exec"}
+            return {
+                "ok": False,
+                "error": f"{error_prefix}：流式执行启动失败（{exc}）",
+                "error_code": "stream_start_failed",
+            }
         return {
             "ok": False,
             "error": f"{error_prefix}（增量输出中断，命令可能已在用户机器上执行完成）: {exc}",
@@ -509,8 +535,18 @@ def stream_host_worker(
 
             unregister_tool_cancel_handler(abort_handler)
 
+    if protocol_error:
+        return {
+            "ok": False,
+            "error": protocol_error,
+            "error_code": "worker_protocol_mismatch",
+        }
     if final is None:
         if not started:
-            return {"ok": False, "error": "streaming_no_result", "fallback": "exec"}
+            return {
+                "ok": False,
+                "error": f"{error_prefix}：流式执行未返回任何帧（worker 协议不匹配或连接中断）",
+                "error_code": "stream_no_frames",
+            }
         return {"ok": False, "error": f"{error_prefix}：增量流已结束但未收到最终结果"}
     return final

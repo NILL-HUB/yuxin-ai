@@ -118,13 +118,22 @@ def _patch_stream_target(monkeypatch, worker_client):
     )
 
 
+def _patch_stream_task_id(monkeypatch, worker_client, task_id="task-test-1"):
+    class _FakeUUID:
+        hex = task_id
+
+    monkeypatch.setattr(worker_client.uuid, "uuid4", lambda: _FakeUUID())
+    return task_id
+
+
 def test_stream_host_worker_forwards_frames_and_returns_final_result(monkeypatch):
     """NDJSON 流：start/stdout/stderr 逐帧回调，result 帧作为最终工具结果返回。"""
     from internal.core.tools.builtin_tools.providers import worker_client
 
     _patch_stream_target(monkeypatch, worker_client)
+    task_id = _patch_stream_task_id(monkeypatch, worker_client)
     lines = [
-        _ndjson({"type": "start", "command": "echo hi", "cwd": "D:/w", "shell": "gitbash"}),
+        _ndjson({"type": "start", "task_id": task_id, "command": "echo hi", "cwd": "D:/w", "shell": "gitbash"}),
         _ndjson({"type": "stdout", "data": "hi\n"}),
         _ndjson({"type": "stderr", "data": "warn\n"}),
         _ndjson({"type": "result", "result": {"ok": True, "exit_code": 0, "stdout": "hi\n"}}),
@@ -145,8 +154,8 @@ def test_stream_host_worker_forwards_frames_and_returns_final_result(monkeypatch
     assert [frame["type"] for frame in frames] == ["start", "stdout", "stderr"]
 
 
-def test_stream_host_worker_falls_back_only_when_command_never_started(monkeypatch):
-    """旧桥返回 JSON（无 NDJSON）→ 命令未执行，允许回退非流式。"""
+def test_stream_host_worker_rejects_non_streaming_worker_without_reexec(monkeypatch):
+    """非流式 worker 属于协议不匹配：明确失败，不回退重跑（新系统不留旧桥兼容）。"""
     from internal.core.tools.builtin_tools.providers import worker_client
 
     _patch_stream_target(monkeypatch, worker_client)
@@ -163,8 +172,33 @@ def test_stream_host_worker_falls_back_only_when_command_never_started(monkeypat
     result = worker_client.stream_host_worker({"requester": "acc-1"}, on_frame=frames.append)
 
     assert result["ok"] is False
-    assert result["fallback"] == "exec"
+    assert "fallback" not in result
+    assert result["error_code"] == "worker_protocol_mismatch"
     assert frames == []
+
+
+def test_stream_host_worker_rejects_missing_task_id_echo(monkeypatch):
+    """start 帧未回传停止句柄 → 协议不匹配，绝不假装可停止。"""
+    from internal.core.tools.builtin_tools.providers import worker_client
+
+    _patch_stream_target(monkeypatch, worker_client)
+    _patch_stream_task_id(monkeypatch, worker_client)
+    lines = [
+        _ndjson({"type": "start", "command": "echo hi"}),
+        _ndjson({"type": "stdout", "data": "hi\n"}),
+        _ndjson({"type": "result", "result": {"ok": True, "exit_code": 0, "stdout": "hi\n"}}),
+    ]
+    monkeypatch.setattr(
+        worker_client.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _FakeStreamResponse(lines),
+    )
+
+    result = worker_client.stream_host_worker({"requester": "acc-1"}, on_frame=lambda _f: None)
+
+    assert result["ok"] is False
+    assert result["error_code"] == "worker_protocol_mismatch"
+    assert "fallback" not in result
 
 
 def test_stream_host_worker_does_not_fallback_after_stream_started(monkeypatch):
@@ -172,8 +206,9 @@ def test_stream_host_worker_does_not_fallback_after_stream_started(monkeypatch):
     from internal.core.tools.builtin_tools.providers import worker_client
 
     _patch_stream_target(monkeypatch, worker_client)
+    task_id = _patch_stream_task_id(monkeypatch, worker_client)
     lines = [
-        _ndjson({"type": "start", "command": "npm install"}),
+        _ndjson({"type": "start", "task_id": task_id, "command": "npm install"}),
         _ndjson({"type": "stdout", "data": "installing...\n"}),
         _ndjson({"type": "stdout", "data": "still running\n"}),
     ]
