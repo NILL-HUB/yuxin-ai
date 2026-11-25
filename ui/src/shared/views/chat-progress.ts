@@ -32,6 +32,16 @@ export type GroupedProgress = {
   agentCards: ChatAgentCardData[]
 }
 
+const STATUS_RANK: Record<string, number> = {
+  pending: 0,
+  running: 1,
+  success: 2,
+  error: 2,
+  cancelled: 2,
+}
+
+const statusRank = (status?: string) => STATUS_RANK[String(status || '')] ?? 0
+
 /** 同一 event_id 的字段级合并：后到事件只覆盖它实际携带的字段。 */
 export const mergeProgressPayload = (
   previous: TaskProgressPayload,
@@ -51,6 +61,27 @@ export const mergeProgressPayload = (
   const nextRevision = Number(next.narration?.revision || 0)
   if (next.narration && previousRevision > nextRevision) {
     merged.narration = previous.narration
+  }
+  // 终态优先：历史落库行可能乱序（success 在前、重复的 running 行在后），
+  // 按 position 后写会覆盖成 running，刷新后卡片永远转圈。已成功的步骤不得被
+  // 迟到的 running/pending 覆盖。
+  if (statusRank(previous.status) > statusRank(merged.status)) {
+    merged.status = previous.status
+  }
+  if (
+    previous.narration &&
+    statusRank(previous.narration.status) > statusRank(merged.narration?.status)
+  ) {
+    merged.narration = { ...(merged.narration || {}), status: previous.narration.status }
+  }
+  if (Array.isArray(previous.steps) && Array.isArray(merged.steps)) {
+    merged.steps = merged.steps.map((step, index) => {
+      const prev = previous.steps?.[index]
+      if (prev && statusRank(prev.status) > statusRank(step?.status)) {
+        return { ...step, status: prev.status }
+      }
+      return step
+    })
   }
   return merged
 }

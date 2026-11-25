@@ -162,4 +162,14 @@ describe('chat-progress 数据装配', () => {
 
     expect(grouped.agentCards.map((card) => card.status)).toEqual(['cancelled', 'cancelled'])
   })
+
+  it('keeps terminal status when a duplicate running row arrives later (history out of order)', () => {
+    const entries = collectProgressEntries([
+      progressThought('tool-1', { stage: 'tool', status: 'success', tool_label: '网页内容提取' }, 1),
+      progressThought('tool-1', { stage: 'tool', status: 'running', tool_label: '网页内容提取' }, 2),
+    ])
+
+    expect(entries).toHaveLength(1)
+    expect(entries[0].payload.status).toBe('success')
+  })
 })
