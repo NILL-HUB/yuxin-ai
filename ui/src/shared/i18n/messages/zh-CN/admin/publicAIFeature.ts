@@ -1,5 +1,10 @@
 export default  {
       title: '公共 AI 功能配置',
+      nav: {
+        searchPlaceholder: '搜索功能（名称 / 描述 / 键）',
+        searching: '搜索结果 {count} 项',
+        noResults: '没有匹配的功能，换个关键词试试',
+      },
       description:
         '管理平台侧发起的、用户不承担成本的 AI 调用（图标生成、记忆巩固、意图识别等）所使用的模型。未配置时按回退档位自动选择模型池中的模型。',
       billable: '扣用户额度',

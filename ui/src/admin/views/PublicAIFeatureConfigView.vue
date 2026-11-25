@@ -13,6 +13,9 @@ import {
   type BatchBindResult,
 } from '@/admin/services/admin-public-ai-feature'
 import { getErrorMessage } from '@/shared/utils/error'
+import AdminGroupedShell from '@/admin/components/AdminGroupedShell.vue'
+import AppButton from '@/shared/components/AppButton.vue'
+import AppTag from '@/shared/components/AppTag.vue'
 
 const { t } = useI18n()
 
@@ -32,10 +35,57 @@ const editForm = ref({
   billable: false,
 })
 
-const categoryFilter = ref('')
-const filteredFeatures = computed(() => {
-  if (!categoryFilter.value) return features.value
-  return features.value.filter(f => f.feature_category === categoryFilter.value)
+// 2026-11-26 重设计：几十个 feature 一列堆叠「找一个要滑很久」。改用左侧分类
+// 导航 + 搜索（复用 AdminGroupedShell），默认「全部」两列网格。
+const activeCategory = ref('all')
+const featureQuery = ref('')
+const featureSearching = computed(() => featureQuery.value.trim().length > 0)
+
+const featureGroups = computed(() => {
+  const counts = new Map<string, number>()
+  for (const feature of features.value) {
+    const key = feature.feature_category || 'general'
+    counts.set(key, (counts.get(key) || 0) + 1)
+  }
+  const groups = [
+    { key: 'all', label: t('admin.publicAIFeature.categories.all'), count: features.value.length },
+  ]
+  for (const category of categories.value) {
+    if (!category.value) continue
+    const count = counts.get(category.value) || 0
+    if (count > 0) {
+      groups.push({ key: category.value, label: category.label, count })
+    }
+  }
+  return groups
+})
+
+const featureSearchResults = computed(() => {
+  const query = featureQuery.value.trim().toLowerCase()
+  if (!query) return []
+  return features.value
+    .filter((feature) => {
+      const haystack = [
+        feature.feature_name,
+        feature.feature_key,
+        feature.feature_description || '',
+        categoryLabel(feature.feature_category),
+      ]
+        .join(' ')
+        .toLowerCase()
+      return haystack.includes(query)
+    })
+    .map((feature) => ({ key: feature.feature_key, label: feature.feature_name }))
+})
+
+const visibleFeatures = computed(() => {
+  const query = featureQuery.value.trim().toLowerCase()
+  if (query) {
+    const hits = new Set(featureSearchResults.value.map((item) => item.key))
+    return features.value.filter((feature) => hits.has(feature.feature_key))
+  }
+  if (activeCategory.value === 'all') return features.value
+  return features.value.filter((feature) => feature.feature_category === activeCategory.value)
 })
 
 const categories = computed(() => [
@@ -290,76 +340,91 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="p-6">
-    <div class="flex items-center justify-between mb-4">
-      <h1 class="text-2xl font-bold">{{ t('admin.publicAIFeature.title') }}</h1>
-      <div class="flex items-center gap-2">
-        <button
-          class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 text-sm"
-          @click="openBatchModal"
-        >
-          {{ t('admin.publicAIFeature.batchBindBtn') }}
-        </button>
-        <select v-model="categoryFilter" class="border rounded px-3 py-2 text-sm">
-          <option v-for="c in categories" :key="c.value" :value="c.value">{{ c.label }}</option>
-        </select>
-      </div>
-    </div>
+  <AdminGroupedShell
+    :groups="featureGroups"
+    :active-key="activeCategory"
+    v-model:search-query="featureQuery"
+    :searching="featureSearching"
+    :results="featureSearchResults"
+    :search-placeholder="t('admin.publicAIFeature.nav.searchPlaceholder')"
+    :searching-text="
+      t('admin.publicAIFeature.nav.searching', { count: featureSearchResults.length })
+    "
+    :no-results-text="t('admin.publicAIFeature.nav.noResults')"
+    @select="activeCategory = $event"
+  >
+    <template #title>
+      <p class="page-kicker">Public AI</p>
+      <h2>{{ t('admin.publicAIFeature.title') }}</h2>
+    </template>
+    <template #actions>
+      <AppButton variant="primary" size="small" @click="openBatchModal">
+        {{ t('admin.publicAIFeature.batchBindBtn') }}
+      </AppButton>
+    </template>
 
-    <p class="text-gray-600 mb-6 text-sm">{{ t('admin.publicAIFeature.description') }}</p>
+    <p class="page-desc">{{ t('admin.publicAIFeature.description') }}</p>
 
-    <div v-if="loading" class="text-center py-8 text-gray-500">{{ t('common.loading') }}</div>
+    <div v-if="loading" class="feature-loading">{{ t('common.loading') }}</div>
 
-    <div v-else class="space-y-3">
-      <div v-for="feature in filteredFeatures" :key="feature.feature_key"
-           class="border rounded-lg p-4 hover:shadow-sm transition-shadow">
-        <div class="flex items-start justify-between">
-          <div class="flex-1">
-            <!-- 主标题：中文名 -->
-            <div class="flex items-center gap-2 mb-1">
-              <span class="font-medium text-base">{{ feature.feature_name }}</span>
-              <span class="text-xs px-2 py-0.5 bg-gray-100 rounded">{{ categoryLabel(feature.feature_category) }}</span>
-              <span class="text-xs px-2 py-0.5 bg-blue-50 text-blue-600 rounded">{{ modelTypeLabel(feature.model_type) }}</span>
-              <span v-if="feature.billable" class="text-xs px-2 py-0.5 bg-amber-50 text-amber-700 rounded">{{ t('admin.publicAIFeature.billable') }}</span>
-              <span v-else class="text-xs px-2 py-0.5 bg-gray-100 text-gray-500 rounded">{{ t('admin.publicAIFeature.systemBorne') }}</span>
-              <span v-if="feature.enabled" class="text-xs px-2 py-0.5 bg-green-100 text-green-700 rounded">{{ t('common.enabled') }}</span>
-              <span v-else class="text-xs px-2 py-0.5 bg-red-100 text-red-700 rounded">{{ t('common.disabled') }}</span>
-            </div>
-            <!-- 说明描述 -->
-            <div v-if="feature.feature_description" class="text-sm text-gray-600 mb-1">{{ feature.feature_description }}</div>
-            <!-- 功能键灰色小字 + 绑定模型 -->
-            <div class="flex items-center gap-4 text-sm text-gray-400 mt-1">
-              <span class="font-mono text-xs">{{ feature.feature_key }}</span>
-            </div>
-            <div class="text-sm mt-2">
-              <span class="text-gray-500">{{ t('admin.publicAIFeature.boundModel') }}:</span>
-              <span v-if="feature.model_config_id" class="ml-2 text-gray-800">{{ getModelLabel(feature.model_config_id) }}</span>
-              <span v-else class="ml-2 text-gray-400">{{ t('admin.publicAIFeature.unbound') }}（{{ t('admin.publicAIFeature.useFallback') }}: {{ tierLabel(feature.fallback_tier) }}）</span>
-            </div>
-            <!-- 最后调用时间：帮助管理员识别未使用的配置 -->
-            <div class="text-xs text-gray-400 mt-1">
-              <span>{{ t('admin.publicAIFeature.lastCalledAt') }}:</span>
-              <span v-if="feature.last_called_at" class="ml-1">{{ formatLastCalled(feature.last_called_at) }}</span>
-              <span v-else class="ml-1 text-gray-300">{{ t('admin.publicAIFeature.neverCalled') }}</span>
-            </div>
+    <div v-else class="feature-grid">
+      <article v-for="feature in visibleFeatures" :key="feature.feature_key" class="feature-card">
+        <header class="feature-head">
+          <div class="feature-title">
+            <span class="feature-name">{{ feature.feature_name }}</span>
+            <AppTag size="small" variant="neutral">{{ categoryLabel(feature.feature_category) }}</AppTag>
+            <AppTag size="small" variant="info">{{ modelTypeLabel(feature.model_type) }}</AppTag>
+            <AppTag size="small" :variant="feature.billable ? 'warning' : 'neutral'">
+              {{
+                feature.billable
+                  ? t('admin.publicAIFeature.billable')
+                  : t('admin.publicAIFeature.systemBorne')
+              }}
+            </AppTag>
+            <AppTag size="small" :variant="feature.enabled ? 'success' : 'danger'">
+              {{ feature.enabled ? t('common.enabled') : t('common.disabled') }}
+            </AppTag>
           </div>
-          <button class="text-blue-600 hover:underline text-sm ml-4 shrink-0"
-                  @click="startEdit(feature)">
+          <AppButton variant="text" size="mini" @click="startEdit(feature)">
             {{ t('common.edit') }}
-          </button>
+          </AppButton>
+        </header>
+
+        <p v-if="feature.feature_description" class="feature-desc">
+          {{ feature.feature_description }}
+        </p>
+
+        <div class="feature-meta">
+          <span class="feature-key">{{ feature.feature_key }}</span>
+          <span>
+            {{ t('admin.publicAIFeature.boundModel') }}：
+            <strong v-if="feature.model_config_id">{{ getModelLabel(feature.model_config_id) }}</strong>
+            <span v-else class="is-muted">
+              {{ t('admin.publicAIFeature.unbound') }}（{{ t('admin.publicAIFeature.useFallback') }}:
+              {{ tierLabel(feature.fallback_tier) }}）
+            </span>
+          </span>
+          <span class="is-muted">
+            {{ t('admin.publicAIFeature.lastCalledAt') }}：
+            {{
+              feature.last_called_at
+                ? formatLastCalled(feature.last_called_at)
+                : t('admin.publicAIFeature.neverCalled')
+            }}
+          </span>
         </div>
-      </div>
+      </article>
     </div>
 
-    <!-- 编辑弹层 -->
+<!-- 编辑弹层 -->
     <div v-if="editingKey" class="fixed inset-0 bg-black/40 flex items-center justify-center z-50" @click.self="cancelEdit">
-      <div class="bg-white rounded-lg p-6 w-[480px]">
+      <div class="modal-panel w-[480px]">
         <h2 class="text-xl font-bold mb-4">{{ t('admin.publicAIFeature.edit') }}</h2>
         <div class="space-y-4">
           <!-- 绑定模型下拉框 -->
           <div>
             <label class="block text-sm font-medium mb-1">{{ t('admin.publicAIFeature.boundModel') }}</label>
-            <div class="text-xs text-gray-500 mb-2">
+            <div class="text-xs text-[var(--aicss-muted)] mb-2">
               {{ t('admin.publicAIFeature.modelTypeLabel') }}:
               <span class="font-medium">{{ modelTypeLabel(editingFeature?.model_type || 'chat') }}</span>
             </div>
@@ -367,7 +432,7 @@ onMounted(() => {
               <option value="">{{ t('admin.publicAIFeature.unbound') }}（{{ t('admin.publicAIFeature.useFallback') }}）</option>
               <option v-for="m in editModels" :key="m.id" :value="m.id">{{ m.label }}</option>
             </select>
-            <p class="text-xs text-gray-400 mt-1">{{ t('admin.publicAIFeature.boundModelHint') }}</p>
+            <p class="text-xs text-[var(--aicss-muted)] mt-1">{{ t('admin.publicAIFeature.boundModelHint') }}</p>
           </div>
           <!-- 降级档位 -->
           <div>
@@ -375,24 +440,24 @@ onMounted(() => {
             <select v-model="editForm.fallback_tier" class="w-full border rounded px-3 py-2">
               <option v-for="tier in fallbackTiers" :key="tier.value" :value="tier.value">{{ tier.label }}</option>
             </select>
-            <p class="text-xs text-gray-400 mt-1">{{ t('admin.publicAIFeature.fallbackTierHint') }}</p>
+            <p class="text-xs text-[var(--aicss-muted)] mt-1">{{ t('admin.publicAIFeature.fallbackTierHint') }}</p>
           </div>
           <!-- 计费模式：系统承担 / 扣用户额度 -->
           <div>
             <label class="block text-sm font-medium mb-1">{{ t('admin.publicAIFeature.billingMode') }}</label>
             <div class="flex gap-3">
               <label class="flex-1 flex items-center gap-2 border rounded px-3 py-2 cursor-pointer transition-colors"
-                     :class="editForm.billable ? 'border-gray-200 bg-white' : 'border-blue-400 bg-blue-50'">
+                     :class="editForm.billable ? 'border-gray-200 bg-[var(--aicss-surface)]' : 'border-blue-400 bg-blue-50'">
                 <input type="radio" :value="false" v-model="editForm.billable" />
                 <span class="text-sm">{{ t('admin.publicAIFeature.systemBorne') }}</span>
               </label>
               <label class="flex-1 flex items-center gap-2 border rounded px-3 py-2 cursor-pointer transition-colors"
-                     :class="editForm.billable ? 'border-amber-400 bg-amber-50' : 'border-gray-200 bg-white'">
+                     :class="editForm.billable ? 'border-amber-400 bg-[color-mix(in_srgb,var(--aicss-accent)_10%,transparent)]' : 'border-gray-200 bg-[var(--aicss-surface)]'">
                 <input type="radio" :value="true" v-model="editForm.billable" />
                 <span class="text-sm">{{ t('admin.publicAIFeature.billable') }}</span>
               </label>
             </div>
-            <p class="text-xs text-gray-400 mt-1">{{ t('admin.publicAIFeature.billingModeHint') }}</p>
+            <p class="text-xs text-[var(--aicss-muted)] mt-1">{{ t('admin.publicAIFeature.billingModeHint') }}</p>
           </div>
           <!-- 开关 -->
           <div>
@@ -400,11 +465,11 @@ onMounted(() => {
               <input type="checkbox" v-model="editForm.enabled" />
               <span class="text-sm font-medium">{{ t('common.enabled') }}</span>
             </label>
-            <p class="text-xs text-gray-400 mt-1">{{ t('admin.publicAIFeature.enabledHint') }}</p>
+            <p class="text-xs text-[var(--aicss-muted)] mt-1">{{ t('admin.publicAIFeature.enabledHint') }}</p>
           </div>
         </div>
         <div class="flex justify-end gap-3 mt-6">
-          <button class="px-4 py-2 border rounded hover:bg-gray-50" @click="cancelEdit">{{ t('common.cancel') }}</button>
+          <button class="px-4 py-2 border rounded hover:bg-[var(--aicss-surface-2,var(--aicss-surface))]" @click="cancelEdit">{{ t('common.cancel') }}</button>
           <button class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
                   :disabled="saving" @click="saveFeature">
             {{ saving ? t('common.saving') : t('common.save') }}
@@ -415,9 +480,9 @@ onMounted(() => {
 
     <!-- 一键配置弹层：按模型类型批量绑定目标模型 -->
     <div v-if="batchModalVisible" class="fixed inset-0 bg-black/40 flex items-center justify-center z-50" @click.self="batchModalVisible = false">
-      <div class="bg-white rounded-lg p-6 w-[620px] max-h-[85vh] overflow-y-auto">
+      <div class="modal-panel w-[620px] max-h-[85vh] overflow-y-auto">
         <h2 class="text-xl font-bold mb-1">{{ t('admin.publicAIFeature.batchBindBtn') }}</h2>
-        <p class="text-sm text-gray-500 mb-4">{{ t('admin.publicAIFeature.batchBindDesc') }}</p>
+        <p class="text-sm text-[var(--aicss-muted)] mb-4">{{ t('admin.publicAIFeature.batchBindDesc') }}</p>
 
         <div class="space-y-4">
           <!-- 模型类型 -->
@@ -430,7 +495,7 @@ onMounted(() => {
             >
               <option v-for="type in BATCH_TYPE_OPTIONS" :key="type" :value="type">{{ modelTypeLabel(type) }}</option>
             </select>
-            <p class="text-xs text-gray-400 mt-1">{{ t('admin.publicAIFeature.batchTypeHint') }}</p>
+            <p class="text-xs text-[var(--aicss-muted)] mt-1">{{ t('admin.publicAIFeature.batchTypeHint') }}</p>
           </div>
           <!-- 目标模型（模型池按类型过滤） -->
           <div>
@@ -445,7 +510,7 @@ onMounted(() => {
             </select>
             <div class="flex items-center gap-2 mt-2">
               <button
-                class="px-3 py-1.5 text-sm border border-blue-600 text-blue-600 rounded hover:bg-blue-50 disabled:opacity-50"
+                class="px-3 py-1.5 text-sm border border-blue-600 text-[var(--aicss-accent)] rounded hover:bg-blue-50 disabled:opacity-50"
                 :disabled="batchPreviewing || !batchForm.model_config_id"
                 @click="loadBatchPreview"
               >
@@ -459,46 +524,46 @@ onMounted(() => {
             <select v-model="batchForm.fallback_tier" class="w-full border rounded px-3 py-2">
               <option v-for="tier in fallbackTiers" :key="tier.value" :value="tier.value">{{ tier.label }}</option>
             </select>
-            <p class="text-xs text-gray-400 mt-1">{{ t('admin.publicAIFeature.batchTierHint') }}</p>
+            <p class="text-xs text-[var(--aicss-muted)] mt-1">{{ t('admin.publicAIFeature.batchTierHint') }}</p>
           </div>
 
           <!-- 受影响功能清单预览 -->
-          <div v-if="batchPreview" class="border rounded-lg bg-gray-50 p-3">
+          <div v-if="batchPreview" class="border rounded-lg bg-[var(--aicss-surface-2,var(--aicss-surface))] p-3">
             <div class="flex items-center justify-between mb-2">
               <span class="text-sm font-medium">{{ t('admin.publicAIFeature.batchAffectedTitle', { count: batchPreview.items.length }) }}</span>
-              <span v-if="batchPreview.skipped > 0" class="text-xs text-gray-400">
+              <span v-if="batchPreview.skipped > 0" class="text-xs text-[var(--aicss-muted)]">
                 {{ t('admin.publicAIFeature.batchSkipped', { count: batchPreview.skipped }) }}
               </span>
             </div>
-            <div class="max-h-48 overflow-y-auto border rounded bg-white">
+            <div class="max-h-48 overflow-y-auto border rounded bg-[var(--aicss-surface)]">
               <table class="w-full text-xs">
-                <thead class="bg-gray-100 sticky top-0">
+                <thead class="bg-[var(--aicss-surface-2,var(--aicss-surface))] sticky top-0">
                   <tr>
-                    <th class="text-left px-2 py-1.5 font-medium text-gray-500">{{ t('admin.publicAIFeature.columns.name') }}</th>
-                    <th class="text-left px-2 py-1.5 font-medium text-gray-500">{{ t('admin.publicAIFeature.featureKeyLabel') }}</th>
-                    <th class="text-left px-2 py-1.5 font-medium text-gray-500">{{ t('admin.publicAIFeature.fallbackTier') }}</th>
+                    <th class="text-left px-2 py-1.5 font-medium text-[var(--aicss-muted)]">{{ t('admin.publicAIFeature.columns.name') }}</th>
+                    <th class="text-left px-2 py-1.5 font-medium text-[var(--aicss-muted)]">{{ t('admin.publicAIFeature.featureKeyLabel') }}</th>
+                    <th class="text-left px-2 py-1.5 font-medium text-[var(--aicss-muted)]">{{ t('admin.publicAIFeature.fallbackTier') }}</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="item in batchPreview.items" :key="item.feature_key" class="border-t border-gray-100">
                     <td class="px-2 py-1.5">{{ item.feature_name }}</td>
-                    <td class="px-2 py-1.5 font-mono text-gray-400">{{ item.feature_key }}</td>
+                    <td class="px-2 py-1.5 font-mono text-[var(--aicss-muted)]">{{ item.feature_key }}</td>
                     <td class="px-2 py-1.5">{{ tierLabel(item.fallback_tier) }}</td>
                   </tr>
                   <tr v-if="batchPreview.items.length === 0">
-                    <td colspan="3" class="px-2 py-3 text-center text-gray-400">{{ t('admin.publicAIFeature.batchNoAffected') }}</td>
+                    <td colspan="3" class="px-2 py-3 text-center text-[var(--aicss-muted)]">{{ t('admin.publicAIFeature.batchNoAffected') }}</td>
                   </tr>
                 </tbody>
               </table>
             </div>
-            <p v-if="batchPreview.model" class="text-xs text-gray-400 mt-2">
+            <p v-if="batchPreview.model" class="text-xs text-[var(--aicss-muted)] mt-2">
               {{ t('admin.publicAIFeature.batchTargetSummary', { model: batchPreview.model.provider + ' / ' + batchPreview.model.model_name }) }}
             </p>
           </div>
         </div>
 
         <div class="flex justify-end gap-3 mt-6">
-          <button class="px-4 py-2 border rounded hover:bg-gray-50" @click="batchModalVisible = false">{{ t('common.cancel') }}</button>
+          <button class="px-4 py-2 border rounded hover:bg-[var(--aicss-surface-2,var(--aicss-surface))]" @click="batchModalVisible = false">{{ t('common.cancel') }}</button>
           <button
             class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
             :disabled="batchSubmitting || !batchForm.model_config_id"
@@ -509,5 +574,105 @@ onMounted(() => {
         </div>
       </div>
     </div>
-  </div>
+  </AdminGroupedShell>
 </template>
+
+<style scoped>
+
+.page-kicker {
+  margin: 0;
+  color: var(--aicss-muted);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+h2 {
+  margin: 0;
+  color: var(--aicss-text);
+  font-size: 16px;
+}
+
+.page-desc {
+  margin: 0;
+  color: var(--aicss-muted);
+  font-size: 12.5px;
+}
+
+.feature-loading {
+  padding: 32px;
+  color: var(--aicss-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: 12px;
+}
+
+.feature-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--aicss-border);
+  border-radius: 14px;
+  background: var(--aicss-surface);
+}
+
+.feature-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.feature-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.feature-name {
+  color: var(--aicss-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.feature-desc {
+  margin: 0;
+  color: var(--aicss-muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.feature-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--aicss-text);
+  font-size: 12px;
+}
+
+.feature-key {
+  color: var(--aicss-muted);
+  font-family: var(--aicss-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+}
+
+.feature-meta .is-muted {
+  color: var(--aicss-muted);
+}
+
+.modal-panel {
+  border: 1px solid var(--aicss-border);
+  border-radius: 14px;
+  background: var(--aicss-surface);
+  color: var(--aicss-text);
+  padding: 20px;
+}
+</style>

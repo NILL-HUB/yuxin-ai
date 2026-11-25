@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import AdminGroupedShell from '@/admin/components/AdminGroupedShell.vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -824,6 +825,18 @@ const isSectionVisible = (key: GcfgSectionKey): boolean => {
   return Boolean(group && group.sections.includes(key))
 }
 
+const gcfgNavGroups = computed(() =>
+  GCFG_GROUPS.map((group) => ({
+    key: group.key,
+    label: t(group.labelKey),
+    count: group.sections.length,
+  })),
+)
+
+const gcfgSearchResults = computed(() =>
+  matchedSections.value.map((key) => ({ key, label: sectionTitle(key) })),
+)
+
 const selectGroup = (key: string) => {
   activeGroup.value = key
   sectionQuery.value = ''
@@ -841,62 +854,30 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="gcfg">
-    <aside class="gcfg-nav">
-      <label class="gcfg-search">
-        <icon-search />
-        <input
-          v-model="sectionQuery"
-          type="search"
-          :placeholder="t('admin.globalControlConfig.nav.searchPlaceholder')"
-        />
-      </label>
-      <nav class="gcfg-nav-list">
-        <template v-if="!searching">
-          <button
-            v-for="group in GCFG_GROUPS"
-            :key="group.key"
-            type="button"
-            class="gcfg-nav-item"
-            :class="{ 'is-active': activeGroup === group.key }"
-            @click="selectGroup(group.key)"
-          >
-            <span>{{ t(group.labelKey) }}</span>
-            <span class="gcfg-nav-count">{{ group.sections.length }}</span>
-          </button>
-        </template>
-        <template v-else>
-          <p class="gcfg-nav-caption">
-            {{ t('admin.globalControlConfig.nav.searching', { count: matchedSections.length }) }}
-          </p>
-          <button
-            v-for="key in matchedSections"
-            :key="key"
-            type="button"
-            class="gcfg-nav-item gcfg-nav-item--result"
-            @click="sectionQuery = ''"
-          >
-            {{ sectionTitle(key) }}
-          </button>
-        </template>
-      </nav>
-    </aside>
+  <AdminGroupedShell
+    :groups="gcfgNavGroups"
+    :active-key="activeGroup"
+    v-model:search-query="sectionQuery"
+    :searching="searching"
+    :results="gcfgSearchResults"
+    :search-placeholder="t('admin.globalControlConfig.nav.searchPlaceholder')"
+    :searching-text="
+      t('admin.globalControlConfig.nav.searching', { count: matchedSections.length })
+    "
+    :no-results-text="t('admin.globalControlConfig.nav.noResults')"
+    @select="selectGroup"
+  >
+    <template #title>
+      <p class="gcfg-kicker">Global Control</p>
+      <h2>{{ t('admin.globalControlConfig.title') }}</h2>
+    </template>
+    <template #actions>
+      <a-button type="primary" :loading="saving" @click="handleSave">
+        {{ t('admin.globalControlConfig.save') }}
+      </a-button>
+    </template>
 
-    <div class="gcfg-main">
-      <header class="gcfg-toolbar">
-        <div class="gcfg-toolbar-title">
-          <p class="gcfg-kicker">Global Control</p>
-          <h2>{{ t('admin.globalControlConfig.title') }}</h2>
-        </div>
-        <a-button type="primary" :loading="saving" @click="handleSave">
-          {{ t('admin.globalControlConfig.save') }}
-        </a-button>
-      </header>
-      <p class="gcfg-desc">{{ t('admin.globalControlConfig.description') }}</p>
-      <p v-if="searching && matchedSections.length === 0" class="gcfg-empty">
-        {{ t('admin.globalControlConfig.nav.noResults') }}
-      </p>
-
+    <p class="gcfg-desc">{{ t('admin.globalControlConfig.description') }}</p>
     <a-spin :loading="loading">
       <section
         v-show="isSectionVisible('proactiveStats')"
@@ -2005,129 +1986,11 @@ onMounted(() => {
         </a-button>
       </div>
     </a-spin>
-    </div>
-  </section>
+  </AdminGroupedShell>
 </template>
 
 <style scoped>
 /* 两栏：左侧分区导航（sticky）+ 右侧内容。全部走主题 token，暗色主题不刺眼。 */
-.gcfg {
-  display: grid;
-  grid-template-columns: 196px minmax(0, 1fr);
-  gap: 18px;
-  align-items: start;
-}
-
-.gcfg-nav {
-  position: sticky;
-  top: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--aicss-border);
-  border-radius: 14px;
-  background: var(--aicss-surface);
-}
-
-.gcfg-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border: 1px solid var(--aicss-border);
-  border-radius: 9px;
-  background: var(--aicss-surface-2, var(--aicss-surface));
-  color: var(--aicss-muted);
-}
-
-.gcfg-search input {
-  width: 100%;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--aicss-text);
-  font-size: 12px;
-}
-
-.gcfg-nav-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.gcfg-nav-caption {
-  margin: 2px 0 6px;
-  color: var(--aicss-muted);
-  font-size: 11px;
-}
-
-.gcfg-nav-item {
-  width: 100%;
-  padding: 7px 9px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--aicss-text);
-  font-size: 12.5px;
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-
-.gcfg-nav-item:hover {
-  background: color-mix(in srgb, var(--aicss-accent) 8%, transparent);
-}
-
-.gcfg-nav-item.is-active {
-  background: color-mix(in srgb, var(--aicss-accent) 14%, transparent);
-  color: var(--aicss-accent);
-  font-weight: 600;
-}
-
-.gcfg-nav-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.gcfg-nav-count {
-  color: var(--aicss-muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.gcfg-nav-item.is-active .gcfg-nav-count {
-  color: var(--aicss-accent);
-}
-
-.gcfg-nav-item--result {
-  color: var(--aicss-muted);
-}
-
-.gcfg-main {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-
-.gcfg-toolbar {
-  position: sticky;
-  top: 12px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  border: 1px solid var(--aicss-border);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--aicss-surface) 92%, transparent);
-  backdrop-filter: blur(6px);
-}
-
 .gcfg-kicker {
   margin: 0;
   color: var(--aicss-muted);
@@ -2136,26 +1999,10 @@ onMounted(() => {
   text-transform: uppercase;
 }
 
-.gcfg-toolbar-title h2 {
-  margin: 0;
-  color: var(--aicss-text);
-  font-size: 16px;
-}
-
 .gcfg-desc {
   margin: 0;
   color: var(--aicss-muted);
   font-size: 12.5px;
-}
-
-.gcfg-empty {
-  margin: 0;
-  padding: 24px;
-  border: 1px dashed var(--aicss-border);
-  border-radius: 12px;
-  color: var(--aicss-muted);
-  font-size: 13px;
-  text-align: center;
 }
 
 .config-card {

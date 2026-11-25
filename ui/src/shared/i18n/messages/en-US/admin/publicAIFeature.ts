@@ -1,5 +1,10 @@
 export default  {
       title: 'Public AI Feature Config',
+      nav: {
+        searchPlaceholder: 'Search features (name / description / key)',
+        searching: 'Search results: {count}',
+        noResults: 'No matching features — try another keyword',
+      },
       description:
         'Manage models for platform-side AI calls (icon generation, memory consolidation, intent recognition, etc.) whose costs are not borne by users. Falls back to the configured tier when unbound.',
       billable: 'User Billed',
