@@ -466,11 +466,12 @@ class ChatRunService:
         try:
             from internal.service.message_finalize_service import (
                 finalize_interrupted_message,
+                message_status_for_failure,
             )
 
             finalize_interrupted_message(
                 message_id=status.get("message_id"),
-                status_code=status_code,
+                status_code=message_status_for_failure(status_code, failure_kind),
                 error=error,
             )
         except Exception:  # noqa: BLE001 - 收尾失败不影响 run 终态

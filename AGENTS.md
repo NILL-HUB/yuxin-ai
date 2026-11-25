@@ -89,11 +89,23 @@
 
 - 新工具默认获得 `inline + 120s` 策略；网络/浏览器/沙箱/代码执行类自动 worker；
   渲染/口播/设备后台等长任务必须在 `tool_runtime` 的 `_NO_TIMEOUT_NAMES` 登记，**不得套前台硬顶**。
-- 超时/停止返回 `ToolTimeoutError` / `ToolCancelledError`：超时结果标 `uncertain`，
-  **禁止自动重试写操作**；取消必须经 `ChatRunService.request_cancel/force_finish` 的 CancelBus。
-- 新增工具必须能用 `python api/scripts/audit_tool_execution.py` 盘点出类别；不要另写一套
-  超时/取消包装。未迁移的工具（无自定义 HTTP/子进程超时）属于已知边界，逐步按
-  `docs/superpowers/plans/2026-11-25-tool-execution-runtime-and-run-finalization.md` 收编。
+- **执行契约落库**：每个工具的 `execution_mode / timeout_kind / timeout_ms /
+  cancellation_supported / max_concurrency` 由 admin `/admin/tool-governance` 编辑并审计；
+  运行时优先级为「admin 契约 > 工具 `timeout_seconds` > 名称/模块推断」。新增工具先用默认
+  推断能跑起来，需要特殊预算时由管理员在治理页覆盖，**禁止在工具里再写第二套超时/取消包装**。
+- 超时/停止返回 `ToolTimeoutError` / `ToolCancelledError`；并发满返回 `ToolConcurrencyError`
+  （本次未执行）。超时结果标 `uncertain`，**禁止自动重试写操作**；取消必须经
+  `ChatRunService.request_cancel/force_finish` 的 CancelBus（工具可用
+  `register_tool_cancel_handler` 注册句柄关闭/杀树回调）。
+- **子进程唯一出口** `internal/lib/process_runner.py`（进程组 + 超时杀树 + 停止联动 + 输出截断）；
+  `internal/` 内禁止裸 `subprocess.run/Popen`（迁移图运维脚本与 skills catalog 第三方脚本除外），
+  守卫为 `test/internal/core/agent/test_tool_runtime_contract.py`。
+- 新增工具必须能用 `python api/scripts/audit_tool_execution.py` 盘点出类别，并通过
+  `test_tool_execution_policy_audit.py`（名称唯一、字段合法、长任务无前台硬顶）。
+- **可观测**：工具耗时/超时/取消/并发拒绝写入 `internal/core/agent/tool_metrics.py`，
+  管理端「工具策略 → 运行时诊断」查看；排障先看该卡片与超时线程栈，再翻日志。
+- 用户可见终态：会话消息超时写 `TIMEOUT`（不是普通 error）；外部入口 run 失败同样补写
+  message 终态；工作流工具节点必须保留 Runtime 的超时/取消原文案。
 
 ## 任务完成前的接线审查（强制规则）
 

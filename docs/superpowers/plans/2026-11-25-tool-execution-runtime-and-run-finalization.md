@@ -1,9 +1,10 @@
 # 全量工具执行 Runtime 与 Run 终态收口（对照 ZCode 4.0 源码，v3）
 
-> 状态：**实施中（v3，2026-11-25）**——Wave 0-1 核心已完成（ToolRuntime/CancelBus/
-> 子代理 beat 巡检/停止级联/消息终态）；Wave 2 已落地统一 HttpClient（DNS 限时 + 总 deadline）
-> 并迁移 `web_extract` / 音频 / 风格学习 / 视觉 / 本机渲染等高风险抓取；剩余 requests provider
-> 迁移、每工具契约/admin 编辑、进程组/远程 cancel、全端终态矩阵、可观测与 CI 按计划继续。
+> 状态：**已落地（v3，2026-11-26）**——Wave 0–5 全部实施完成；唯一保留的偏差是
+> “Bash 超时自动转后台”没有做成自动重跑/进程交接，原因与替代路径见第十节。
+> 落地要点：单一 ToolRuntime + CancelBus（含 abort 回调关句柄）+ 工具执行契约落库并在
+> admin 工具治理页可编辑 + `process_runner` 进程组杀树 + 设备 `/exec_kill` 远程停止 +
+> 统一 HttpClient + 消息 timeout/stop/error 终态 + 工具指标与运行时诊断 + CI 守卫。
 > v1 只覆盖网络工具；v2 扩到全量但提出“通用进程隔离”；v3 对照 `zai-org/ZCode` 源码后
 > **否决通用进程隔离**，改为 ZCode 同款模型：单一 ToolExecutor + 每工具超时/取消声明 +
 > AbortSignal/CancelToken + 子进程杀树 + 后台任务 + 单一 Run 终态。
@@ -189,33 +190,33 @@ RunFinalizer：finish/force_finish/cleanup/异常 → 唯一终态入口
 
 ## 六、分波次落地
 
-**Wave 0：工具盘点 + 契约（不改行为）**
+**Wave 0：工具盘点 + 契约（不改行为）** ✅ 已落地（策略盘点脚本 + 契约字段 + admin 编辑）
 - 166 YAML/66 `_run` 全量清单：source_type、read_only/destructive/concurrent_safe、
   现有超时、取消能力、是否长任务；
 - `ToolContract` 模型 + YAML seed + DB 元数据 + admin 工具治理页字段；
 - 未声明工具默认串行 + 120s，并输出清单；
 - 产出 `docs/research/2026-11-25-tool-timeout-inventory.md`。
 
-**Wave 1：ToolExecutor 收编 + RunFinalizer + CancelBus + Subagent beat**
+**Wave 1：ToolExecutor 收编 + RunFinalizer + CancelBus + Subagent beat** ✅ 已落地
 - 所有 invoke 入口走 executor；统一权限/hook/事件/遥测顺序；
 - `RunFinalizer` 唯一终态；子代理 `host_epoch` + beat 巡检；
 - 验收：停止 ≤3s 终态；重启后 1 分钟无假 running。
 
-**Wave 2：HttpClient + 网络工具**
+**Wave 2：HttpClient + 网络工具** ✅ 已落地（24 个 requests provider 全部切换 http_compat）
 - 31 个网络文件迁移；禁止裸网络库；每个工具声明 timeout；
 - 验收：DNS 黑洞/慢速滴流/无限重定向都在 deadline 内返回。
 
-**Wave 3：ExecutionAdapter（子进程/远程/后台）**
+**Wave 3：ExecutionAdapter（子进程/远程/后台）** ✅ 已落地（自动转后台见第十节偏差 1）
 - skills/MCP/CLI/code exec/render：进程组 + 杀树 + 输出落文件；
 - Bash 类 auto-on-timeout 转后台（对齐 ZCode）；长任务 JobAdapter；
 - 设备/浏览器/沙箱：RemoteAdapter + cancel ack；
 - 验收：sleep 脚本、卡死子进程、递归树 kill、长任务转后台、远端 cancel/unknown。
 
-**Wave 4：调度与前端**
+**Wave 4：调度与前端** ✅ 契约/并发/终态矩阵已落地；并行分组调度（ToolScheduler）按第十节偏差 2 暂缓
 - ToolScheduler 并行分组（readOnly/destructive/concurrentSafe）；
 - 7 个前端入口统一 terminalStatus；进度卡矩阵测试。
 
-**Wave 5：可观测 + CI + 收尾**
+**Wave 5：可观测 + CI + 收尾** ✅ 已落地
 - 工具耗时/超时/取消/unknown 指标；超时栈；管理端诊断；
 - CI：工具必须有 policy、禁止裸 `tool.invoke`、禁止裸网络库、子进程必须进程组超时；
 - 删除被取代的散装超时/取消代码，登记收编。
@@ -239,8 +240,21 @@ RunFinalizer：finish/force_finish/cleanup/异常 → 唯一终态入口
 - 不在各工具继续散写超时/取消；
 - 不加旧状态机兼容层。
 
-## 九、待确认
+## 九、已决策（原待确认项，2026-11-26 实施时确定）
 
-1. 远程 cancel 无 ack 时展示 `unknown`（不谎报）是否接受；
-2. 视频/口播/批量分析是否统一后台 job（建议是）；
-3. 工具契约字段是否进 admin 工具治理页（建议是，含范围校验与审计）。
+1. 远程 cancel：设备流预生成 `task_id` 并调用 `/exec_kill`；旧 worker 忽略该字段时降级为
+   “仅断开本地流”，结果不谎报成功（cancelled/unknown 由调用方语义决定）。
+2. 视频/口播/批量分析继续走既有长任务/后台 job 模型，不并入前台预算。
+3. 工具契约字段已进 admin 工具治理页（含范围校验、审计日志与本进程缓存失效）。
+
+## 十、实施偏差登记（2026-11-26）
+
+1. **Bash 超时自动转后台未实现自动交接**：现有设备 worker 在超时时杀整棵进程树，
+   自动转后台需要把仍在运行的进程连同输出句柄移交给后台注册表，否则只能“重跑”，
+   会产生重复副作用。当前替代路径：`os_terminal(background=true)` / `host_background_job`
+   显式后台执行 + 前台 300s 预算；本次不引入自动重跑。
+2. **ToolScheduler 并行分组未接入**：当前并行批已按 `concurrentSafe` 语义由调用方分批，
+   且工具契约中的 `max_concurrency` 已在 Runtime 侧生效（超限直接返回未执行）。
+   完整调度器（拓扑排序 + 只读/破坏性分组）留后续，不在本次扩大改动面。
+3. **远程取消 ack 的边界**：浏览器 `cancel` 动作与设备 `/exec_kill` 均为“请求已发送”，
+   worker 侧最终状态通过结果帧/查询回传；超时结果统一标记 uncertain，不自动重试写操作。

@@ -1529,27 +1529,54 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
 不结束，用户看到「网页内容提取」卡 12 小时。修复入口：
 `api/internal/core/tools/builtin_tools/providers/web_tools/web_extract.py`。
 
-### 10.7.2 工具执行 Runtime（2026-11-25，统一入口）
+### 10.7.2 工具执行 Runtime（2026-11-25 落地，2026-11-26 补齐契约/观测/远程停止）
 
 `api/internal/core/agent/tool_runtime.py` 是所有 Agent/工作流/管理端工具调用的唯一入口
-（`invoke_tool`），替代散落的 `tool.invoke(...)`：
+（`invoke_tool`），替代散落的 `tool.invoke(...)`（工作流嵌套 Workflow/Agent 带 `config`
+的 Runnable 例外）：
 
-- **策略解析**（`policy_for`）：长任务（渲染/口播/设备后台）→ `timeout=none`；网络/浏览器/
-  沙箱/代码执行 → worker + 60s；元工具/DB/子代理控制 → inline + 120s；未知工具默认
-  inline + 120s。新增工具无需改 runtime，`api/scripts/audit_tool_execution.py` 可盘点。
+- **策略优先级**：admin 工具执行契约（下表）> 工具实例 `timeout_seconds` > 名称/模块推断。
+  默认推断：长任务（渲染/口播/设备后台/磁盘整理）→ `timeout=none`；网络/浏览器/沙箱/
+  代码执行 → worker + 60s；元工具/DB/子代理控制 → inline + 120s；未知工具 inline + 120s。
+- **执行契约（管理员可编辑，`tool_governance_policy`）**：`execution_mode`（inline/worker）、
+  `timeout_kind`（timed/none）、`timeout_ms`（100ms–4h）、`cancellation_supported`、
+  `max_concurrency`（1–64）；字段为 NULL 表示沿用默认。编辑入口在
+  `/admin/tool-governance`（策略弹窗「执行契约」区），保存走审计；运行时读取
+  `internal/core/agent/tool_policy_overrides.py`（30s 进程缓存，admin 保存本进程立即失效，
+  Celery ≤30s 生效），非法值忽略、越界夹取。
 - **worker 模式**：独立 daemon 线程 + 复制 contextvars（emitter/registrar/execution target/
   subagent host）+ `app_session_scope`；deadline 到点调用方立即抛 `ToolTimeoutError`
-  （`uncertain=True`，禁止自动重试写操作），慢线程后台收尾并受 64 并发上限保护。
+  （`uncertain=True`，禁止自动重试写操作），慢线程后台收尾并受全局 64 槽保护；超时抓
+  worker 线程栈写入诊断指标。
 - **inline 模式**：保持原线程/DB 语义；deadline 只置取消事件，工具在 I/O 检查点读取
-  `is_tool_cancelled()` 才能提前退出（Python 线程无法安全强杀）。
-- **取消总线**：`ChatRunService.request_cancel/force_finish` 调 `abort_tools_for_message`，
-  运行中 worker 立即收到停止事件；用户停止同时级联取消该 run 名下的子代理。
-- **长任务**：`timeout=none` 不套前台硬顶，继续由任务坞/后台 job 管理，避免误杀。
+  `is_tool_cancelled()` 才能提前退出（Python 线程无法安全强杀）。取消事件用 token 复位，
+  绝不允许残留到同线程后续工具。
+- **并发闸门**：`max_concurrency` 命中上限抛 `ToolConcurrencyError`（本次未执行、不自动重试），
+  与全局 worker 槽位互补。
+- **取消总线**：`ChatRunService.request_cancel/force_finish` 调 `abort_tools_for_message`；
+  `CancelSignal` 支持 abort 回调，停止时立即关闭阻塞句柄（HTTP/设备 NDJSON 流）、
+  杀子进程组、销毁一次性沙箱，而不是等工具下一次检查点。用户停止同时级联取消子代理。
+- **子进程统一出口**：`internal/lib/process_runner.py`（独立进程组 + POSIX `killpg` /
+  Windows `taskkill /T` + 超时杀树 + 输出截断 + 停止联动），skills/MCP-CLI/render/视觉抽帧/
+  本机 ffmpeg 全部走它；`test_tool_runtime_contract` 禁止 internal 内裸 `subprocess.run/Popen`
+  （迁移图运维脚本与 catalog 第三方脚本除外）。
+- **设备/浏览器远程停止**：设备终端流由服务端预生成 `task_id`，停止时调用 `/exec_kill`
+  杀整棵进程树（旧 worker 忽略字段时降级为仅断流）；浏览器动作经 worker `cancel` 关闭页面；
+  沙箱命令停止时关闭一次性沙箱并跳过产物回收。
+- **全端终态**：会话/外部入口 run 失败补写 message 终态；超时映射独立 `TIMEOUT`；
+  工作流工具节点保留 ToolTimeout/Cancelled/Concurrency 原始文案；子代理由 beat 巡检自愈。
+- **可观测**：`internal/core/agent/tool_metrics.py` 记录成功/错误/超时/取消/并发拒绝、
+  平均与最大耗时、最近问题（含超时线程栈）；管理端「工具策略 → 运行时诊断」卡片读取
+  `GET /admin/tool-governance/runtime-diagnostics`（进程内指标，API 与各 Celery worker 各一份）。
 
-仍未完成（按计划后续 Wave）：每工具显式 timeout/cancellation 契约与 admin 工具治理页、
-统一 HttpClient、子进程工具进程组 kill、远程设备/浏览器 cancel ack、工具耗时/超时指标。
-在此之前，runtime 已保证**调用方不会无限等待**；未迁移工具的超时线程可能后台收尾，属于
-已知边界。
+已知边界：
+1. Python 线程不能安全强杀，worker 超时后慢线程在后台收尾（已从调用方语义中剔除）；
+2. 设备远程杀树需重新打包设备端 worker（`api/scripts/os_automation_worker.py`）后生效，
+   旧 worker 降级为仅断开读取流；
+3. Bash 超时自动转后台未实现（现有 worker 超时即杀树；自动交接需改流式协议，避免重跑副作用），
+   长任务请显式 `background=true` / `host_background_job`；
+4. 完整 ToolScheduler 并行分组（readOnly/destructive 拓扑排序）仍待后续，当前并行批由调用方
+   分批 + `max_concurrency` 闸门兜底。
 
 ### 10.8 Scrapling 网页抓取（MCP stdio）
 
