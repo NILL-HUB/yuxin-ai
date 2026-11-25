@@ -157,7 +157,7 @@ _active_workers: dict[int, dict[str, Any]] = {}
 _active_lock = threading.Lock()
 
 # 当前工具调用可读取的取消事件（worker 线程内有效；工具可主动检查）
-_tool_cancel_event: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+_tool_cancel_event: contextvars.ContextVar[CancelSignal | None] = contextvars.ContextVar(
     "tool_runtime_cancel_event", default=None
 )
 _tool_name_var: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -165,7 +165,7 @@ _tool_name_var: contextvars.ContextVar[str] = contextvars.ContextVar(
 )
 
 
-def current_tool_cancel_event() -> threading.Event | None:
+def current_tool_cancel_event() -> CancelSignal | None:
     return _tool_cancel_event.get()
 
 
@@ -178,14 +178,64 @@ def is_tool_cancelled() -> bool:
     return bool(event is not None and event.is_set())
 
 
+def register_tool_cancel_handler(handler: Any) -> None:
+    """在执行中的工具里注册“停止时立即关闭句柄”的回调。"""
+    signal = current_tool_cancel_event()
+    if signal is not None:
+        signal.add_abort_handler(handler)
+
+
 # ---------------------------------------------------------------------------
 # CancelBus：按 message_id 管理运行中的工具
 # ---------------------------------------------------------------------------
-_cancel_events: dict[str, set[threading.Event]] = {}
+class CancelSignal:
+    """可注册 abort 回调的取消信号（兼容 threading.Event 的 is_set/wait/set）。
+
+    工具可以在真正阻塞的句柄上注册回调（HTTP response.close / 子进程 kill），
+    用户停止时由 CancelBus 直接执行，而不是等工具下一次检查点。
+    """
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self._handlers: list[Any] = []
+        self._lock = threading.Lock()
+
+    def is_set(self) -> bool:
+        return self._event.is_set()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        return self._event.wait(timeout)
+
+    def add_abort_handler(self, handler: Any) -> None:
+        if not callable(handler):
+            return
+        with self._lock:
+            if not self._event.is_set():
+                self._handlers.append(handler)
+                return
+        # 已取消：句柄注册晚了也必须立刻关闭，避免工具卡在阻塞读上
+        try:
+            handler()
+        except Exception:  # noqa: BLE001 - 关闭句柄失败不阻断停止链路
+            logger.debug("工具取消回调执行失败", exc_info=True)
+
+    def set(self) -> None:
+        self._event.set()
+        with self._lock:
+            handlers = list(self._handlers)
+            self._handlers.clear()
+        for handler in handlers:
+            try:
+                handler()
+            except Exception:  # noqa: BLE001 - 关闭句柄失败不阻断停止链路
+                logger.debug("工具取消回调执行失败", exc_info=True)
+
+
+_cancel_events: dict[str, set[CancelSignal]] = {}
 _cancel_lock = threading.Lock()
 
 
-def register_cancel_event(key: str, event: threading.Event) -> None:
+def register_cancel_event(key: str, event: CancelSignal) -> None:
     key = str(key or "").strip()
     if not key:
         return
@@ -193,7 +243,7 @@ def register_cancel_event(key: str, event: threading.Event) -> None:
         _cancel_events.setdefault(key, set()).add(event)
 
 
-def unregister_cancel_event(key: str, event: threading.Event) -> None:
+def unregister_cancel_event(key: str, event: CancelSignal) -> None:
     key = str(key or "").strip()
     if not key:
         return
@@ -292,7 +342,7 @@ def _run_worker(
     args: Any,
     *,
     policy: ToolPolicy,
-    cancel_event: threading.Event,
+    cancel_event: CancelSignal,
     message_key: str,
     tool_call_id: str,
 ) -> Any:
@@ -373,6 +423,10 @@ def _run_worker(
             thread.name,
         )
         raise ToolTimeoutError(policy.name, policy.timeout_ms)
+    if cancel_event.is_set():
+        # 取消已置位：即使 worker 恰好同时返回，也按“已停止”收口——
+        # 关闭句柄会让阻塞中的工具立刻返回，结果可能是被截断的半成品。
+        raise ToolCancelledError(policy.name, policy.cancel_message)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     if elapsed_ms > policy.timeout_ms:
         logger.warning(
@@ -416,7 +470,7 @@ def invoke_tool(
         cancel_token = None
 
     key = str(message_id or "").strip()
-    cancel_event = threading.Event()
+    cancel_event = CancelSignal()
     if policy.cancellation_supported and key:
         register_cancel_event(key, cancel_event)
     try:
@@ -458,18 +512,17 @@ def invoke_tool(
             timer = threading.Timer(max(0.001, effective_ms / 1000.0), _expire)
             timer.daemon = True
             timer.start()
-        _tool_cancel_event.set(cancel_event)
-        _tool_name_var.set(name)
+        cancel_token = _tool_cancel_event.set(cancel_event)
+        name_token = _tool_name_var.set(name)
         try:
             result = tool.invoke(args)
         finally:
             if timer is not None:
                 timer.cancel()
-            try:
-                _tool_cancel_event.reset()
-                _tool_name_var.reset()
-            except Exception:
-                pass
+            # 必须用 token 复位：无参 reset() 会抛 TypeError 并被吞掉，导致
+            # 取消事件残留在当前上下文，同线程后续工具被误判为“已停止”。
+            _tool_cancel_event.reset(cancel_token)
+            _tool_name_var.reset(name_token)
         if deadline_fired.is_set():
             raise ToolTimeoutError(name, int(timeout_ms or policy.timeout_ms))
         if cancel_event.is_set():

@@ -412,6 +412,12 @@ def stream_host_worker(
     started = False
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            from internal.core.agent.tool_runtime import register_tool_cancel_handler
+
+            # 取消时关闭阻塞中的 NDJSON 流，让 for 循环立刻退出（真实 urllib 响应必有 close）
+            close_stream = getattr(response, "close", None)
+            if callable(close_stream):
+                register_tool_cancel_handler(close_stream)
             content_type = str(response.headers.get("Content-Type") or "").lower()
             if "ndjson" not in content_type:
                 # 旧桥/旧 worker 对未知路由返回 JSON（404/错误）：命令未执行，可安全回退

@@ -105,6 +105,61 @@ def test_cancel_bus_wakes_worker_before_deadline():
     assert isinstance(result.get("error"), runtime.ToolCancelledError)
 
 
+def test_cancel_bus_invokes_abort_handlers_for_blocked_streams(monkeypatch):
+    """停止时必须立即执行工具注册的句柄关闭回调，而不是等下一个检查点。"""
+    closed = threading.Event()
+    started = threading.Event()
+
+    def _capture(fn):
+        ctx = contextvars.copy_context()
+        return lambda: ctx.run(fn)
+
+    monkeypatch.setattr("internal.lib.runtime_context.run_in_app_context", _capture)
+
+    class _BlockedTool:
+        name = "demo"
+
+        def invoke(self, _args):
+            started.set()
+            runtime.register_tool_cancel_handler(closed.set)
+            closed.wait(2.0)
+            return "done"
+
+    tool = _BlockedTool()
+    tool.timeout_seconds = 5
+    result: dict = {}
+
+    def _run():
+        try:
+            runtime.invoke_tool(
+                tool, {}, tool_name="demo", message_id="m3", tool_call_id="c3"
+            )
+        except Exception as exc:  # noqa: BLE001
+            result["error"] = exc
+
+    thread = threading.Thread(target=_run)
+    thread.start()
+    assert started.wait(2.0) is True
+
+    assert runtime.abort_tools_for_message("m3") == 1
+    thread.join(timeout=2.0)
+
+    assert closed.is_set() is True
+    assert thread.is_alive() is False
+    assert isinstance(result.get("error"), runtime.ToolCancelledError)
+
+
+def test_cancel_signal_runs_handler_registered_after_cancellation():
+    """先取消后注册：句柄必须立刻关闭，不能等下一个检查点。"""
+    signal = runtime.CancelSignal()
+    called: list[int] = []
+
+    signal.set()
+    signal.add_abort_handler(lambda: called.append(1))
+
+    assert called == [1]
+
+
 def test_worker_preserves_parent_contextvars(monkeypatch):
     """worker 线程必须继承调用线程的 emitter/registrar 等 ContextVar。"""
     marker = contextvars.ContextVar("marker", default="")
@@ -141,3 +196,29 @@ def test_inline_timeout_marks_timeout_after_tool_returns():
             tool_name="demo",
             timeout_ms=30,
         )
+
+
+def test_inline_timeout_does_not_leak_cancel_state_to_next_tool(monkeypatch):
+    """inline 调用结束必须复位取消上下文，否则同线程后续工具全部误判为已停止。"""
+
+    def _inline(fn):
+        return fn
+
+    monkeypatch.setattr("internal.lib.runtime_context.run_in_app_context", _inline)
+
+    class _InlineTool:
+        name = "demo"
+        timeout_seconds = 0.5
+
+        def invoke(self, _args):
+            time.sleep(0.08)
+            return "ok"
+
+    # 让它走 inline（显式 timeout 默认 worker，这里用模块提示强制 inline）
+    monkeypatch.setattr(runtime, "_tool_module", lambda _tool: "providers.document_tools")
+    with pytest.raises(runtime.ToolTimeoutError):
+        runtime.invoke_tool(_InlineTool(), {}, tool_name="demo", timeout_ms=20)
+
+    assert runtime.current_tool_cancel_event() is None
+    assert runtime.is_tool_cancelled() is False
+    assert runtime.current_tool_name() == ""
