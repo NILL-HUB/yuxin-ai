@@ -578,6 +578,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import moment from 'moment'
+import { formatNaiveUtcIso } from '@/shared/utils/time-formatter'
 import { Message, Notification } from '@arco-design/web-vue'
 import AppButton from '@/shared/components/AppButton.vue'
 import AppCard from '@/shared/components/AppCard.vue'
@@ -1275,7 +1276,9 @@ const statusLabel = (status: string) => {
 }
 
 /* ---------------- 时间 ---------------- */
-const formatTime = (raw: string) => (raw ? moment(raw).format('YYYY-MM-DD HH:mm') : '-')
+// 后端 datetime 是 naive UTC ISO：moment(raw) 会按本地时区解析（偏 8 小时）。
+// 统一走 formatNaiveUtcIso（按 UTC 解析 + 统一展示口径）。
+const formatTime = (raw: string) => formatNaiveUtcIso(raw) || '-'
 const remainingMs = (item: ToolConfirmation) =>
   item.expires_at ? moment(item.expires_at).valueOf() - Date.now() : 0
 const remainingText = (item: ToolConfirmation) => {

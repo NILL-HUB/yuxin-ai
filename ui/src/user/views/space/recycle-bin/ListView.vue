@@ -18,6 +18,7 @@ import {
   type UserRecycleBinOverviewData,
 } from '@/user/services/user-recycle-bin'
 import type { RecycleBinItem } from '@/shared/models/recycle-bin'
+import { formatTimestampDate } from '@/shared/utils/time-formatter'
 import { getErrorCode, getErrorMessage, getErrorResponseData } from '@/shared/utils/error'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import AppButton from '@/shared/components/AppButton.vue'
@@ -90,10 +91,8 @@ const getSourceLabel = (source: string) => {
   return label === key ? source : label
 }
 
-const formatDate = (value: number | null | undefined) => {
-  if (!value) return '-'
-  return new Date(value * 1000).toLocaleDateString('zh-CN', { hour12: false })
-}
+// 统一 time-formatter（原实现硬编码 zh-CN，英文界面不一致）
+const formatDate = (value: number | null | undefined) => formatTimestampDate(value) || '-'
 
 const isExpired = (record: RecycleBinItem) =>
   record.status === 'pending' &&

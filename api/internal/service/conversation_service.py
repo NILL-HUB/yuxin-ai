@@ -1481,6 +1481,16 @@ class ConversationService(BaseService):
                     "task_name": task_name,
                     "trigger_type": conversations[0].schedule_trigger_type or "",
                     "cron_humanized": (getattr(task, "cron_humanized", "") or ""),
+                    # 结构化调度字段：前端按当前语言格式化频率
+                    # （cron_humanized 是后端中文，英文界面会残留中文）
+                    "interval_config": dict(
+                        getattr(task, "interval_config", None) or {}
+                    ),
+                    "run_at": (
+                        datetime_to_timestamp(getattr(task, "run_at", None))
+                        if getattr(task, "run_at", None) is not None
+                        else None
+                    ),
                     "enabled": bool(
                         task is not None
                         and getattr(task, "enabled", False)

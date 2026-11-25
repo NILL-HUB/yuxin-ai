@@ -17,6 +17,7 @@ import {
   redeemCode,
 } from '@/shared/services/billing'
 import { getBalanceProfile, listWithdrawals, createWithdrawal } from '@/shared/services/balance'
+import { formatTimestampDate, formatTimestampShort } from '@/shared/utils/time-formatter'
 import {
   cancelOrder,
   createAutoRenewal,
@@ -123,14 +124,9 @@ const commissionSource = (c: DistributionCommission) => {
 // ---------- 派生展示数据 ----------
 const formatMoney = (value: number | null | undefined) => Number(value || 0).toFixed(2)
 const formatNum = (value: number | null | undefined) => Number(value || 0).toLocaleString()
-const formatTime = (value: number | null) => {
-  if (!value) return '-'
-  return new Date(value * 1000).toLocaleString('zh-CN', { hour12: false })
-}
-const formatDate = (value: number | null) => {
-  if (!value) return '-'
-  return new Date(value * 1000).toLocaleDateString('zh-CN', { hour12: false })
-}
+// 时间格式走单一权威（time-formatter）：本地实现曾硬编码 zh-CN，英文界面不一致
+const formatTime = (value: number | null) => formatTimestampShort(value) || '-'
+const formatDate = (value: number | null) => formatTimestampDate(value) || '-'
 
 const balanceItems = computed(() => [
   { label: '可用余额', value: `¥${formatMoney(profile.value?.balance)}`, highlight: false },

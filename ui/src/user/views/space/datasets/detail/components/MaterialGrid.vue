@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useGetKnowledgeDocumentsWithPage } from '@/user/hooks/use-knowledge-base'
-import { formatTimestampLong } from '@/shared/utils/time-formatter'
+import { formatTimestampDate, formatTimestampLong } from '@/shared/utils/time-formatter'
 
 const props = defineProps<{ knowledgeBaseId: string; partitionId: string }>()
 const emit = defineEmits<{ (e: 'open', documentId: string): void }>()
@@ -111,7 +111,7 @@ const paginationConfig = computed(() => ({
             </div>
             <p class="mt-1 line-clamp-1 break-all text-sm font-medium text-text">{{ doc.name }}</p>
             <p class="mt-1 text-xs text-muted">
-              {{ doc.character_count }} · {{ new Date(Number(doc.created_at) * 1000).toLocaleDateString() }}
+              {{ doc.character_count }} · {{ formatTimestampDate(Number(doc.created_at)) }}
             </p>
           </div>
         </a-grid-item>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatScheduleFrequency } from '@/shared/utils/schedule-display'
 import { computed, onMounted, ref } from 'vue'
 import { isAdminRoute } from '@/shared/utils/realm'
 import { useRoute, useRouter } from 'vue-router'
@@ -186,15 +187,12 @@ const typeIcon = (task: ScheduleTaskItem) => {
 
 // 频率列展示：单次任务显示仅执行一次的时刻，interval 显示间隔描述，cron 显示描述/公式
 const triggerLabel = (task: ScheduleTaskItem) => {
-  if (task.trigger_type === 'once') {
-    return task.run_at
-      ? t('space.schedules.onceListLabel', { time: formatRunTime(task.run_at) })
-      : t('space.schedules.triggerOnce')
-  }
-  if (task.trigger_type === 'interval') {
-    return task.cron_humanized || t('space.schedules.triggerInterval')
-  }
-  return task.cron_humanized || task.cron_expression
+  // once/interval 按当前语言本地化；cron 回退后端可读化/公式
+  const label = formatScheduleFrequency(task, t)
+  if (label) return label
+  if (task.trigger_type === 'once') return t('space.schedules.triggerOnce')
+  if (task.trigger_type === 'interval') return t('space.schedules.triggerInterval')
+  return task.cron_expression
 }
 
 // 短日期（今天/昨天/MM-DD HH:mm）

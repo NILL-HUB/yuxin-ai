@@ -10,6 +10,7 @@
  * → 点日期展开该天**执行明细**（时刻 + 问/答摘要）→ 点某次进入该次执行的会话
  * （可读历史、继续对话）。日期与执行明细均**惰性加载**，首次展开才请求。
  */
+import { formatScheduleFrequency } from '@/shared/utils/schedule-display'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
@@ -76,12 +77,8 @@ const collapseRuns = (date: string) => {
   expandedRunDates.value = next
 }
 
-/** 频率文案：优先用后端可读化（cron_humanized），缺失时退回触发类型 */
-const scheduleText = computed(() => {
-  const humanized = (props.group.cron_humanized || '').trim()
-  if (humanized) return humanized
-  return props.group.trigger_type || ''
-})
+/** 频率文案：按当前语言用结构化字段格式化（cron 回退后端可读化），避免英文界面残留中文 */
+const scheduleText = computed(() => formatScheduleFrequency(props.group, t))
 
 /** 日期键 `2026-10-12` → `10-12`（列表里年份重复，短格式更易读） */
 const shortDate = (date: string) => {

@@ -90,6 +90,10 @@ export type ScheduleGroup = {
   task_name: string
   trigger_type: string
   cron_humanized: string
+  /** 间隔触发的结构化配置（前端按语言格式化，避免英文界面残留中文） */
+  interval_config?: Record<string, number | string> | null
+  /** 单次任务的执行时刻（秒级时间戳） */
+  run_at?: number | null
   enabled: boolean
   /** 任务已被删除（名称回退会话名），卡片据此提示 */
   task_deleted: boolean
