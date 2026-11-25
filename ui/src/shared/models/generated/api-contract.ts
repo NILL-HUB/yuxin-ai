@@ -1256,6 +1256,11 @@ export interface AdminToolGovernancePolicyResp {
   allowed_pools: Array<string>;
   enabled: boolean;
   require_confirmation: boolean;
+  execution_mode: string | null;
+  timeout_kind: string | null;
+  timeout_ms: number | null;
+  cancellation_supported: boolean | null;
+  max_concurrency: number | null;
   description: string;
   created_at: number | null;
   updated_at: number | null;

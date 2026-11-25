@@ -18,6 +18,35 @@ logger = logging.getLogger(__name__)
 
 RISK_LEVELS = list(RISK_LEVEL_VALUES)
 SOURCE_TYPES = ["api_tool", "mcp", "skill", "cli", "builtin", "knowledge", "workflow", "agent_binding"]
+EXECUTION_MODES = ["inline", "worker"]
+TIMEOUT_KINDS = ["timed", "none"]
+TIMEOUT_MS_MIN = 100
+TIMEOUT_MS_MAX = 4 * 60 * 60 * 1000
+MAX_CONCURRENCY = 64
+
+
+def _normalize_contract_choice(value, allowed: list[str], field: str):
+    """''/'inherit'/None → None（沿用默认）；非法值报可读错误。"""
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in ("", "inherit", "default"):
+        return None
+    if text not in allowed:
+        raise ValueError(f"{field} 只能是 {'/'.join(allowed)} 或空（沿用默认）")
+    return text
+
+
+def _normalize_contract_int(value, field: str, minimum: int, maximum: int):
+    if value is None or value == "":
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{field} 必须是整数") from None
+    if number < minimum or number > maximum:
+        raise ValueError(f"{field} 必须在 {minimum}~{maximum} 之间")
+    return number
 
 
 class AdminToolGovernanceService:
@@ -70,6 +99,48 @@ class AdminToolGovernanceService:
                 f"allowed_pools 含未启用的 Agent 池: {', '.join(invalid)}"
             )
         return normalized
+
+    def _contract_fields(self, payload: dict) -> dict:
+        """解析执行契约字段（仅处理 payload 中出现的字段）。"""
+        fields: dict = {}
+        if "execution_mode" in payload:
+            fields["execution_mode"] = _normalize_contract_choice(
+                payload.get("execution_mode"), EXECUTION_MODES, "execution_mode"
+            )
+        if "timeout_kind" in payload:
+            fields["timeout_kind"] = _normalize_contract_choice(
+                payload.get("timeout_kind"), TIMEOUT_KINDS, "timeout_kind"
+            )
+        if "timeout_ms" in payload:
+            fields["timeout_ms"] = _normalize_contract_int(
+                payload.get("timeout_ms"), "timeout_ms", TIMEOUT_MS_MIN, TIMEOUT_MS_MAX
+            )
+        if "cancellation_supported" in payload:
+            value = payload.get("cancellation_supported")
+            if value is None or value == "":
+                fields["cancellation_supported"] = None
+            elif isinstance(value, bool):
+                fields["cancellation_supported"] = value
+            else:
+                fields["cancellation_supported"] = self._parse_bool(value)
+        if "max_concurrency" in payload:
+            fields["max_concurrency"] = _normalize_contract_int(
+                payload.get("max_concurrency"), "max_concurrency", 1, MAX_CONCURRENCY
+            )
+        if fields.get("timeout_kind") == "none":
+            # 无超时工具的 timeout_ms 无意义：统一清空，避免后台显示不一致
+            fields["timeout_ms"] = None
+        return fields
+
+    def _invalidate_runtime_cache(self) -> None:
+        try:
+            from internal.core.agent.tool_policy_overrides import (
+                invalidate_tool_policy_overrides,
+            )
+
+            invalidate_tool_policy_overrides()
+        except Exception:  # noqa: BLE001 - 缓存失效失败不影响保存
+            logger.warning("工具执行契约缓存失效失败", exc_info=True)
 
     def list_policies(
         self,
@@ -134,6 +205,7 @@ class AdminToolGovernanceService:
             enabled=self._parse_bool(payload.get("enabled")) if payload.get("enabled") is not None else True,
             require_confirmation=require_confirmation,
             description=payload.get("description"),
+            **self._contract_fields(payload),
         )
         self.session.add(policy)
         try:
@@ -142,6 +214,7 @@ class AdminToolGovernanceService:
             # tool_id 唯一约束：重复建档要让管理员看到可读原因，而不是 500
             self.session.rollback()
             raise ValueError(f"tool_id 已存在治理策略：{payload['tool_id']}") from exc
+        self._invalidate_runtime_cache()
         result = self._serialize_policy(policy)
         self._audit(
             action="tool_governance.create",
@@ -173,12 +246,16 @@ class AdminToolGovernanceService:
             policy.require_confirmation = bool(payload.get("require_confirmation"))
         if "description" in payload:
             policy.description = payload["description"]
+        contract_fields = self._contract_fields(payload)
+        for field, value in contract_fields.items():
+            setattr(policy, field, value)
         policy.updated_at = self._now()
         try:
             self.session.commit()
         except Exception as exc:
             self.session.rollback()
             raise ValueError(f"tool_id 已存在治理策略：{policy.tool_id}") from exc
+        self._invalidate_runtime_cache()
         result = self._serialize_policy(policy)
         self._audit(
             action="tool_governance.update",
@@ -194,6 +271,7 @@ class AdminToolGovernanceService:
         before = self._serialize_policy(policy)
         self.session.delete(policy)
         self.session.commit()
+        self._invalidate_runtime_cache()
         self._audit(
             action="tool_governance.delete",
             policy_id=str(policy_id),
@@ -333,6 +411,13 @@ class AdminToolGovernanceService:
             "allowed_pools": list(policy.allowed_pools or []),
             "enabled": bool(policy.enabled),
             "require_confirmation": bool(policy.require_confirmation),
+            "execution_mode": policy.execution_mode or "",
+            "timeout_kind": policy.timeout_kind or "",
+            "timeout_ms": int(policy.timeout_ms) if policy.timeout_ms is not None else None,
+            "cancellation_supported": policy.cancellation_supported,
+            "max_concurrency": (
+                int(policy.max_concurrency) if policy.max_concurrency is not None else None
+            ),
             "description": policy.description or "",
             "created_at": self._timestamp(policy.created_at),
             "updated_at": self._timestamp(policy.updated_at),

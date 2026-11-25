@@ -88,6 +88,7 @@ const mountView = (props: { embedded?: boolean } = {}) =>
         'a-tag': { template: '<span class="tag"><slot /></span>' },
         'a-tooltip': { template: '<span><slot /></span>' },
         'a-space': { template: '<span><slot /></span>' },
+        'a-divider': { template: '<div class="divider"><slot /></div>' },
         AppPagination: true,
         GovernanceModeBanner: true,
       },

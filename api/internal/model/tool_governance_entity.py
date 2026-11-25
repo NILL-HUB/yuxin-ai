@@ -5,6 +5,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     Index,
+    Integer,
     PrimaryKeyConstraint,
     String,
     Text,
@@ -39,6 +40,13 @@ class ToolGovernancePolicy(Base):
     allowed_pools = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     enabled = Column(Boolean, nullable=False, server_default=text("true"))
     require_confirmation = Column(Boolean, nullable=False, server_default=text("false"))
+    # 执行契约：NULL = 沿用 ToolRuntime 默认策略（按名称/模块推断）。
+    # 由 admin 工具治理页编辑，运行时经 tool_policy_overrides 读取，变更走审计。
+    execution_mode = Column(String(16), nullable=True)
+    timeout_kind = Column(String(16), nullable=True)
+    timeout_ms = Column(Integer, nullable=True)
+    cancellation_supported = Column(Boolean, nullable=True)
+    max_concurrency = Column(Integer, nullable=True)
     description = Column(Text, nullable=True)
     updated_at = Column(
         DateTime,

@@ -41464,6 +41464,21 @@ components:
           type: boolean
         require_confirmation:
           type: boolean
+        execution_mode:
+          type: string
+          nullable: true
+        timeout_kind:
+          type: string
+          nullable: true
+        timeout_ms:
+          type: integer
+          nullable: true
+        cancellation_supported:
+          type: boolean
+          nullable: true
+        max_concurrency:
+          type: integer
+          nullable: true
         description:
           type: string
         created_at:

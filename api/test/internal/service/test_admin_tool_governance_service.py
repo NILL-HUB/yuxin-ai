@@ -76,3 +76,46 @@ def test_create_policy_normalizes_enabled_agent_pools():
     )
 
     assert result["allowed_pools"] == ["coding", "general"]
+
+
+def test_create_policy_persists_execution_contract():
+    service = _service()
+
+    result = service.create_policy(
+        {
+            "tool_id": "web_extract",
+            "execution_mode": "worker",
+            "timeout_kind": "timed",
+            "timeout_ms": 25_000,
+            "cancellation_supported": True,
+            "max_concurrency": 4,
+        }
+    )
+
+    row = service.session.added[0]
+    assert (row.execution_mode, row.timeout_kind, row.timeout_ms) == ("worker", "timed", 25000)
+    assert row.cancellation_supported is True
+    assert row.max_concurrency == 4
+    assert result["timeout_ms"] == 25000
+
+
+def test_create_policy_rejects_invalid_contract_values():
+    service = _service()
+
+    with pytest.raises(ValueError, match="execution_mode"):
+        service.create_policy({"tool_id": "t1", "execution_mode": "magic"})
+    with pytest.raises(ValueError, match="timeout_ms"):
+        service.create_policy({"tool_id": "t2", "timeout_ms": 1})
+    with pytest.raises(ValueError, match="max_concurrency"):
+        service.create_policy({"tool_id": "t3", "max_concurrency": 999})
+
+
+def test_no_timeout_contract_clears_timeout_ms():
+    service = _service()
+
+    result = service.create_policy(
+        {"tool_id": "render_video", "timeout_kind": "none", "timeout_ms": 30_000}
+    )
+
+    assert result["timeout_kind"] == "none"
+    assert result["timeout_ms"] is None

@@ -3660,6 +3660,7 @@ class FunctionCallAgent(BaseAgent):
         # 这里只保留“瞬时错误 + 幂等”的重试语义（对齐 ZCode executor）。
         from internal.core.agent.tool_runtime import (
             ToolCancelledError,
+            ToolConcurrencyError,
             ToolTimeoutError,
             invoke_tool,
         )
@@ -3674,8 +3675,8 @@ class FunctionCallAgent(BaseAgent):
                     tool_call_id=str(tool_call.get("id") or ""),
                     cancel_token=cancel_token,
                 )
-            except (ToolTimeoutError, ToolCancelledError):
-                # 超时的结果未知、取消是用户意图：都不允许自动重试
+            except (ToolTimeoutError, ToolCancelledError, ToolConcurrencyError):
+                # 超时的结果未知、取消是用户意图、并发满时本次未执行：都不自动重试
                 raise
             except Exception as exc:
                 info = classify_exception(exc, source="tool")

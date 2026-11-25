@@ -32,6 +32,11 @@ type ToolPolicy = {
   allowed_pools: string[]
   enabled: boolean
   require_confirmation: boolean
+  execution_mode?: string
+  timeout_kind?: string
+  timeout_ms?: number | null
+  cancellation_supported?: boolean | null
+  max_concurrency?: number | null
   description: string
   created_at?: number
   updated_at?: number
@@ -117,6 +122,11 @@ const form = ref({
   risk_level: 'medium',
   allowed_pools: [] as string[],
   require_confirmation: true,
+  execution_mode: '' as '' | 'inline' | 'worker',
+  timeout_kind: '' as '' | 'timed' | 'none',
+  timeout_seconds: undefined as number | undefined,
+  cancellation_supported: '' as '' | 'yes' | 'no',
+  max_concurrency: undefined as number | undefined,
   description: '',
 })
 
@@ -135,6 +145,25 @@ const riskColor = (risk: string) =>
   } as Record<string, string>)[risk] || 'gray'
 
 const enabledRatePercent = computed(() => `${Math.round((stats.value.enabled_rate || 0) * 100)}%`)
+
+const contractTags = (policy: ToolPolicy) => {
+  const tags: string[] = []
+  if (policy.execution_mode) {
+    tags.push(t(`admin.toolGovernance.options.${policy.execution_mode}`))
+  }
+  if (policy.timeout_kind === 'none') {
+    tags.push(t('admin.toolGovernance.options.none'))
+  } else if (policy.timeout_ms) {
+    tags.push(`${t('admin.toolGovernance.options.timed')} ${policy.timeout_ms / 1000}s`)
+  }
+  if (policy.max_concurrency) {
+    tags.push(t('admin.toolGovernance.contract.concurrency', { n: policy.max_concurrency }))
+  }
+  if (policy.cancellation_supported === false) {
+    tags.push(t('admin.toolGovernance.contract.noStop'))
+  }
+  return tags
+}
 
 const riskEntries = computed(() => Object.entries(stats.value.risk_distribution || {}))
 const sourceEntries = computed(() => Object.entries(stats.value.source_distribution || {}))
@@ -218,6 +247,11 @@ const openCreate = () => {
     risk_level: 'medium',
     allowed_pools: [],
     require_confirmation: true,
+    execution_mode: '',
+    timeout_kind: '',
+    timeout_seconds: undefined,
+    cancellation_supported: '',
+    max_concurrency: undefined,
     description: '',
   }
   modalVisible.value = true
@@ -233,6 +267,13 @@ const openEdit = (policy: ToolPolicy) => {
     risk_level: policy.risk_level,
     allowed_pools: [...(policy.allowed_pools || [])],
     require_confirmation: policy.require_confirmation !== false,
+    execution_mode: (policy.execution_mode || '') as '' | 'inline' | 'worker',
+    timeout_kind: (policy.timeout_kind || '') as '' | 'timed' | 'none',
+    timeout_seconds:
+      policy.timeout_ms != null ? Math.round(policy.timeout_ms / 100) / 10 : undefined,
+    cancellation_supported:
+      policy.cancellation_supported == null ? '' : policy.cancellation_supported ? 'yes' : 'no',
+    max_concurrency: policy.max_concurrency ?? undefined,
     description: policy.description || '',
   }
   modalVisible.value = true
@@ -241,7 +282,24 @@ const openEdit = (policy: ToolPolicy) => {
 const submit = async () => {
   actionLoading.value = true
   try {
-    const payload = { ...form.value }
+    const payload: Record<string, unknown> = { ...form.value }
+    delete payload.timeout_seconds
+    // 秒 → 毫秒；填了秒数就隐含「限时」，避免与「不限时」并存时语义冲突
+    const timeoutSeconds = form.value.timeout_seconds
+    payload.timeout_kind =
+      timeoutSeconds != null && timeoutSeconds > 0
+        ? 'timed'
+        : form.value.timeout_kind || null
+    payload.timeout_ms =
+      timeoutSeconds != null && timeoutSeconds > 0
+        ? Math.round(timeoutSeconds * 1000)
+        : null
+    payload.execution_mode = form.value.execution_mode || null
+    payload.cancellation_supported =
+      form.value.cancellation_supported === ''
+        ? null
+        : form.value.cancellation_supported === 'yes'
+    payload.max_concurrency = form.value.max_concurrency ?? null
     if (editMode.value) {
       await updateToolPolicy(editingId.value, payload)
       Message.success(t('admin.toolGovernance.messages.updateSuccess'))
@@ -475,6 +533,14 @@ onMounted(loadAll)
                     <span v-if="!record.allowed_pools?.length" class="text-gray-400">-</span>
                   </template>
                 </a-table-column>
+                <a-table-column :title="$t('admin.toolGovernance.executionContractTitle')" :width="180">
+                  <template #cell="{ record }">
+                    <div class="flex flex-wrap gap-1">
+                      <a-tag v-for="tag in contractTags(record)" :key="tag" size="small">{{ tag }}</a-tag>
+                      <span v-if="!contractTags(record).length" class="text-gray-400">-</span>
+                    </div>
+                  </template>
+                </a-table-column>
                 <a-table-column :title="$t('admin.toolGovernance.field.status')" :width="80">
                   <template #cell="{ record }">
                     <a-switch
@@ -543,6 +609,51 @@ onMounted(loadAll)
         <a-form-item :label="$t('admin.toolGovernance.field.requireConfirmation')">
           <a-switch v-model="form.require_confirmation" />
           <p class="mt-1 text-xs text-slate-400">{{ $t('admin.toolGovernance.requireConfirmationHint') }}</p>
+        </a-form-item>
+        <a-divider class="!my-2">{{ $t('admin.toolGovernance.executionContractTitle') }}</a-divider>
+        <a-form-item :label="$t('admin.toolGovernance.field.executionMode')">
+          <a-select v-model="form.execution_mode">
+            <a-option value="">{{ $t('admin.toolGovernance.options.inherit') }}</a-option>
+            <a-option value="inline">{{ $t('admin.toolGovernance.options.inline') }}</a-option>
+            <a-option value="worker">{{ $t('admin.toolGovernance.options.worker') }}</a-option>
+          </a-select>
+          <p class="mt-1 text-xs text-slate-400">{{ $t('admin.toolGovernance.executionModeHint') }}</p>
+        </a-form-item>
+        <a-form-item :label="$t('admin.toolGovernance.field.timeoutKind')">
+          <a-select v-model="form.timeout_kind">
+            <a-option value="">{{ $t('admin.toolGovernance.options.inherit') }}</a-option>
+            <a-option value="timed">{{ $t('admin.toolGovernance.options.timed') }}</a-option>
+            <a-option value="none">{{ $t('admin.toolGovernance.options.none') }}</a-option>
+          </a-select>
+          <p class="mt-1 text-xs text-slate-400">{{ $t('admin.toolGovernance.timeoutHint') }}</p>
+        </a-form-item>
+        <a-form-item :label="$t('admin.toolGovernance.field.timeoutSeconds')">
+          <a-input-number
+            v-model="form.timeout_seconds"
+            :min="0.1"
+            :precision="1"
+            :placeholder="$t('admin.toolGovernance.placeholder.timeoutSeconds')"
+            class="w-full"
+          />
+        </a-form-item>
+        <a-form-item :label="$t('admin.toolGovernance.field.cancellation')">
+          <a-select v-model="form.cancellation_supported">
+            <a-option value="">{{ $t('admin.toolGovernance.options.inherit') }}</a-option>
+            <a-option value="yes">{{ $t('admin.toolGovernance.options.yes') }}</a-option>
+            <a-option value="no">{{ $t('admin.toolGovernance.options.no') }}</a-option>
+          </a-select>
+          <p class="mt-1 text-xs text-slate-400">{{ $t('admin.toolGovernance.cancellationHint') }}</p>
+        </a-form-item>
+        <a-form-item :label="$t('admin.toolGovernance.field.maxConcurrency')">
+          <a-input-number
+            v-model="form.max_concurrency"
+            :min="1"
+            :max="64"
+            :precision="0"
+            :placeholder="$t('admin.toolGovernance.placeholder.maxConcurrency')"
+            class="w-full"
+          />
+          <p class="mt-1 text-xs text-slate-400">{{ $t('admin.toolGovernance.maxConcurrencyHint') }}</p>
         </a-form-item>
         <a-form-item :label="$t('admin.toolGovernance.form.description')" field="description">
           <a-input v-model="form.description" :placeholder="$t('admin.toolGovernance.placeholder.description')" />

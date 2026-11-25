@@ -58,6 +58,18 @@ class ToolCancelledError(RuntimeError):
         super().__init__(message or f"工具 {self.tool_name} 已取消")
 
 
+class ToolConcurrencyError(RuntimeError):
+    """同一工具并发已达上限：本次未执行（非结果未知，可稍后重试）。"""
+
+    def __init__(self, tool_name: str, limit: int):
+        self.tool_name = str(tool_name or "")
+        self.limit = int(limit)
+        self.uncertain = False
+        super().__init__(
+            f"工具 {self.tool_name} 并发已达上限（{limit}），本次未执行；请稍后重试。"
+        )
+
+
 @dataclass(frozen=True)
 class ToolPolicy:
     name: str
@@ -68,6 +80,8 @@ class ToolPolicy:
     cancel_message: str = "工具执行已取消"
     # 超时/取消后结果是否必须视为 unknown（写/外部副作用）
     uncertain_on_timeout: bool = True
+    # 同一工具并发上限（None/0 = 不限制）；由 admin 工具治理配置
+    max_concurrency: int | None = None
 
 
 # 工具内部已有自己的预算/后台任务模型：不要套前台硬顶（否则误杀）
@@ -155,6 +169,9 @@ _MAX_ACTIVE_WORKERS = 64
 _worker_slots = threading.BoundedSemaphore(_MAX_ACTIVE_WORKERS)
 _active_workers: dict[int, dict[str, Any]] = {}
 _active_lock = threading.Lock()
+# 每工具并发闸门（admin 执行契约 max_concurrency；进程内生效）
+_tool_slots: dict[str, threading.BoundedSemaphore] = {}
+_tool_slots_lock = threading.Lock()
 
 # 当前工具调用可读取的取消事件（worker 线程内有效；工具可主动检查）
 _tool_cancel_event: contextvars.ContextVar[CancelSignal | None] = contextvars.ContextVar(
@@ -331,12 +348,12 @@ def policy_for(tool_name: str, module_path: str = "") -> ToolPolicy:
 
 
 def resolve_tool_policy(tool: Any, tool_name: str | None = None) -> ToolPolicy:
-    """解析工具实例策略：显式 timeout_seconds 优先，其余交给 ``policy_for``。"""
+    """解析工具实例策略：admin 契约 > 显式 timeout_seconds > 名称/模块推断。"""
     name = str(tool_name or getattr(tool, "name", "") or "")
     module = _tool_module(tool)
     explicit_timeout = getattr(tool, "timeout_seconds", None)
     if isinstance(explicit_timeout, (int, float)) and explicit_timeout > 0:
-        return ToolPolicy(
+        policy = ToolPolicy(
             name=name,
             timeout_kind="timed",
             timeout_ms=int(explicit_timeout * 1000),
@@ -346,7 +363,54 @@ def resolve_tool_policy(tool: Any, tool_name: str | None = None) -> ToolPolicy:
                 else "worker"
             ),
         )
-    return policy_for(name, module)
+    else:
+        policy = policy_for(name, module)
+    return _apply_policy_overrides(policy)
+
+
+_MIN_OVERRIDE_TIMEOUT_MS = 100
+_MAX_OVERRIDE_TIMEOUT_MS = 4 * 60 * 60 * 1000
+_MAX_OVERRIDE_CONCURRENCY = 64
+
+
+def _apply_policy_overrides(policy: ToolPolicy) -> ToolPolicy:
+    """叠加 admin 工具治理里保存的执行契约（NULL 字段沿用默认策略）。"""
+    from dataclasses import replace
+
+    from internal.core.agent.tool_policy_overrides import get_tool_policy_overrides
+
+    try:
+        overrides = get_tool_policy_overrides(policy.name)
+    except Exception:  # noqa: BLE001 - 契约读取失败绝不能阻断工具执行
+        logger.debug("读取工具执行契约失败 tool=%s", policy.name, exc_info=True)
+        return policy
+    if not overrides:
+        return policy
+
+    mode = overrides.get("execution_mode")
+    if mode not in (None, "inline", "worker"):
+        mode = None
+    timeout_kind = overrides.get("timeout_kind")
+    if timeout_kind not in (None, "timed", "none"):
+        timeout_kind = None
+    timeout_ms = overrides.get("timeout_ms")
+    if timeout_ms is not None:
+        timeout_ms = max(_MIN_OVERRIDE_TIMEOUT_MS, min(int(timeout_ms), _MAX_OVERRIDE_TIMEOUT_MS))
+    cancellation = overrides.get("cancellation_supported")
+    max_concurrency = overrides.get("max_concurrency")
+    if max_concurrency is not None:
+        max_concurrency = max(1, min(int(max_concurrency), _MAX_OVERRIDE_CONCURRENCY))
+
+    return replace(
+        policy,
+        execution_mode=mode or policy.execution_mode,
+        timeout_kind=timeout_kind or policy.timeout_kind,
+        timeout_ms=timeout_ms if timeout_ms is not None else policy.timeout_ms,
+        cancellation_supported=(
+            policy.cancellation_supported if cancellation is None else bool(cancellation)
+        ),
+        max_concurrency=max_concurrency,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -488,6 +552,7 @@ def invoke_tool(
     cancel_event = CancelSignal()
     if policy.cancellation_supported and key:
         register_cancel_event(key, cancel_event)
+    slot = _acquire_tool_slot(policy)
     try:
         if policy.execution_mode == "worker" and policy.timeout_kind == "timed":
             effective_ms = int(timeout_ms or policy.timeout_ms)
@@ -501,6 +566,7 @@ def invoke_tool(
                 cancellation_supported=policy.cancellation_supported,
                 cancel_message=policy.cancel_message,
                 uncertain_on_timeout=policy.uncertain_on_timeout,
+                max_concurrency=policy.max_concurrency,
             )
             return _run_worker(
                 tool,
@@ -544,8 +610,27 @@ def invoke_tool(
             raise ToolCancelledError(name, policy.cancel_message)
         return result
     finally:
+        if slot is not None:
+            slot.release()
         if policy.cancellation_supported and key:
             unregister_cancel_event(key, cancel_event)
+
+
+def _acquire_tool_slot(policy: ToolPolicy) -> threading.BoundedSemaphore | None:
+    """按工具的 max_concurrency 获取执行槽（非阻塞；满则本次不执行）。"""
+    limit = policy.max_concurrency
+    if not limit or int(limit) <= 0:
+        return None
+    limit = int(limit)
+    with _tool_slots_lock:
+        semaphore = _tool_slots.get(policy.name)
+        if semaphore is None or getattr(semaphore, "_aicss_limit", None) != limit:
+            semaphore = threading.BoundedSemaphore(limit)
+            semaphore._aicss_limit = limit  # type: ignore[attr-defined]
+            _tool_slots[policy.name] = semaphore
+    if not semaphore.acquire(blocking=False):
+        raise ToolConcurrencyError(policy.name, limit)
+    return semaphore
 
 
 def active_worker_snapshot() -> list[dict[str, Any]]:

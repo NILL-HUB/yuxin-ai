@@ -34,6 +34,12 @@ class AdminToolGovernancePolicyResp(Schema):
     allowed_pools = fields.List(fields.String())
     enabled = fields.Boolean()
     require_confirmation = fields.Boolean()
+    # 执行契约：空/None 表示沿用 ToolRuntime 默认策略
+    execution_mode = fields.String(allow_none=True)
+    timeout_kind = fields.String(allow_none=True)
+    timeout_ms = fields.Integer(allow_none=True)
+    cancellation_supported = fields.Boolean(allow_none=True)
+    max_concurrency = fields.Integer(allow_none=True)
     description = fields.String()
     created_at = fields.Integer(allow_none=True)
     updated_at = fields.Integer(allow_none=True)
