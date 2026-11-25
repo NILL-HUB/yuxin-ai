@@ -41,6 +41,9 @@ export type GetConversationMessagesWithPageResponse = BasePaginatorResponse<{
     created_at: number
   }[]
   suggested_questions: string[]
+  /** 消息终态：normal / stop / timeout / error（历史消息用于还原进度卡终态） */
+  status?: string
+  stopped?: boolean
   created_at: number
 }>
 

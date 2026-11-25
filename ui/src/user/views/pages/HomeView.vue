@@ -2576,6 +2576,7 @@ onUnmounted(() => {
                     : []
               "
               :loading="item.id === message_id && assistantAgentChatLoading"
+              :stopped="String(item.status || '') === 'stop' || Boolean(item.stopped)"
               :latency="item.latency"
               :total_token_count="item.total_token_count"
               :show_feedback="feedbackKeyOf(item) === latestFeedbackKey"

@@ -44,8 +44,14 @@ const doneCount = computed(
 
 const cardStatus = computed(() => {
   const raw = String(props.status || '')
-  if (raw === 'running' || raw === 'success' || raw === 'error' || raw === 'pending') {
-    return raw as 'pending' | 'running' | 'success' | 'error'
+  if (
+    raw === 'running' ||
+    raw === 'success' ||
+    raw === 'error' ||
+    raw === 'pending' ||
+    raw === 'cancelled'
+  ) {
+    return raw as 'pending' | 'running' | 'success' | 'error' | 'cancelled'
   }
   return 'success' as const
 })

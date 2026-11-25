@@ -39,8 +39,10 @@ const props = withDefaults(
     technical?: boolean
     /** 任务详情抽屉宽度（移动端传 100vw，桌面保持 560） */
     drawerWidth?: number | string
+    /** 消息已停止/中断：仍在 running 的步骤按已取消渲染，避免永远转圈 */
+    stopped?: boolean
   }>(),
-  { technical: false, conversationId: '', drawerWidth: 560 },
+  { technical: false, conversationId: '', drawerWidth: 560, stopped: false },
 )
 
 /** 磁盘卡按钮 → 一条对话指令（由上层转成用户消息发回给小钰）。 */
@@ -99,8 +101,10 @@ const openTaskDetail = async (taskId: string) => {
 // 2026-11-15 NILL 实测：后端无内容时也发过一个空 memory 帧，前端据此显示
 // 「已回忆相关信息」，而正文根本没用到记忆，读起来像人机复读。
 
-const entries = computed(() => collectProgressEntries(props.thoughts))
-const grouped = computed(() => groupProgressEntries(entries.value))
+const entries = computed(() =>
+  collectProgressEntries(props.thoughts, { stopped: props.stopped }),
+)
+const grouped = computed(() => groupProgressEntries(entries.value, { stopped: props.stopped }))
 
 // ── 后台任务轮询：SSE 结束后卡片仍能继续更新到终态 ──────────────────────────
 //

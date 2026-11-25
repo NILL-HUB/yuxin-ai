@@ -507,6 +507,7 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
           :conversation-id="props.conversation_id"
           :technical="props.show_technical_details"
           :drawer-width="props.progress_drawer_width"
+          :stopped="props.stopped"
           @send="(text: string) => emits('selectSuggestedQuestion', text)"
         />
         <!-- AI消息（仅在无思考框且无答案时显示加载动画，避免与思考框重复） -->

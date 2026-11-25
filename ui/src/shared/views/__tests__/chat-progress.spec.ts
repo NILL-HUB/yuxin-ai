@@ -106,4 +106,60 @@ describe('chat-progress 数据装配', () => {
     expect(grouped.agentCards[1].text).toBe('已写完初稿')
     expect(grouped.agentCards[1].details).toHaveLength(0)
   })
+
+  it('marks running tool/plan steps as cancelled when the message is stopped', () => {
+    const entries = collectProgressEntries(
+      [
+        progressThought('tool-1', { stage: 'tool', status: 'running', tool_label: '网页内容提取' }, 1),
+        progressThought('tool-2', { stage: 'tool', status: 'success', tool_label: '统一网页搜索' }, 2),
+        progressThought(
+          'plan-1',
+          {
+            stage: 'plan',
+            status: 'running',
+            steps: [
+              { text: '已完成', status: 'success' },
+              { text: '进行中', status: 'running' },
+              { text: '待执行', status: 'pending' },
+            ],
+          },
+          3,
+        ),
+      ],
+      { stopped: true },
+    )
+
+    expect(entries[0].payload.status).toBe('cancelled')
+    expect(entries[1].payload.status).toBe('success')
+    expect(entries[2].payload.steps?.map((step) => step.status)).toEqual([
+      'success',
+      'cancelled',
+      'cancelled',
+    ])
+  })
+
+  it('marks pending/running agent cards as cancelled when the message is stopped', () => {
+    const entries = collectProgressEntries(
+      [
+        progressThought(
+          'dispatch',
+          {
+            stage: 'dispatch',
+            status: 'success',
+            agents: [
+              { id: 'task-1', name: '资料检索', order: 0 },
+              { id: 'task-2', name: '内容撰写', order: 1 },
+            ],
+          },
+          1,
+        ),
+        progressThought('agent-1', { stage: 'agent', status: 'running', agent_id: 'task-1' }, 2),
+      ],
+      { stopped: true },
+    )
+
+    const grouped = groupProgressEntries(entries, { stopped: true })
+
+    expect(grouped.agentCards.map((card) => card.status)).toEqual(['cancelled', 'cancelled'])
+  })
 })

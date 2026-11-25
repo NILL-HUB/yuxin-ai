@@ -58,6 +58,7 @@
           :latency="item.latency || 0"
           :total_token_count="item.total_token_count || 0"
           :loading="Boolean(item.loading)"
+          :stopped="String(item.status || '') === 'stop' || Boolean(item.stopped)"
           :show_feedback="feedbackKeyOf(item) === latestFeedbackKey"
           :feedback="item.feedback || null"
           agent_thought_variant="inline"
@@ -285,6 +286,8 @@ type DisplayMessage = {
   loading?: boolean
   render_id?: string
   conversation_id?: string
+  status?: string
+  stopped?: boolean
   feedback?: { score?: number | null; comment?: string; reason?: string } | null
   created_at?: number | string
 }

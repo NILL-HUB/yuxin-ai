@@ -55,9 +55,38 @@ export const mergeProgressPayload = (
   return merged
 }
 
+export type ProgressRenderOptions = {
+  /** 消息已停止/中断：仍在 running/pending 的步骤按 cancelled 渲染，避免永远转圈 */
+  stopped?: boolean
+}
+
+const STOPPABLE_STATUSES = new Set(['running', 'pending'])
+
+const markEntryStopped = (entry: ProgressEntry): ProgressEntry => {
+  const payload = entry.payload
+  const rawStatus = String(payload.status || '')
+  const steps = Array.isArray(payload.steps)
+    ? payload.steps.map((step) =>
+        STOPPABLE_STATUSES.has(String(step?.status || ''))
+          ? { ...step, status: 'cancelled' }
+          : step,
+      )
+    : payload.steps
+  const status = STOPPABLE_STATUSES.has(rawStatus) ? 'cancelled' : payload.status
+  const narration =
+    payload.narration && typeof payload.narration === 'object'
+      ? { ...payload.narration, status: 'cancelled' }
+      : payload.narration
+  if (status === payload.status && steps === payload.steps && narration === payload.narration) {
+    return entry
+  }
+  return { ...entry, payload: { ...payload, status, steps, narration } }
+}
+
 /** 从 thought 列表收集进度条目（按 event_id 合并同一事件的多行，按位置排序）。 */
 export const collectProgressEntries = (
   thoughts: Array<Record<string, unknown>>,
+  options: ProgressRenderOptions = {},
 ): ProgressEntry[] => {
   const byKey = new Map<string, ProgressEntry>()
   thoughts.forEach((thought, index) => {
@@ -78,7 +107,8 @@ export const collectProgressEntries = (
       })
     }
   })
-  return [...byKey.values()].sort((left, right) => left.position - right.position)
+  const entries = [...byKey.values()].sort((left, right) => left.position - right.position)
+  return options.stopped ? entries.map(markEntryStopped) : entries
 }
 
 const isAgentScoped = (entry: ProgressEntry) =>
@@ -86,7 +116,10 @@ const isAgentScoped = (entry: ProgressEntry) =>
   String(entry.payload.agent_id || '') !== ''
 
 /** 把进度条目按 stage 归组：任务清单 / 记忆 / 主智能体步骤 / 子代理卡片。 */
-export const groupProgressEntries = (entries: ProgressEntry[]): GroupedProgress => {
+export const groupProgressEntries = (
+  entries: ProgressEntry[],
+  options: ProgressRenderOptions = {},
+): GroupedProgress => {
   const planEntries = entries.filter(
     (entry) => entry.payload.stage === 'plan' && (entry.payload.steps || []).length > 0,
   )
@@ -144,10 +177,18 @@ export const groupProgressEntries = (entries: ProgressEntry[]): GroupedProgress 
     }
   }
 
+  const agentCards = [...cards.values()]
+  if (options.stopped) {
+    for (const card of agentCards) {
+      if (card.status === 'running' || card.status === 'pending') {
+        card.status = 'cancelled'
+      }
+    }
+  }
   return {
     planEntries,
     mainStepEntries,
-    agentCards: [...cards.values()],
+    agentCards,
   }
 }
 
