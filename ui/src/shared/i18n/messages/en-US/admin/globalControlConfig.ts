@@ -6,6 +6,19 @@ export default {
   saved: 'Global control config saved',
   saveFailed: 'Failed to save global control config',
   save: 'Save All Config',
+  nav: {
+    groups: {
+      overview: 'Overview',
+      execution: 'Chat & Execution',
+      model: 'Models & Routing',
+      media: 'Media & Voice',
+      tools: 'Tools & Skills',
+      system: 'System & Client',
+    },
+    searchPlaceholder: 'Search settings (title / keyword)',
+    searching: 'Search results: {count}',
+    noResults: 'No matching settings — try another keyword',
+  },
   sections: {
     runtimeFallback: {
       title: 'Model Runtime Fallback',

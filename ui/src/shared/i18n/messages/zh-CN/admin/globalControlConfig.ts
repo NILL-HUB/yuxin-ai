@@ -6,6 +6,19 @@ export default {
   saved: '全局控制配置已保存',
   saveFailed: '保存全局控制配置失败',
   save: '保存全部配置',
+  nav: {
+    groups: {
+      overview: '概览',
+      execution: '对话与执行',
+      model: '模型与路由',
+      media: '媒体与语音',
+      tools: '工具与技能',
+      system: '系统与客户端',
+    },
+    searchPlaceholder: '搜索配置（标题 / 关键词）',
+    searching: '搜索结果 {count} 项',
+    noResults: '没有匹配的配置项，换个关键词试试',
+  },
   sections: {
     runtimeFallback: {
       title: '模型运行时降级',

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -686,6 +686,154 @@ const loadProactiveStats = async () => {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// 分区导航与搜索（2026-11-26 重设计）
+//
+// 21 个配置卡单页堆叠时「找一个配置要滑很久」；这里按使用场景分成 6 组，
+// 左侧常驻导航 + 顶部搜索（跨组匹配标题/关键词）+ 顶部固定保存。
+// 组内卡片仍是原有 section（不动字段绑定，避免回归）。
+// ---------------------------------------------------------------------------
+type GcfgSectionKey =
+  | 'proactiveStats'
+  | 'runtimeFallback'
+  | 'runtimeLimits'
+  | 'contextCompression'
+  | 'contextBudget'
+  | 'approvalSuspendResume'
+  | 'agentCheckpoint'
+  | 'modelKeyPool'
+  | 'routingConfidence'
+  | 'modelRouting'
+  | 'toolSelector'
+  | 'homeRouting'
+  | 'mediaFetch'
+  | 'imageRequestPolicy'
+  | 'visionFallback'
+  | 'realtimeVoice'
+  | 'skillCatalogSync'
+  | 'toolLifecycle'
+  | 'toolCatalog'
+  | 'recycleBin'
+  | 'desktopClient'
+
+type GcfgGroup = {
+  key: string
+  labelKey: string
+  sections: GcfgSectionKey[]
+}
+
+const GCFG_GROUPS: GcfgGroup[] = [
+  { key: 'overview', labelKey: 'admin.globalControlConfig.nav.groups.overview', sections: ['proactiveStats'] },
+  {
+    key: 'execution',
+    labelKey: 'admin.globalControlConfig.nav.groups.execution',
+    sections: [
+      'runtimeFallback',
+      'runtimeLimits',
+      'contextCompression',
+      'contextBudget',
+      'approvalSuspendResume',
+      'agentCheckpoint',
+    ],
+  },
+  {
+    key: 'model',
+    labelKey: 'admin.globalControlConfig.nav.groups.model',
+    sections: ['modelKeyPool', 'routingConfidence', 'modelRouting', 'toolSelector', 'homeRouting'],
+  },
+  {
+    key: 'media',
+    labelKey: 'admin.globalControlConfig.nav.groups.media',
+    sections: ['mediaFetch', 'imageRequestPolicy', 'visionFallback', 'realtimeVoice'],
+  },
+  {
+    key: 'tools',
+    labelKey: 'admin.globalControlConfig.nav.groups.tools',
+    sections: ['skillCatalogSync', 'toolLifecycle', 'toolCatalog'],
+  },
+  {
+    key: 'system',
+    labelKey: 'admin.globalControlConfig.nav.groups.system',
+    sections: ['recycleBin', 'desktopClient'],
+  },
+]
+
+/** 搜索关键词（标题由 i18n 提供，关键词用于口语化检索：中英混输都能命中）。 */
+const GCFG_SECTION_KEYWORDS: Record<GcfgSectionKey, string[]> = {
+  proactiveStats: ['主动式', '动态', '统计', 'proactive', 'stats'],
+  runtimeFallback: ['降级', '重试', 'fallback', 'retry'],
+  runtimeLimits: ['运行时限', '迭代', '步数', '停滞', '时区', '设备', '后台', '超时', 'limits', 'iteration', 'timezone', 'device'],
+  contextCompression: ['上下文', '压缩', 'compression', 'context'],
+  contextBudget: ['上下文', '预算', 'budget', 'context'],
+  approvalSuspendResume: ['审批', '挂起', '复活', 'approval', 'suspend', 'resume'],
+  agentCheckpoint: ['检查点', '断点', '续跑', 'checkpoint'],
+  modelKeyPool: ['模型池', 'KEY', '密钥', 'keypool', 'model'],
+  routingConfidence: ['路由', '置信度', 'confidence', 'routing'],
+  modelRouting: ['模型路由', '档位', '工具披露', 'tier', 'model routing'],
+  toolSelector: ['工具选择', 'tool selector'],
+  homeRouting: ['首页', '路由', 'home routing'],
+  mediaFetch: ['素材', '下载', '视频音频', 'media', 'fetch'],
+  imageRequestPolicy: ['图片', '请求', '尺寸', 'image', 'request'],
+  visionFallback: ['视觉', '回退', 'vision', 'fallback'],
+  realtimeVoice: ['语音', '实时', '试听', 'voice', 'realtime', 'tts'],
+  skillCatalogSync: ['技能', '同步', 'skill', 'sync'],
+  toolLifecycle: ['工具', '生命周期', '清理', 'lifecycle', 'tool'],
+  toolCatalog: ['工具目录', '能力目录', 'catalog'],
+  recycleBin: ['回收站', '留存', 'recycle'],
+  desktopClient: ['桌面客户端', '更新', '客户端', 'desktop', 'client', 'update'],
+}
+
+const GCFG_GROUP_STORAGE_KEY = 'admin-gcfg-group'
+
+const activeGroup = ref(
+  (() => {
+    try {
+      const saved = localStorage.getItem(GCFG_GROUP_STORAGE_KEY) || ''
+      return GCFG_GROUPS.some((group) => group.key === saved) ? saved : 'overview'
+    } catch {
+      return 'overview'
+    }
+  })(),
+)
+const sectionQuery = ref('')
+
+const sectionTitle = (key: GcfgSectionKey): string => {
+  if (key === 'proactiveStats') return t('admin.proactiveStats.title')
+  return t(`admin.globalControlConfig.sections.${key}.title`)
+}
+
+/** 搜索命中的 section（标题 / 关键词，大小写不敏感）。 */
+const matchedSections = computed<GcfgSectionKey[]>(() => {
+  const query = sectionQuery.value.trim().toLowerCase()
+  if (!query) return []
+  return GCFG_GROUPS.flatMap((group) => group.sections).filter((key) => {
+    const title = sectionTitle(key).toLowerCase()
+    if (title.includes(query)) return true
+    return (GCFG_SECTION_KEYWORDS[key] || []).some((word) =>
+      word.toLowerCase().includes(query),
+    )
+  })
+})
+
+const searching = computed(() => sectionQuery.value.trim().length > 0)
+
+const isSectionVisible = (key: GcfgSectionKey): boolean => {
+  if (searching.value) return matchedSections.value.includes(key)
+  const group = GCFG_GROUPS.find((item) => item.key === activeGroup.value)
+  return Boolean(group && group.sections.includes(key))
+}
+
+const selectGroup = (key: string) => {
+  activeGroup.value = key
+  sectionQuery.value = ''
+  try {
+    localStorage.setItem(GCFG_GROUP_STORAGE_KEY, key)
+  } catch {
+    // 隐私模式/存储不可用：仅当前会话生效
+  }
+}
+
 onMounted(() => {
   void loadConfig()
   void loadProactiveStats()
@@ -693,17 +841,67 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="global-config-page">
-    <header class="page-header">
-      <div>
-        <p class="page-kicker">Global Control</p>
-        <h2>{{ t('admin.globalControlConfig.title') }}</h2>
-        <p>{{ t('admin.globalControlConfig.description') }}</p>
-      </div>
-    </header>
+  <section class="gcfg">
+    <aside class="gcfg-nav">
+      <label class="gcfg-search">
+        <icon-search />
+        <input
+          v-model="sectionQuery"
+          type="search"
+          :placeholder="t('admin.globalControlConfig.nav.searchPlaceholder')"
+        />
+      </label>
+      <nav class="gcfg-nav-list">
+        <template v-if="!searching">
+          <button
+            v-for="group in GCFG_GROUPS"
+            :key="group.key"
+            type="button"
+            class="gcfg-nav-item"
+            :class="{ 'is-active': activeGroup === group.key }"
+            @click="selectGroup(group.key)"
+          >
+            <span>{{ t(group.labelKey) }}</span>
+            <span class="gcfg-nav-count">{{ group.sections.length }}</span>
+          </button>
+        </template>
+        <template v-else>
+          <p class="gcfg-nav-caption">
+            {{ t('admin.globalControlConfig.nav.searching', { count: matchedSections.length }) }}
+          </p>
+          <button
+            v-for="key in matchedSections"
+            :key="key"
+            type="button"
+            class="gcfg-nav-item gcfg-nav-item--result"
+            @click="sectionQuery = ''"
+          >
+            {{ sectionTitle(key) }}
+          </button>
+        </template>
+      </nav>
+    </aside>
+
+    <div class="gcfg-main">
+      <header class="gcfg-toolbar">
+        <div class="gcfg-toolbar-title">
+          <p class="gcfg-kicker">Global Control</p>
+          <h2>{{ t('admin.globalControlConfig.title') }}</h2>
+        </div>
+        <a-button type="primary" :loading="saving" @click="handleSave">
+          {{ t('admin.globalControlConfig.save') }}
+        </a-button>
+      </header>
+      <p class="gcfg-desc">{{ t('admin.globalControlConfig.description') }}</p>
+      <p v-if="searching && matchedSections.length === 0" class="gcfg-empty">
+        {{ t('admin.globalControlConfig.nav.noResults') }}
+      </p>
 
     <a-spin :loading="loading">
-      <section class="config-card config-card--wide">
+      <section
+        v-show="isSectionVisible('proactiveStats')"
+        class="config-card config-card--wide"
+      >
         <div class="card-header">
           <h3>{{ t('admin.proactiveStats.title') }}</h3>
           <p>
@@ -738,7 +936,10 @@ onMounted(() => {
 
       <div class="config-grid">
         <!-- 模型运行时降级 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('runtimeFallback')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.runtimeFallback.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.runtimeFallback.description') }}</p>
@@ -755,7 +956,10 @@ onMounted(() => {
         </section>
 
         <!-- 外部素材获取 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('mediaFetch')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.mediaFetch.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.mediaFetch.description') }}</p>
@@ -772,7 +976,10 @@ onMounted(() => {
         </section>
 
         <!-- 会话 Checkpoint -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('agentCheckpoint')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.agentCheckpoint.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.agentCheckpoint.description') }}</p>
@@ -785,7 +992,10 @@ onMounted(() => {
         </section>
 
         <!-- 审批挂起-复活（阶段 2b） -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('approvalSuspendResume')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.approvalSuspendResume.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.approvalSuspendResume.description') }}</p>
@@ -799,7 +1009,10 @@ onMounted(() => {
         </section>
 
         <!-- 技能目录同步 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('skillCatalogSync')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.skillCatalogSync.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.skillCatalogSync.description') }}</p>
@@ -812,7 +1025,10 @@ onMounted(() => {
         </section>
 
         <!-- 图像请求策略 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('imageRequestPolicy')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.imageRequestPolicy.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.imageRequestPolicy.description') }}</p>
@@ -829,7 +1045,10 @@ onMounted(() => {
         </section>
 
         <!-- 视觉兜底模型 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('visionFallback')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.visionFallback.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.visionFallback.description') }}</p>
@@ -853,7 +1072,10 @@ onMounted(() => {
         </section>
 
         <!-- 模型 Key 池 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('modelKeyPool')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.modelKeyPool.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.modelKeyPool.description') }}</p>
@@ -871,7 +1093,10 @@ onMounted(() => {
         </section>
 
         <!-- 路由置信度门控 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('routingConfidence')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.routingConfidence.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.routingConfidence.description') }}</p>
@@ -906,7 +1131,10 @@ onMounted(() => {
         </section>
 
         <!-- 运行时限额与调度 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('runtimeLimits')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.runtimeLimits.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.runtimeLimits.description') }}</p>
@@ -1073,7 +1301,10 @@ onMounted(() => {
         </section>
 
         <!-- 工具结果压缩 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('contextCompression')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.contextCompression.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.contextCompression.description') }}</p>
@@ -1099,7 +1330,10 @@ onMounted(() => {
         </section>
 
         <!-- 会话上下文治理：压缩阈值 / microcompact / checkpoint / 请求级保留 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('contextBudget')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.contextBudget.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.contextBudget.description') }}</p>
@@ -1251,7 +1485,10 @@ onMounted(() => {
         </section>
 
         <!-- 主页会话路由 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('homeRouting')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.homeRouting.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.homeRouting.description') }}</p>
@@ -1303,7 +1540,10 @@ onMounted(() => {
         </section>
 
         <!-- 工具选择器（向量召回） -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('toolSelector')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.toolSelector.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.toolSelector.description') }}</p>
@@ -1323,7 +1563,10 @@ onMounted(() => {
         </section>
 
         <!-- 模型路由与工具披露（主模型兜底档位 / 工具清单预算） -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('modelRouting')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.modelRouting.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.modelRouting.description') }}</p>
@@ -1395,7 +1638,10 @@ onMounted(() => {
         </section>
 
         <!-- 回收站容量管理：账号级上限 + 最旧优先自动清理 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('recycleBin')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.recycleBin.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.recycleBin.description') }}</p>
@@ -1443,7 +1689,10 @@ onMounted(() => {
         </section>
 
         <!-- 工具生命周期淘汰：目录 stale / 实例失联 / 零调用下架阈值 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('toolLifecycle')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.toolLifecycle.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.toolLifecycle.description') }}</p>
@@ -1544,7 +1793,10 @@ onMounted(() => {
         </section>
 
         <!-- 外部工具目录源开关 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('toolCatalog')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.toolCatalog.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.toolCatalog.description') }}</p>
@@ -1579,7 +1831,10 @@ onMounted(() => {
         </section>
 
         <!-- 实时语音：串联管线（pipeline）或豆包端到端实时语音（doubao_s2s） -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('realtimeVoice')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.realtimeVoice.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.realtimeVoice.description') }}</p>
@@ -1668,7 +1923,10 @@ onMounted(() => {
         </section>
 
         <!-- 桌面客户端：连接地址 + 更新推送 -->
-        <section class="config-card">
+        <section
+        v-show="isSectionVisible('desktopClient')"
+        class="config-card"
+        >
           <div class="card-header">
             <h3>{{ t('admin.globalControlConfig.sections.desktopClient.title') }}</h3>
             <p>{{ t('admin.globalControlConfig.sections.desktopClient.description') }}</p>
@@ -1741,47 +1999,170 @@ onMounted(() => {
           </div>
         </section>
       </div>
+      <div class="action-row">
+        <a-button type="primary" :loading="saving" @click="handleSave">
+          {{ t('admin.globalControlConfig.save') }}
+        </a-button>
+      </div>
     </a-spin>
-
-    <div class="action-row">
-      <a-button type="primary" :loading="saving" @click="handleSave">
-        {{ t('admin.globalControlConfig.save') }}
-      </a-button>
     </div>
   </section>
 </template>
 
 <style scoped>
-.global-config-page {
+/* 两栏：左侧分区导航（sticky）+ 右侧内容。全部走主题 token，暗色主题不刺眼。 */
+.gcfg {
   display: grid;
-  gap: 20px;
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
 }
 
-.page-header {
-  padding: 24px;
-  border-radius: 22px;
-  background: linear-gradient(135deg, #101828, #36527e);
-  color: #fff;
-  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.06);
+.gcfg-nav {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--aicss-border);
+  border-radius: 14px;
+  background: var(--aicss-surface);
 }
 
-.page-kicker {
-  margin: 0 0 8px;
-  color: #a9c7ff;
+.gcfg-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--aicss-border);
+  border-radius: 9px;
+  background: var(--aicss-surface-2, var(--aicss-surface));
+  color: var(--aicss-muted);
+}
+
+.gcfg-search input {
+  width: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--aicss-text);
   font-size: 12px;
-  letter-spacing: 0.18em;
+}
+
+.gcfg-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gcfg-nav-caption {
+  margin: 2px 0 6px;
+  color: var(--aicss-muted);
+  font-size: 11px;
+}
+
+.gcfg-nav-item {
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--aicss-text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.gcfg-nav-item:hover {
+  background: color-mix(in srgb, var(--aicss-accent) 8%, transparent);
+}
+
+.gcfg-nav-item.is-active {
+  background: color-mix(in srgb, var(--aicss-accent) 14%, transparent);
+  color: var(--aicss-accent);
+  font-weight: 600;
+}
+
+.gcfg-nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.gcfg-nav-count {
+  color: var(--aicss-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gcfg-nav-item.is-active .gcfg-nav-count {
+  color: var(--aicss-accent);
+}
+
+.gcfg-nav-item--result {
+  color: var(--aicss-muted);
+}
+
+.gcfg-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.gcfg-toolbar {
+  position: sticky;
+  top: 12px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--aicss-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--aicss-surface) 92%, transparent);
+  backdrop-filter: blur(6px);
+}
+
+.gcfg-kicker {
+  margin: 0;
+  color: var(--aicss-muted);
+  font-size: 11px;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
-h2,
-h3,
-p {
+.gcfg-toolbar-title h2 {
   margin: 0;
+  color: var(--aicss-text);
+  font-size: 16px;
 }
 
-.page-header p:not(.page-kicker) {
-  margin-top: 8px;
-  color: #d8e4f7;
+.gcfg-desc {
+  margin: 0;
+  color: var(--aicss-muted);
+  font-size: 12.5px;
+}
+
+.gcfg-empty {
+  margin: 0;
+  padding: 24px;
+  border: 1px dashed var(--aicss-border);
+  border-radius: 12px;
+  color: var(--aicss-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.config-card {
+  padding: 16px;
+  border: 1px solid var(--aicss-border);
+  border-radius: 14px;
+  background: var(--aicss-surface);
 }
 
 .config-card--wide {
@@ -1790,37 +2171,35 @@ p {
 
 .config-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-  gap: 20px;
-}
-
-.config-card {
-  padding: 24px;
-  border-radius: 22px;
-  background: #fff;
-  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.06);
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
 }
 
 .card-header h3 {
-  font-size: 16px;
-  color: #101828;
+  margin: 0;
+  color: var(--aicss-text);
+  font-size: 14px;
 }
 
 .card-header p {
-  margin-top: 6px;
-  color: #667085;
-  font-size: 13px;
-  line-height: 1.6;
+  margin-top: 4px;
+  color: var(--aicss-muted);
+  font-size: 12px;
+  line-height: 1.65;
 }
 
 .config-card :deep(.arco-form) {
-  margin-top: 16px;
+  margin-top: 10px;
+}
+
+.config-card :deep(.arco-form-item) {
+  margin-bottom: 8px;
 }
 
 .hint-text {
-  margin-top: 8px;
-  color: #667085;
-  font-size: 13px;
+  margin-top: 6px;
+  color: var(--aicss-muted);
+  font-size: 12px;
 }
 
 .action-row {
