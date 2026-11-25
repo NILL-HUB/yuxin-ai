@@ -1529,6 +1529,28 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
 不结束，用户看到「网页内容提取」卡 12 小时。修复入口：
 `api/internal/core/tools/builtin_tools/providers/web_tools/web_extract.py`。
 
+### 10.7.2 工具执行 Runtime（2026-11-25，统一入口）
+
+`api/internal/core/agent/tool_runtime.py` 是所有 Agent/工作流/管理端工具调用的唯一入口
+（`invoke_tool`），替代散落的 `tool.invoke(...)`：
+
+- **策略解析**（`policy_for`）：长任务（渲染/口播/设备后台）→ `timeout=none`；网络/浏览器/
+  沙箱/代码执行 → worker + 60s；元工具/DB/子代理控制 → inline + 120s；未知工具默认
+  inline + 120s。新增工具无需改 runtime，`api/scripts/audit_tool_execution.py` 可盘点。
+- **worker 模式**：独立 daemon 线程 + 复制 contextvars（emitter/registrar/execution target/
+  subagent host）+ `app_session_scope`；deadline 到点调用方立即抛 `ToolTimeoutError`
+  （`uncertain=True`，禁止自动重试写操作），慢线程后台收尾并受 64 并发上限保护。
+- **inline 模式**：保持原线程/DB 语义；deadline 只置取消事件，工具在 I/O 检查点读取
+  `is_tool_cancelled()` 才能提前退出（Python 线程无法安全强杀）。
+- **取消总线**：`ChatRunService.request_cancel/force_finish` 调 `abort_tools_for_message`，
+  运行中 worker 立即收到停止事件；用户停止同时级联取消该 run 名下的子代理。
+- **长任务**：`timeout=none` 不套前台硬顶，继续由任务坞/后台 job 管理，避免误杀。
+
+仍未完成（按计划后续 Wave）：每工具显式 timeout/cancellation 契约与 admin 工具治理页、
+统一 HttpClient、子进程工具进程组 kill、远程设备/浏览器 cancel ack、工具耗时/超时指标。
+在此之前，runtime 已保证**调用方不会无限等待**；未迁移工具的超时线程可能后台收尾，属于
+已知边界。
+
 ### 10.8 Scrapling 网页抓取（MCP stdio）
 
 平台内置 Scrapling 抓取能力，作为 MCP 目录条目（`api/internal/core/tools/mcp_tools/providers/providers.yaml` 中的 `scrapling`）接通：

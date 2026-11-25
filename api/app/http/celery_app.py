@@ -123,6 +123,7 @@ TASK_MODULES = [
     "internal.task.tool_usage_tasks",
     "internal.task.tool_lifecycle_tasks",
     "internal.task.tool_catalog_tasks",
+    "internal.task.subagent_tasks",
 ]
 
 
@@ -234,6 +235,13 @@ beat_schedule.update(
         "chat-run-stale-cleanup": {
             "task": "internal.task.assistant_agent_tasks.cleanup_stale_chat_runs",
             "schedule": crontab(minute="*/10"),
+            "args": [],
+        },
+        # 子代理无进展自愈：120s stalled、30min interrupted（spawn_subagent 是 daemon
+        # thread，没有其他访问路径会收口卡死/进程重启后的快照）
+        "subagent-stale-cleanup": {
+            "task": "internal.task.subagent_tasks.reconcile_subagents",
+            "schedule": crontab(minute="*"),
             "args": [],
         },
         "external-data-source-auto-sync": {

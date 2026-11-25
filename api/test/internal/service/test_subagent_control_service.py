@@ -50,6 +50,12 @@ class _FakeRedis:
     def expire(self, key, ttl):
         return True
 
+    def scan_iter(self, pattern):
+        prefix = str(pattern or "").rstrip("*")
+        for key in list(self.data):
+            if key.startswith(prefix):
+                yield key
+
 
 class _SyncThread:
     """把后台线程改为同步执行，便于断言终态。"""
@@ -193,6 +199,17 @@ def test_list_marks_long_stalled_subagent_interrupted(service):
 
     assert listed[0]["status"] == STATUS_INTERRUPTED
     assert "无进展" in listed[0]["error"]
+    assert service.get("stale-1").status == STATUS_INTERRUPTED
+
+
+def test_reconcile_all_scans_and_interrupts_stale(service):
+    _seed_running_snapshot(service, idle_seconds=scs._STALE_RUNNING_SECONDS + 60)
+
+    result = service.reconcile_all()
+
+    assert result["scanned"] == 1
+    assert result["active_before"] == 1
+    assert result["active_after"] == 0
     assert service.get("stale-1").status == STATUS_INTERRUPTED
 
 

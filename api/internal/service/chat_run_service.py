@@ -70,6 +70,23 @@ def _decode(value) -> str:
     return str(value)
 
 
+def _abort_active_tools(status: dict) -> None:
+    """用户停止/强制收口：立即唤醒该消息名下运行中的工具（不再等下一轮检查）。"""
+    try:
+        from internal.core.agent.tool_runtime import abort_tools_for_message
+
+        count = abort_tools_for_message(str(status.get("message_id") or ""))
+        if count:
+            logger.info(
+                "已向 %s 个运行中工具发送停止事件 message=%s run=%s",
+                count,
+                status.get("message_id"),
+                status.get("run_id"),
+            )
+    except Exception:  # noqa: BLE001 - 停止信号失败不阻断 run 状态收口
+        logger.debug("推送工具停止事件失败 run=%s", status.get("run_id"), exc_info=True)
+
+
 @inject
 @dataclass
 class ChatRunService:
@@ -443,6 +460,7 @@ class ChatRunService:
         except Exception:
             pass
         self._publish_running_tasks_signal(saved, "force_finished")
+        _abort_active_tools(saved)
         # 执行线程可能已卡死、不会再走 finish 分支：这里直接把 message 终态与
         # 残留 running 进度落库，避免前端工具卡永远停在「运行中」。
         try:
@@ -459,6 +477,22 @@ class ChatRunService:
             logger.warning(
                 "强制收口后同步 message 终态失败 run=%s", run_id, exc_info=True
             )
+        # 用户停止/强制收口时级联子代理：父 run 已取消，子代理不应继续烧 token。
+        # （父 run 正常完成不级联——子代理允许独立跑完，任务坞账号级可见。）
+        if str(status_code or "") == "cancelled":
+            try:
+                from internal.service.subagent_control_service import (
+                    SubagentControlService,
+                )
+
+                subagents = SubagentControlService(redis_client=self.redis_client)
+                for snap in subagents.list_by_parent(run_id):
+                    if snap.status in ("accepted", "queued", "running", "idle"):
+                        subagents.cancel(snap.id)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "级联取消子代理失败 run=%s", run_id, exc_info=True
+                )
         return saved
 
     def request_cancel(self, run_id: str) -> Optional[dict]:
@@ -468,6 +502,7 @@ class ChatRunService:
         status["cancel_requested"] = True
         saved = self._save(status)
         self._publish_running_tasks_signal(saved, "cancel_requested")
+        _abort_active_tools(saved)
         return saved
 
     def is_cancel_requested(self, run_id: str) -> bool:

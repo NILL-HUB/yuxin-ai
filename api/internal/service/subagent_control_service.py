@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -36,6 +37,10 @@ from uuid import uuid4
 from internal.core.agent.subagent_context import SubagentHostContext
 
 logger = logging.getLogger(__name__)
+
+# 诊断标识（多 worker 环境下不可用于判断存活，只用于定位是哪个进程创建的）
+_HOST_PID = os.getpid()
+_HOST_EPOCH = uuid4().hex
 
 # ---------------------------------------------------------------------------
 # 状态机（对齐 ZCode OperationStatus）
@@ -119,6 +124,9 @@ class SubagentSnapshot:
     started_at: float = 0.0
     finished_at: float = 0.0
     last_activity_at: float = 0.0
+    # 诊断用：创建该快照的进程标识（多 worker 环境下不能据此判断存活，只用于定位）
+    host_pid: int = 0
+    host_epoch: str = ""
     inbox: list = field(default_factory=list)  # 待投递的催办消息
     delivered_count: int = 0
     # 子代理使用的已配置 Agent（复活时沿用同一身份）
@@ -141,6 +149,8 @@ class SubagentSnapshot:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "last_activity_at": self.last_activity_at,
+            "host_pid": self.host_pid,
+            "host_epoch": self.host_epoch,
             "inbox": self.inbox,
             "delivered_count": self.delivered_count,
             "agent_id": self.agent_id,
@@ -163,6 +173,8 @@ class SubagentSnapshot:
             started_at=float(data.get("started_at") or 0.0),
             finished_at=float(data.get("finished_at") or 0.0),
             last_activity_at=float(data.get("last_activity_at") or 0.0),
+            host_pid=int(data.get("host_pid") or 0),
+            host_epoch=str(data.get("host_epoch") or ""),
             inbox=list(data.get("inbox") or []),
             delivered_count=int(data.get("delivered_count") or 0),
             agent_id=str(data.get("agent_id") or ""),
@@ -290,6 +302,42 @@ class SubagentControlService:
                 error="长时间无进展，已自动标记中断（可重新派单）",
             )
 
+    def reconcile_all(self) -> dict:
+        """后台巡检入口（Celery beat）：扫描全部子代理快照并做无进展自愈。"""
+        scanned = 0
+        active_before = 0
+        snaps: list[SubagentSnapshot] = []
+        try:
+            keys = list(self.redis.scan_iter(f"{_KEY_PREFIX}*"))
+        except Exception:  # noqa: BLE001
+            logger.warning("子代理巡检扫描失败", exc_info=True)
+            return {"scanned": 0, "active_before": 0, "active_after": 0}
+        for raw_key in keys:
+            key = raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key)
+            if not key.startswith(_KEY_PREFIX):
+                continue
+            subagent_id = key[len(_KEY_PREFIX):]
+            if not subagent_id or subagent_id.startswith("index:") or subagent_id.startswith("cancel:"):
+                continue
+            snap = self.get(subagent_id)
+            if snap is None:
+                continue
+            scanned += 1
+            if snap.status in _ACTIVE_RAW_STATUSES:
+                active_before += 1
+            snaps.append(snap)
+        self._reconcile_stale(snaps)
+        active_after = 0
+        for snap in snaps:
+            current = self.get(snap.id)
+            if current is not None and current.status in _ACTIVE_RAW_STATUSES:
+                active_after += 1
+        return {
+            "scanned": scanned,
+            "active_before": active_before,
+            "active_after": active_after,
+        }
+
     def list_by_parent(self, parent_run_id: str) -> list[SubagentSnapshot]:
         try:
             ids = [i.decode() if isinstance(i, bytes) else str(i) for i in self.redis.zrange(self._index_key(parent_run_id), 0, -1)]
@@ -411,6 +459,8 @@ class SubagentControlService:
             prompt=text,
             status=STATUS_ACCEPTED,
             epoch=host.parent_run_id or subagent_id,
+            host_pid=_HOST_PID,
+            host_epoch=_HOST_EPOCH,
             agent_id=str(agent_id or "").strip(),
             context={
                 "account_id": host.account_id,
