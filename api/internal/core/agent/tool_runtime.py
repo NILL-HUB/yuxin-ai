@@ -1,0 +1,484 @@
+"""工具执行 Runtime（单一入口，对齐 ZCode ToolExecutor 的执行语义）。
+
+背景
+----
+历史实现里 ``tool.invoke(...)`` 散落在多个 agent/executor 入口，超时、取消、重试
+各写一套；一个同步工具阻塞（DNS/慢速响应/子进程）就能把整批工具和 run 永久卡住。
+
+本模块提供最小但唯一的执行层：
+
+- 每个工具解析一份 ``ToolPolicy``（超时/执行模式/取消语义），默认覆盖全部工具；
+- ``inline``：保持原线程执行（DB/上下文/元工具），只在前后检查取消；
+- ``worker``：独立 daemon 线程 + 复制 contextvars + app session scope；超过 deadline
+  立即向调用方返回 ``ToolTimeoutError``，慢线程后台收尾并标记为 unknown；
+- ``CancelBus``：用户停止时立即唤醒运行中的工具（工具可读 contextvar 事件），
+  不再等“下一次工具调用之间”才检查。
+
+精度说明：Python 线程无法安全强杀；worker 超时后调用方立刻返回，但底层线程可能继续
+到下一次 I/O 检查。因此超时结果一律标记 ``uncertain``，禁止上层把它当成功或自动重试
+写操作。真正的强杀留给已知子进程工具（进程组）与后续 ProcessAdapter 白名单。
+"""
+from __future__ import annotations
+
+import contextvars
+import logging
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Literal
+
+logger = logging.getLogger(__name__)
+
+ExecutionMode = Literal["inline", "worker"]
+TimeoutKind = Literal["timed", "none"]
+
+
+class ToolTimeoutError(TimeoutError):
+    """工具超过声明预算；结果未知（底层可能仍在跑）。"""
+
+    def __init__(self, tool_name: str, timeout_ms: int, message: str = ""):
+        self.tool_name = str(tool_name or "")
+        self.timeout_ms = int(timeout_ms)
+        self.uncertain = True
+        super().__init__(
+            message
+            or (
+                f"工具 {self.tool_name} 执行超过 {self.timeout_ms}ms，结果未知；"
+                "不要假设失败后直接重试写操作。"
+            )
+        )
+
+
+class ToolCancelledError(RuntimeError):
+    """工具在开始前/执行中被取消。"""
+
+    def __init__(self, tool_name: str, message: str = ""):
+        self.tool_name = str(tool_name or "")
+        self.uncertain = False
+        super().__init__(message or f"工具 {self.tool_name} 已取消")
+
+
+@dataclass(frozen=True)
+class ToolPolicy:
+    name: str
+    timeout_kind: TimeoutKind = "timed"
+    timeout_ms: int = 120_000
+    execution_mode: ExecutionMode = "inline"
+    cancellation_supported: bool = True
+    cancel_message: str = "工具执行已取消"
+    # 超时/取消后结果是否必须视为 unknown（写/外部副作用）
+    uncertain_on_timeout: bool = True
+
+
+# 工具内部已有自己的预算/后台任务模型：不要套前台硬顶（否则误杀）
+_NO_TIMEOUT_NAMES = frozenset(
+    {
+        "wait_subagent",
+        "render_video",
+        "bailian_video_generate",
+        "create_talking_video",
+        "video_render_draft",
+        "video_finish",
+        "video_style_learn",
+        "video_deconstruct",
+        "os_disk_cleanup",
+        "os_disk_defrag",
+        "os_app_mover",
+        "os_file_task",
+        "host_background_job",
+    }
+)
+
+# 元工具/状态工具必须留在当前线程（依赖 contextvars / agent 状态 / 子代理 host）
+_INLINE_NAMES = frozenset(
+    {
+        "spawn_subagent",
+        "send_to_subagent",
+        "wait_subagent",
+        "list_subagents",
+        "request_more_tools",
+        "request_clarification",
+        "write_todos",
+        "todo_write",
+    }
+)
+
+# 工具类模块 → 网络/远程阻塞；执行放到 worker 线程，到点调用方先返回
+_WORKER_MODULE_HINTS = (
+    "providers.web_tools",
+    "providers.github",
+    "providers.gaode",
+    "providers.newsapi",
+    "providers.arxiv",
+    "providers.wikipedia",
+    "providers.x_search",
+    "providers.tavily",
+    "providers.serpapi",
+    "providers.duckduckgo",
+    "providers.google",
+    "providers.openweathermap",
+    "providers.exchangerate",
+    "providers.ipinfo",
+    "providers.urlshortener",
+    "providers.baidu",
+    "providers.vision_tools",
+    "providers.qwen",
+    "providers.siliconflow",
+    "providers.stability",
+    "providers.atlascloud",
+    "providers.media_fetch_tools",
+    "providers.audio_tools",
+    "providers.qrcode",
+    "providers.wolframalpha",
+    "providers.code_execution_tool",
+    "providers.browser_automation",
+    "providers.computer_control",
+)
+
+_INLINE_MODULE_HINTS = (
+    "providers.subagent_tools",
+    "providers.todo_tool",
+    "providers.knowledge_base_tools",
+    "providers.document_tools",
+    "providers.account_tools",
+    "providers.schedule_tool",
+    "providers.goal_tool",
+    "providers.ledger_tool",
+    "providers.approval_tools",
+    "providers.host_os",
+    "providers.video_edit_tools",
+)
+
+_DEFAULT_WORKER_TIMEOUT_MS = 60_000
+_DEFAULT_INLINE_TIMEOUT_MS = 120_000
+_MAX_ACTIVE_WORKERS = 64
+_worker_slots = threading.BoundedSemaphore(_MAX_ACTIVE_WORKERS)
+_active_workers: dict[int, dict[str, Any]] = {}
+_active_lock = threading.Lock()
+
+# 当前工具调用可读取的取消事件（worker 线程内有效；工具可主动检查）
+_tool_cancel_event: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+    "tool_runtime_cancel_event", default=None
+)
+_tool_name_var: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "tool_runtime_tool_name", default=""
+)
+
+
+def current_tool_cancel_event() -> threading.Event | None:
+    return _tool_cancel_event.get()
+
+
+def current_tool_name() -> str:
+    return _tool_name_var.get()
+
+
+def is_tool_cancelled() -> bool:
+    event = current_tool_cancel_event()
+    return bool(event is not None and event.is_set())
+
+
+# ---------------------------------------------------------------------------
+# CancelBus：按 message_id 管理运行中的工具
+# ---------------------------------------------------------------------------
+_cancel_events: dict[str, set[threading.Event]] = {}
+_cancel_lock = threading.Lock()
+
+
+def register_cancel_event(key: str, event: threading.Event) -> None:
+    key = str(key or "").strip()
+    if not key:
+        return
+    with _cancel_lock:
+        _cancel_events.setdefault(key, set()).add(event)
+
+
+def unregister_cancel_event(key: str, event: threading.Event) -> None:
+    key = str(key or "").strip()
+    if not key:
+        return
+    with _cancel_lock:
+        events = _cancel_events.get(key)
+        if events is None:
+            return
+        events.discard(event)
+        if not events:
+            _cancel_events.pop(key, None)
+
+
+def abort_tools_for_message(key: str) -> int:
+    """用户停止/强制收口：唤醒该消息名下所有运行中工具。返回触发数量。"""
+    key = str(key or "").strip()
+    if not key:
+        return 0
+    with _cancel_lock:
+        events = list(_cancel_events.get(key) or ())
+    for event in events:
+        event.set()
+    return len(events)
+
+
+# ---------------------------------------------------------------------------
+# 策略解析
+# ---------------------------------------------------------------------------
+def _tool_module(tool: Any) -> str:
+    try:
+        return str(tool.__class__.__module__ or "")
+    except Exception:
+        return ""
+
+
+def policy_for(tool_name: str, module_path: str = "") -> ToolPolicy:
+    """按名称/模块解析策略（脚本盘点与 runtime 共用同一权威）。"""
+    name = str(tool_name or "")
+    module = str(module_path or "")
+
+    if name in _NO_TIMEOUT_NAMES:
+        return ToolPolicy(
+            name=name,
+            timeout_kind="none",
+            execution_mode="inline",
+            uncertain_on_timeout=False,
+        )
+
+    if name in _INLINE_NAMES or any(hint in module for hint in _INLINE_MODULE_HINTS):
+        return ToolPolicy(
+            name=name,
+            timeout_kind="timed",
+            timeout_ms=_DEFAULT_INLINE_TIMEOUT_MS,
+            execution_mode="inline",
+        )
+
+    if any(hint in module for hint in _WORKER_MODULE_HINTS):
+        return ToolPolicy(
+            name=name,
+            timeout_kind="timed",
+            timeout_ms=_DEFAULT_WORKER_TIMEOUT_MS,
+            execution_mode="worker",
+        )
+
+    return ToolPolicy(
+        name=name,
+        timeout_kind="timed",
+        timeout_ms=_DEFAULT_INLINE_TIMEOUT_MS,
+        execution_mode="inline",
+    )
+
+
+def resolve_tool_policy(tool: Any, tool_name: str | None = None) -> ToolPolicy:
+    """解析工具实例策略：显式 timeout_seconds 优先，其余交给 ``policy_for``。"""
+    name = str(tool_name or getattr(tool, "name", "") or "")
+    module = _tool_module(tool)
+    explicit_timeout = getattr(tool, "timeout_seconds", None)
+    if isinstance(explicit_timeout, (int, float)) and explicit_timeout > 0:
+        return ToolPolicy(
+            name=name,
+            timeout_kind="timed",
+            timeout_ms=int(explicit_timeout * 1000),
+            execution_mode=(
+                "inline"
+                if any(hint in module for hint in _INLINE_MODULE_HINTS)
+                else "worker"
+            ),
+        )
+    return policy_for(name, module)
+
+
+# ---------------------------------------------------------------------------
+# 执行
+# ---------------------------------------------------------------------------
+def _run_worker(
+    tool: Any,
+    args: Any,
+    *,
+    policy: ToolPolicy,
+    cancel_event: threading.Event,
+    message_key: str,
+    tool_call_id: str,
+) -> Any:
+    """在 daemon 线程执行；到点向调用方抛 ToolTimeoutError，慢线程后台收尾。"""
+    if not _worker_slots.acquire(blocking=False):
+        raise ToolTimeoutError(
+            policy.name,
+            policy.timeout_ms,
+            message=f"工具 {policy.name} 并发已满（{_MAX_ACTIVE_WORKERS}），本次未执行；请稍后重试。",
+        )
+
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def _target() -> None:
+        from internal.lib.runtime_context import run_in_app_context
+
+        try:
+            _tool_cancel_event.set(cancel_event)
+            _tool_name_var.set(policy.name)
+            # run_in_app_context 在创建时复制 contextvars（emitter/registrar/execution target
+            # 都在内），并在线程退出时归还 DB session。
+            wrapper = run_in_app_context(lambda: tool.invoke(args))
+            box["result"] = wrapper()
+        except BaseException as exc:  # noqa: BLE001 - 原样回传调用线程
+            box["error"] = exc
+        finally:
+            try:
+                _tool_cancel_event.reset()
+                _tool_name_var.reset()
+            except Exception:
+                pass
+            with _active_lock:
+                _active_workers.pop(worker_key, None)
+            done.set()
+            _worker_slots.release()
+
+    thread = threading.Thread(
+        target=_target,
+        name=f"tool-worker-{policy.name[:24]}-{tool_call_id[:8]}",
+        daemon=True,
+    )
+    worker_key = id(thread)
+    with _active_lock:
+        _active_workers[worker_key] = {
+            "tool": policy.name,
+            "message_key": message_key,
+            "started_at": time.time(),
+        }
+    started = time.monotonic()
+    deadline = started + policy.timeout_ms / 1000.0
+    thread.start()
+    while not done.is_set():
+        if cancel_event.is_set():
+            # 用户停止：调用方立即返回；worker 线程在下一个检查点自行退出
+            logger.info(
+                "工具收到停止事件 tool=%s message_key=%s thread=%s",
+                policy.name,
+                message_key,
+                thread.name,
+            )
+            raise ToolCancelledError(policy.name, policy.cancel_message)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        done.wait(min(0.05, remaining))
+    if not done.is_set():
+        # 让工具在下一个可检查点停；调用方立即返回 unknown
+        cancel_event.set()
+        logger.warning(
+            "工具执行超时 tool=%s timeout_ms=%s message_key=%s thread=%s；"
+            "调用方已返回 unknown，worker 线程后台收尾",
+            policy.name,
+            policy.timeout_ms,
+            message_key,
+            thread.name,
+        )
+        raise ToolTimeoutError(policy.name, policy.timeout_ms)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    if elapsed_ms > policy.timeout_ms:
+        logger.warning(
+            "工具超过预算但已返回 tool=%s elapsed_ms=%s timeout_ms=%s",
+            policy.name,
+            elapsed_ms,
+            policy.timeout_ms,
+        )
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
+
+
+def invoke_tool(
+    tool: Any,
+    args: Any,
+    *,
+    tool_name: str | None = None,
+    message_id: str | None = None,
+    tool_call_id: str = "",
+    cancel_token: Any = None,
+    timeout_ms: int | None = None,
+) -> Any:
+    """唯一工具执行入口（function_call_agent / direct / admin 共用）。
+
+    - 开始前取消 → ToolCancelledError；
+    - worker 模式超时 → ToolTimeoutError（uncertain=True）；
+    - inline 模式保持原线程语义（DB/上下文/元工具），只做前后取消检查。
+    """
+    policy = resolve_tool_policy(tool, tool_name)
+    name = policy.name or str(tool_name or "")
+    if cancel_token is not None:
+        try:
+            if cancel_token.is_cancelled():
+                raise ToolCancelledError(name, policy.cancel_message)
+        except ToolCancelledError:
+            raise
+        except Exception:
+            pass
+    if not policy.cancellation_supported:
+        cancel_token = None
+
+    key = str(message_id or "").strip()
+    cancel_event = threading.Event()
+    if policy.cancellation_supported and key:
+        register_cancel_event(key, cancel_event)
+    try:
+        if policy.execution_mode == "worker" and policy.timeout_kind == "timed":
+            effective_ms = int(timeout_ms or policy.timeout_ms)
+            if effective_ms <= 0:
+                effective_ms = policy.timeout_ms
+            worker_policy = ToolPolicy(
+                name=policy.name,
+                timeout_kind="timed",
+                timeout_ms=effective_ms,
+                execution_mode=policy.execution_mode,
+                cancellation_supported=policy.cancellation_supported,
+                cancel_message=policy.cancel_message,
+                uncertain_on_timeout=policy.uncertain_on_timeout,
+            )
+            return _run_worker(
+                tool,
+                args,
+                policy=worker_policy,
+                cancel_event=cancel_event,
+                message_key=key,
+                tool_call_id=str(tool_call_id or ""),
+            )
+
+        # inline：不换线程，保持 DB/上下文语义；deadline 只能置位取消事件，
+        # 工具若在 I/O 检查点读取 is_tool_cancelled() 才能提前退出。
+        if cancel_event.is_set():
+            raise ToolCancelledError(name, policy.cancel_message)
+        deadline_fired = threading.Event()
+        timer: threading.Timer | None = None
+        if policy.timeout_kind == "timed":
+            effective_ms = int(timeout_ms or policy.timeout_ms)
+
+            def _expire() -> None:
+                deadline_fired.set()
+                cancel_event.set()
+
+            timer = threading.Timer(max(0.001, effective_ms / 1000.0), _expire)
+            timer.daemon = True
+            timer.start()
+        _tool_cancel_event.set(cancel_event)
+        _tool_name_var.set(name)
+        try:
+            result = tool.invoke(args)
+        finally:
+            if timer is not None:
+                timer.cancel()
+            try:
+                _tool_cancel_event.reset()
+                _tool_name_var.reset()
+            except Exception:
+                pass
+        if deadline_fired.is_set():
+            raise ToolTimeoutError(name, int(timeout_ms or policy.timeout_ms))
+        if cancel_event.is_set():
+            raise ToolCancelledError(name, policy.cancel_message)
+        return result
+    finally:
+        if policy.cancellation_supported and key:
+            unregister_cancel_event(key, cancel_event)
+
+
+def active_worker_snapshot() -> list[dict[str, Any]]:
+    """运行中 worker 线程快照（诊断/告警用）。"""
+    with _active_lock:
+        return [dict(value) for value in _active_workers.values()]

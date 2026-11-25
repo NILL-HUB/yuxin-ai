@@ -196,7 +196,14 @@ class ToolNode(BaseNode):
         # builtin_tool / api_tool: 走构造期初始化的 _tool（原逻辑）
         if tool_type in ("", "builtin_tool", "api_tool"):
             self._bind_account_for_builtin_tool(config)
-            return self._tool.invoke(self._coerce_json_inputs(inputs_dict))
+            from internal.core.agent.tool_runtime import invoke_tool
+
+            return invoke_tool(
+                self._tool,
+                self._coerce_json_inputs(inputs_dict),
+                tool_name=str(getattr(self._tool, "name", "") or ""),
+                tool_call_id=str(getattr(self.node_data, "id", "") or ""),
+            )
 
         # mcp: 延迟加载 McpToolFactory
         if tool_type == "mcp":
@@ -345,7 +352,14 @@ class ToolNode(BaseNode):
             knowledge_base_ids=[self._to_uuid(knowledge_base_id)],
             account_id=account_id,
         )
-        return tool.invoke({"query": query})
+        from internal.core.agent.tool_runtime import invoke_tool
+
+        return invoke_tool(
+            tool,
+            {"query": query},
+            tool_name=str(getattr(tool, "name", "") or ""),
+            tool_call_id=str(getattr(self.node_data, "id", "") or ""),
+        )
 
     def _invoke_skill_tool(self, inputs_dict: dict[str, Any]) -> Any:
         """复用 SkillService 加载技能包工具并执行。

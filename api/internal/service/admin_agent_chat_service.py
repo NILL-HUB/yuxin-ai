@@ -393,7 +393,14 @@ class AdminAgentChatService:
                     result = json.dumps({"ok": False, "error": f"未知工具：{name}"}, ensure_ascii=False)
                 else:
                     try:
-                        result = tool.invoke(call.get("args") or {})
+                        from internal.core.agent.tool_runtime import invoke_tool
+
+                        result = invoke_tool(
+                            tool,
+                            call.get("args") or {},
+                            tool_name=name,
+                            tool_call_id=str(call.get("id") or ""),
+                        )
                     except ValidationError as exc:
                         # langchain `BaseTool.run` 在**进入 `_run` 之前**先用
                         # `args_schema` 校验入参；校验失败抛 `ValidationError`，

@@ -95,12 +95,15 @@ def test_cancelled_token_prevents_retry():
     tool = _Tool([ConnectionResetError("Connection reset by peer")])
     tool_call = {"name": "browser_action", "args": {"action": "snapshot"}}
 
-    with pytest.raises(ConnectionResetError):
+    # 已取消的调用不再进入 handler（对齐 ZCode executeWithTimeout：abort 先于执行）
+    from internal.core.agent.tool_runtime import ToolCancelledError
+
+    with pytest.raises(ToolCancelledError):
         FunctionCallAgent._invoke_tool_with_retry(
             tool, tool_call, cancel_token=_CancelToken(cancelled=True)
         )
 
-    assert tool.calls == 1
+    assert tool.calls == 0
 
 
 def test_action_guard_blocks_repeated_signature_only():

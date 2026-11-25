@@ -1564,7 +1564,12 @@ class FunctionCallAgent(BaseAgent):
                     )
                     try:
                         value = self._invoke_tool_with_retry(
-                            tool, tool_call, cancel_token=cancel_token
+                            tool,
+                            tool_call,
+                            cancel_token=cancel_token,
+                            message_id=str(
+                                getattr(self.agent_config, "message_id", "") or ""
+                            ),
                         )
                     finally:
                         reset_execution_target(target_token)
@@ -1913,8 +1918,18 @@ class FunctionCallAgent(BaseAgent):
             if tool_call["name"] == "request_clarification":
                 clarification_tool = tools_by_name.get("request_clarification")
                 try:
+                    from internal.core.agent.tool_runtime import invoke_tool
+
                     clarification_result = (
-                        clarification_tool.invoke(tool_call.get("args") or {})
+                        invoke_tool(
+                            clarification_tool,
+                            tool_call.get("args") or {},
+                            tool_name="request_clarification",
+                            message_id=str(
+                                getattr(self.agent_config, "message_id", "") or ""
+                            ),
+                            tool_call_id=str(tool_call.get("id") or ""),
+                        )
                         if clarification_tool is not None
                         else ""
                     )
@@ -2551,7 +2566,12 @@ class FunctionCallAgent(BaseAgent):
                 )
                 try:
                     tool_result = self._invoke_tool_with_retry(
-                        tool, tool_call, cancel_token=cancel_token
+                        tool,
+                        tool_call,
+                        cancel_token=cancel_token,
+                        message_id=str(
+                            getattr(self.agent_config, "message_id", "") or ""
+                        ),
                     )
                 finally:
                     reset_tool_output_emitter(emitter_token)
@@ -3618,6 +3638,7 @@ class FunctionCallAgent(BaseAgent):
         tool_call: dict,
         *,
         cancel_token: Any = None,
+        message_id: str = "",
     ) -> Any:
         """执行工具，仅对「瞬时错误 + 幂等调用」自动重试。
 
@@ -3635,9 +3656,27 @@ class FunctionCallAgent(BaseAgent):
         def _cancelled() -> bool:
             return bool(cancel_token is not None and cancel_token.is_cancelled())
 
+        # 工具执行统一入口：超时/取消/线程隔离都在 runtime 内完成；
+        # 这里只保留“瞬时错误 + 幂等”的重试语义（对齐 ZCode executor）。
+        from internal.core.agent.tool_runtime import (
+            ToolCancelledError,
+            ToolTimeoutError,
+            invoke_tool,
+        )
+
         while True:
             try:
-                result = tool.invoke(args)
+                result = invoke_tool(
+                    tool,
+                    args,
+                    tool_name=name,
+                    message_id=message_id,
+                    tool_call_id=str(tool_call.get("id") or ""),
+                    cancel_token=cancel_token,
+                )
+            except (ToolTimeoutError, ToolCancelledError):
+                # 超时的结果未知、取消是用户意图：都不允许自动重试
+                raise
             except Exception as exc:
                 info = classify_exception(exc, source="tool")
                 if (

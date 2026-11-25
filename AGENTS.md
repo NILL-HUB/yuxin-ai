@@ -81,6 +81,20 @@
 - **dev 端点**：`/openapi.json` 与 `/api-docs` 仅 `DEV_RELOAD`/`APP_DEBUG` 开启时可用，生产默认关闭。
 - 新增同类路由无需改生成器；若出现新的注册形式，先扩展扫描器并补测试，不要在文档里手写补丁。
 
+## 工具执行（强制规则）
+
+所有 Agent / 工作流 / 管理端的工具调用必须走唯一入口
+`api/internal/core/agent/tool_runtime.py::invoke_tool`，**禁止在业务代码里直接
+`tool.invoke(...)`**（工作流嵌套 Workflow/Agent 等带 `config` 的 Runnable 除外，需在审查中说明）。
+
+- 新工具默认获得 `inline + 120s` 策略；网络/浏览器/沙箱/代码执行类自动 worker；
+  渲染/口播/设备后台等长任务必须在 `tool_runtime` 的 `_NO_TIMEOUT_NAMES` 登记，**不得套前台硬顶**。
+- 超时/停止返回 `ToolTimeoutError` / `ToolCancelledError`：超时结果标 `uncertain`，
+  **禁止自动重试写操作**；取消必须经 `ChatRunService.request_cancel/force_finish` 的 CancelBus。
+- 新增工具必须能用 `python api/scripts/audit_tool_execution.py` 盘点出类别；不要另写一套
+  超时/取消包装。未迁移的工具（无自定义 HTTP/子进程超时）属于已知边界，逐步按
+  `docs/superpowers/plans/2026-11-25-tool-execution-runtime-and-run-finalization.md` 收编。
+
 ## 任务完成前的接线审查（强制规则）
 
 本仓库高发一类「代码写得对、但运行时根本走不到」的失效模式（下称**断链**）。它逃得过 lint / 类型检查 / 单测——单测习惯直接构造服务对象或注入替身，恰好绕过了接线环节。历史案例（均已在真实审查中发现并修复）：

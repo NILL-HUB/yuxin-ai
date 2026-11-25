@@ -343,7 +343,13 @@ class ExecuteCodeTool(BaseTool):
                 )
                 continue
             try:
-                output = tool.invoke(arguments if isinstance(arguments, dict) else {})
+                from internal.core.agent.tool_runtime import invoke_tool
+
+                output = invoke_tool(
+                    tool,
+                    arguments if isinstance(arguments, dict) else {},
+                    tool_name=name,
+                )
                 results.append({"name": name, "ok": True, "output": output})
             except Exception as exc:  # noqa: BLE001
                 logger.warning("execute_code 预取工具失败: %s", exc, exc_info=True)

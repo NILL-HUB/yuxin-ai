@@ -301,7 +301,15 @@ class DirectAnswerExecutor:
                     user_action = None
                 else:
                     try:
-                        result = tool.invoke(arguments)
+                        from internal.core.agent.tool_runtime import invoke_tool
+
+                        result = invoke_tool(
+                            tool,
+                            arguments,
+                            tool_name=tool_name,
+                            message_id=str(message_id or ""),
+                            tool_call_id=call_id,
+                        )
                         result = str(result or "")
                     except Exception as exc:
                         logger.warning("request_clarification 执行失败", exc_info=True)
@@ -387,7 +395,15 @@ class DirectAnswerExecutor:
                 result = f"工具不存在: {tool_name}"
             else:
                 try:
-                    result = tool.invoke(arguments)
+                    from internal.core.agent.tool_runtime import invoke_tool
+
+                    result = invoke_tool(
+                        tool,
+                        arguments,
+                        tool_name=tool_name,
+                        message_id=str(message_id or ""),
+                        tool_call_id=call_id,
+                    )
                     result = str(result or "")
                 except Exception as e:
                     logger.warning("工具执行失败 name=%s", tool_name, exc_info=True)
