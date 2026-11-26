@@ -63,6 +63,7 @@ export default  {
       syncRunning: 'Syncing…',
       syncReady: 'Tools synced',
       syncEmpty: 'No tools',
+      syncStale: 'Stale',
       syncFailed: 'Sync failed',
       syncNotConfigured: 'Not configured',
       syncUnknown: 'Not synced',

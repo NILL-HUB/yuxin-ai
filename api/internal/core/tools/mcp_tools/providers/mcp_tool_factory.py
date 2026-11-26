@@ -597,6 +597,22 @@ class McpToolFactory:
 
         return tools
 
+    @staticmethod
+    def _describe_exception(exc: BaseException, *, depth: int = 0) -> str:
+        """把异常（含 ExceptionGroup 子异常）展开成可诊断文本。
+
+        ExceptionGroup 的 str() 只有「N sub-exception」，看不到真因 —— time-mcp 曾
+        因此长期无法定位（实际是 npm 包不存在）。这里递归展开子异常类型与消息。
+        """
+        head = f"{type(exc).__name__}: {exc}"
+        children = getattr(exc, "exceptions", None)
+        if not children or depth >= 3:
+            return head
+        parts = [head]
+        for idx, child in enumerate(children, 1):
+            parts.append(f"  [{idx}] {McpToolFactory._describe_exception(child, depth=depth + 1)}")
+        return "\n".join(parts)
+
     def probe_remote_tool_definitions(self, binding: dict[str, Any]) -> McpToolListResult:
         """探测远程 MCP 工具定义，**不吞异常**：区分"无工具"与"失败/前置缺失"。"""
         if not isinstance(binding, dict):
@@ -625,7 +641,7 @@ class McpToolFactory:
             tool_definitions = self._list_remote_tools(binding)
         except Exception as exc:
             return McpToolListResult(
-                error=f"{type(exc).__name__}: {exc}"[:500],
+                error=self._describe_exception(exc)[:2000],
                 reason_code="request_failed",
             )
 

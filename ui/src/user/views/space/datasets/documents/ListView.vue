@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import MaterialDetailDrawer from '../detail/components/MaterialDetailDrawer.vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   useChunkedUploadKnowledgeDocument,
@@ -99,6 +100,14 @@ const handleFileChange = async (event: Event) => {
 }
 
 const datasetId = computed(() => String(route.params?.dataset_id ?? ''))
+
+// 预览抽屉：文件名仍保留「进入分段管理」的导航语义，另给一个显式预览入口
+const previewVisible = ref(false)
+const previewDocId = ref<string | null>(null)
+const openPreview = (record: Record<string, unknown>) => {
+  previewDocId.value = String(record.id || '')
+  previewVisible.value = true
+}
 
 type DesktopLocalKbApi = {
   pickFiles?: () => Promise<{ ok: boolean; cancelled?: boolean; paths?: string[] }>
@@ -549,17 +558,25 @@ watch(
  :title="t('space.datasets.documents.columns.actions')"
  data-index="operator"
  align="center"
- :width="120"
+ :width="160"
  header-cell-class="!bg-surface-2 !text-text"
  cell-class="bg-transparent text-text-2"
  >
  <template #cell="{ record }">
- <div class="flex items-center justify-center">
+ <div class="flex items-center justify-center gap-1">
+ <a-button
+ type="text"
+ size="mini"
+ class="!text-brand-text hover:!text-brand-text"
+ @click.stop="openPreview(record)"
+ >
+ {{ t('space.datasets.documents.preview') }}
+ </a-button>
  <a-button
  type="text"
  size="mini"
  class="!text-red-600 hover:!text-red-700"
- @click="() => handleDelete(record)"
+ @click.stop="() => handleDelete(record)"
  >
  {{ t('common.actions.delete') }}
  </a-button>
@@ -605,6 +622,13 @@ watch(
      {{ deleteTarget ? t('space.datasets.documents.deleteContent', { name: deleteTarget.name }) : '' }}
    </p>
  </RecycleBinDeleteModal>
+
+  <!-- 文档预览抽屉（复用素材预览面板，避免第二套预览实现） -->
+  <MaterialDetailDrawer
+    v-model:visible="previewVisible"
+    :knowledge-base-id="datasetId"
+    :document-id="previewDocId"
+  />
  </AppPageScroll>
 </template>
 

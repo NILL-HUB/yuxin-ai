@@ -62,6 +62,7 @@ export default  {
       syncRunning: '同步中…',
       syncReady: '工具已同步',
       syncEmpty: '无工具',
+      syncStale: '陈旧',
       syncFailed: '同步失败',
       syncNotConfigured: '未配置',
       syncUnknown: '未同步',

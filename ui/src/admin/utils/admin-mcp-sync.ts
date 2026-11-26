@@ -48,6 +48,30 @@ export const resolveMcpSyncDescriptor = (status?: string): McpSyncDescriptor => 
   }
 }
 
+/** 同步失败超过该天数视为「陈旧」：两个月前的旧失败不应继续以新红标展示。 */
+export const MCP_SYNC_STALE_DAYS = 7
+
+/**
+ * 判断失败状态是否已陈旧。
+ * 入参兼容后端两种形态：Unix 秒级时间戳（number，接口实际返回）与 naive UTC ISO 字符串。
+ * 无时间值时返回 false，避免把未知状态误标成陈旧。
+ */
+export const isMcpSyncStale = (value?: number | string | null): boolean => {
+  if (value === null || value === undefined || value === '') return false
+  if (typeof value === 'number' && value <= 0) return false
+  let ms: number
+  if (typeof value === 'number') {
+    // 秒级（< 1e11）与毫秒级都兼容
+    ms = value < 1e11 ? value * 1000 : value
+  } else {
+    const raw = String(value).trim()
+    if (!raw) return false
+    ms = Date.parse(/[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw) ? raw : `${raw}Z`)
+  }
+  if (!Number.isFinite(ms)) return false
+  return Date.now() - ms > MCP_SYNC_STALE_DAYS * 24 * 3600 * 1000
+}
+
 export type McpSyncNoticeLevel = 'success' | 'warning' | 'info' | 'error'
 
 export type McpSyncNotice = { level: McpSyncNoticeLevel; messageKey: string }

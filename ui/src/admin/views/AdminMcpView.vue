@@ -17,7 +17,11 @@ import {
   syncAdminMcp,
   unpublishAdminMcp,
 } from '@/shared/services/admin-mcp'
-import { resolveMcpSyncDescriptor, resolveMcpSyncNotice } from '@/admin/utils/admin-mcp-sync'
+import {
+  isMcpSyncStale,
+  resolveMcpSyncDescriptor,
+  resolveMcpSyncNotice,
+} from '@/admin/utils/admin-mcp-sync'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
 import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/admin/utils/store-display'
@@ -528,9 +532,22 @@ onMounted(async () => {
             <a-tag
               size="small"
               :color="getMcpSyncBadge(provider).color"
-              :title="provider.sync_error || ''"
+              :title="
+                provider.sync_error
+                  ? `${provider.sync_error}\n最近尝试：${formatTimestampShort(provider.last_synced_at ?? provider.updated_at)}`
+                  : ''
+              "
             >
               {{ t(getMcpSyncBadge(provider).labelKey) }}
+              <!-- 只有「同步失败」才标陈旧；成功/未同步的旧时间不代表异常 -->
+              <template
+                v-if="
+                  getMcpSyncBadge(provider).key === 'failed' &&
+                  isMcpSyncStale(provider.last_synced_at ?? provider.updated_at)
+                "
+              >
+                · {{ t('admin.mcpAdmin.syncStale') }}
+              </template>
             </a-tag>
           </div>
 
