@@ -17,6 +17,9 @@ _SAFE_TOKEN_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 # 归一化分类的兜底键（与 UI `semantic.*.unknown` 约定一致）
 UNKNOWN_GROUP = "unknown"
 
+# 路由耗时均值剔除阈值：超过此值视为审批挂起/等用户输入，不计入平均耗时。
+_LATENCY_OUTLIER_MS = 5 * 60 * 1000
+
 
 @lru_cache(maxsize=1)
 def _canonical_intents() -> frozenset[str]:
@@ -99,7 +102,13 @@ class RoutingQualityMetricsService:
             "feedback_count": len(feedback),
             "avg_rating": self._round_avg([item.rating for item in feedback]),
             "fallback_rate": self._round_ratio(self._fallback_count(logs), len(logs)),
-            "avg_latency_ms": self._round_avg([log.latency_ms for log in logs]),
+            # 剔除超长样本：审批挂起/等用户输入会让墙钟达到数十分钟（实测 max 82 分钟），
+            # 计入后均值被拉到「1 分」，失去参考意义。5 分钟以上视为挂起等待。
+            "avg_latency_ms": self._round_avg([
+                log.latency_ms
+                for log in logs
+                if (log.latency_ms or 0) <= _LATENCY_OUTLIER_MS
+            ]),
             "avg_cost_credits": self._round_avg([
                 self._cost_credits(log) for log in logs
             ]),
