@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# 生成生产用 api/.env（强随机密钥 + 生产默认值）。
+#
+# 用法（在仓库根目录执行）：
+#   bash docker/production/gen-production-env.sh --domain example.com --server-ip 1.2.3.4
+#
+# 行为：
+#   - 从 api/.env.example 复制一份，替换所有弱默认/占位值；
+#   - JWT / DB / Redis 密码 / worker token 用 openssl 强随机生成；
+#   - 不覆盖已存在的 api/.env（需显式 --force）；
+#   - 只打印「写入了哪些键」，不打印密钥值（避免泄漏到终端历史/日志）。
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+ENV_FILE="$ROOT/api/.env"
+EXAMPLE="$ROOT/api/.env.example"
+
+DOMAIN=""
+SERVER_IP=""
+FORCE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --domain) DOMAIN="${2:-}"; shift 2 ;;
+    --server-ip) SERVER_IP="${2:-}"; shift 2 ;;
+    --force) FORCE=1; shift ;;
+    *) echo "未知参数: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [ -z "$DOMAIN" ] || [ -z "$SERVER_IP" ]; then
+  echo "用法: $0 --domain <域名> --server-ip <公网IP> [--force]" >&2
+  exit 2
+fi
+
+if [ -f "$ENV_FILE" ] && [ "$FORCE" -ne 1 ]; then
+  echo "ERROR: $ENV_FILE 已存在；如确认覆盖请加 --force（现有密钥会被替换）" >&2
+  exit 1
+fi
+
+gen() { openssl rand -hex "${1:-24}"; }
+
+JWT_SECRET="$(gen 32)"
+PG_PASSWORD="$(gen 20)"
+REDIS_PASSWORD="$(gen 20)"
+BROWSER_TOKEN="$(gen 20)"
+COMPUTER_TOKEN="$(gen 20)"
+
+cp "$EXAMPLE" "$ENV_FILE"
+
+# 用 python 做精确替换（避免 sed 在含 / 和 & 的密码上出错）
+python - "$ENV_FILE" "$DOMAIN" "$SERVER_IP" "$JWT_SECRET" "$PG_PASSWORD" "$REDIS_PASSWORD" "$BROWSER_TOKEN" "$COMPUTER_TOKEN" <<'PY'
+import pathlib
+import sys
+
+path, domain, server_ip, jwt, pg, redis_pw, browser_tok, computer_tok = sys.argv[1:9]
+p = pathlib.Path(path)
+lines = p.read_text(encoding="utf-8").splitlines()
+out, touched = [], []
+replacements = {
+    "JWT_SECRET_KEY": jwt,
+    "POSTGRES_PASSWORD": pg,
+    "REDIS_PASSWORD": redis_pw,
+    "BROWSER_AUTOMATION_TOKEN": browser_tok,
+    "COMPUTER_CONTROL_TOKEN": computer_tok,
+    "SERVICE_IP": server_ip,
+    # 生产由外层 nginx 同源代理 /api，前端不再直连 5001
+    "VITE_API_PREFIX": "/api",
+}
+for line in lines:
+    key = line.split("=", 1)[0] if "=" in line and not line.lstrip().startswith("#") else ""
+    if key in replacements:
+        out.append(f"{key}={replacements[key]}")
+        touched.append(key)
+    else:
+        out.append(line)
+p.write_text("\n".join(out) + "\n", encoding="utf-8")
+print("wrote: " + ", ".join(touched))
+print(f"domain(用于 NGINX_DOMAIN_NAME): {domain}")
+PY
+
+cat <<EOF
+
+已生成 $ENV_FILE
+下一步（服务器上）：
+  1. 把仓库放到 /opt/openagent（git clone 或 scp）
+  2. 将 SSL 证书放到 docker/nginx/ssl/（cert.pem / key.pem，或改 compose 里的 NGINX_SSL_* ）
+  3. 在 docker/.env 里设置 NGINX_DOMAIN_NAME=$DOMAIN
+  4. bash docker/production/deploy.sh
+
+注意：api/.env 含密钥，禁止提交/上传到任何仓库或工单。
+EOF
