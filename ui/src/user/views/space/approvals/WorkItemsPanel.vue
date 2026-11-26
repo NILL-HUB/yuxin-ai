@@ -105,6 +105,7 @@ import AppButton from '@/shared/components/AppButton.vue'
 import AppCard from '@/shared/components/AppCard.vue'
 import AppEmpty from '@/shared/components/AppEmpty.vue'
 import AppTag from '@/shared/components/AppTag.vue'
+import { formatNaiveUtcIso } from '@/shared/utils/time-formatter'
 import { getProactiveFeedAttentionCount } from '@/shared/services/proactive-feed'
 import {
   cancelWorkItem,
@@ -136,8 +137,8 @@ const stateVariant = (state: WorkItemState) => {
 
 const formatTime = (value: string) => {
   if (!value) return ''
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+  // naive UTC 直接 new Date() 会被当本地时间（偏 8 小时），统一走 formatNaiveUtcIso。
+  return formatNaiveUtcIso(value) || value
 }
 
 const lastReportText = (item: WorkItem) => {

@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 import uuid
 from typing import Callable, Optional
 
@@ -180,6 +181,7 @@ class AgentTaskExecutor:
             return None
 
     def _run_once(self, item, context: dict | None = None) -> dict:
+        _wall_clock_started_at = time.perf_counter()
         try:
             agent_config = self._resolve_agent_config(item)
             if self.is_subagent:
@@ -345,7 +347,13 @@ class AgentTaskExecutor:
                     "title": item.title,
                     "agent_thoughts": agent_thoughts,
                     "token_usage": tokens,
-                    "latency": latency,
+                    # 并行工具会重复累加 duration（步骤和远大于墙钟），以本次执行的
+                    # 真实墙钟为上界；步骤和仍保留在 agent_thoughts 明细里。
+                    "latency": (
+                        min(latency, round(time.perf_counter() - _wall_clock_started_at, 3))
+                        if latency > 0
+                        else round(time.perf_counter() - _wall_clock_started_at, 3)
+                    ),
                     "terminal_failure": saw_terminal_failure or user_cancelled,
                     "agent_blocked": blocked,
                     "resumed": resumed,

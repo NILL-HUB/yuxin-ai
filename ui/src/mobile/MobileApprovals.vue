@@ -311,6 +311,7 @@ import { Message } from '@arco-design/web-vue'
 import AppButton from '@/shared/components/AppButton.vue'
 import AppTag from '@/shared/components/AppTag.vue'
 import AppModal from '@/shared/components/AppModal.vue'
+import { formatNaiveUtcIso } from '@/shared/utils/time-formatter'
 import AppConfirmModal from '@/shared/components/AppConfirmModal.vue'
 import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import {
@@ -601,7 +602,9 @@ const prettyInput = (input: Record<string, unknown>) => {
   }
 }
 
-const formatTime = (raw?: string | null) => (raw ? String(raw).slice(0, 16).replace('T', ' ') : '-')
+// 后端返回 naive UTC（无时区后缀）：直接 slice 会让移动端时间偏 8 小时，
+// 统一走 formatNaiveUtcIso 做 UTC→本地展示。
+const formatTime = (raw?: string | null) => (raw ? formatNaiveUtcIso(raw) || '-' : '-')
 
 onMounted(() => {
   start()

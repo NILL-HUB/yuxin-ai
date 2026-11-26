@@ -139,6 +139,7 @@ export default {
     },
     goalsTitle: 'Long-term goals',
     goalsCount: '{count} active',
+    markAllReadHint: 'Clears the unread badge only — it does not resolve approvals. Items needing action stay pending.',
     markAllRead: 'Mark all read',
     allReadDone: '{count} items marked read',
     detail: 'Details',

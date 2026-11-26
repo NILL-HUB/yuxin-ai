@@ -217,7 +217,12 @@
           </a-option>
         </a-select>
         <div class="flex items-center gap-2">
-          <AppButton variant="text" size="small" @click="markAllRead">
+          <AppButton
+            variant="text"
+            size="small"
+            :title="t('approvals.proactiveFeed.markAllReadHint')"
+            @click="markAllRead"
+          >
             {{ t('approvals.proactiveFeed.markAllRead') }}
           </AppButton>
           <a-radio-group
@@ -258,7 +263,7 @@
           >
             <span class="truncate text-text">{{ goal.title }}</span>
             <span class="shrink-0 text-xs text-subtle">
-              {{ (goal.last_progress_at || goal.created_at || '').slice(0, 10) }}
+              {{ formatNaiveUtcIso(goal.last_progress_at || goal.created_at).slice(0, 10) }}
             </span>
           </button>
         </div>
@@ -284,7 +289,7 @@
             <p class="text-text-2">{{ feedDetail.reason }}</p>
           </div>
           <div class="flex flex-wrap gap-4 text-xs text-subtle">
-            <span>{{ t('approvals.proactiveFeed.feedDetailTime') }}: {{ (feedDetail.created_at || '').slice(0, 16).replace('T', ' ') }}</span>
+            <span>{{ t('approvals.proactiveFeed.feedDetailTime') }}: {{ formatNaiveUtcIso(feedDetail.created_at) }}</span>
             <span v-if="feedDetail.payload?.decision">
               {{ t('approvals.proactiveFeed.feedDetailDecision') }}: {{ feedDetail.payload.decision }}
             </span>

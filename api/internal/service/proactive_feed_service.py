@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Optional
 
 from injector import inject
-from sqlalchemy import desc
+from sqlalchemy import and_, desc, or_
 
 from internal.exception import FailException, NotFoundException
 from internal.model.proactive_feed import ProactiveFeedItem
@@ -184,9 +184,16 @@ class ProactiveFeedService(BaseService):
         if status:
             query = query.filter(ProactiveFeedItem.status == status)
         elif scope == "processed":
-            # 已处理：用于回看历史反馈
+            # 已处理：已反馈（acted/dismissed）+ 已读且不需要动作的纯通知。
+            # 历史问题：read 同时算「待处理」，点「全部标为已读」后列表毫无变化。
             query = query.filter(
-                ProactiveFeedItem.status.in_(("acted", "dismissed"))
+                or_(
+                    ProactiveFeedItem.status.in_(("acted", "dismissed")),
+                    and_(
+                        ProactiveFeedItem.status == "read",
+                        ProactiveFeedItem.requires_action.is_(False),
+                    ),
+                )
             )
         elif scope in ("action", "attention"):
             # 需要用户决定的事项（confirm/execute/requires_action），供审批「待处理」页签展示
@@ -198,9 +205,16 @@ class ProactiveFeedService(BaseService):
             # 全部用户可见项（仍排除影子决策）
             query = query.filter(ProactiveFeedItem.status != "shadow")
         else:
-            # 默认只看未处理：shadow 与 acted/dismissed 都不回到动态列表
+            # 待处理：未读的全部 + 已读但需要用户动作的（已读纯通知移入「已处理」）。
+            # 这样「全部标为已读」的操作效果在列表里立即可见。
             query = query.filter(
-                ProactiveFeedItem.status.in_(("unread", "read"))
+                or_(
+                    ProactiveFeedItem.status == "unread",
+                    and_(
+                        ProactiveFeedItem.status == "read",
+                        ProactiveFeedItem.requires_action.is_(True),
+                    ),
+                )
             )
         total = query.count()
         page = max(int(page or 1), 1)

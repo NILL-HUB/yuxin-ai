@@ -4647,8 +4647,10 @@ class AssistantAgentService(BaseService):
                     import time as _time
                     msg = self.get(Message, message.id)
                     if msg is not None:
+                        # 以墙钟为权威：此前只在「墙钟 > 步骤和」时覆盖，导致并行工具
+                        # 使步骤和虚高（60s 显示成 4分24秒）时反而保留虚高值。
                         correct_latency = round(_time.perf_counter() - _chat_started_at, 3)
-                        if correct_latency > float(msg.latency or 0):
+                        if correct_latency > 0 and abs(float(msg.latency or 0) - correct_latency) > 0.5:
                             self.update(msg, latency=correct_latency)
                 except Exception:
                     pass

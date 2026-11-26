@@ -73,13 +73,20 @@ class AgentUsageSummary:
     latency: float = 0.0
 
 
-def summarize_agent_thoughts(agent_thoughts: Iterable[Any]) -> AgentUsageSummary:
+def summarize_agent_thoughts(
+    agent_thoughts: Iterable[Any],
+    *,
+    wall_clock_seconds: float | None = None,
+) -> AgentUsageSummary:
     """聚合消息级 token / price / latency。
 
     说明：
     - token 与 price 直接按已去重 thought 列表求和。
     - latency 对 deep_complete 做去重处理；该事件是深度阶段总耗时摘要，
       若与各 deep_step 一起累加会明显高估总耗时。
+    - wall_clock_seconds 给定时以其为上界：并行工具调用（ThreadPoolExecutor）
+      会让各工具 duration 之和远大于真实墙钟（4 个并行 45s 工具 → 步骤和 180s），
+      而「本轮耗时」对用户语义就是墙钟，因此不取超过墙钟的值。
     """
     total_token_count = 0
     total_price = 0.0
@@ -110,10 +117,17 @@ def summarize_agent_thoughts(agent_thoughts: Iterable[Any]) -> AgentUsageSummary
         deep_phase_complete_latency or deep_phase_step_latency
     )
 
+    effective_latency = total_latency or max_latency
+    if wall_clock_seconds is not None and wall_clock_seconds > 0:
+        effective_latency = (
+            min(effective_latency, float(wall_clock_seconds))
+            if effective_latency > 0
+            else float(wall_clock_seconds)
+        )
     return AgentUsageSummary(
         total_token_count=total_token_count,
         total_price=total_price,
-        latency=total_latency or max_latency,
+        latency=effective_latency,
     )
 
 
