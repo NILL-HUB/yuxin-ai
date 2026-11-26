@@ -509,6 +509,10 @@ const handleAvatarCustomRequest = (option: AvatarUploadRequestOption) => {
 }
 
 const handleSaveName = async () => {
+  if (!accountForm.value.name.trim()) {
+    Message.warning(t('settings.profile.nameRequired'))
+    return
+  }
   await handleUpdateName(accountForm.value.name)
   await updateAccount()
   updateName.value = false
@@ -976,10 +980,7 @@ onBeforeUnmount(() => {
           <a-form :model="{}" layout="vertical">
             <a-form-item field="avatar">
               <template #label>
-                <div class="flex items-center gap-1">
-                  {{ $t('settings.profile.avatar') }}
-                  <div class="text-red-700">*</div>
-                </div>
+                {{ $t('settings.profile.avatar') }}
               </template>
               <a-upload
                 v-model:file-list="accountForm.fileList"
@@ -992,10 +993,7 @@ onBeforeUnmount(() => {
 
             <a-form-item field="name">
               <template #label>
-                <div class="flex items-center gap-1">
-                  {{ $t('settings.profile.name') }}
-                  <div class="text-red-700">*</div>
-                </div>
+                {{ $t('settings.profile.name') }}
               </template>
               <div v-if="updateName" class="flex items-center gap-2 w-full">
                 <a-input
@@ -1020,8 +1018,9 @@ onBeforeUnmount(() => {
                   </a-button>
                 </div>
               </div>
-              <div v-else class="flex items-center gap-1">
-                <div>{{ accountStore.account.name }}</div>
+              <!-- 默认态也给输入框外观：此前是纯文本 + 铅笔，用户会误判「带必填星号的输入框不可编辑」 -->
+              <div v-else class="flex w-full items-center gap-2">
+                <a-input :model-value="accountStore.account.name" readonly class="flex-1" />
                 <a-button size="mini" type="text" class="!text-text-2" @click="updateName = true">
                   <template #icon>
                     <icon-edit />

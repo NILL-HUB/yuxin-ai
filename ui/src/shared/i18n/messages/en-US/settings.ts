@@ -83,6 +83,7 @@ export default  {
       title: 'Profile',
       description: 'Manage your public profile, basic account details, and bound email.',
       avatar: 'Avatar',
+      nameRequired: 'Nickname is required',
       name: 'Display Name',
       email: 'Bound Email',
       updateNamePlaceholder: 'Enter your display name',

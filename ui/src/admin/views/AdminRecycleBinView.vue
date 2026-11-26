@@ -690,12 +690,17 @@ onMounted(() => {
     >
       <div class="space-y-3">
         <p class="text-sm text-slate-500">{{ t('admin.recycleBin.restoreConfirm') }}</p>
-        <div v-if="restoreTarget" class="rounded-lg bg-gray-50 px-3 py-2 text-sm">
-          <span class="text-gray-500">{{ t('admin.recycleBin.columns.name') }}: </span>
-          <span class="font-medium text-gray-800">{{ restoreTarget.resource_name }}</span>
-          <a-tag size="small" class="ml-2" :color="RESOURCE_TYPE_COLORS[restoreTarget.resource_type] || 'gray'">
-            {{ getTypeLabel(restoreTarget.resource_type) }}
-          </a-tag>
+        <div v-if="restoreTarget" class="space-y-1 rounded-lg bg-gray-50 px-3 py-2 text-sm">
+          <div>
+            <span class="text-gray-500">{{ t('admin.recycleBin.columns.name') }}: </span>
+            <span class="font-medium text-gray-800">{{ restoreTarget.resource_name }}</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="text-gray-500">{{ t('admin.recycleBin.columns.type') }}: </span>
+            <a-tag size="small" :color="RESOURCE_TYPE_COLORS[restoreTarget.resource_type] || 'gray'">
+              {{ getTypeLabel(restoreTarget.resource_type) }}
+            </a-tag>
+          </div>
         </div>
       </div>
     </a-modal>
@@ -712,16 +717,17 @@ onMounted(() => {
     >
       <div class="space-y-3">
         <p class="text-sm text-slate-500">{{ t('admin.recycleBin.purgeConfirm') }}</p>
-        <div v-if="purgeTarget" class="rounded-lg bg-gray-50 px-3 py-2 text-sm">
-          <span class="text-gray-500">{{ t('admin.recycleBin.columns.name') }}: </span>
-          <span class="font-medium text-gray-800">{{ purgeTarget.resource_name }}</span>
-          <a-tag
-            size="small"
-            class="ml-2"
-            :color="RESOURCE_TYPE_COLORS[purgeTarget.resource_type] || 'gray'"
-          >
-            {{ getTypeLabel(purgeTarget.resource_type) }}
-          </a-tag>
+        <div v-if="purgeTarget" class="space-y-1 rounded-lg bg-gray-50 px-3 py-2 text-sm">
+          <div>
+            <span class="text-gray-500">{{ t('admin.recycleBin.columns.name') }}: </span>
+            <span class="font-medium text-gray-800">{{ purgeTarget.resource_name }}</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="text-gray-500">{{ t('admin.recycleBin.columns.type') }}: </span>
+            <a-tag size="small" :color="RESOURCE_TYPE_COLORS[purgeTarget.resource_type] || 'gray'">
+              {{ getTypeLabel(purgeTarget.resource_type) }}
+            </a-tag>
+          </div>
         </div>
       </div>
     </a-modal>

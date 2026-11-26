@@ -562,6 +562,15 @@ def register_routes(quart_app):
             task,
             trigger_source="manual",
         )
+        # execute_task 在「账号并发上限」或「任务锁被占用」时返回 None：这是可预期的
+        # 业务状态（任务正在执行），不能把 None 传进序列化层（历史：pre_dump_process(None)
+        # → AttributeError → 500 HTML，前端误报「后端服务可能未更新」）。
+        if run is None:
+            return _json_resp(
+                None,
+                code="task_running",
+                message="任务正在执行中或已达并发上限，请稍后再试",
+            )
         return _ok(ScheduleTaskRunResp.pre_dump_process(run))
 
     @quart_app.get("/schedule-tasks/<uuid:task_id>/runs")

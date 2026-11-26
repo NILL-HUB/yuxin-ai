@@ -124,7 +124,13 @@ const confirmDelete = async (retentionDays: number) => {
   }
 }
 
+// 运行中的任务 id：立即执行是同步接口，长任务可能跑数十秒，
+// 期间按钮必须给 loading 并禁止重复点击（重复点会撞锁返回「正在执行中」）。
+const runNowLoadingIds = ref<string[]>([])
 const handleRunNow = async (task: ScheduleTaskItem) => {
+  if (runNowLoadingIds.value.includes(task.id)) return
+  runNowLoadingIds.value = [...runNowLoadingIds.value, task.id]
+  Message.info(t('space.schedules.runNowSubmitted'))
   try {
     await runScheduleTaskNow(task.id, isAdminContext.value)
     Message.success(t('space.schedules.runNowSuccess'))
@@ -135,7 +141,9 @@ const handleRunNow = async (task: ScheduleTaskItem) => {
       await loadRuns(task, true)
     }
   } catch (error: unknown) {
-    Message.error(getErrorMessage(error, t('space.schedules.loadFailed')))
+    Message.error(getErrorMessage(error, t('space.schedules.runNowFailed')))
+  } finally {
+    runNowLoadingIds.value = runNowLoadingIds.value.filter((id) => id !== task.id)
   }
 }
 
@@ -372,9 +380,15 @@ onMounted(() => {
                           class="schedule-action grid h-8 w-8 place-items-center rounded-[var(--aicss-radius)] text-muted transition hover:bg-brand hover:text-white"
                           :title="t('space.schedules.runNow')"
                           :aria-label="`${t('space.schedules.runNow')} ${task.name}`"
+                          :disabled="runNowLoadingIds.includes(task.id)"
+                          :class="{ 'cursor-not-allowed opacity-50': runNowLoadingIds.includes(task.id) }"
                           @click="handleRunNow(task)"
                         >
-                          <icon-play-arrow class="h-4 w-4" />
+                          <icon-loading
+                            v-if="runNowLoadingIds.includes(task.id)"
+                            class="h-4 w-4 animate-spin"
+                          />
+                          <icon-play-arrow v-else class="h-4 w-4" />
                         </button>
                         <button
                           type="button"

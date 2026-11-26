@@ -505,7 +505,7 @@ onBeforeUnmount(() => {
                 v-if="item.kind === 'confirmation'"
                 variant="text"
                 size="mini"
-                @click="$router.push('/space/approvals')"
+                @click="$router.push('/approvals')"
               >
                 {{ t('taskDock.actions.goReview') }}
               </AppButton>

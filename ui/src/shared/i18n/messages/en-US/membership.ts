@@ -14,6 +14,7 @@ export default  {
       rechargeSuccess: 'Recharged',
       operationSuccess: 'Done',
       autoRenewEnabled: 'Auto-renew enabled',
+      renewSelectPlanHint: 'Select a plan to renew first',
       redeemSuccess: 'Redeemed successfully',
       redeemFailed: 'Redeem failed',
       topupTitle: 'Top Up Online',

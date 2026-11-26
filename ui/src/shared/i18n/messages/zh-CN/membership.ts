@@ -11,6 +11,7 @@ export default  {
       redeemPlaceholder: '请输入卡密码（OA- 开头）',
       redeem: '兑换',
       redeemSuccess: '兑换成功',
+      renewSelectPlanHint: '请先选择要续费的套餐',
       rechargeSuccess: '充值成功',
       operationSuccess: '操作成功',
       autoRenewEnabled: '自动续费已开启',

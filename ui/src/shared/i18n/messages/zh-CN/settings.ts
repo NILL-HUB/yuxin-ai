@@ -81,6 +81,7 @@ export default  {
       description: '维护你的公开信息、基础账号资料和绑定邮箱。',
       avatar: '账号头像',
       name: '账号昵称',
+      nameRequired: '昵称不能为空',
       email: '绑定邮箱',
       updateNamePlaceholder: '请输入账号名称',
       changeEmail: '换绑邮箱',

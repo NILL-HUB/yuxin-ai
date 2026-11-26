@@ -468,7 +468,7 @@ const renewablePlans = computed(() =>
 )
 const handleEnableRenewal = async () => {
   if (!renewPlanId.value) {
-    Message.warning('请选择要续费的套餐')
+    Message.warning(t('membership.balance.renewSelectPlanHint'))
     return
   }
   renewing.value = true
@@ -886,6 +886,7 @@ onMounted(loadAll)
                 <span class="radio-dot static"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
               </label>
               <p v-if="renewablePlans.length === 0" class="hint">暂无可续费套餐</p>
+              <p v-else-if="!renewPlanId" class="hint">{{ t('membership.balance.renewSelectPlanHint') }}</p>
               <button type="button" class="btn-primary" :disabled="!renewPlanId || renewing" @click="handleEnableRenewal">
                 {{ renewing ? '开启中…' : '确认开启自动续费' }}
               </button>
@@ -1362,7 +1363,13 @@ svg { flex-shrink: 0; }
   cursor: pointer;
   transition: opacity 0.18s ease;
 }
-.btn-primary:hover { opacity: 0.9; }
+.btn-primary:hover:not(:disabled) { opacity: 0.9; }
+/* 禁用态此前完全无样式（与可点按钮视觉一致），用户以为按钮坏了 */
+.btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  box-shadow: none;
+}
 .btn-primary svg { width: 16px; height: 16px; }
 .btn-primary.block { width: 100%; }
 .btn-ghost {

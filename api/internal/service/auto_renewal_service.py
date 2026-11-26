@@ -77,9 +77,14 @@ class AutoRenewalService:
         return renewal
 
     def list_mine(self, account_id: UUID) -> list[dict]:
+        # 已取消（cancelled）的记录对用户不可见：用户侧只有 active/paused/failed 有意义，
+        # 否则会展示「恢复/取消」按钮，点击后报「已取消的自动续费不可操作」。
         rows = (
             self.session.query(AutoRenewal)
-            .filter(AutoRenewal.account_id == account_id)
+            .filter(
+                AutoRenewal.account_id == account_id,
+                AutoRenewal.status != "cancelled",
+            )
             .order_by(AutoRenewal.created_at.desc())
             .all()
         )
