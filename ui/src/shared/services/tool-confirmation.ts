@@ -1,3 +1,6 @@
+import { Message } from '@arco-design/web-vue'
+
+import { i18n } from '@/shared/i18n'
 import { type BaseResponse } from '@/shared/models/base'
 import { type ToolConfirmation } from '@/shared/models/tool-confirmation'
 import { get, post } from '@/shared/utils/request'
@@ -37,6 +40,19 @@ export const postToolConfirmationConfirm = (id: string, remember = false) => {
   return post<BaseResponse<ToolConfirmation>>(`/tool-confirmations/${id}/confirm`, {
     body: { remember },
   })
+}
+
+/**
+ * 「确认执行」的唯一入口：统一带成功提示。
+ *
+ * 历史问题：同一动作有 5 份实现、3 种反馈行为 —— /approvals 与移动端有 toast，
+ * 对话内确认卡（首页/应用对话/Web App 预览/管理端预览调试）与桌面 widget 成功静默，
+ * 用户点完不知道是否生效。失败时 rethrow，调用点据此保留确认卡并恢复可操作状态。
+ */
+export const confirmToolConfirmation = async (id: string, remember = false) => {
+  const resp = await postToolConfirmationConfirm(id, remember)
+  Message.success(i18n.global.t('approvals.confirmed') as string)
+  return resp
 }
 
 export const postToolConfirmationCancel = (id: string) => {

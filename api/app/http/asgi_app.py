@@ -24,6 +24,7 @@
     响应: text/event-stream（SSE 事件流）
 """
 
+import json
 import logging
 from dataclasses import asdict
 from types import SimpleNamespace
@@ -206,6 +207,25 @@ async def _handle_invalid_param(error: InvalidParamException) -> Response:
     "请求参数本身不合法"，因此走独立 handler 返回真实 400，避免 500。
     """
     return _support._err("invalid_param", error.message, 400)
+
+
+@quart_app.errorhandler(413)
+async def _handle_payload_too_large(error):  # noqa: ANN001
+    """请求体过大统一返回 JSON：默认 HTML 页会让前端提示「后端服务可能未更新」。"""
+    from internal.entity.upload_file_entity import MAX_IMAGE_UPLOAD_MB
+
+    return (
+        json.dumps(
+            {
+                "code": "payload_too_large",
+                "message": f"上传内容过大（图片上限 {MAX_IMAGE_UPLOAD_MB}MB，其它文件 200MB）",
+                "data": None,
+            },
+            ensure_ascii=False,
+        ),
+        413,
+        {"Content-Type": "application/json"},
+    )
 
 
 @quart_app.errorhandler(404)

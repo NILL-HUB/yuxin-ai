@@ -26,7 +26,10 @@ import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
 import { getChatRunStatus, stopChatRun } from '@/shared/services/assistant-agent'
 import { chatWithMyApp, stopMyAppChat } from '@/user/services/my-apps'
-import { postToolConfirmationCancel, postToolConfirmationConfirm } from '@/shared/services/tool-confirmation'
+import {
+  confirmToolConfirmation,
+  postToolConfirmationCancel,
+} from '@/shared/services/tool-confirmation'
 import { uploadImage } from '@/shared/services/upload-file'
 import { useAccountStore } from '@/shared/stores/account'
 import { Message } from '@arco-design/web-vue'
@@ -416,7 +419,7 @@ const handleStopRecord = async () => {
 
 const handleConfirmTool = async (id: string, remember = false) => {
   try {
-    await postToolConfirmationConfirm(id, remember)
+    await confirmToolConfirmation(id, remember)
     // 确认即收起卡片；执行进度由对话内工具卡承载，不再要求用户点「知道了」
     toolConfirmationPrompt.value = null
   } catch {

@@ -14,7 +14,7 @@
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
 | GET | `/space/files` | user | query(parent_id:?) | FileCenterChildrenSchema | — |
-| GET | `/space/files/all` | user | query(page:int, page_size:int) | unknown | — |
+| GET | `/space/files/all` | user | query(page:int, page_size:int, keyword:?) | unknown | — |
 | POST | `/space/files/folders` | user | — | FileCenterEntrySchema | — |
 | POST | `/space/files/import` | user | — | FileCenterEntrySchema | — |
 | POST | `/space/files/upload` | user | — | FileCenterEntrySchema | 用户主动上传文件到文件中心（multipart：file + 可选 parent_id） |

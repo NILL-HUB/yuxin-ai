@@ -1,3 +1,9 @@
+# 图片上传大小上限（单一权威）：前端在选文件时提示，后端在读取前拒绝。
+# 10MB 覆盖手机原图与常见截图；更大的「图片」通常不是有效视觉输入，
+# 而原实现只有全局 200MB，会把整个文件读进内存（OOM 风险）。
+MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_UPLOAD_MB = 10
+
 # 允许上传的文件类型
 ALLOWED_IMAGE_EXTENSION = ["jpg", "jpeg", "png", "webp", "gif", "svg"]
 ALLOWED_DOCUMENT_EXTENSION = ["markdown", "md", "doc", "docx", "ppt", "pptx", "txt", "pdf", "csv", "xlsx", "xls", "html", "htm"]

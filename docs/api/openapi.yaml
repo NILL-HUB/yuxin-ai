@@ -35272,6 +35272,11 @@ paths:
           description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
           x-inferred-type: true
         x-required: unknown
+      - name: keyword
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: page
         in: query
         schema:

@@ -65,6 +65,7 @@ def register_routes(quart_app):
                 account_id=account.id,
                 page=max(_int_arg("page", 1), 1),
                 page_size=max(min(_int_arg("page_size", 20), 100), 1),
+                keyword=(request.args.get("keyword") or "").strip(),
             )
         )
         return a._ok(result)

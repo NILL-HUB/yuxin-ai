@@ -1,6 +1,7 @@
 import { type Ref } from 'vue'
 import { i18n } from '@/shared/i18n'
 import { getErrorMessage } from '@/shared/utils/error'
+import { validateImageFile } from '@/shared/utils/image-upload'
 
 export const CHAT_IMAGE_UPLOAD_LIMIT = 5
 
@@ -52,6 +53,14 @@ export const useChatImageUpload = (options: UseChatImageUploadOptions) => {
     const input = event.target as HTMLInputElement
     const selectedFile = input.files?.[0]
     if (!selectedFile) return
+
+    // 大小/格式即时提示：不发请求就能告诉用户原因（后端仍会二次拒绝）。
+    const invalidReason = validateImageFile(selectedFile)
+    if (invalidReason) {
+      options.onError(invalidReason)
+      input.value = ''
+      return
+    }
 
     try {
       options.uploadFileLoading.value = true

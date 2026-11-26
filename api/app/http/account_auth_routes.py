@@ -1075,6 +1075,17 @@ def register_routes(quart_app):
             return err
 
         from internal.service import CosService
+        from internal.entity.upload_file_entity import MAX_IMAGE_UPLOAD_MB, MAX_IMAGE_UPLOAD_BYTES
+
+        # 读取 multipart 前先按 Content-Length 拒绝超大图片：避免把整个文件读进内存。
+        content_length = request.content_length or 0
+        if content_length > MAX_IMAGE_UPLOAD_BYTES:
+            return _json_resp(
+                code="payload_too_large",
+                message=f"图片不能超过 {MAX_IMAGE_UPLOAD_MB}MB，请压缩后重试",
+                data=None,
+                status=413,
+            )
 
         files = await request.files
         file = files.get("file")

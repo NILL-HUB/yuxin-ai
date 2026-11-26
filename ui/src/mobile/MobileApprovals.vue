@@ -317,7 +317,7 @@ import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import {
   getToolConfirmations,
   postToolConfirmationCancel,
-  postToolConfirmationConfirm,
+  confirmToolConfirmation,
 } from '@/shared/services/tool-confirmation'
 import {
   dismissProactiveFeed,
@@ -450,9 +450,8 @@ const confirm = async (item: ToolConfirmation) => {
   if (actionId.value) return
   actionId.value = item.id
   try {
-    await postToolConfirmationConfirm(item.id, remembered.value.has(item.id))
+    await confirmToolConfirmation(item.id, remembered.value.has(item.id))
     removePending(item.id)
-    Message.success(t('approvals.confirmed'))
     await refreshAll()
   } catch {
     Message.error(t('approvals.actionFailed'))

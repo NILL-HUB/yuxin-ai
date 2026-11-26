@@ -33,7 +33,10 @@ import {
 } from '@/admin/hooks/use-app'
 import { useAudioPlayer, useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { uploadImage } from '@/shared/services/upload-file'
-import { postToolConfirmationConfirm, postToolConfirmationCancel } from '@/shared/services/tool-confirmation'
+import {
+  confirmToolConfirmation,
+  postToolConfirmationCancel,
+} from '@/shared/services/tool-confirmation'
 import type { RoutingDecision } from '@/shared/models/orchestration'
 import { useAccountStore } from '@/shared/stores/account'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -846,7 +849,7 @@ const handleClearConversation = async () => {
 
 const handleConfirmTool = async (id: string, remember = false) => {
   try {
-    await postToolConfirmationConfirm(id, remember)
+    await confirmToolConfirmation(id, remember)
     // 确认即收起卡片；执行进度由对话内工具卡承载
     toolConfirmationPrompt.value = null
   } catch {

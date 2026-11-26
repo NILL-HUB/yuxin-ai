@@ -57,7 +57,7 @@ import {
 import { probeConversationActiveRun } from '@/shared/utils/active-run'
 import { uploadImage } from '@/shared/services/upload-file'
 import {
-  postToolConfirmationConfirm,
+  confirmToolConfirmation,
   postToolConfirmationCancel,
 } from '@/shared/services/tool-confirmation'
 import {
@@ -2044,7 +2044,7 @@ const externalRunStream = useExternalRunStream({
 
 const handleConfirmTool = async (id: string, remember = false) => {
   try {
-    await postToolConfirmationConfirm(id, remember)
+    await confirmToolConfirmation(id, remember)
     // 确认即收起确认卡：执行进度由对话内的工具调用卡承载。历史行为是在卡片里
     // 回填「任务执行中，请稍候…」并停留，用户必须再点「知道了」才消失，
     // 白白占用一大块屏幕（2026-10-30 用户实测反馈）。

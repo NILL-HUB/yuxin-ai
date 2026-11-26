@@ -599,7 +599,7 @@ import {
   getSmsNotifyPreference,
   getToolConfirmations,
   postToolConfirmationCancel,
-  postToolConfirmationConfirm,
+  confirmToolConfirmation,
   updateSmsNotifyPreference,
 } from '@/shared/services/tool-confirmation'
 import type { ToolConfirmation } from '@/shared/models/tool-confirmation'
@@ -1332,9 +1332,9 @@ const rememberGrants = ref<Record<string, boolean>>({})
 const confirm = async (item: ToolConfirmation) => {
   actionId.value = item.id
   try {
-    await postToolConfirmationConfirm(item.id, Boolean(rememberGrants.value[item.id]))
+    // 统一入口已内置成功提示，避免双重 toast
+    await confirmToolConfirmation(item.id, Boolean(rememberGrants.value[item.id]))
     removeItem(item.id)
-    Message.success(t('approvals.confirmed'))
   } catch {
     Message.error(t('approvals.actionFailed'))
   } finally {

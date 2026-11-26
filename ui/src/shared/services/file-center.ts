@@ -25,9 +25,10 @@ export const listFileCenterEntries = async (
 export const listAllFileCenterFiles = async (
   page = 1,
   pageSize = 20,
+  keyword = '',
 ): Promise<FileCenterAllFilesPage> => {
   const response = await get<BaseResponse<FileCenterAllFilesPage>>('/space/files/all', {
-    params: { page, page_size: pageSize },
+    params: { page, page_size: pageSize, keyword: keyword || undefined },
   })
   return response.data
 }

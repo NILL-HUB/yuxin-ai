@@ -97,9 +97,13 @@ class FileCenterService:
             "created_at": entry.created_at,
         }
 
-    def list_all_files(self, *, account_id, page: int = 1, page_size: int = 20) -> dict:
-        """「全部文件」视图：账号下已入树的文件节点（分页）。"""
+    def list_all_files(
+        self, *, account_id, page: int = 1, page_size: int = 20, keyword: str = ""
+    ) -> dict:
+        """「全部文件」视图：账号下已入树的文件节点（分页，支持按名称搜索）。"""
         import math
+
+        from internal.lib.helper import escape_like_pattern
 
         page = max(int(page or 1), 1)
         page_size = max(min(int(page_size or 20), 100), 1)
@@ -107,6 +111,12 @@ class FileCenterService:
             FileCenterEntry.account_id == account_id,
             FileCenterEntry.is_folder.is_(False),
         )
+        # 账号级搜索：此前前端只过滤当前分页的 24 条，文件在第 2 页就搜不到。
+        kw = (keyword or "").strip()
+        if kw:
+            query = query.filter(
+                FileCenterEntry.name.ilike(f"%{escape_like_pattern(kw)}%")
+            )
         total = query.count()
         rows = (
             query.order_by(FileCenterEntry.created_at.desc())

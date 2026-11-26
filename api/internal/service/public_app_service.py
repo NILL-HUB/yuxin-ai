@@ -12,7 +12,11 @@ from sqlalchemy import or_
 from internal.core.tools.builtin_tools.providers import BuiltinProviderManager
 from internal.entity.app_entity import AppStatus, AppType
 from internal.entity.workflow_entity import WorkflowStatus
-from internal.entity.tag_entity import get_tag_name, sort_tags_by_priority
+from internal.entity.tag_entity import (
+    TAG_KEYWORDS_MAPPING,
+    get_tag_name,
+    sort_tags_by_priority,
+)
 from internal.lib.helper import utc_now_naive, escape_like_pattern
 from internal.task.app_task import sync_public_app_registry
 from internal.service.tag_assignment_service import TagAssignmentService
@@ -344,9 +348,17 @@ class PublicAppService(BaseService):
             App.status == AppStatus.PUBLISHED.value,
         ]
         requested_tags = [t.strip() for t in req.tags.data.split(',') if t.strip()] if req.tags.data else []
-        # 前端按 tag id 筛选（general/coding…），而 App.tags 存的是中文显示名（通用/编程助手…）；
-        # 统一在服务层归一为显示名再比较，否则 id≠name 时任何标签筛选都会恒空。
-        requested_tag_names = {get_tag_name(t) for t in requested_tags} | set(requested_tags)
+        # 前端按 tag id 筛选（general/coding…），而存量 App.tags 是历史自由关键词
+        # （常见「通用/助手/代码/编程/TDD/调试」）。把请求的 tag 展开成
+        # {id, 规范名, 目录关键词...} 再求交集：既能命中规范名，也能命中历史关键词，
+        # 且不需要迁移数据（否则一个应用的 5-6 个标签会被压成 1-2 个，信息损失）。
+        requested_tag_tokens: set[str] = set()
+        for _tag in requested_tags:
+            requested_tag_tokens.add(_tag)
+            requested_tag_tokens.add(get_tag_name(_tag))
+            _info = TAG_KEYWORDS_MAPPING.get(_tag) or {}
+            for _kw in _info.get("keywords") or ():
+                requested_tag_tokens.add(str(_kw))
 
         # 搜索词筛选
         if req.search_word.data:
@@ -369,10 +381,10 @@ class PublicAppService(BaseService):
         )
 
         user_rows = query.all()
-        if requested_tag_names:
+        if requested_tag_tokens:
             user_rows = [
                 row for row in user_rows
-                if requested_tag_names & set(self._resolve_public_app_tags(row[0]))
+                if requested_tag_tokens & set(self._resolve_public_app_tags(row[0]))
             ]
 
         total_user_apps = len(user_rows)

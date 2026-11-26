@@ -216,11 +216,19 @@ const filteredEntries = computed(() => {
   return entries.value.filter((entry) => entry.name.toLowerCase().includes(keyword))
 })
 
-const filteredAllFiles = computed(() => {
-  const keyword = searchWord.value.trim().toLowerCase()
-  if (!keyword) return allFiles.value
-  return allFiles.value.filter((file) => file.name.toLowerCase().includes(keyword))
-})
+// 「全部文件」的搜索走服务端（账号级），不再只过滤当前分页；「我的文件」仍是本地过滤当前目录。
+const allSearchWord = ref('')
+const filteredAllFiles = computed(() => allFiles.value)
+let allSearchTimer: ReturnType<typeof setTimeout> | null = null
+const handleAllSearchChange = () => {
+  if (allSearchTimer) clearTimeout(allSearchTimer)
+  allSearchTimer = setTimeout(() => {
+    allPage.value = 1
+    void loadAllFiles()
+  }, 300)
+}
+// 用 watch 而不是依赖 a-input-search 的 @change（实测该事件未按预期触发，搜索请求不带 keyword）
+watch(allSearchWord, () => handleAllSearchChange())
 
 /* ---------------- 全部文件（平铺分页） ---------------- */
 
@@ -233,7 +241,11 @@ const allTotal = ref(0)
 const loadAllFiles = async () => {
   allLoading.value = true
   try {
-    const result = await listAllFileCenterFiles(allPage.value, allPageSize.value)
+    const result = await listAllFileCenterFiles(
+      allPage.value,
+      allPageSize.value,
+      allSearchWord.value.trim(),
+    )
     allFiles.value = result.items || []
     allTotal.value = result.total || 0
   } catch (error) {
@@ -604,11 +616,13 @@ onMounted(() => {
       <a-tab-pane key="all" :title="t('fileCenter.tabs.all')">
         <div class="file-toolbar">
           <a-input-search
-            v-model="searchWord"
-            :placeholder="t('fileCenter.searchPlaceholder')"
+            v-model="allSearchWord"
+            :placeholder="t('fileCenter.searchAllPlaceholder')"
             size="small"
             class="file-search"
             allow-clear
+            @change="handleAllSearchChange"
+            @search="handleAllSearchChange"
           />
           <div class="file-toolbar__actions">
             <AppButton

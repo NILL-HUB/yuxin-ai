@@ -17,6 +17,8 @@ export default  {
       unknown: 'Unknown platform',
     },
     errors: {
+      imageTooLarge: 'Image must be under {size}MB. Please compress it.',
+      imageFormatUnsupported: 'Unsupported image format (JPG/PNG/WebP/GIF/SVG only)',
       conversationNameRequired: 'Conversation name is required',
     },
     scheduleFreq: {
@@ -107,7 +109,7 @@ export default  {
     request: {
       responseFormatError: 'Invalid response format',
       responseNotJson:
-        'The server returned a non-JSON response (HTTP {status}, {contentType}). The backend service may be outdated — please restart it or check the gateway.',
+        'Service temporarily unavailable (HTTP {status}). Please retry later; if it persists, report the status code.',
       resourceNotFound: 'Resource not found',
       unauthorized: 'Access denied',
       requestFailed: 'Request failed',

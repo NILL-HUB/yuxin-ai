@@ -480,27 +480,11 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        from internal.entity.tag_entity import APP_TAG_NAMES, APP_TAG_PRIORITY
-        from internal.extension.database_extension import db
-        from internal.model import App
+        from internal.entity.tag_entity import APP_TAGS
 
-        def _collect_tags():
-            apps_tags = db.session.query(App.tags).all()
-            all_tags = set()
-            for (tags,) in apps_tags:
-                if tags:
-                    all_tags.update(tags)
-            return [
-                {
-                    "id": tag,
-                    "name": APP_TAG_NAMES.get(tag, tag),
-                    "priority": APP_TAG_PRIORITY.get(tag, 999),
-                }
-                for tag in sorted(all_tags, key=lambda t: APP_TAG_PRIORITY.get(t, 999))
-            ]
-
-        tags = await a._to_thread(_collect_tags)
-        return a._ok({"tags": tags})
+        # 固定 13 类目录：此前把库内已有 App.tags 字符串聚合后回显成选项，
+        # 形成「历史关键词 → 下拉选项 → 再次写入」的自引用循环，标签语义永远收敛不了。
+        return a._ok({"tags": list(APP_TAGS)})
 
     @quart_app.post("/admin/apps/<uuid:app_id>/prompt-compare/chat")
     async def admin_app_prompt_compare_chat(app_id):

@@ -73,7 +73,7 @@ import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import {
   getToolConfirmations,
   postToolConfirmationCancel,
-  postToolConfirmationConfirm,
+  confirmToolConfirmation,
 } from '@/shared/services/tool-confirmation'
 import { listProactiveFeed, markProactiveFeedRead } from '@/shared/services/proactive-feed'
 import type { ToolConfirmation } from '@/shared/models/tool-confirmation'
@@ -145,7 +145,7 @@ const load = async (options: { force?: boolean } = {}) => {
 const confirm = async (item: ToolConfirmation) => {
   busyId.value = item.id
   try {
-    await postToolConfirmationConfirm(item.id)
+    await confirmToolConfirmation(item.id)
     await load({ force: true })
     emit('resolved')
   } catch {

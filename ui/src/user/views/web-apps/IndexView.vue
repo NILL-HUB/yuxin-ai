@@ -30,7 +30,7 @@ import {
 } from '@/user/hooks/use-web-app'
 import { uploadImage } from '@/shared/services/upload-file'
 import {
-  postToolConfirmationConfirm,
+  confirmToolConfirmation,
   postToolConfirmationCancel,
   postToolConfirmationRedirect,
 } from '@/shared/services/tool-confirmation'
@@ -671,7 +671,7 @@ useExternalRunStream({
 
 const handleConfirmTool = async (id: string, remember = false) => {
   try {
-    await postToolConfirmationConfirm(id, remember)
+    await confirmToolConfirmation(id, remember)
     // 确认即收起卡片；执行进度由对话内工具卡承载
     toolConfirmationPrompt.value = null
   } catch {

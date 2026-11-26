@@ -18,6 +18,8 @@ export default  {
     },
     errors: {
       conversationNameRequired: '会话名称不能为空',
+      imageTooLarge: '图片不能超过 {size}MB，请压缩后重试',
+      imageFormatUnsupported: '不支持该图片格式（支持 JPG/PNG/WebP/GIF/SVG）',
     },
     scheduleFreq: {
       onceAt: '仅执行一次：{time}',
@@ -107,7 +109,7 @@ export default  {
     request: {
       responseFormatError: '响应数据格式错误',
       responseNotJson:
-        '服务返回了非 JSON 响应（HTTP {status}，{contentType}）。后端服务可能未更新，请重启后端或检查网关。',
+        '服务暂时不可用（HTTP {status}）。请稍后重试；若持续出现，请把状态码反馈给我们。',
       resourceNotFound: '资源不存在',
       unauthorized: '无权限访问',
       requestFailed: '请求失败',
