@@ -12,7 +12,7 @@ from sqlalchemy import or_
 from internal.core.tools.builtin_tools.providers import BuiltinProviderManager
 from internal.entity.app_entity import AppStatus, AppType
 from internal.entity.workflow_entity import WorkflowStatus
-from internal.entity.tag_entity import sort_tags_by_priority
+from internal.entity.tag_entity import get_tag_name, sort_tags_by_priority
 from internal.lib.helper import utc_now_naive, escape_like_pattern
 from internal.task.app_task import sync_public_app_registry
 from internal.service.tag_assignment_service import TagAssignmentService
@@ -344,6 +344,9 @@ class PublicAppService(BaseService):
             App.status == AppStatus.PUBLISHED.value,
         ]
         requested_tags = [t.strip() for t in req.tags.data.split(',') if t.strip()] if req.tags.data else []
+        # 前端按 tag id 筛选（general/coding…），而 App.tags 存的是中文显示名（通用/编程助手…）；
+        # 统一在服务层归一为显示名再比较，否则 id≠name 时任何标签筛选都会恒空。
+        requested_tag_names = {get_tag_name(t) for t in requested_tags} | set(requested_tags)
 
         # 搜索词筛选
         if req.search_word.data:
@@ -366,10 +369,10 @@ class PublicAppService(BaseService):
         )
 
         user_rows = query.all()
-        if requested_tags:
+        if requested_tag_names:
             user_rows = [
                 row for row in user_rows
-                if set(requested_tags) & set(self._resolve_public_app_tags(row[0]))
+                if requested_tag_names & set(self._resolve_public_app_tags(row[0]))
             ]
 
         total_user_apps = len(user_rows)
