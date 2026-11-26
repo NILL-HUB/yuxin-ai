@@ -4840,6 +4840,32 @@ class AssistantAgentService(BaseService):
                 if selected_agents and isinstance(selected_agents[0], dict)
                 else [{"name": name} for name in agent_names]
             )
+            # 看板冗余列（路由质量页只读这些标量，避免解压 50KB 的 routing_decision）；
+            # 归一逻辑唯一实现在 RoutingQualityMetricsService.derive_metric_columns。
+            task_classification_payload = {
+                "intent": decision.get("intent", ""),
+                "complexity": decision.get("complexity", ""),
+                "execution_mode": decision.get("execution_mode", ""),
+                "risk_level": decision.get("risk_level", ""),
+                "needs_tools": decision.get("needs_tools"),
+                "needs_agent": decision.get("needs_agent"),
+                "needs_multi_agent": decision.get("needs_multi_agent"),
+                "reasoning_effort": decision.get("reasoning_effort"),
+            }
+            try:
+                from internal.service.routing_quality_metrics_service import (
+                    RoutingQualityMetricsService as _RQMetrics,
+                )
+
+                metric_columns = _RQMetrics.derive_metric_columns(
+                    routing_decision=decision,
+                    task_classification=task_classification_payload,
+                    agent_pool_hits=agent_pool_hits,
+                    tool_pool_hits=tool_pool_hits,
+                )
+            except Exception:
+                logger.warning("计算路由看板冗余列失败", exc_info=True)
+                metric_columns = {}
             log_service.finalize(
                 routing_log_id,
                 routing_decision=decision,
@@ -4849,6 +4875,7 @@ class AssistantAgentService(BaseService):
                 model_selection=model_selection,
                 tool_pool_hits=tool_pool_hits,
                 agent_pool_hits=agent_pool_hits,
+                **metric_columns,
                 # 编排侧字段在此补写：这些列此前只由 decide() 内的 finalize 写，
                 # 而助手链路收尾会再 finalize 一次（该次不传这些字段）——实测这些列恒为空，
                 # 管理端「路由日志」里看起来像「工具池/Agent 池没生效」（假象）。
@@ -4858,16 +4885,7 @@ class AssistantAgentService(BaseService):
                 agent_candidates=selected_agents,
                 filtered_out_agents=agent_subset.get("filtered_out_agents") or [],
                 knowledge_hits=[],
-                task_classification={
-                    "intent": decision.get("intent", ""),
-                    "complexity": decision.get("complexity", ""),
-                    "execution_mode": decision.get("execution_mode", ""),
-                    "risk_level": decision.get("risk_level", ""),
-                    "needs_tools": decision.get("needs_tools"),
-                    "needs_agent": decision.get("needs_agent"),
-                    "needs_multi_agent": decision.get("needs_multi_agent"),
-                    "reasoning_effort": decision.get("reasoning_effort"),
-                },
+                task_classification=task_classification_payload,
             )
         except Exception:
             logger.warning("更新路由日志执行结果失败", exc_info=True)

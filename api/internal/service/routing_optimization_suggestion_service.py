@@ -50,27 +50,31 @@ class RoutingOptimizationSuggestionService:
         - 返回的每一条都带 id，可直接走 accept/dismiss/preview/apply。
         """
         generated = self.generate_suggestions(metrics)
-        existing = {
-            self._fingerprint(s)
-            for s in self.db.session.query(RoutingOptimizationSuggestionModel)
+        # 一次查询建索引：原实现按指纹逐条 _find_open（N+1），且**每次 GET 都 commit**
+        # 即使内容没变 —— 看板刷新因此稳定多付数百毫秒（2026-11-26 实测）。
+        existing_models = {
+            self._fingerprint(m): m
+            for m in self.db.session.query(RoutingOptimizationSuggestionModel)
             .filter(RoutingOptimizationSuggestionModel.status == "open")
             .all()
         }
+        changed = False
         result: list[dict] = []
         for suggestion in generated:
             fingerprint = self._fingerprint(suggestion)
-            if fingerprint in existing:
-                model = self._find_open(
-                    suggestion["suggestion_type"],
-                    suggestion["target_type"],
-                    suggestion["target_id"],
-                )
-                if model is not None:
+            model = existing_models.get(fingerprint)
+            if model is not None:
+                # 内容未变化时不写库：GET 接口不应产生无意义写入
+                if (
+                    model.reason != suggestion["reason"]
+                    or model.evidence != suggestion["evidence"]
+                ):
                     model.reason = suggestion["reason"]
                     model.evidence = suggestion["evidence"]
                     self.db.session.add(model)
-                    result.append(self._model_to_dict(model))
-                    continue
+                    changed = True
+                result.append(self._model_to_dict(model))
+                continue
             model = RoutingOptimizationSuggestionModel(
                 target_type=suggestion["target_type"],
                 target_id=suggestion["target_id"],
@@ -82,8 +86,11 @@ class RoutingOptimizationSuggestionService:
             )
             self.db.session.add(model)
             self.db.session.flush()
+            changed = True
             result.append(self._model_to_dict(model))
-        self.db.session.commit()
+        # 仅在确有新增/变更时提交，避免纯读刷新也开事务
+        if changed:
+            self.db.session.commit()
         return result
 
     @staticmethod

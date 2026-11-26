@@ -32,6 +32,7 @@ class RoutingLog(Base):
         Index("routing_log_status_idx", "status"),
         Index("routing_log_retention_expires_at_idx", "retention_expires_at"),
         Index("routing_log_latency_ms_idx", "latency_ms"),
+        Index("ix_routing_log_created_at", "created_at"),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
@@ -55,6 +56,13 @@ class RoutingLog(Base):
     key_usage = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     cost_summary = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     latency_ms = Column(Integer, nullable=False, server_default=text("0"))
+    # 指标冗余列（2026-11-26）：管理端看板只读这些标量列，避免解压路由决策 JSONB
+    # （单行 50KB，861 行 358ms 且线性于行数）。写入点见
+    # AssistantAgentService._update_routing_log_execution。
+    task_type = Column(String(64), nullable=False, server_default=text("''::character varying"))
+    agent_pool = Column(String(128), nullable=False, server_default=text("''::character varying"))
+    tool_pool = Column(String(128), nullable=False, server_default=text("''::character varying"))
+    model_name = Column(String(128), nullable=False, server_default=text("''::character varying"))
     fallback_reason = Column(String(255), nullable=True)
     redaction_enabled = Column(Boolean, nullable=False, server_default=text("false"))
     retention_expires_at = Column(DateTime, nullable=True)
