@@ -1005,17 +1005,17 @@ const submitModel = async () => {
   // 前端必填校验：避免空提交打到后端只得到笼统的「请求参数不完整」
   if (!modelForm.value.provider) {
     Message.warning(t('admin.models.messages.modelProviderRequired'))
-    return
+    return false
   }
   if (!modelForm.value.model_name.trim()) {
     Message.warning(t('admin.models.messages.modelNameRequired'))
-    return
+    return false
   }
   if (!modelForm.value.display_name.trim()) {
     Message.warning(t('admin.models.messages.modelDisplayNameRequired'))
-    return
+    return false
   }
-  if (!validatePeakWindows()) return
+  if (!validatePeakWindows()) return false
   actionLoading.value = true
   pricingErrors.value = []
   try {
@@ -1055,6 +1055,7 @@ const submitModel = async () => {
     }
     modelModalVisible.value = false
     await loadAll()
+    return true
   } catch (error) {
     const message = getErrorMessage(error, t('admin.models.messages.saveModelFailed'))
     Message.error(message)
@@ -1063,6 +1064,7 @@ const submitModel = async () => {
     if (pricingLines.length > 0) {
       pricingErrors.value = pricingLines
     }
+    return false
   } finally {
     actionLoading.value = false
   }
@@ -1123,12 +1125,12 @@ const openEditKey = (key: ModelKeyRecord) => {
 const submitKey = async () => {
   if (!keyForm.value.key_alias.trim()) {
     Message.warning(t('admin.models.messages.keyAliasRequired'))
-    return
+    return false
   }
   // 明文只在新建时要求填写：编辑态后端仅保留掩码，不回填明文
   if (!keyEditMode.value && !keyForm.value.key_value.trim()) {
     Message.warning(t('admin.models.messages.keyValueRequired'))
-    return
+    return false
   }
   actionLoading.value = true
   try {
@@ -1146,8 +1148,10 @@ const submitKey = async () => {
     }
     keyModalVisible.value = false
     await loadAll()
+    return true
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.models.messages.createKeyFailed')))
+    return false
   } finally {
     actionLoading.value = false
   }
@@ -1209,11 +1213,11 @@ const submitTier = async () => {
   // 前端必填校验：避免空提交打到后端（后端改业务异常前会 500，且文案不友好）
   if (!tierForm.value.tier_code.trim()) {
     Message.warning(t('admin.models.messages.tierCodeRequired'))
-    return
+    return false
   }
   if (!tierForm.value.tier_name.trim()) {
     Message.warning(t('admin.models.messages.tierNameRequired'))
-    return
+    return false
   }
   actionLoading.value = true
   try {
@@ -1237,8 +1241,10 @@ const submitTier = async () => {
     }
     tierModalVisible.value = false
     await loadAll()
+    return true
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.models.messages.updateTierFailed')))
+    return false
   } finally {
     actionLoading.value = false
   }
@@ -1536,7 +1542,7 @@ onMounted(() => {
       :title="modelEditMode ? t('admin.models.modelModal.editTitle') : t('admin.models.actions.createModel')"
       :ok-loading="actionLoading"
       :mask-closable="false"
-      @ok="submitModel"
+      @before-ok="submitModel"
     >
       <a-form :model="modelForm" layout="vertical">
         <a-alert v-for="err in pricingErrors" :key="err" type="error" show-icon class="mb-3">{{ err }}</a-alert>
@@ -2075,7 +2081,7 @@ onMounted(() => {
       :title="keyEditMode ? t('admin.models.actions.edit') : t('admin.models.actions.createKey')"
       :ok-loading="actionLoading"
       :mask-closable="false"
-      @ok="submitKey"
+      @before-ok="submitKey"
     >
       <a-form :model="keyForm" layout="vertical">
         <a-form-item :label="t('admin.models.columns.provider')" field="provider">
@@ -2122,7 +2128,7 @@ onMounted(() => {
       :title="tierEditMode ? t('admin.models.tierModal.title') : '创建档位'"
       :ok-loading="actionLoading"
       :mask-closable="false"
-      @ok="submitTier"
+      @before-ok="submitTier"
     >
       <a-form :model="tierForm" layout="vertical">
         <a-form-item label="档位标识" field="tier_code">

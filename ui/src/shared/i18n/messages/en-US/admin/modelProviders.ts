@@ -27,6 +27,7 @@ export default  {
       deleteSuccess: 'Deleted successfully',
       createSuccess: 'Created successfully',
       updateSuccess: 'Updated successfully',
+      saveFailed: 'Failed to save provider',
       statusUpdateSuccess: 'Status updated successfully',
       nameRequired: 'Please enter provider name',
       labelRequired: 'Please enter display label',

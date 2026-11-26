@@ -136,15 +136,15 @@ const openEdit = (provider: ProviderRecord) => {
 const submitProvider = async () => {
   if (!form.value.name.trim()) {
     Message.error(t('admin.modelProviders.nameRequired'))
-    return
+    return false
   }
   if (!form.value.label.trim()) {
     Message.error(t('admin.modelProviders.labelRequired'))
-    return
+    return false
   }
   if (!form.value.default_base_url.trim()) {
     Message.error(t('admin.modelProviders.baseUrlRequired'))
-    return
+    return false
   }
   actionLoading.value = true
   try {
@@ -157,8 +157,10 @@ const submitProvider = async () => {
     }
     modalVisible.value = false
     await loadAll()
+    return true
   } catch (error) {
-    Message.error(getErrorMessage(error, t('admin.modelProviders.updateSuccess')))
+    Message.error(getErrorMessage(error, t('admin.modelProviders.saveFailed')))
+    return false
   } finally {
     actionLoading.value = false
   }
@@ -304,7 +306,7 @@ onMounted(loadAll)
       :title="editMode ? t('admin.modelProviders.edit') : t('admin.modelProviders.create')"
       :ok-loading="actionLoading"
       :mask-closable="false"
-      @ok="submitProvider"
+      @before-ok="submitProvider"
     >
       <a-form :model="form" layout="vertical">
         <a-form-item :label="t('admin.modelProviders.name')" field="name">

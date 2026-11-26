@@ -25,6 +25,7 @@ export default  {
       deleteSuccess: '删除成功',
       createSuccess: '创建成功',
       updateSuccess: '更新成功',
+      saveFailed: '保存供应商失败',
       statusUpdateSuccess: '状态更新成功',
       nameRequired: '请输入供应商标识',
       labelRequired: '请输入显示名称',

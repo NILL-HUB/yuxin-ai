@@ -132,11 +132,11 @@ const openEdit = (item: SubPoolDefinition) => {
 const submit = async () => {
   if (!form.value.name) {
     Message.warning(t('admin.agentPool.subPoolNameRequired'))
-    return
+    return false
   }
   if (!form.value.label) {
     Message.warning(t('admin.agentPool.subPoolLabelRequired'))
-    return
+    return false
   }
   actionLoading.value = true
   try {
@@ -159,8 +159,10 @@ const submit = async () => {
     }
     modalVisible.value = false
     await loadList()
+    return true
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.agentPool.subPoolSaveFailed')))
+    return false
   } finally {
     actionLoading.value = false
   }
@@ -381,7 +383,7 @@ onMounted(loadList)
       :title="editMode ? t('admin.agentPool.subPoolEditTitle') : t('admin.agentPool.subPoolCreateTitle')"
       :ok-loading="actionLoading"
       :mask-closable="false"
-      @ok="submit"
+      @before-ok="submit"
     >
       <a-form :model="form" layout="vertical">
         <a-form-item :label="t('admin.agentPool.subPoolType')" field="pool_type">

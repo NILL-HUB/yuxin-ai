@@ -208,10 +208,10 @@ const validateToolCallName = () => {
 const submitCreate = async () => {
   if (!createForm.value.name?.trim()) {
     Message.warning(t('admin.workflowsAdmin.nameRequired'))
-    return
+    return false
   }
   if (!validateToolCallName()) {
-    return
+    return false
   }
   saving.value = true
   try {
@@ -227,8 +227,10 @@ const submitCreate = async () => {
       name: 'admin-workflow-edit',
       params: { workflow_id: workflow.id },
     })
+    return true
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.workflowsAdmin.createFailed')))
+    return false
   } finally {
     saving.value = false
   }
@@ -529,7 +531,7 @@ onMounted(() => {
       :title="t('admin.workflowsAdmin.createButton')"
       :ok-loading="saving"
       :mask-closable="false"
-      @ok="submitCreate"
+      @before-ok="submitCreate"
     >
       <a-form :model="createForm" layout="vertical">
         <a-form-item :label="t('admin.workflowsAdmin.formName')" field="name" required>
