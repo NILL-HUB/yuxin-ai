@@ -82,6 +82,10 @@ const props = defineProps({
   conversation_id: { type: String, default: '', required: false },
   // 是否展示评价卡片：默认不展示，由父组件给「最新一条」显式传 true
   // （历史消息不再保留卡片；移动端等入口未传时不显示，避免铺满）
+  regenerable: {
+    type: Boolean,
+    default: false,
+  },
   show_feedback: { type: Boolean, default: false, required: false },
   // 当前账号对该条消息的已有评价（历史消息回显）
   feedback: { type: Object as PropType<Record<string, unknown> | null>, default: null, required: false },
@@ -614,6 +618,13 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
           </a-space>
           <!-- 播放音频&暂停播放 -->
           <div class="flex items-center gap-2">
+            <!-- 重新生成：仅最新一条且非流式中开放（宿主通过 regenerable 控制） -->
+            <icon-refresh
+              v-if="props.regenerable"
+              :class="actionIconClass"
+              :title="t('chat.composer.regenerate')"
+              @click="emits('regenerate')"
+            />
             <icon-copy
               :class="actionIconClass"
               @click="handleCopyAnswer"

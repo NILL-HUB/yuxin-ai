@@ -6,7 +6,10 @@ export default  {
     composer: {
       placeholder: '发送消息',
       uploadDisabled: '当前不支持图片上传',
-      imageLimit: '对话上传图片数量不能超过 {count} 张',
+      regenerate: '重新生成',
+    regenerateUnavailable: '只有最新一条回答可以重新生成',
+    regenerateFailed: '重新生成失败，请稍后重试',
+    imageLimit: '对话上传图片数量不能超过 {count} 张',
       uploadSuccess: '上传图片成功',
       uploadFailed: '上传图片失败',
       clearConversation: '清空会话',

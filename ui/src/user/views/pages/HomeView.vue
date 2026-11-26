@@ -29,6 +29,7 @@ import {
   getConversationCredits,
   getConversationExecutionTarget,
   updateConversationExecutionTarget,
+  deleteMessage,
 } from '@/shared/services/conversation'
 import type { ConversationExecutionTarget } from '@/shared/models/conversation'
 import {
@@ -2197,6 +2198,28 @@ const handleCustomClarify = () => {
 }
 
 // 7.定义问题提交函数
+/**
+ * 重新生成最新一轮回答：软删该条 AI 消息 → 复用提交管线重发同一 prompt。
+ * 仅对最新一条开放（中间消息重生成会让后续轮次仍留在上下文里，语义错误）。
+ */
+const handleRegenerateAnswer = async (item: Record<string, unknown>) => {
+  if (assistantAgentChatLoading.value) return
+  const cid = String(item.conversation_id || selectedConversationId.value || '')
+  const mid = String(item.id || '')
+  const question = String(item.query || '').trim()
+  if (!mid || !question) {
+    Message.warning(t('chat.composer.regenerateUnavailable'))
+    return
+  }
+  try {
+    if (cid) await deleteMessage(cid, mid)
+    await reloadAssistantMessages(false)
+    await handleSubmitQuestion(question)
+  } catch (error: unknown) {
+    Message.error(getErrorMessage(error, t('chat.composer.regenerateFailed')))
+  }
+}
+
 const handleSubmitQuestion = async (question: string) => {
   if (!isAuthenticated.value) {
     query.value = question
@@ -2585,6 +2608,10 @@ onUnmounted(() => {
               agent_thought_variant="inline"
               :agent_thought_default_visible="item.id === message_id && isStreamingResponse"
               :agent_thought_follow_latest="item.id === message_id && isStreamingResponse"
+              :regenerable="
+                messages[0]?.id === item.id && !assistantAgentChatLoading && !isStreamingResponse
+              "
+              @regenerate="handleRegenerateAnswer(item as unknown as Record<string, unknown>)"
               @select-suggested-question="handleSubmitQuestion"
             />
           </div>

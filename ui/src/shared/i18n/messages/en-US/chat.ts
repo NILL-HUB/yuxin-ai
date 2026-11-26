@@ -6,7 +6,10 @@ export default  {
     composer: {
       placeholder: 'Send a message',
       uploadDisabled: 'Image upload is not supported here',
-      imageLimit: 'You can upload at most {count} images in a conversation',
+      regenerate: 'Regenerate',
+    regenerateUnavailable: 'Only the latest answer can be regenerated',
+    regenerateFailed: 'Failed to regenerate, please retry later',
+    imageLimit: 'You can upload at most {count} images in a conversation',
       uploadSuccess: 'Image uploaded',
       uploadFailed: 'Failed to upload image',
       clearConversation: 'Clear conversation',
