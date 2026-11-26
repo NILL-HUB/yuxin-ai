@@ -350,6 +350,11 @@ export default  {
       },
       messages: {
         loadFailed: 'Failed to load model pool data',
+        modelProviderRequired: 'Please select a provider',
+        modelNameRequired: 'Model name is required',
+        modelDisplayNameRequired: 'Display name is required',
+        keyAliasRequired: 'Key alias is required',
+        keyValueRequired: 'Key value is required',
         tierCodeRequired: 'Tier code is required',
         tierNameRequired: 'Tier name is required',
         tierCreated: 'Tier created',

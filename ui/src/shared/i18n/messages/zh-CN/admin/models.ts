@@ -346,6 +346,11 @@ export default  {
       messages: {
         loadFailed: '加载模型池数据失败',
         modelUpdated: '模型已更新',
+        modelProviderRequired: '请选择供应商',
+        modelNameRequired: '请填写模型标识',
+        modelDisplayNameRequired: '请填写模型显示名',
+        keyAliasRequired: '请填写 Key 别名',
+        keyValueRequired: '请填写 Key 明文',
         tierCodeRequired: '请填写档位标识',
         tierNameRequired: '请填写档位名称',
         tierCreated: '档位已创建',

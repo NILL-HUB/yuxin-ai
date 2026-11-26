@@ -1002,6 +1002,19 @@ const openEditModel = (model: ModelRecord) => {
 }
 
 const submitModel = async () => {
+  // 前端必填校验：避免空提交打到后端只得到笼统的「请求参数不完整」
+  if (!modelForm.value.provider) {
+    Message.warning(t('admin.models.messages.modelProviderRequired'))
+    return
+  }
+  if (!modelForm.value.model_name.trim()) {
+    Message.warning(t('admin.models.messages.modelNameRequired'))
+    return
+  }
+  if (!modelForm.value.display_name.trim()) {
+    Message.warning(t('admin.models.messages.modelDisplayNameRequired'))
+    return
+  }
   if (!validatePeakWindows()) return
   actionLoading.value = true
   pricingErrors.value = []
@@ -1108,6 +1121,15 @@ const openEditKey = (key: ModelKeyRecord) => {
 }
 
 const submitKey = async () => {
+  if (!keyForm.value.key_alias.trim()) {
+    Message.warning(t('admin.models.messages.keyAliasRequired'))
+    return
+  }
+  // 明文只在新建时要求填写：编辑态后端仅保留掩码，不回填明文
+  if (!keyEditMode.value && !keyForm.value.key_value.trim()) {
+    Message.warning(t('admin.models.messages.keyValueRequired'))
+    return
+  }
   actionLoading.value = true
   try {
     const payload = { ...keyForm.value }
@@ -1383,7 +1405,7 @@ onMounted(() => {
                   <td class="p-3">
                     <a-space>
                       <a-button size="mini" @click="openEditModel(model)">{{ t('admin.models.actions.edit') }}</a-button>
-                      <a-popconfirm :content="t('admin.models.messages.deleteModelConfirm')" @ok="removeModel(model)"><a-button size="mini" status="danger" @click="removeModel(model)">{{ t('admin.models.actions.delete') }}</a-button></a-popconfirm>
+                      <a-popconfirm :content="t('admin.models.messages.deleteModelConfirm')" @ok="removeModel(model)"><a-button size="mini" status="danger">{{ t('admin.models.actions.delete') }}</a-button></a-popconfirm>
                     </a-space>
                   </td>
                 </tr>
@@ -1442,7 +1464,7 @@ onMounted(() => {
                     />
                   </td>
                   <td class="p-3">
-                    <a-popconfirm :content="t('admin.models.messages.deleteKeyConfirm')" @ok="removeKey(key)"><a-button size="mini" status="danger" @click="removeKey(key)">{{ t('admin.models.actions.delete') }}</a-button></a-popconfirm>
+                    <a-popconfirm :content="t('admin.models.messages.deleteKeyConfirm')" @ok="removeKey(key)"><a-button size="mini" status="danger">{{ t('admin.models.actions.delete') }}</a-button></a-popconfirm>
                   </td>
                 </tr>
               </tbody>
@@ -1498,7 +1520,7 @@ onMounted(() => {
                   <td class="p-3">
                     <a-space>
                       <a-button size="mini" @click="openEditTier(tier)">{{ t('admin.models.actions.edit') }}</a-button>
-                      <a-popconfirm :content="t('admin.models.messages.deleteTierConfirm')" @ok="removeTier(tier)"><a-button size="mini" status="danger" @click="removeTier(tier)">{{ t('admin.models.actions.delete') }}</a-button></a-popconfirm>
+                      <a-popconfirm :content="t('admin.models.messages.deleteTierConfirm')" @ok="removeTier(tier)"><a-button size="mini" status="danger">{{ t('admin.models.actions.delete') }}</a-button></a-popconfirm>
                     </a-space>
                   </td>
                 </tr>
