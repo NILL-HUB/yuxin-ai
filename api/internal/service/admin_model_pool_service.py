@@ -838,13 +838,13 @@ class AdminModelPoolService:
     def create_tier_policy(self, payload: dict) -> dict:
         tier_code = str(payload.get("tier_code") or "").strip()
         if not tier_code:
-            raise ValueError("tier_code 不能为空")
+            raise ValidateErrorException("档位标识不能为空")
         existing = self.session.query(ModelTierPolicy).filter(ModelTierPolicy.tier_code == tier_code).one_or_none()
         if existing is not None:
             raise ConflictException(f"档位标识 {tier_code} 已存在")
         tier_name = str(payload.get("tier_name") or "").strip()
         if not tier_name:
-            raise ValueError("tier_name 不能为空")
+            raise ValidateErrorException("档位名称不能为空")
         policy = ModelTierPolicy(
             tier_code=tier_code,
             tier_name=tier_name,

@@ -350,6 +350,10 @@ export default  {
       },
       messages: {
         loadFailed: 'Failed to load model pool data',
+        tierCodeRequired: 'Tier code is required',
+        tierNameRequired: 'Tier name is required',
+        tierCreated: 'Tier created',
+        tierDeleted: 'Tier deleted',
         modelUpdated: 'Model updated',
         modelCreated: 'Model created',
         saveModelFailed: 'Failed to save model',

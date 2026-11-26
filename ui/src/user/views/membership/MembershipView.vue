@@ -361,7 +361,7 @@ const handleRedeem = async () => {
   redeeming.value = true
   try {
     await redeemCode(trimCode)
-    Message.success('兑换成功')
+    Message.success(t('membership.balance.redeemSuccess'))
     code.value = ''
     await loadAll()
   } catch (error) {
@@ -390,7 +390,7 @@ const handleTopup = async () => {
     if (result?.payment_params) {
       Message.info('在线支付订单已创建，请在支付完成后刷新查看')
     } else {
-      Message.success('充值成功')
+      Message.success(t('membership.balance.rechargeSuccess'))
       await loadAll()
     }
     topupPlanId.value = ''
@@ -407,11 +407,11 @@ const handlePurchase = async () => {
   try {
     const result = await createOrder(purchasePlanId.value, purchaseMethod.value)
     if (purchaseMethod.value === 'balance') {
-      Message.success('购买成功')
+      Message.success(t('membership.balance.purchaseSuccess'))
     } else if (result?.payment_params) {
       Message.info('在线支付订单已创建，请在支付完成后刷新查看')
     } else {
-      Message.success('购买成功')
+      Message.success(t('membership.balance.purchaseSuccess'))
     }
     purchasePlanId.value = ''
     await loadAll()
@@ -434,7 +434,7 @@ const handleWithdraw = async () => {
   withdrawing.value = true
   try {
     await createWithdrawal(amount)
-    Message.success('提现申请已提交')
+    Message.success(t('membership.balance.withdrawSuccess'))
     withdrawAmount.value = null
     await loadAll()
   } catch (error) {
@@ -450,7 +450,7 @@ const handleRenewalAction = async (item: AutoRenewal, action: 'pause' | 'resume'
   renewalLoadingId.value = item.id
   try {
     await setAutoRenewalStatus(item.id, action)
-    Message.success('操作成功')
+    Message.success(t('membership.balance.operationSuccess'))
     await reloadSecondary()
   } catch (error) {
     Message.error(getErrorMessage(error, '操作失败'))
@@ -474,7 +474,7 @@ const handleEnableRenewal = async () => {
   renewing.value = true
   try {
     await createAutoRenewal(renewPlanId.value, 'balance')
-    Message.success('自动续费已开启')
+    Message.success(t('membership.balance.autoRenewEnabled'))
     renewOpen.value = false
     renewPlanId.value = ''
     await reloadSecondary()
@@ -502,7 +502,7 @@ const submitRefund = async () => {
   orderActionLoading.value = 'refund'
   try {
     await createRefund(refundModal.value.order_no, refundReason.value.trim())
-    Message.success('退款申请已提交')
+    Message.success(t('membership.orders.refundSubmitted'))
     refundModal.value = null
     await reloadSecondary()
   } catch (error) {
@@ -515,7 +515,7 @@ const handleCancelOrder = async (o: PurchaseOrder) => {
   orderActionLoading.value = o.order_no
   try {
     await cancelOrder(o.order_no)
-    Message.success('订单已取消')
+    Message.success(t('membership.orders.cancelled'))
     await reloadSecondary()
   } catch (error) {
     Message.error(getErrorMessage(error, '取消订单失败'))
@@ -530,7 +530,7 @@ const shareFallback = computed(() => distribution.value?.share_url || shareUrlTe
 const handleCopy = async (text: string) => {
   try {
     await navigator.clipboard.writeText(text)
-    Message.success('已复制')
+    Message.success(t('membership.distribution.copied'))
   } catch {
     Message.info(text)
   }

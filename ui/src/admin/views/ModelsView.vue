@@ -1184,6 +1184,15 @@ const openEditTier = (tier: TierPolicy) => {
 }
 
 const submitTier = async () => {
+  // 前端必填校验：避免空提交打到后端（后端改业务异常前会 500，且文案不友好）
+  if (!tierForm.value.tier_code.trim()) {
+    Message.warning(t('admin.models.messages.tierCodeRequired'))
+    return
+  }
+  if (!tierForm.value.tier_name.trim()) {
+    Message.warning(t('admin.models.messages.tierNameRequired'))
+    return
+  }
   actionLoading.value = true
   try {
     if (tierEditMode.value) {
@@ -1202,7 +1211,7 @@ const submitTier = async () => {
         allowed_models: tierForm.value.allowed_models,
         default_model: tierForm.value.default_model,
       })
-      Message.success('档位创建成功')
+      Message.success(t('admin.models.messages.tierCreated'))
     }
     tierModalVisible.value = false
     await loadAll()
@@ -1217,7 +1226,7 @@ const removeTier = async (tier: TierPolicy) => {
   actionLoading.value = true
   try {
     await deleteTierPolicy(tier.tier_code)
-    Message.success('档位删除成功')
+    Message.success(t('admin.models.messages.tierDeleted'))
     await loadAll()
   } catch (error) {
     Message.error(getErrorMessage(error, '删除档位失败'))

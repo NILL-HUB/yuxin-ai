@@ -346,6 +346,10 @@ export default  {
       messages: {
         loadFailed: '加载模型池数据失败',
         modelUpdated: '模型已更新',
+        tierCodeRequired: '请填写档位标识',
+        tierNameRequired: '请填写档位名称',
+        tierCreated: '档位已创建',
+        tierDeleted: '档位已删除',
         modelCreated: '模型已创建',
         saveModelFailed: '保存模型失败',
         modelEnabled: '模型已启用',
