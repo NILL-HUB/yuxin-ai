@@ -14,7 +14,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 COMPOSE="$ROOT/docker/docker-compose.yaml"
 PROD_OVERRIDE="$ROOT/docker/docker-compose.api-prod.yaml"
-UI_OVERRIDE="$ROOT/docker/docker-compose.ui-prod.yaml"
 ENV_FILE="$ROOT/api/.env"
 DOCKER_ENV="$ROOT/docker/.env"
 
@@ -42,7 +41,9 @@ grep -q "^POSTGRES_PASSWORD=your-secure-password-here" "$ENV_FILE" && fail "POST
 grep -q "^SERVICE_IP=your-server-ip" "$ENV_FILE" && fail "SERVICE_IP 仍是占位值"
 ok "env 检查通过"
 
-COMPOSE_ARGS=(-f "$COMPOSE" -f "$PROD_OVERRIDE" -f "$UI_OVERRIDE")
+# 生产 UI 即主 compose 的 llmops-ui（ui/Dockerfile 多阶段 → nginx 镜像），
+# 只有后端需要叠加 api-prod 覆盖（多 worker、关热重载）。
+COMPOSE_ARGS=(-f "$COMPOSE" -f "$PROD_OVERRIDE")
 docker compose "${COMPOSE_ARGS[@]}" config --quiet || fail "compose 配置无效"
 
 if [ "$SMOKE_ONLY" -eq 0 ] && [ "$BUILD" -eq 1 ]; then

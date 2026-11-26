@@ -35,14 +35,20 @@ docker compose version
 
 echo "== 3/5 swap（<8G 内存时补 4G，避免 build 阶段 OOM）=="
 MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
-if [ "$MEM_MB" -lt 8000 ] && [ ! -f /swapfile ]; then
-  fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096
-  chmod 600 /swapfile
-  mkswap /swapfile
-  swapon /swapfile
-  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
-  sysctl -w vm.swappiness=10
-  echo "已添加 4G swap（当前内存 ${MEM_MB}MB）"
+# 4C4G 机型：镜像构建（pip/npm）与 neo4j 需要额外余量，统一给 8G swap
+if [ "$MEM_MB" -lt 8000 ]; then
+  SWAP_GB=8
+  if [ ! -f /swapfile ]; then
+    fallocate -l "${SWAP_GB}G" /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=$((SWAP_GB * 1024))
+    chmod 600 /swapfile
+    mkswap /swapfile
+    swapon /swapfile
+    grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    sysctl -w vm.swappiness=10
+    echo "已添加 ${SWAP_GB}G swap（当前内存 ${MEM_MB}MB）"
+  else
+    echo "swapfile 已存在，跳过"
+  fi
 else
   echo "内存 ${MEM_MB}MB，跳过 swap"
 fi

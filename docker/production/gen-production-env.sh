@@ -45,15 +45,18 @@ PG_PASSWORD="$(gen 20)"
 REDIS_PASSWORD="$(gen 20)"
 BROWSER_TOKEN="$(gen 20)"
 COMPUTER_TOKEN="$(gen 20)"
+# Fernet 密钥（迁移 encrypt_historical_tool_credentials 与运行时模型 KEY 加解密都需要）
+MODEL_KEY_ENCRYPTION="$(openssl rand -base64 32 | tr '+/' '-_')"
 
 cp "$EXAMPLE" "$ENV_FILE"
 
 # 用 python 做精确替换（避免 sed 在含 / 和 & 的密码上出错）
-python - "$ENV_FILE" "$DOMAIN" "$SERVER_IP" "$JWT_SECRET" "$PG_PASSWORD" "$REDIS_PASSWORD" "$BROWSER_TOKEN" "$COMPUTER_TOKEN" <<'PY'
+PY_BIN="$(command -v python3 || command -v python)"
+"$PY_BIN" - "$ENV_FILE" "$DOMAIN" "$SERVER_IP" "$JWT_SECRET" "$PG_PASSWORD" "$REDIS_PASSWORD" "$BROWSER_TOKEN" "$COMPUTER_TOKEN" "$MODEL_KEY_ENCRYPTION" <<'PY'
 import pathlib
 import sys
 
-path, domain, server_ip, jwt, pg, redis_pw, browser_tok, computer_tok = sys.argv[1:9]
+path, domain, server_ip, jwt, pg, redis_pw, browser_tok, computer_tok, model_key = sys.argv[1:10]
 p = pathlib.Path(path)
 lines = p.read_text(encoding="utf-8").splitlines()
 out, touched = [], []
@@ -63,6 +66,7 @@ replacements = {
     "REDIS_PASSWORD": redis_pw,
     "BROWSER_AUTOMATION_TOKEN": browser_tok,
     "COMPUTER_CONTROL_TOKEN": computer_tok,
+    "MODEL_KEY_ENCRYPTION_KEY": model_key,
     "SERVICE_IP": server_ip,
     # 生产由外层 nginx 同源代理 /api，前端不再直连 5001
     "VITE_API_PREFIX": "/api",
@@ -78,6 +82,15 @@ p.write_text("\n".join(out) + "\n", encoding="utf-8")
 print("wrote: " + ", ".join(touched))
 print(f"domain(用于 NGINX_DOMAIN_NAME): {domain}")
 PY
+
+# compose 的 ${VAR} 插值只读 docker/.env（不是 api/.env）：
+# worker token 必须写这里，否则 browser/computer worker 会以「未配置」fail-fast 退出。
+cat > "$ROOT/docker/.env" <<DOCKERENV
+NGINX_DOMAIN_NAME=$DOMAIN
+IMAGE_VERSION=1.0.0
+BROWSER_AUTOMATION_TOKEN=$BROWSER_TOKEN
+COMPUTER_CONTROL_TOKEN=$COMPUTER_TOKEN
+DOCKERENV
 
 cat <<EOF
 
