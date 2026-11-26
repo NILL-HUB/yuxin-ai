@@ -1,7 +1,7 @@
 export default  {
       title: 'Routing quality',
       memoryHealth: {
-        title: 'Memory recall health (this process)',
+        title: 'Memory recall health (last 200 samples, cross-process)',
         hint: 'Started early, joined late: near-zero wait means recall is hidden behind upstream work',
         recallP50: 'Recall p50',
         hiddenRatio: 'Hidden ratio',

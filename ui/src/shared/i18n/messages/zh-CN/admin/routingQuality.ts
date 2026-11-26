@@ -1,7 +1,7 @@
 export default  {
       title: '路由质量',
       memoryHealth: {
-        title: '记忆召回健康（当前进程）',
+        title: '记忆召回健康（最近 200 次采样，跨进程）',
         hint: '早启动、晚取回：命中即时返回说明召回被上游掩盖、用户无额外等待',
         recallP50: '召回耗时 p50',
         hiddenRatio: '被掩盖比例',

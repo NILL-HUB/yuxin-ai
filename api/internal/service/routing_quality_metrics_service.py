@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import ClassVar
 from datetime import datetime
 from functools import lru_cache
 import re
@@ -37,7 +38,44 @@ def _canonical_intents() -> frozenset[str]:
 class RoutingQualityMetricsService:
     db: SQLAlchemy | None = None
 
+    # 短 TTL 进程内缓存：metrics 与 suggestions 两个接口在同一页面刷新时各算一次，
+    # 缓存 10 秒让页面只付一次代价（看板用途，10 秒新鲜度足够）。
+    # ClassVar：本类是 dataclass，普通 dict 默认值会触发 mutable default 错误。
+    _CACHE_TTL_SECONDS: ClassVar[float] = 10
+    _cache: ClassVar[dict] = {}
+    _cache_at: ClassVar[float] = 0.0
+
     def build_metrics(
+        self,
+        *,
+        routing_logs: list | None = None,
+        feedback_items: list | None = None,
+        start_at: datetime | None = None,
+        end_at: datetime | None = None,
+    ) -> dict:
+        import time as _time
+
+        cacheable = routing_logs is None and feedback_items is None
+        cache_key = (start_at, end_at)
+        if (
+            cacheable
+            and self._cache
+            and self._cache.get("_key") == cache_key
+            and _time.monotonic() - self._cache_at < self._CACHE_TTL_SECONDS
+        ):
+            return self._cache["_value"]
+        result = self._build_metrics_uncached(
+            routing_logs=routing_logs,
+            feedback_items=feedback_items,
+            start_at=start_at,
+            end_at=end_at,
+        )
+        if cacheable:
+            self._cache = {"_key": cache_key, "_value": result}
+            self._cache_at = _time.monotonic()
+        return result
+
+    def _build_metrics_uncached(
         self,
         *,
         routing_logs: list | None = None,
@@ -103,14 +141,65 @@ class RoutingQualityMetricsService:
             return False
 
     def _load_routing_logs(self, start_at, end_at) -> list:
+        """只取指标需要的列与 routing_decision 的必要子键。
+
+        整块 routing_decision 单行平均 50KB（tool_subset 解压后约 209KB），
+        全量 ORM 加载让本接口稳定 2.5-3.5s（2026-11-26 实测 863 行共 51MB）。
+        """
         if self.db is None:
             return []
-        query = self.db.session.query(RoutingLog)
+        from types import SimpleNamespace
+
+        rd = RoutingLog.routing_decision
+        query = self.db.session.query(
+            RoutingLog.id,
+            RoutingLog.created_at,
+            RoutingLog.latency_ms,
+            RoutingLog.fallback_reason,
+            RoutingLog.status,
+            RoutingLog.cost_summary,
+            RoutingLog.task_classification,
+            RoutingLog.agent_pool_hits,
+            RoutingLog.tool_pool_hits,
+            rd["intent"].astext.label("rd_intent"),
+            rd["execution_mode"].astext.label("rd_execution_mode"),
+            rd["agent_subset"]["matched_agent_pools"].label("rd_matched_agent_pools"),
+            rd["agent_subset"]["selected_agents"].label("rd_selected_agents"),
+            rd["agent_subset"]["selected"].label("rd_selected"),
+            rd["tool_subset"]["matched_tool_pools"].label("rd_matched_tool_pools"),
+        )
         if start_at:
             query = query.filter(RoutingLog.created_at >= start_at)
         if end_at:
             query = query.filter(RoutingLog.created_at <= end_at)
-        return query.all()
+        # 转 SimpleNamespace：_decision/_task_type/_agent_pools/_tool_pools 仍按属性访问，
+        # 辅助函数零改动；routing_decision 只保留必要子键。
+        return [
+            SimpleNamespace(
+                id=row.id,
+                created_at=row.created_at,
+                latency_ms=row.latency_ms,
+                fallback_reason=row.fallback_reason,
+                status=row.status,
+                cost_summary=row.cost_summary,
+                task_classification=row.task_classification,
+                agent_pool_hits=row.agent_pool_hits,
+                tool_pool_hits=row.tool_pool_hits,
+                routing_decision={
+                    "intent": row.rd_intent,
+                    "execution_mode": row.rd_execution_mode,
+                    "agent_subset": {
+                        "matched_agent_pools": row.rd_matched_agent_pools or [],
+                        "selected_agents": row.rd_selected_agents or [],
+                        "selected": row.rd_selected or [],
+                    },
+                    "tool_subset": {
+                        "matched_tool_pools": row.rd_matched_tool_pools or [],
+                    },
+                },
+            )
+            for row in query.all()
+        ]
 
     def _load_feedback(self, start_at, end_at) -> list:
         if self.db is None:
