@@ -145,3 +145,6 @@ deliverables/
 
 # 个人凭据笔记（含真实 API Key，禁止入库）
 /魔搭.txt
+
+# 部署手册属于源码，必须入库（其余 *.md 由上面的规则忽略）
+!docker/production/*.md
