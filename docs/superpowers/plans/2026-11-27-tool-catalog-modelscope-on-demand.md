@@ -167,3 +167,4 @@
 - 运行时 `_search_candidates` L1.2 已接入，真实链路验证：目录无命中 → 魔搭收录 → `install_mcp` 候选命中；
 - Skill 装配**改为详情接口 `ReadMeContent` 优先**（API 容器无 git，clone 仅作兜底），实测装配出 prompt 型 SkillPackage 并回填 `installed_provider_id`；定档 C；
 - 单测：`test_external_tool_search_service.py`（5）、`test_tool_acquisition_modelscope.py`（4）全通过。
+- **全链路回归（2026-11-28）**：管理端 HTTP 16 项断言全通过（检索/参数校验/收录/幂等/提案/审批/装配落库/失败回滚/防重），前端真实 token「从魔搭搜索→勾选→收录」通过，运行时缺工具自动检索收录通过；期间修复 3 个真实 bug（人工收录被探测候选顶掉、安装后 session detached 导致落库丢失、approve 失败停在已通过），单测增至 11。

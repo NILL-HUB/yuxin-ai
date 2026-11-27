@@ -2902,4 +2902,9 @@ revision 覆盖历史轮次）。
 - **管理端入口**：`POST /admin/tool-catalog/modelscope/search`（预览，不落库）、`POST /admin/tool-catalog/modelscope/import`（勾选收录为 `approved`，可选 `auto_propose` 立即发起提案）；前端工具目录页「从魔搭搜索」弹窗（全部 / MCP / Skill 筛选、中文名/描述/分类/许可证/下载量、`含脚本` 风险标记）。
 - **运行时按需检索**：`ToolAcquisitionService._search_candidates` 在目录（`discovered/approved`）无命中时触发 L1.2——MCP + Skills 各取前 2 条，`import_entries(status=discovered)` 入库并作为 `catalog` 候选；同一 query 缓存期内不重复请求外部 API。
 - **装配**：MCP 走 `_install_mcp`（远程走 `McpSourceResolver.resolve_spec`）；Skill 走 `_install_skill`——优先详情接口 `ReadMeContent`（API 容器无 git），缺正文时才 `git clone` 兜底；解析 `SKILL.md` frontmatter 后创建 `executor_type=prompt` 的 SkillPackage，**不执行仓库脚本**；定档一律 C（人工审批），装完目录项置 `installed` 并回填 `skill_package.id`。
-- **测试**：`test_external_tool_search_service.py`（归一化 / 缓存 / 降级）、`test_tool_acquisition_modelscope.py`（候选 action、Skill 定档 C、MCP+Skill 收录）；真实链路已验证：魔搭中文 Skill 检索、MCP 检索、收录、候选命中、`_install_skill` 装配出 prompt 型 SkillPackage。
+- **测试**：`test_external_tool_search_service.py`（归一化 / 缓存 / 降级）、`test_tool_acquisition_modelscope.py`（候选 action、Skill 定档 C、MCP+Skill 收录、优先目录）；真实链路已验证：魔搭中文 Skill 检索、MCP 检索、收录、候选命中、`_install_skill` 装配出 prompt 型 SkillPackage。
+- **全链路回归修复（2026-11-28）**：
+  - **人工收录优先**：`create_proposal(preferred_catalog_id=...)` 把管理端选中的目录项放到候选首位——此前自动开源探测候选会顶掉刚收录的工具，`selected_candidate` 不是人工选择的那条；
+  - **安装落库**：`SkillService` 的 `auto_commit` 会 remove scoped session，`_install_skill` / `_create_and_sync_provider` / `apply` 改为 `merge` 后回填——此前出现「接口返回 applied，DB 仍是 approved、目录未置 installed」的静默丢失；
+  - **失败回滚**：`approve` 安装失败时回滚为 `pending` 并写入可操作原因（reference 无 transport 条目此前停在「已通过」但实际未安装）；
+  - 回归口径：管理端 HTTP 全链路 16 项断言（检索/校验/收录/幂等/提案/审批/装配落库/失败回滚/防重）+ 前端真实 token 搜索并收录 + 运行时缺工具自动检索收录，全部通过。
