@@ -10,12 +10,23 @@ from internal.service.tool_acquisition_service import (
 )
 
 
+class _FakeQuery:
+    def filter(self, *args, **kwargs):
+        return self
+
+    def one_or_none(self):
+        return None
+
+
 class _FakeSession:
     def add(self, obj):
         pass
 
     def commit(self):
         pass
+
+    def query(self, *args, **kwargs):
+        return _FakeQuery()
 
 
 def _service() -> ToolAcquisitionService:
@@ -122,3 +133,28 @@ def test_search_modelscope_should_import_mcp_and_skill(monkeypatch):
     assert calls == [("mcp", "音频 降噪"), ("skill", "音频 降噪")]
     assert candidates[1]["kind"] == "skill"
     assert candidates[1]["catalog_id"] == "cat-skill"
+
+
+def test_prioritize_catalog_should_put_preferred_first():
+    candidates = [
+        {"source": "open_source", "action": "install_local_package", "title": "pkg"},
+        {
+            "source": "catalog",
+            "action": "install_mcp",
+            "catalog_id": "c-1",
+            "title": "dir",
+        },
+    ]
+
+    result = _service()._prioritize_catalog(candidates, "c-1")
+
+    assert result[0]["catalog_id"] == "c-1"
+    assert len(result) == 2
+
+
+def test_prioritize_catalog_unknown_id_should_keep_order():
+    candidates = [{"source": "open_source", "title": "pkg"}]
+
+    result = _service()._prioritize_catalog(candidates, "missing")
+
+    assert result == candidates

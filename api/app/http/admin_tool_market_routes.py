@@ -129,6 +129,7 @@ def register_routes(quart_app):
                         )[:1000],
                         evidence={"source": "admin_import", "catalog_id": row.get("id")},
                         auto_decide=True,
+                        preferred_catalog_id=row.get("id"),
                     )
                     proposals.append(result)
                 except Exception as exc:  # 单条失败不影响其它收录

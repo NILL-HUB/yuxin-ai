@@ -291,8 +291,13 @@ class ToolAcquisitionService:
         evidence: dict | None = None,
         proposer_agent: str = "tool_acquisition",
         auto_decide: bool = True,
+        preferred_catalog_id: str | None = None,
     ) -> dict:
-        """创建获取提案。**防重命中直接拒绝并返回既有提案**，不设配额上限。"""
+        """创建获取提案。**防重命中直接拒绝并返回既有提案**，不设配额上限。
+
+        ``preferred_catalog_id``：管理端人工收录后发起提案时传入，把该目录项放到
+        候选首位（人工选择优先于自动开源探测，避免刚收录的工具被探测候选顶掉）。
+        """
         gap_key = normalize_gap_key(gap_key)
         if not gap_key:
             raise ValueError("gap_key 不能为空")
@@ -309,6 +314,8 @@ class ToolAcquisitionService:
             }
 
         candidates = self._search_candidates(descriptor)
+        if preferred_catalog_id:
+            candidates = self._prioritize_catalog(candidates, preferred_catalog_id)
         best = candidates[0] if candidates else None
         tier, risk, decision_reason = self.assess_tier(best)
         embedding = self._embed(descriptor)
@@ -677,6 +684,30 @@ class ToolAcquisitionService:
             },
         }
 
+    def _prioritize_catalog(self, candidates: list[dict], catalog_id: str) -> list[dict]:
+        """把指定目录项放到候选首位（管理端人工收录优先于自动开源探测）。"""
+        target = str(catalog_id or "").strip()
+        if not target:
+            return candidates
+        preferred = next(
+            (c for c in candidates if str(c.get("catalog_id") or "") == target),
+            None,
+        )
+        if preferred is None:
+            try:
+                row = (
+                    self.session.query(ToolSourceCatalog)
+                    .filter(ToolSourceCatalog.id == UUID(target))
+                    .one_or_none()
+                )
+            except (ValueError, TypeError):
+                row = None
+            if row is not None:
+                preferred = self._catalog_candidate(row)
+        if preferred is None:
+            return candidates
+        return [preferred, *[c for c in candidates if c is not preferred]]
+
     def _search_modelscope(self, keywords: list[str]) -> list[dict]:
         """魔搭按需检索：MCP + Skills 各取前 2 条，收录为目录项后返回候选。
 
@@ -791,7 +822,16 @@ class ToolAcquisitionService:
         proposal.reviewed_at = _utcnow_naive()
         self.session.commit()
         self._audit("tool_acquisition.approve", proposal, before, admin_user_id=admin_user_id)
-        return self.apply(proposal.id, admin_user_id=admin_user_id)
+        try:
+            return self.apply(proposal.id, admin_user_id=admin_user_id)
+        except Exception as exc:
+            # 安装失败不能停在「已通过」：回滚为待处理并写入可操作原因，
+            # 否则页面显示通过、实际未安装（reference 条目实测）。
+            proposal = self.session.merge(proposal)
+            proposal.status = STATUS_PENDING
+            proposal.review_comment = f"安装失败，待处理：{exc}"[:4000]
+            self.session.commit()
+            raise
 
     def reject(self, proposal_id, *, admin_user_id=None, reason: str = "") -> dict:
         proposal = self._get_or_raise(proposal_id)
@@ -826,6 +866,10 @@ class ToolAcquisitionService:
             self.session.commit()
             return self._serialize(proposal)
 
+        # 安装过程可能调用会 remove scoped session 的服务（如 SkillService 的
+        # auto_commit），proposal 可能已 detached；先 merge 再写终态，避免
+        # 「接口返回 applied、DB 仍是 approved」的静默丢失（2026-11-28 实测）。
+        proposal = self.session.merge(proposal)
         proposal.status = STATUS_APPLIED
         proposal.applied_at = _utcnow_naive()
         days = OBSERVATION_DAYS.get(proposal.approval_tier)
@@ -949,6 +993,7 @@ class ToolAcquisitionService:
             .filter(SkillPackage.source_key == source_key)
             .one_or_none()
         )
+        has_scripts: bool | None = None
         if existing is None:
             readme, readme_name, readme_desc, has_scripts = self._fetch_modelscope_skill(
                 path, name, git_url
@@ -973,12 +1018,16 @@ class ToolAcquisitionService:
                 .filter(SkillPackage.source_key == source_key)
                 .one_or_none()
             )
-            risk_hints = dict(catalog_row.risk_hints or {})
-            risk_hints["has_scripts"] = bool(has_scripts)
-            catalog_row.risk_hints = risk_hints
         if existing is None:
             raise ValueError("Skill 装配失败：SkillPackage 未落库")
 
+        # SkillService 创建时 BaseService 的 auto_commit 会 remove scoped session，
+        # catalog_row 可能已 detached；先 merge 再回填，避免状态静默丢失（实测 bug）。
+        catalog_row = self.session.merge(catalog_row)
+        risk_hints = dict(catalog_row.risk_hints or {})
+        if has_scripts is not None:
+            risk_hints["has_scripts"] = bool(has_scripts)
+        catalog_row.risk_hints = risk_hints
         catalog_row.status = "installed"
         catalog_row.installed_provider_id = str(existing.id)
         self.session.commit()
@@ -1201,10 +1250,13 @@ class ToolAcquisitionService:
                     error=(sync_result.get("error") or "")[:300],
                 )
             )
+        # 同步过程可能 remove scoped session：合并后再回填，避免状态静默丢失
+        proposal = self.session.merge(proposal)
         proposal.installed_source_type = "mcp"
         proposal.installed_provider_id = str(provider.id)
         proposal.installed_tool_id = make_tool_id("mcp", str(provider.id))
         if catalog_row is not None:
+            catalog_row = self.session.merge(catalog_row)
             catalog_row.status = "installed"
             catalog_row.installed_provider_id = str(provider.id)
         self.session.commit()
