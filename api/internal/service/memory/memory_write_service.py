@@ -174,7 +174,18 @@ class MemoryWriteService:
         if not query or not ai_response:
             return None
 
-        content = f"User: {query}\nAssistant: {ai_response}"
+        # 多模态记忆：图片只记文本描述（不建多模态向量库）
+        from internal.service.memory.media_caption_service import MediaCaptionService
+
+        captions: list[str] = []
+        if image_urls:
+            try:
+                captions = MediaCaptionService().captions(image_urls)
+            except Exception:
+                logger.warning("图片描述生成失败（按纯文本写入记忆）", exc_info=True)
+        content = MediaCaptionService.build_content(
+            query, ai_response, captions, len(image_urls or [])
+        )
         event_source = {
             "system_observation": EventSource.SYSTEM_OBSERVATION,
             "agent_action": EventSource.AGENT_ACTION,
