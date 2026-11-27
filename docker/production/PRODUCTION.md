@@ -197,6 +197,30 @@ docker exec -e PYTHONPATH=/app/api llmops-api python /tmp/verify_model_pool.py  
 | volumes | ~650 MB | neo4j 517M + PG 132M + redis/app 少量 |
 | 桌面更新源 | ~434 MB | `desktop-updates/` 里的安装包 |
 
+**UI 镜像重建（2026-11-27 实测）**：`docker compose build llmops-ui` 在服务器上会因
+`docker/volumes/db/data`（PG 数据目录 root:0700）报 `failed to solve: error from sender: ...
+permission denied`——UI 的 build context 是仓库根，`.dockerignore` 的 `docker/volumes/`
+在 BuildKit 的 sender 阶段不足以阻止遍历。可用方案（按推荐顺序）：
+1. **本机构建 dist + 服务器叠加层**（最快，实测 20 秒）：
+   ```bash
+   # 本机
+   cd ui && npm run build && tar -czf /tmp/ui-dist.tgz -C . dist
+   scp /tmp/ui-dist.tgz <server>:/tmp/
+   # 服务器
+   mkdir -p /tmp/ui-dist-layer && tar -xzf /tmp/ui-dist.tgz -C /tmp/ui-dist-layer
+   cat > /tmp/ui-dist-layer/Dockerfile <<'EOF'
+   FROM llmops-ui:1.0.0
+   RUN rm -rf /usr/share/nginx/html/*
+   COPY dist /usr/share/nginx/html
+   EOF
+   cd /tmp/ui-dist-layer && docker build --no-cache -t llmops-ui:1.0.0 .
+   cd ~/openagent && docker compose --env-file docker/.env -f docker/docker-compose.yaml      up -d --force-recreate --no-build llmops-ui && docker restart llmops-nginx
+   ```
+   注意 `COPY` 是**叠加**语义，不先 `rm -rf` 会新旧 chunk 共存（实测旧 index 仍指向旧 chunk 时页面报
+   `Failed to fetch dynamically imported module`）。
+2. 本机 `docker compose build llmops-ui` → `docker save | gzip` → scp → 服务器 `docker load` → `up -d`。
+3. 根治（未做）：给 UI 单独 build context（只需 `ui/` + `api/.env`），避免把整个仓库当 context。
+
 **桌面端发版检查（2026-11-27 实测踩坑）**：`latest.yml` 的 `path` / `files[].url` 必须与
 `desktop-updates/` 里实际的安装包文件名**逐字一致**（`curl -s <domain>/desktop-updates/latest.yml`
 核对），否则客户端拼出的下载地址 404；`sha512` 必须是该文件的 base64 摘要
