@@ -807,10 +807,11 @@ class SkillEmergence:
                     },
                 ).consume()
 
-            # 失效 Redis 缓存
-            if self._redis is not None:
+            # 失效 Digest 的 Tier0 缓存（未显式注入 Redis 时回退全局客户端）
+            redis_client = self._get_redis()
+            if redis_client is not None:
                 try:
-                    self._redis.delete(f"skill:pool:{skill.user_id}")
+                    redis_client.delete(f"skill:pool:{skill.user_id}")
                 except Exception:
                     logger.warning("_persist_skill: Redis 缓存失效失败", exc_info=True)
         except Exception:
