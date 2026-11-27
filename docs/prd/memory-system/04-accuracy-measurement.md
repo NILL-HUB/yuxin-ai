@@ -214,10 +214,47 @@ followup 3.8s（均 4.2s）。**注意**：高并发评测会让精度与延迟�
 
 主题摘要增加 Redis 缓存（key=`memory:topic_summary:{sha1(成员集合+起止)[:24]}`，
 TTL=`topic_summary_cache_ttl_seconds`，默认 7 天）：同一簇重复巩固直接复用，不再重复调用 LLM。
-500 条全量仍需在供应商空闲时按 `run_topic_aggregate.py --max-cluster-size` 实测。
+聚合逐簇持久化（每完成一簇立即归档），LLM 摘要阶段耗时长；供应商高峰时单轮可能超过
+10 分钟，验收可先用 `--max-clusters` 限制簇数拿方向性数据。
+
+**2026-11-28 实测（504 active 起步、部分完成 351 active）**：
+
+| 指标 | before | after | 变化 |
+|---|---|---|---|
+| active 条数 | 504 | 351 | -153（归档 161、新增摘要 12） |
+| 密度 mean_neighbors | 343.0 | 237.1 | **-31%** |
+| p50 / max | 385 / 479 | 268 / 331 | -30% / -31% |
 
 ### 预测记忆造数据
 
 `scripts/memory_eval/seed_predict_scenario.py`：用正常用户链路（`AssistantAgentService.chat`）
-灌入 30 条覆盖偏好/日程/购物/工作/健康/家庭/学习/娱乐的对话，默认 dry-run，`--confirm` 才执行；
+灌入覆盖偏好/日程/购物/工作/健康/家庭/学习/娱乐的对话，默认 dry-run，`--confirm` 才执行；
 完成后用 `eval_user_model_predict.py --email <账号> --rounds <轮数>` 做时间切片回放。
+
+- `--set profile`：纯个人陈述消息集，不触发搜索/浏览器等外部工具（MCP 或搜索供应商不可用时仍可造数据）；
+- 每轮 1–2 分钟属正常（指挥官路由 + 多轮工具循环），30 轮需预留半小时。
+
+### 语料账号失效的坑（2026-11-28 实测）
+
+`scale_corpus_v2.json` 里的 `account_id` 指向 3 个历史测试账号；数据清理后账号已不存在，
+`qa_eval` 按这些 owner 召回**全为空**，`retrieval_full=0 / answer_correct=0`——这是语料问题，
+不是记忆链路故障。修复方式：
+
+```bash
+# 按当前账号重建 corpus（memory_id 取 DB 真实 id，排除聚合摘要）
+PYTHONPATH=/app/api python scripts/memory_eval/build_corpus_from_db.py \
+    --email <当前账号> --out /app/api/tmp/memory_eval/scale_corpus_<名字>.json
+
+# 评测时显式指定
+python scripts/memory_eval/qa_eval.py --mode negation --n 30 \
+    --corpus /app/api/tmp/memory_eval/scale_corpus_<名字>.json
+```
+
+### QA 评测实测结果（2026-11-28）
+
+语料：`realpath_p0@scale500.local`，500 条单句 episode。
+
+| 模式 | n | retrieval_full | answer_correct | 备注 |
+|---|---|---|---|---|
+| negation | 30 | 80.0% | 86.7% | 未命中集中在否定句：目标记忆不在 top-12（答案层偶可凭同主题片段判对） |
+| crosslingual | 30 | 70.0% | 73.3% | 中文记忆 + 英文提问，检索比答案更早失效 |

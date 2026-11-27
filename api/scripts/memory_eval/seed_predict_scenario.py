@@ -62,6 +62,32 @@ SCENARIO_MESSAGES = [
 ]
 
 
+# 纯个人陈述/记录/计划类消息：不依赖外部信息，避免触发搜索/浏览器工具。
+# 用于工具供应商不可用（MCP 410、搜索 403）时仍能走正常对话链路造数据。
+PROFILE_MESSAGES = [
+    "帮我记一下：我更喜欢安静的咖啡馆，最好有插座。",
+    "我平时喝美式不加糖，去咖啡店别推荐甜的。",
+    "帮我记住：我的车是白色的，车牌尾号 8，限行日提醒我。",
+    "我比较怕冷，夏天空调一般开 26 度。",
+    "我出差经常住高铁站附近，帮我记住这个偏好。",
+    "我平时用 Mac，办公软件主要是飞书和 Notion。",
+    "我女儿今年 6 岁，最喜欢画画。",
+    "我妈妈血压有点高，平时饮食上我得多留意。",
+    "我最近在控制体重，晚饭尽量少碳水。",
+    "我想开始每周跑三次步，每次 30 分钟，帮我排个容易坚持的计划。",
+    "我准备考一个项目管理证书，每天能抽 1 小时学习，帮我排个 3 个月计划。",
+    "帮我把这个月的固定支出整理一下，房租 4500、水电大概 300。",
+    "帮我记住：我每周三晚上有固定的部门需求会。",
+    "我习惯周日晚上列下周的待办。",
+    "我喜欢硬科幻电影，不太看爱情片。",
+    "我最近睡眠不太好，晚上总是醒。",
+    "我每天通勤大概 40 分钟，一般听播客。",
+    "下个月我打算把家里的旧沙发换掉，预算 3000。",
+    "帮我记住：我和爱人的结婚纪念日在下周三。",
+    "我不喝酒，应酬时一般喝茶。",
+]
+
+
 def _load_account(email: str):
     from internal.extension.database_extension import db
     from internal.model import Account
@@ -76,13 +102,22 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--email", required=True, help="测试账号邮箱（必须是已有账号）")
     ap.add_argument("--rounds", type=int, default=20, help="对话轮数上限")
+    ap.add_argument(
+        "--set",
+        choices=["mixed", "profile"],
+        default="mixed",
+        help="消息集：mixed=多场景（可能触发搜索）；profile=纯个人陈述（不触发外部工具）",
+    )
     ap.add_argument("--interval", type=float, default=3.0, help="轮次间隔秒数")
     ap.add_argument("--wait-seconds", type=int, default=60, help="结束后等待记忆写入秒数")
     ap.add_argument("--confirm", action="store_true", help="确认执行（会真实调用模型计费）")
     args = ap.parse_args()
 
-    messages = SCENARIO_MESSAGES[: max(1, int(args.rounds))]
-    print(f"账号：{args.email}  轮数：{len(messages)}  间隔：{args.interval}s")
+    source = PROFILE_MESSAGES if args.set == "profile" else SCENARIO_MESSAGES
+    messages = source[: max(1, int(args.rounds))]
+    print(
+        f"账号：{args.email}  消息集：{args.set}  轮数：{len(messages)}  间隔：{args.interval}s"
+    )
     for index, text in enumerate(messages, 1):
         print(f"  {index:02d}. {text}")
     if not args.confirm:

@@ -167,6 +167,12 @@ def main() -> None:
     )
     ap.add_argument("--n", type=int, default=120)
     ap.add_argument("--workers", type=int, default=5)
+    ap.add_argument(
+        "--corpus",
+        default="",
+        help="语料文件路径；默认使用 scale_corpus_v2.json。"
+        "语料账号被清理后需用当前账号重建（见 build_corpus_from_db.py）",
+    )
     ap.add_argument("--out", default="")
     ap.add_argument(
         "--annotate",
@@ -181,7 +187,9 @@ def main() -> None:
     )
     args = ap.parse_args()
 
-    corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
+    corpus = json.loads(
+        (Path(args.corpus) if args.corpus else CORPUS).read_text(encoding="utf-8")
+    )
     mems = [m for p in corpus["personas"] for m in p["landed"]]
     owner_of = {m["memory_id"]: p["account_id"] for p in corpus["personas"] for m in p["landed"]}
     content = {m["memory_id"]: m["content"] for m in mems}
