@@ -73,7 +73,14 @@ def main() -> int:
         if lack:
             gaps.append((name, lack))
 
-    extra = sorted(db_tables - set(Base.metadata.tables) - _IGNORED_EXTRA_TABLES)
+    # 向量分表按维度动态建（*_embedding_<dim>），维度切换会换表名，按模式忽略
+    import re
+
+    extra = sorted(
+        name
+        for name in db_tables - set(Base.metadata.tables) - _IGNORED_EXTRA_TABLES
+        if not re.search(r"_embedding_[0-9]+$", name)
+    )
     print(f"orm_tables={len(Base.metadata.tables)} db_tables={len(db_tables)}")
     if extra:
         print(f"库中多出（未映射，忽略判断）: {extra}")

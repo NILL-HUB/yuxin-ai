@@ -163,7 +163,10 @@ Electron 主进程（desktop/main.js，唯一入口）
   UI 入口并入「全局控制配置」页面（`/admin/global-control-config`，`GlobalControlConfigView.vue` 的「桌面客户端连接」分组，
   数据/接口仍走 `admin-desktop-client-config` service）。开发环境配本地地址、生产环境换域名，桌面端启动自动跟随。
 - `desktop/server-config.js` `loadServerConfig`：fetch 入口 → 校验 data.api_origin → 写 userData 缓存；失败读缓存；无缓存用入口兜底。
-  入口域名默认 `https://openllm.cloud`，可用环境变量 `DESKTOP_ENTRY_ORIGIN` 覆盖（开发/自测指向本地后端）。
+  入口域名由 `resolveDefaultEntryOrigin`（`desktop/server-config.js`）按优先级解析：
+  显式 `DESKTOP_ENTRY_ORIGIN` > **开发版安装包**（应用名含 `Dev` 标识，如 `yujianwo-desktop-dev`，
+  连 `http://127.0.0.1`）> 生产 `https://yjwai.cn`。开发版判定让「开发版连本地、生产版连生产」
+  无需任何环境变量，两版同机共存时各连各的后端。
 - 注入链路：preload `ipcRenderer.sendSync('desktop:get-config-sync')` → `window.__DESKTOP_CONFIG__`；运行中刷新经 `desktop:config-changed` 事件 + `onDesktopConfigChanged` 订阅。
 - UI 侧 `resolveEndpointResolution`：desktop override（`window.__DESKTOP_CONFIG__`）优先级最高 > `VITE_API_PREFIX` > `location.origin`。
 - 桌面环境（有 `window.__DESKTOP_CONFIG__`）路由用 hash history（`createWebHashHistory`），file 协议刷新/深链不依赖服务器 rewrite。
@@ -184,7 +187,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `DESKTOP_ENTRY_ORIGIN` | `https://openllm.cloud` | 入口域名，用于首次拉取 desktop-config；开发/自测用环境变量覆盖（如 `http://127.0.0.1`） |
+| `DESKTOP_ENTRY_ORIGIN` | 未设时按应用名解析：开发版 `http://127.0.0.1`，生产版 `https://yjwai.cn` | 入口域名，用于首次拉取 desktop-config；显式设置时优先级最高 |
 | `DESKTOP_PYTHON` | `python` | 开发模式 worker 解释器 |
 | `OS_AUTOMATION_PORT` / `BROWSER_AUTOMATION_PORT` / `COMPUTER_CONTROL_PORT` / `RENDER_WORKER_PORT` | 8765 / 8766 / 8767 / 8768 | worker 监听端口（dev 覆盖用）；被占用时自动顺延到空闲端口，bridge 同步使用实际端口 |
 | `DESKTOP_BRIDGE_PORT` | 9876 | 本地能力桥端口 |
@@ -202,7 +205,13 @@ Electron 主进程（desktop/main.js，唯一入口）
 - 图标资源：矢量母版 `desktop/assets/brand/logo-seal.svg` + 生成物；改品牌图形后执行 `cd desktop && npm run gen:icons`（依赖 `vendor/render-runtime/chrome-headless-shell`，先 `npm run stage:render`），产物提交入库。
 - NSIS 安装包：`cd desktop && npm run dist`（自动先跑 `build:ui`、`check:packaging`、`stage:cua` 把 cua-driver 二进制 stage 到 `desktop/vendor/cua-driver/`、`stage:render` 把渲染运行时（`scripts/stage-render-runtime.js`，源目录 `RENDER_RUNTIME_SOURCE_DIR` 提供时按其重暂存、未提供时复用目标目录里已有的完整部件）stage 到 `desktop/vendor/render-runtime/`；electron-builder 输出固定 `desktop/dist-nsis/`；`extraResources` 携带 `ui-dist`、`yujianwo-worker.exe`、`cua-driver/` 与 `render-runtime/`）。
 - 打包环境变量（NSIS 资源下载失败时）：`ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/`。
-- 签名：`signExecutable: false`（**只跳过签名**，仍由 rcedit 写入图标与版本信息；不要用 `signAndEditExecutable: false`，那会连 exe 元数据一起跳过，进程名退回 Electron），正式发布需代码签名证书；`publish` 已指向 `https://openllm.cloud/desktop-updates`（generic provider），更新服务器目录需自行托管安装包与 `latest.yml`。
+- **开发版安装包（与生产版共存）**：`cd desktop && npm run dist:dev` 产出「钰见我 Dev Setup <version>.exe」，
+  通过 `--config.productName="钰见我 Dev"` / `--config.appId=ai.yujianwo.desktop.dev` /
+  `--config.extraMetadata.name=yujianwo-desktop-dev` 三者与生产版隔离——安装目录
+  （`%LOCALAPPDATA%\Programs\yujianwo-desktop-dev`）、userData（`%APPDATA%\yujianwo-desktop-dev`）、
+  单实例锁互不影响，可同时运行；本机 worker 端口自动顺延（实测两版各占 4 个连续端口）。
+- 签名：`signExecutable: false`（**只跳过签名**，仍由 rcedit 写入图标与版本信息；不要用 `signAndEditExecutable: false`，那会连 exe 元数据一起跳过，进程名退回 Electron），正式发布需代码签名证书；`publish` 已指向 `https://yjwai.cn/desktop-updates`（generic provider；运行时实际更新源以 admin
+  `/admin/global-control-config` 的桌面客户端配置为准），更新服务器目录需自行托管安装包与 `latest.yml`。
 
 ### 自动更新与发布
 
@@ -241,7 +250,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 **⚠️ SPA fallback 假 200 坑（2026-10-13 实测）**：`https://openllm.cloud` 是平台自己的前端站点，所有未匹配路径会**回落成 SPA 的 index.html 并返回 HTTP 200**——因此 `curl -w "%{http_code}" https://openllm.cloud/desktop-updates/latest.yml` 会看到 200，但响应体是 HTML 而非 YAML（实测确认）。`electron-updater` 拉到这种"latest.yml"会因解析失败报错（表现为「检查更新失败」）。部署该目录时必须：① 在 nginx 中为 `/desktop-updates/` 配置**独立静态 location（含 `autoindex off` 亦可）并置于 SPA fallback 之前**，或在对象存储另开一个无 fallback 的桶/目录；② 用 `curl -s <feed>/latest.yml | head` **验证响应体是 YAML**（以 `version:` 开头），不要只看 HTTP 状态码；③ 也可用 admin 的 `POST /admin/desktop-update/check` 复验（它按同一路径解析 YAML，解析失败即是目录没配好）。
 
-仓库内 `desktop/dist-nsis/` 已有历史产物（0.1.0–0.1.7 的 `*.exe` + `.blockmap` + `latest.yml`）；当前 `desktop/package.json` 版本为 **0.1.7**（2026-10-21 构建，含单实例/托盘图标/进程命名修复），发版时按「发布步骤」重新 `npm run dist` 并按上述第 ② 条自检上传。**结论：整条更新链路（构建产物、门控接口、admin 配置与检查、客户端检查/下载/安装）均已在代码内就绪，唯一代码之外的环节是"在已有站点/对象存储上把 3 个文件放到一个无 SPA fallback 的可公网读取目录"。**
+仓库内 `desktop/dist-nsis/` 保留历史产物（0.1.0 起，按版本号递增、旧 exe 不删除以支持 blockmap 差分）；当前 `desktop/package.json` 版本为 **0.1.51**（2026-11-26 构建，含组件窗口置顶铆钉），发版时按「发布步骤」重新 `npm run dist` 并按上述第 ② 条自检上传。**结论：整条更新链路（构建产物、门控接口、admin 配置与检查、客户端检查/下载/安装）均已在代码内就绪，唯一代码之外的环节是"在已有站点/对象存储上把 3 个文件放到一个无 SPA fallback 的可公网读取目录"。**
 
 ## 桌面常驻组件（2026-11-18 已落地：完整面板 ↔ 组件）
 
@@ -258,11 +267,12 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 | 层 | 实现 |
 |---|---|
-| 模式与持久化 | `app-mode.json`（`mode: widget\|full`、`chosen`、`tutorialDone`、`widgetPosition`）；默认 `widget`；`desktop/app-mode.js` 纯逻辑（位置越界回落主屏顶部居中） |
+| 模式与持久化 | `app-mode.json`（`mode: widget\|full`、`chosen`、`tutorialDone`、`widgetPinned`、`widgetPosition`、`widgetSize`）；默认 `widget`；`desktop/app-mode.js` 纯逻辑（位置越界回落主屏顶部居中；`widgetPinned` 缺省为 `true`） |
 | 互斥切换 | `main.js` 的 `switchAppMode(mode)` 是**唯一实现**：切组件隐藏主窗、切完整隐藏组件；切回组件默认收起为胶囊（教程未完成时保持展开）；`showActiveWindow()` 供托盘点击/二次启动 |
-| 组件窗口 | `widgetWindow`：`frame:false`、透明、`alwaysOnTop('floating')`、`skipTaskbar`；收起 470×54，展开 560×780（可拖动边缘调宽/高 560–900 × 540–920 并记忆）；`move`/`resize` 防抖写 `widgetPosition`/`widgetSize`；加载 `index.html#/widget`（仅 Electron 可达） |
+| 组件窗口 | `widgetWindow`：`frame:false`、透明、默认 `alwaysOnTop('floating')`（**右下角铆钉可切换**：默认选中 = 始终显示在最上层；取消后 `setAlwaysOnTop(false)` 允许被其他窗口覆盖；状态写 `widgetPinned` 持久化，`widget:set-pinned` IPC 唯一入口）、`skipTaskbar`；收起 470×54，展开 560×780（可拖动边缘调宽/高 560–900 × 540–920 并记忆）；`move`/`resize` 防抖写 `widgetPosition`/`widgetSize`；加载 `index.html#/widget`（仅 Electron 可达） |
 | 托盘 | 右键菜单：显示钰见我（当前形态）/ 显示完整面板 / 显示组件（radio 勾选）/ 重新播放新手教程；右键前重建菜单保证勾选最新 |
 | 组件头部（2026-11-20） | 展开态：「小钰」与状态文案**相对整个头部绝对居中**（`.wv-who` 绝对定位，操作区用 `margin-left: auto` 固定最右，不受居中占位影响）；状态行前有状态点——**空闲 = 绿点 +「空闲中」，忙碌 = 红点脉冲 +「忙碌 · 正在工作中」**（忙碌 = 有运行中任务或实时语音；账号级任务轮询在展开态也运行，供状态点使用）。收起态状态栏复用同一套点色（空闲绿 / 工作红 / 实时语音红）。 |
+| 置顶铆钉（2026-11-26） | 展开态固定在窗口**右下角**（`.wv-pin`，绝对定位、不随页签移动，`aria-pressed` 表达选中态）；收起态 54px 胶囊没有独立角落，同一功能并入头部操作区（`.wv-pin-mini`，与铃铛/折叠并排）。默认选中 = 始终显示在其他窗口上方；取消后窗口回到普通层级、可被其他窗口覆盖。状态经 `widget:set-pinned` 落 `app-mode.json` 的 `widgetPinned`，并由 `app:mode-changed` 广播回渲染层（主进程唯一权威）。 |
 | 组件页（完全体，2026-11-18） | `ui/src/widget/WidgetShell.vue` + `views/` 四视图：**对话**（流式/工具卡/停止/语音/图片附件/回车发送，首轮自动建会话续接，默认本机执行）、**会话**（按位置分组/搜索/行内重命名/删除/离线标注）、**审批**（待处理确认取消 + 动态正文 Markdown 渲染 + 「知道了」）、**我的**（会员/算力、色系+明暗、设备管理子视图、教程、退出）。**组件内闭环，不再跳完整面板**；跳完整面板仅剩三处**明确标注**的入口：「在完整面板管理会话」「在完整面板打开（知识库/应用/工作流）」「在完整面板登录/注册」。收起态胶囊另含任务状态栏/语音模式选择/通知角标（见下方「收起态胶囊」） |
 | 完整面板会话列表（2026-11-20） | 侧边栏 / 最近对话弹窗 / 会话搜索页三处统一：**日期分组**走 `ui/src/shared/utils/conversation-date-groups.ts`（今天 / 昨天 / 最近 7 天 / 更早，按 `latest_message_at` 倒序，与移动端时间分区同口径）；**定时任务聚合卡**走 `ScheduleGroupList`（分组可折叠、默认最多 5 张、展开更多，`ScheduleGroupCard` 负责单任务）；**批量删除**走 `POST /conversations/batch-delete`（软删进回收站，返回 `deleted_count` / `failed_ids`，无权/不存在/已删的 id 跳过不中断整批）。侧栏多选与搜索页共用同一选择与分组逻辑，避免三处各写一套阈值。 |
 | 首次引导 | 二选一卡片（组件推荐/完整面板）+ 4 步教程（入口/拖动/开口含指代续接/完整面板切回）；教程时胶囊高亮；托盘可重播 |

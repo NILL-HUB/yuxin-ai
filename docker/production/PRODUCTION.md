@@ -155,6 +155,37 @@ sudo bash docker/production/deploy.sh --smoke-only
    ```
    建议 cron 每日 + 保留 7 天。
 6. **监控**：`docker stats`、`docker logs -f llmops-api`；路由质量/工具诊断在 admin「观测中心」。
+7. **结构漂移检查**（必做）：迁移到 head 后再跑一次，确认 ORM 定义与库实际列一致：
+   ```bash
+   docker exec -e PYTHONPATH=/app/api llmops-api python /app/api/scripts/verify_schema_drift.py
+   # 期望输出：SCHEMA_ALIGNED
+   ```
+   本仓库多次出现「本机开发库手工加过列、迁移链从未记录」的缺口（历史案例：
+   `account.deleted_at`、`model_provider_config.is_full_url`），新环境迁到 head 后接口才 500
+   （`psycopg2.errors.UndefinedColumn`）。发现漂移应**补 alembic 迁移**，不要手改库。
+
+### 6.0 从本地迁移模型池配置
+
+换环境不必手配模型/KEY：本机导出 → 目标环境导入（KEY 在源端解密、目标端用**该环境自己的**
+`MODEL_KEY_ENCRYPTION_KEY` 重新加密，明文只在临时 JSON 里停留）。
+
+```bash
+# 源环境（本机容器）
+docker exec -e PYTHONPATH=/app/api llmops-api   python /app/api/scripts/export_model_pool.py /tmp/model-pool.json
+docker cp llmops-api:/tmp/model-pool.json ./model-pool.json   # 含明文 KEY，用完即删
+
+# 目标环境（生产）
+docker cp ./model-pool.json llmops-api:/tmp/model-pool.json
+docker exec -e PYTHONPATH=/app/api llmops-api   python /app/api/scripts/import_model_pool.py /tmp/model-pool.json
+docker exec llmops-api rm -f /tmp/model-pool.json
+# 校验
+docker exec -e PYTHONPATH=/app/api llmops-api python /tmp/verify_model_pool.py  # 或看 admin /admin/models
+```
+
+覆盖表：`model_provider_config` / `model_tier_policy` / `model_pool_config` /
+`model_key_config` / `public_ai_feature_config`（整表替换，导入前会 `DELETE FROM`）。
+脚本优先用 `POSTGRES_USER/PASSWORD/DB` 分段拼接连库；`SQLALCHEMY_DATABASE_URI` 里若还是
+`.env.example` 占位符密码会认证失败（`gen-production-env.sh` 已同步写入同一密码）。
 
 ---
 
