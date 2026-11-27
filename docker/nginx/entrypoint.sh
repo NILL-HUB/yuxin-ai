@@ -118,6 +118,14 @@ ${ADMIN_ACCESS_RULES}
         include /etc/nginx/proxy.conf;
     }
 
+    # 桌面客户端更新包（electron-builder generic provider 的 base url）；
+    # 文件由 ./desktop-updates 挂载进容器，关闭目录列表。
+    location /desktop-updates/ {
+        alias /usr/share/nginx/desktop-updates/;
+        autoindex off;
+        add_header Cache-Control "no-cache";
+    }
+
     location /storage/local/ {
         proxy_pass http://\$api_upstream_host:\$api_upstream_port\$request_uri;
         include /etc/nginx/proxy.conf;
@@ -185,6 +193,14 @@ ${ADMIN_ACCESS_RULES}
         rewrite ^/api/(.*)\$ /\$1 break;
         proxy_pass http://\$api_upstream_host:\$api_upstream_port;
         include /etc/nginx/proxy.conf;
+    }
+
+    # 桌面客户端更新包（electron-builder generic provider 的 base url）；
+    # 文件由 ./desktop-updates 挂载进容器，关闭目录列表。
+    location /desktop-updates/ {
+        alias /usr/share/nginx/desktop-updates/;
+        autoindex off;
+        add_header Cache-Control "no-cache";
     }
 
     location /storage/local/ {

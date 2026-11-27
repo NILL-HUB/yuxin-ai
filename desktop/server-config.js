@@ -4,7 +4,7 @@ const path = require('node:path')
 // 内置入口域名：桌面端首次启动从这里拉取 desktop-config 决定 API 地址。
 // 生产默认 openllm.cloud；开发/自测可用环境变量 DESKTOP_ENTRY_ORIGIN 覆盖
 // （如 http://127.0.0.1 指向本地后端，admin 端可配桌面连接地址后自动跟随）。
-const DEFAULT_ENTRY_ORIGIN = process.env.DESKTOP_ENTRY_ORIGIN || 'https://openllm.cloud'
+const DEFAULT_ENTRY_ORIGIN = process.env.DESKTOP_ENTRY_ORIGIN || 'https://yjwai.cn'
 const FETCH_TIMEOUT_MS = 8000
 
 async function loadServerConfig({ entryOrigin = DEFAULT_ENTRY_ORIGIN, cachePath, fetchImpl } = {}) {

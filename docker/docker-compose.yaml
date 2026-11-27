@@ -366,6 +366,7 @@ services:
       - ./nginx/proxy.conf:/etc/nginx/proxy.conf
       - ./nginx/entrypoint.sh:/docker-entrypoint.sh
       - ./nginx/ssl:/etc/ssl
+      - ../desktop-updates:/usr/share/nginx/desktop-updates:ro
     entrypoint: ["/bin/sh", "/docker-entrypoint.sh"]
     depends_on:
       llmops-ui:
