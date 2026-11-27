@@ -25,7 +25,7 @@
 | PATCH | `/admin/builtin-tools/{tool_id}` | admin(rbac) | path(tool_id:str!) | unknown | — |
 | GET | `/admin/cost-stats/by-dimension` | admin(rbac) | query(dimension:?, start_at:int, end_at:int, limit:int) | CostStatsByDimensionResp | — |
 | GET | `/admin/cost-stats/overview` | admin(rbac) | query(start_at:int, end_at:int) | CostStatsOverviewResp | — |
-| GET | `/admin/cost-stats/timeseries` | admin(rbac) | query(granularity:?, start_at:int, end_at:int) | CostStatsTimeseriesResp | — |
+| GET | `/admin/cost-stats/timeseries` | admin(rbac) | query(granularity:?, start_at:int, end_at:int, tz_offset_minutes:int) | CostStatsTimeseriesResp | — |
 | GET | `/admin/desktop-client-config` | admin(system_config:manage) | — | {configs} | — |
 | PUT | `/admin/desktop-client-config` | admin(system_config:manage) | body(configs:?) | {configs} | — |
 | POST | `/admin/desktop-update/check` | admin(system_config:manage) | — | {detail, ok} | 检查更新包目录下是否有可下发的版本（读 latest.yml 解析） |

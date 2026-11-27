@@ -8,13 +8,14 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/admin_routes_4.py`
-- 路由数：35
-- 鉴权分布：admin(rbac) 35
+- 路由数：36
+- 鉴权分布：admin(rbac) 36
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
 | GET | `/admin/cli` | admin(rbac) | — | {items} | — |
 | POST | `/admin/cli` | admin(rbac) | body(tool_schema:?, name:?, command:?, enabled:bool, label:?, description:?, category:?, args:?, env:?, task_keywords:?, timeout_seconds:?) | {id} | — |
+| POST | `/admin/cli/test-run` | admin(rbac) | body(tool_schema:?, command:?, args:?, tool_name:?, arguments:?, env:?, timeout_seconds:?) | unknown | 试运行：用未保存的配置执行一次 raw 通道，返回最终命令与输出 |
 | DELETE | `/admin/cli/{provider_id}` | admin(rbac) | path(provider_id:str!) | null | — |
 | GET | `/admin/cli/{provider_id}` | admin(rbac) | path(provider_id:str!) | unknown | — |
 | PUT | `/admin/cli/{provider_id}` | admin(rbac) | path(provider_id:str!) | null | — |

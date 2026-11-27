@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/home_misc_routes.py`
-- 路由数：40
-- 鉴权分布：user 32、public 8
+- 路由数：41
+- 鉴权分布：user 32、public 9
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -45,6 +45,7 @@
 | POST | `/proactive-feed/{item_id}/dismiss` | user | path(item_id:str!) | unknown | 真正处理掉一条动态（知道了/不再提醒）：落 dismissed，刷新后不再出现 |
 | POST | `/proactive-feed/{item_id}/feedback` | user | path(item_id:str!); body(action:?) | unknown | 信任账本：useful / not_useful / mute_kind |
 | POST | `/proactive-feed/{item_id}/read` | user | path(item_id:str!) | unknown | 标记单条动态为已读 |
+| GET | `/site/filing` | public | — | unknown | 公开站点备案信息（用户端页脚展示；管理员在全局控制配置维护） |
 | GET | `/storage/local/{key}` | public | path(key:str!); query(download:?, exp:?, sig:?) | unknown | async 提供本地存储文件的 HTTP 访问（始终启用，支持运行时切换 local 后端） |
 | GET | `/tags` | user | query(current_page:int, page_size:int, tag_type:?, search_word:?) | {list, paginator} | async 获取标签列表 |
 | POST | `/tags` | user | body(name:?, description:?, tag_type:?) | {id} | async 创建标签 |

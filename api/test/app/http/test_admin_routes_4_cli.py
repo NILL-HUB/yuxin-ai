@@ -25,6 +25,8 @@ class _FakeCliService:
         self.created: dict | None = None
         self.updated: tuple | None = None
         self.deleted: list = []
+        self.test_run_kwargs: dict | None = None
+        self.test_run_error = ""
 
     def list_providers(self, account_id):
         return [{"id": "p1", "name": "vc", "tool_count": 2}]
@@ -60,6 +62,22 @@ class _FakeCliService:
     def delete_provider(self, provider_id):
         self.deleted.append(provider_id)
         return True
+
+    def test_run(self, **kwargs):
+        self.test_run_kwargs = kwargs
+        if self.test_run_error:
+            from internal.exception import FailException
+
+            raise FailException(self.test_run_error)
+        return {
+            "tool": "caption",
+            "command": "cli-anything-vc",
+            "rendered_args": ["--json"],
+            "is_error": False,
+            "output": "ok",
+            "duration_ms": 5,
+            "timeout_seconds": 30,
+        }
 
 
 def _setup(monkeypatch, svc):
@@ -229,3 +247,44 @@ def test_delete_cli_provider_not_found(monkeypatch):
     resp = asyncio.run(client.delete(f"/admin/cli/{uuid4()}"))
 
     assert resp.status_code == 404
+
+
+def test_cli_test_run_success(monkeypatch):
+    """试运行：不落库，透传配置并返回最终命令与输出。"""
+    svc = _FakeCliService()
+    _setup(monkeypatch, svc)
+
+    client = asgi_app.quart_app.test_client()
+    resp = asyncio.run(
+        client.post(
+            "/admin/cli/test-run",
+            json={
+                "command": "cli-anything-vc",
+                "args": ["--json", "{text}"],
+                "tool_schema": {"caption": {"description": "一站式", "parameters": {}}},
+                "arguments": {"text": "hi"},
+            },
+        )
+    )
+
+    assert resp.status_code == 200
+    body = asyncio.run(resp.get_json())
+    assert body["data"]["output"] == "ok"
+    assert body["data"]["rendered_args"] == ["--json"]
+    assert svc.test_run_kwargs["command"] == "cli-anything-vc"
+    assert svc.test_run_kwargs["arguments"] == {"text": "hi"}
+
+
+def test_cli_test_run_validation_error(monkeypatch):
+    """配置不完整时返回 400 + 可读原因（不抛 500）。"""
+    svc = _FakeCliService()
+    svc.test_run_error = "请先填写执行命令"
+    _setup(monkeypatch, svc)
+
+    client = asgi_app.quart_app.test_client()
+    resp = asyncio.run(client.post("/admin/cli/test-run", json={"command": ""}))
+
+    assert resp.status_code == 400
+    body = asyncio.run(resp.get_json())
+    assert body["code"] == "validate_error"
+    assert "请先填写执行命令" in body["message"]

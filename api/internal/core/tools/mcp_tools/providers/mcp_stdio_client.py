@@ -55,6 +55,15 @@ class McpStdioClient:
             return self._call_raw_command(binding, tool_name, arguments)
         return self._run_async(self._call_tool_async(binding, tool_name, arguments))
 
+    def render_raw_args(
+        self, binding: dict[str, Any], arguments: dict[str, Any]
+    ) -> list[str]:
+        """公开入口：按 args 模板渲染最终参数。
+
+        供 admin「试运行」展示真正会执行的命令，避免展示与执行两套规则。
+        """
+        return self._render_raw_args(binding, arguments)
+
     # ------------------------------------------------------------------ #
     # 内部实现
     # ------------------------------------------------------------------ #

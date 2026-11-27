@@ -40,6 +40,34 @@ export type CliProviderPayload = {
   enabled?: boolean
 }
 
+/** 试运行请求：与创建字段一致，但不落库；tool_name 缺省取说明书里第一个工具。 */
+export type CliTestRunPayload = {
+  command: string
+  args?: string[]
+  tool_schema: Record<string, CliToolSpec>
+  tool_name?: string
+  arguments?: Record<string, unknown>
+  env?: Record<string, string>
+  timeout_seconds?: number
+}
+
+export interface CliTestRunResult {
+  tool: string
+  command: string
+  rendered_args: string[]
+  is_error: boolean
+  output: string
+  duration_ms: number
+  timeout_seconds: number
+}
+
+export const testRunCli = async (payload: CliTestRunPayload): Promise<CliTestRunResult> => {
+  const response = await post<BaseResponse<CliTestRunResult>>('/admin/cli/test-run', {
+    body: payload,
+  })
+  return response.data
+}
+
 export const listCliProviders = async (): Promise<CliProvider[]> => {
   const response = await get<BaseResponse<{ items: CliProvider[] }>>('/admin/cli')
   return response.data.items

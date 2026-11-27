@@ -874,6 +874,38 @@ def register_routes(quart_app):
         )
         return a._ok({"id": str(provider.id)})
 
+    @quart_app.post("/admin/cli/test-run")
+    async def admin_cli_test_run():
+        """试运行：用未保存的配置执行一次 raw 通道，返回最终命令与输出。
+
+        与线上执行走同一个 `CliService.test_run`（内部复用 McpStdioClient），
+        管理员在保存前就能确认「命令 + 占位符 + 说明书」是否配通。
+        """
+        from app.http import asgi_app as a
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        from internal.exception import FailException
+        from internal.service.cli_service import CliService
+
+        data = await request.get_json(force=True, silent=True) or {}
+        try:
+            result = await a._to_thread(
+                a._get_service(CliService).test_run,
+                command=str(data.get("command") or ""),
+                args=list(data.get("args") or []),
+                tool_schema=data.get("tool_schema") or {},
+                tool_name=str(data.get("tool_name") or ""),
+                arguments=dict(data.get("arguments") or {}),
+                env=dict(data.get("env") or {}),
+                timeout_seconds=int(data.get("timeout_seconds") or 30),
+            )
+        except FailException as exc:
+            return a._json_resp(
+                code="validate_error", message=str(exc), data=None, status=400
+            )
+        return a._ok(result)
+
     @quart_app.get("/admin/cli/<uuid:provider_id>")
     async def admin_get_cli_provider(provider_id):
         from app.http import asgi_app as a

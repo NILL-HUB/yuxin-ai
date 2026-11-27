@@ -11,6 +11,7 @@ import {
   type CliProvider,
 } from '@/admin/services/admin-cli'
 import CreateOrUpdateCliModal from '@/admin/views/cli/CreateOrUpdateCliModal.vue'
+import ImportCliModal from '@/admin/views/cli/ImportCliModal.vue'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -21,6 +22,8 @@ const keyword = ref('')
 const categoryFilter = ref('')
 const modalVisible = ref(false)
 const editing = ref<CliProvider | null>(null)
+const importVisible = ref(false)
+const existingNames = computed(() => items.value.map((item) => item.name))
 
 const canCreate = computed(() => adminStore.hasPermission('cli:create'))
 const canUpdate = computed(() => adminStore.hasPermission('cli:update'))
@@ -101,13 +104,18 @@ onMounted(loadData)
         <h1 class="text-2xl font-bold">{{ t('admin.adminCli.title') }}</h1>
         <p class="text-gray-600 text-sm mt-1">{{ t('admin.adminCli.description') }}</p>
       </div>
-      <button
-        v-if="canCreate"
-        class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 text-sm"
-        @click="openCreate"
-      >
-        {{ t('admin.adminCli.register') }}
-      </button>
+      <div class="flex items-center gap-2">
+        <button v-if="canCreate" class="btn-secondary text-sm" @click="importVisible = true">
+          {{ t('admin.adminCli.import') }}
+        </button>
+        <button
+          v-if="canCreate"
+          class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 text-sm"
+          @click="openCreate"
+        >
+          {{ t('admin.adminCli.register') }}
+        </button>
+      </div>
     </div>
 
     <div class="flex items-center gap-3 mb-4">
@@ -182,11 +190,29 @@ onMounted(loadData)
         </div>
       </div>
     </template>
-
     <CreateOrUpdateCliModal
       v-model:visible="modalVisible"
       :provider="editing"
       @saved="loadData"
     />
+    <ImportCliModal
+      v-model:visible="importVisible"
+      :existing-names="existingNames"
+      @imported="loadData"
+    />
   </div>
 </template>
+
+<style scoped>
+.btn-secondary {
+  padding: 6px 14px;
+  border: 1px solid #e5e6eb;
+  border-radius: 4px;
+  color: #1d2129;
+  background: #fff;
+}
+.btn-secondary:hover {
+  border-color: #165dff;
+  color: #165dff;
+}
+</style>

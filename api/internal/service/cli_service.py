@@ -237,6 +237,70 @@ class CliService:
         }
 
     # ------------------------------------------------------------------ #
+    # 试运行（管理员验证配置，不落库）
+    # ------------------------------------------------------------------ #
+
+    def test_run(
+        self,
+        *,
+        command: str,
+        args: list | None = None,
+        tool_schema: dict | None = None,
+        tool_name: str = "",
+        arguments: dict | None = None,
+        env: dict | None = None,
+        timeout_seconds: int = 30,
+    ) -> dict[str, Any]:
+        """用与线上完全相同的 raw 通道执行一次，返回最终命令与输出。
+
+        不落库；执行仍走 `McpStdioClient`（唯一 raw 执行入口），因此试运行通过的
+        配置与线上真实调用行为一致。超时上限 60s，避免试运行挤占 API worker。
+        """
+        import time
+
+        from internal.core.tools.mcp_tools.providers.mcp_stdio_client import McpStdioClient
+
+        normalized_command = str(command or "").strip()
+        if not normalized_command:
+            raise FailException("请先填写执行命令")
+        schema = tool_schema if isinstance(tool_schema, dict) else {}
+        if not schema:
+            raise FailException("请先声明能力说明书（至少一个工具）")
+        name = str(tool_name or "").strip() or next(iter(schema))
+        if name not in schema:
+            raise FailException(f"工具未声明：{name}")
+
+        timeout = max(1, min(int(timeout_seconds or 30), 60))
+        call_args = dict(arguments or {})
+        binding = {
+            "protocol": "raw",
+            "command": normalized_command,
+            "args": [str(item) for item in (args or [])],
+            # 与落库一致：执行侧会 decrypt_env，这里先加密，避免明文 env 报错
+            "env": encrypt_env(env or {}),
+            "tool_schema": schema,
+            "timeout_seconds": timeout,
+        }
+        client = McpStdioClient()
+        rendered_args = client.render_raw_args(binding, call_args)
+        started = time.monotonic()
+        result = client.call_tool_sync(binding, name, call_args)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        content = result.get("content") or []
+        text = "\n".join(
+            str(item.get("text") or "") for item in content if isinstance(item, dict)
+        )
+        return {
+            "tool": name,
+            "command": normalized_command,
+            "rendered_args": rendered_args,
+            "is_error": bool(result.get("isError")),
+            "output": text,
+            "duration_ms": duration_ms,
+            "timeout_seconds": timeout,
+        }
+
+    # ------------------------------------------------------------------ #
     # 运行时装配（复用 McpToolFactory，不重复实现执行器）
     # ------------------------------------------------------------------ #
 
@@ -279,3 +343,4 @@ class CliService:
         if not bindings:
             return []
         return McpToolFactory().get_tools(bindings, mcp_tool_snapshots=None)
+

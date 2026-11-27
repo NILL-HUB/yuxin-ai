@@ -7136,6 +7136,88 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/cli/test-run:
+    post:
+      tags:
+      - admin_routes_4
+      operationId: admin_cli_test_run
+      summary: 试运行：用未保存的配置执行一次 raw 通道，返回最终命令与输出
+      x-auth: admin
+      x-handler: admin_cli_test_run
+      x-source: app/http/admin_routes_4.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: args
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: arguments
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: command
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: env
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: timeout_seconds
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: tool_name
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: tool_schema
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tool_schema:
+                  x-type: unknown
+                command:
+                  x-type: unknown
+                args:
+                  x-type: unknown
+                tool_name:
+                  x-type: unknown
+                arguments:
+                  x-type: unknown
+                env:
+                  x-type: unknown
+                timeout_seconds:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /admin/cli/{provider_id}:
     get:
       tags:
@@ -7370,6 +7452,12 @@ paths:
           x-type: unknown
         x-required: unknown
       - name: start_at
+        in: query
+        schema:
+          type: integer
+          x-inferred-type: true
+        x-required: unknown
+      - name: tz_offset_minutes
         in: query
         schema:
           type: integer
@@ -34339,6 +34427,28 @@ paths:
                       properties:
                         items: {}
                         total: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /site/filing:
+    get:
+      tags:
+      - home_misc_routes
+      operationId: async_site_filing
+      summary: 公开站点备案信息（用户端页脚展示；管理员在全局控制配置维护）
+      x-auth: public
+      x-handler: async_site_filing
+      x-source: app/http/home_misc_routes.py
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
         default:
           description: 业务错误（HTTP 200，code != success）
           content:

@@ -903,6 +903,18 @@ tool_id 格式约定（与底座现有实现对齐）：
 - admin UI 已落地：`/admin/cli`（资源编排菜单「CLI 管理」，权限 `cli:read`）——列表/注册/编辑/启停/删除；
   能力说明书（`tool_schema`）表格化行编辑（工具 ID + 描述 + 参数 JSON，可切 JSON 模式）；
   env 加密不回显、未编辑不提交（PUT 仅处理传入字段）。前端 12 例 + i18n parity 全绿。
+- **导入 / 示例 / 试运行（2026-11-27 落地）**：
+  - 导入：`/admin/cli` 的「导入」弹窗支持粘贴 JSON（单条或数组）与上传 `.json`，
+    逐条预览「名称 / 命令 / 工具数」，**重名自动跳过**（不覆盖线上配置），批量创建；
+    解析与校验在前端完成，创建仍走 `POST /admin/cli`（无第二套写入口）。
+  - 示例：新建弹窗「填入示例」写入可跑通的 `echo_json`（`python` 回显参数），
+    并自动选中试运行工具、按 `required` 生成参数骨架。
+  - 试运行：`POST /admin/cli/test-run`（权限 `cli:create`）不落库、执行一次，
+    复用 `McpStdioClient` 的 `protocol=raw` 链路（公开 `render_raw_args`，
+    **展示的最终命令与真实执行同一套渲染规则**），超时上限 60s，
+    返回 `rendered_args / is_error / output / duration_ms`；配置不全返回 400 可读原因。
+  - 文案明确边界：命令在**服务端容器内**执行（不是管理员本机），可执行文件需容器内存在
+    （python / ffmpeg / node / bash / curl 已验证可用）。
 - 执行面：CLI 候选项经 `ToolSelectorService` 选择后，在**助手链路**挂载执行
   （`assistant_agent_service._load_non_mcp_tool` → `CliService.build_selected_tools` → `McpStdioClient protocol=raw`）。
 - 未接面（各有政策原因，非漏接线）：app runtime 的 `tool_subset` 自动注入**按策略仅取 builtin**；
