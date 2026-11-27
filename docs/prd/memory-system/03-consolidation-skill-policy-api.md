@@ -1029,6 +1029,8 @@ class RepresentationRepulsion:
 > `skill_package`（`executor_type=prompt`，`source_key=emerged:{account_id}:{signature}`），
 > 正文为模板 + 参数 + 所需工具。`owner_account_id` 非空 = **个人技能**：
 > - 只有本人能在技能列表/详情中看到并绑定到自己的 App（用户端接口按「平台 + 本人」过滤）；
+> - **本人可直接在小钰对话里使用**：小钰的工具候选池（`ToolCandidateCollector`）同样按
+>   「平台 + 本人」收集技能，prompt 型技能展开为 `skill_prompt__` 加载器按需注入正文；
 > - 其他账号看不到、也不能直接调用；
 > - 本人把绑定该技能的 App 发布到广场后，**他人调用 App 时按 skill_id 加载正文注入**
 >   （运行时 `_hydrate_skill_bindings`，不校验归属），即通过「用户分身/已发布 App」间接使用。
