@@ -195,3 +195,29 @@ followup 3.8s（均 4.2s）。**注意**：高并发评测会让精度与延迟�
    `原文 → memory_id` 映射。
 4. **高并发评测会双杀精度与延迟**：rerank 429 后 fail-open、改写池背压跳过指代消解。
 5. **`DEV_RELOAD=1` 在 Windows 挂载卷下收不到变更**，改完入口代码必须重启 API。
+
+## 评测扩展与大规模聚合（2026-11-28）
+
+### QA 评测新增两类
+
+`scripts/memory_eval/qa_eval.py` 的 `--mode` 新增：
+
+- `negation`：否定/反事实提问（记忆说「喜欢 A」→ 问「我不喜欢 A，对吗？」），检验模型不被否定句式误导；
+- `crosslingual`：中文记忆 → 英文提问 + 英文参考答案，分别统计检索命中与答案正确率。
+
+### 500+ 规模聚合
+
+`ConsolidationEngine._phase_topic_aggregate` 拆成两阶段：
+
+1. 候选簇计算 + **主题摘要 LLM 并发**（`topic_summary_workers`，默认 3；不碰 DB session）；
+2. **串行持久化/归档**（保持原顺序与 DB 安全）。
+
+主题摘要增加 Redis 缓存（key=`memory:topic_summary:{sha1(成员集合+起止)[:24]}`，
+TTL=`topic_summary_cache_ttl_seconds`，默认 7 天）：同一簇重复巩固直接复用，不再重复调用 LLM。
+500 条全量仍需在供应商空闲时按 `run_topic_aggregate.py --max-cluster-size` 实测。
+
+### 预测记忆造数据
+
+`scripts/memory_eval/seed_predict_scenario.py`：用正常用户链路（`AssistantAgentService.chat`）
+灌入 30 条覆盖偏好/日程/购物/工作/健康/家庭/学习/娱乐的对话，默认 dry-run，`--confirm` 才执行；
+完成后用 `eval_user_model_predict.py --email <账号> --rounds <轮数>` 做时间切片回放。

@@ -44,6 +44,15 @@ from internal.service.memory.metrics import MetricsCollector
 
 logger = logging.getLogger(__name__)
 
+def _topic_summary_cache_key(members: list[dict], start: str, end: str) -> str:
+    """主题摘要缓存 key：成员集合 + 起止时间（与顺序无关，稳定可测）。"""
+    import hashlib
+
+    ids = sorted(str(m.get("id") or "") for m in members)
+    raw = "|".join(ids) + "|" + str(start) + "|" + str(end)
+    return "memory:topic_summary:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:24]
+
+
 
 def _coerce_datetime(value) -> Optional[datetime]:
     """把 Neo4j 返回的时间（datetime / ISO 字符串 / None）统一成带时区 datetime。"""
@@ -952,8 +961,12 @@ class ConsolidationEngine:
         max_clusters = 8 if _raw_max is None else int(_raw_max)
         _raw_span = getattr(cfg, "topic_min_span_days", 7)
         min_span = 7.0 if _raw_span is None else float(_raw_span)
+
+        # 第一阶段：只做纯计算 + LLM 摘要（不碰 DB session），可受控并发。
+        # 第二阶段串行持久化/归档（DB session 非线程安全）。
+        candidates: list[dict] = []
         for idxs in clusters:
-            if aggregated >= max_clusters:
+            if len(candidates) >= max_clusters:
                 break
             # k-core：只有与簇内 ≥N 个成员相似的「核心流水」才归档。
             # 只沾一个邻居的边界条目（通常是独特事实，如车牌号/保单号）保留原文。
@@ -978,13 +991,43 @@ class ConsolidationEngine:
                 [m["ts"] for m in members], min_size=min_size, min_span_days=min_span
             ):
                 continue
-
             start = datetime.fromtimestamp(min(m["ts"] for m in members), tz=UTC).isoformat()
             end = datetime.fromtimestamp(max(m["ts"] for m in members), tz=UTC).isoformat()
-            content = self._extract_topic_summary(members, start, end)
+            candidates.append({"members": members, "start": start, "end": end})
+
+        _raw_workers = getattr(cfg, "topic_summary_workers", 3)
+        workers = 3 if _raw_workers is None else max(1, int(_raw_workers))
+        contents: list[str | None] = [None] * len(candidates)
+        if candidates and workers > 1:
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+
+            with ThreadPoolExecutor(max_workers=min(workers, len(candidates))) as pool:
+                futures = {
+                    pool.submit(
+                        self._extract_topic_summary,
+                        item["members"],
+                        item["start"],
+                        item["end"],
+                    ): index
+                    for index, item in enumerate(candidates)
+                }
+                for future in as_completed(futures):
+                    index = futures[future]
+                    try:
+                        contents[index] = future.result()
+                    except Exception:
+                        contents[index] = None
+        else:
+            for index, item in enumerate(candidates):
+                contents[index] = self._extract_topic_summary(
+                    item["members"], item["start"], item["end"]
+                )
+
+        # 第二阶段：串行持久化（复用原逻辑，保持聚合顺序稳定）
+        for item, content in zip(candidates, contents):
             if not content:
                 continue
-
+            members = item["members"]
             metadata = build_aggregate_metadata(
                 member_ids=[m["id"] for m in members],
                 timestamps=[m["ts"] for m in members],
@@ -1068,6 +1111,23 @@ class ConsolidationEngine:
         body = "\n".join(f"- {m['content'][:200]}" for m in members)
         if not body.strip():
             return None
+
+        cache_key = _topic_summary_cache_key(members, start, end)
+        redis_client = None
+        ttl = int(getattr(self._config, "topic_summary_cache_ttl_seconds", 7 * 24 * 3600) or 0)
+        try:
+            from internal.context import current_app
+
+            redis_client = current_app.extensions.get("redis")
+            if redis_client is not None and cache_key:
+                cached = redis_client.get(cache_key)
+                if cached:
+                    if isinstance(cached, bytes):
+                        return cached.decode("utf-8", "ignore")
+                    return str(cached)
+        except Exception:
+            redis_client = None
+
         try:
             prompt = SystemPromptLibraryService().get_prompt_or_default(
                 "memory_topic_aggregate_prompt"
@@ -1077,6 +1137,11 @@ class ConsolidationEngine:
                 llm, prompt, feature_key="memory_consolidation"
             )
             content = str(getattr(result, "content", "") or "").strip()
+            if content and redis_client is not None and cache_key and ttl > 0:
+                try:
+                    redis_client.setex(cache_key, ttl, content)
+                except Exception:
+                    pass
             return content or None
         except Exception:
             logger.warning("_phase_topic_aggregate: LLM 提炼失败（跳过该簇）", exc_info=True)

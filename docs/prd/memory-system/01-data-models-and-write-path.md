@@ -2187,3 +2187,29 @@ nudge_model: str = "gpt-4o-mini"  # nudge 条件判定用轻量模型
 | 生命周期 | HebbianDecay 自动衰减 + 巩固引擎整理 | 手动删除 / 禁用 |
 
 两个系统在 ResultSynthesizer 处汇合：记忆片段和知识库片段统一合成，但数据流完全独立。
+
+## 来源、事实有效期与多模态写入（2026-11-28）
+
+### 来源与置信
+
+- `MemoryWriteDispatcher.enqueue_user` 新增 `source_kind` / `fact_confidence` / `image_urls`；
+  `AssistantAgentService._write_memory_from_conversation` 按 `invoke_from` 映射：
+  - 用户对话：`source_kind=user_message`、`fact_confidence=0.9`；
+  - 定时任务（`schedule`）：`source_kind=system_observation`、`fact_confidence=0.7`（且不写长期记忆）。
+- `MemoryEvent.metadata` 携带 `source_kind` / `fact_confidence` / `image_urls` / `image_captions` / `valid_from`；
+  `LedgerWriter` 的 `user_memory.created_from` 由 `_event_created_from(event)` 从 `source_kind` 落库
+  （不再统一写 `memory_system`），历史/缺省事件回退 `memory_system`。
+- 召回侧读取 `metadata.fact_confidence`，以 **0.95–1.05** 的乘性因子参与排序
+  （`MemoryRetriever._source_confidence_factor`），与显著性同一层级，不绕过相关性过滤。
+
+### 事实失效时间
+
+- 关系边沿用双时间模型（`t_valid_at/t_invalidated_at`）；
+- 写时冲突标记旧记忆时，PG 投影行同步 `status='deprecated'`，并在 `metadata.valid_to` 写入世界时间失效点
+  （`WriteTimeConflictResolver._deactivate_projection_row`），与图侧 `t_invalidated_at` 一致。
+
+### 多模态（只记描述，不建多模态向量库）
+
+- `MediaCaptionService`：每轮最多 3 张图，走 `vision_analyze` 的 `invoke_vision_model` 生成 1–2 句描述；
+  单张失败跳过，未配置视觉模型时正文退化为「用户发送了 N 张图片」。
+- caption 拼入记忆正文 `User: … [图片] …` 后随文本 embedding 召回；原图 URL 留在 `metadata.image_urls`。

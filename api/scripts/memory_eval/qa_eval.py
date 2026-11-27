@@ -63,6 +63,21 @@ SINGLE_GEN = """下面是一条用户记忆：
 JSON：{{"question":"...","answer":"..."}}
 只输出 JSON。"""
 
+NEGATION_GEN = """下面是一条用户记忆：
+{content}
+
+请生成一个**否定/反事实方式提问**的问题（例如记忆说「喜欢A」→问「我不喜欢A，对吗？」），
+以及参考答案（只答否定结论，如「不对」「没有」，≤10 字）。
+JSON：{{"question":"...","answer":"..."}}
+只输出 JSON。"""
+
+CROSSLINGUAL_GEN = """下面是一条中文用户记忆：
+{content}
+
+请生成一个**英文问题**（答案明确写在这条记忆里），以及英文参考答案（≤20 words）。
+JSON：{{"question":"...","answer":"..."}}
+只输出 JSON。"""
+
 CONFLICT_GEN = """下面是一条用户记忆（含信息更新）：
 {content}
 
@@ -145,7 +160,11 @@ def _yes(resp) -> bool:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["single", "multihop", "conflict"], required=True)
+    ap.add_argument(
+        "--mode",
+        choices=["single", "multihop", "conflict", "negation", "crosslingual"],
+        required=True,
+    )
     ap.add_argument("--n", type=int, default=120)
     ap.add_argument("--workers", type=int, default=5)
     ap.add_argument("--out", default="")
@@ -251,6 +270,66 @@ def main() -> None:
                         pairs.append(tuple(rng.sample(ms, 2)))
             with ThreadPoolExecutor(max_workers=args.workers) as pool:
                 for fut in as_completed([pool.submit(gen_pair, p) for p in pairs[: args.n]]):
+                    r = fut.result()
+                    if r:
+                        tasks.append(r)
+
+        elif args.mode == "negation":
+            # 否定/反事实：问题用否定方式提问，模型必须识别「这不是事实」
+            pool = rng.sample(mems, min(args.n, len(mems)))
+
+            def gen_neg(m):
+                try:
+                    data = _json(
+                        _text(llm.invoke(NEGATION_GEN.format(content=m["content"][:150])))
+                    )
+                except Exception:
+                    data = {}
+                q = str(data.get("question") or "").strip()[:40]
+                ans = str(data.get("answer") or "").strip()[:20]
+                if not q or not ans:
+                    return None
+                return {
+                    "query": q,
+                    "owner": owner_of[m["memory_id"]],
+                    "need": [m["memory_id"]],
+                    "gold": ans,
+                }
+
+            with ThreadPoolExecutor(max_workers=args.workers) as pool_th:
+                for fut in as_completed([pool_th.submit(gen_neg, m) for m in pool]):
+                    r = fut.result()
+                    if r:
+                        tasks.append(r)
+
+        elif args.mode == "crosslingual":
+            # 跨语言：中文记忆 → 英文提问；检索命中与最终答案分别计分
+            pool = rng.sample(mems, min(args.n, len(mems)))
+
+            def gen_cross(m):
+                try:
+                    data = _json(
+                        _text(
+                            llm.invoke(
+                                CROSSLINGUAL_GEN.format(content=m["content"][:150])
+                            )
+                        )
+                    )
+                except Exception:
+                    data = {}
+                q = str(data.get("question") or "").strip()[:120]
+                ans = str(data.get("answer") or "").strip()[:80]
+                if not q or not ans:
+                    return None
+                return {
+                    "query": q,
+                    "owner": owner_of[m["memory_id"]],
+                    "need": [m["memory_id"]],
+                    "gold": ans,
+                }
+
+            with ThreadPoolExecutor(max_workers=args.workers) as pool_th:
+                for fut in as_completed([pool_th.submit(gen_cross, m) for m in pool]):
                     r = fut.result()
                     if r:
                         tasks.append(r)

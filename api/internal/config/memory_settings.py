@@ -259,6 +259,10 @@ class ConsolidationConfig(BaseModel):
     topic_max_cluster_size: int = 20
     # 单次巩固最多聚合多少个簇（限流，避免一次性打满 LLM 配额）
     topic_max_clusters: int = 8
+    # 主题摘要的 LLM 并发数（只并发 LLM，持久化仍串行；上限受供应商限流约束）
+    topic_summary_workers: int = 3
+    # 主题摘要缓存 TTL：同一簇（成员集合+起止时间）重复巩固时直接复用
+    topic_summary_cache_ttl_seconds: int = 7 * 24 * 3600
     # 冲突检测参数
     conflict_check_batch_size: int = 50
     conflict_similarity_threshold: float = 0.85

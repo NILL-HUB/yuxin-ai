@@ -3386,3 +3386,11 @@ consolidation RESOLVE 阶段）**待产品决策**，本批不强行接入（避
 **修复**：改用 `MemoryOwnerKey.pg_filter_conditions(UserMemory)`（含 `owner_type`），
 用户态与 admin 主体均按各自归属列精确匹配。
 
+
+## 来源置信对召回排序的影响（2026-11-28）
+
+- `_attention_boost`（显著性，1.0–1.15）之后新增 `_source_confidence_factor(metadata)`：
+  读取 `metadata.fact_confidence`（用户明确陈述 0.9 / 工具结果 0.8 / 系统观察 0.7 / 模型推断 0.6，缺失按 0.8），
+  返回 `0.95 + 0.1 × conf`；
+- 最终分：`hybrid × freshness × attention × confidence`。设计约束与显著性一致：只做同等相关性下的
+  排序微调，**不改变主题相关性过滤**，也不把低置信事实排除出召回。
