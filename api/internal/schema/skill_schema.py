@@ -220,6 +220,8 @@ class SkillPackageResp(Schema):
     tags = fields.List(fields.String(), dump_default=[])
     capabilities = fields.Dict(dump_default={})
     executor_type = fields.String(dump_default="scf")
+    owner_account_id = fields.String(dump_default="")
+    is_personal = fields.Boolean(dump_default=False)
     tool_count = fields.Integer(dump_default=0)
     tools = fields.List(fields.Nested(SkillToolResp), dump_default=[])
     task_keywords = fields.List(fields.String(), dump_default=[])

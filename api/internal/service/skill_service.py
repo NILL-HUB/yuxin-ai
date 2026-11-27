@@ -275,17 +275,20 @@ class SkillService(BaseService):
     #  查询与展示                                                           #
     # ------------------------------------------------------------------ #
 
-    def get_skill_categories(self) -> dict[str, list[dict[str, Any]]]:
-        """获取技能分类统计。"""
+    def get_skill_categories(self, owner_account_id: UUID | str | None = None) -> dict[str, list[dict[str, Any]]]:
+        """获取技能分类统计；传 owner 时只统计「平台 + 本人私有」可见范围。"""
         if not self._has_skill_package_table():
             return {"categories": []}
+        owner_uuid = self._normalize_owner_account_id(owner_account_id)
         try:
+            query = self.db.session.query(
+                SkillPackage.category,
+                func.count(SkillPackage.id),
+            )
+            if owner_uuid is not None:
+                query = query.filter(self._owner_visibility_filter(owner_uuid))
             rows = (
-                self.db.session.query(
-                    SkillPackage.category,
-                    func.count(SkillPackage.id),
-                )
-                .group_by(SkillPackage.category)
+                query.group_by(SkillPackage.category)
                 .order_by(SkillPackage.category.asc())
                 .all()
             )
@@ -303,8 +306,10 @@ class SkillService(BaseService):
         ]
         return {"categories": categories}
 
-    def get_skill_packages_with_page(self, req: Any) -> tuple[list[dict[str, Any]], Paginator]:
-        """获取技能包分页列表。"""
+    def get_skill_packages_with_page(
+        self, req: Any, owner_account_id: UUID | str | None = None
+    ) -> tuple[list[dict[str, Any]], Paginator]:
+        """获取技能包分页列表；传 owner 时只返回「平台 + 本人私有」技能。"""
         paginator = Paginator(db=self.db, req=req)
         if not self._has_skill_package_table():
             paginator.total_record = 0
@@ -312,6 +317,9 @@ class SkillService(BaseService):
             return [], paginator
 
         filters = []
+        owner_uuid = self._normalize_owner_account_id(owner_account_id)
+        if owner_uuid is not None:
+            filters.append(self._owner_visibility_filter(owner_uuid))
         search_word = _normalize_text(getattr(req.search_word, "data", ""))
         category = _normalize_text(getattr(req.category, "data", ""))
         if search_word:
@@ -340,12 +348,85 @@ class SkillService(BaseService):
             raise
         return [self._build_skill_package_summary(package) for package in packages], paginator
 
-    def get_skill_package(self, skill_id: UUID | str) -> dict[str, Any]:
-        """获取单个技能包详情。"""
+    def get_skill_package(
+        self, skill_id: UUID | str, owner_account_id: UUID | str | None = None
+    ) -> dict[str, Any]:
+        """获取单个技能包详情；传 owner 时私有技能只允许本人查看。"""
         package = self._get_skill_package_record(skill_id)
         if not package:
             raise NotFoundException("该技能包不存在，请核实后重试")
+        owner_uuid = self._normalize_owner_account_id(owner_account_id)
+        if (
+            owner_uuid is not None
+            and package.owner_account_id is not None
+            and package.owner_account_id != owner_uuid
+        ):
+            raise NotFoundException("该技能包不存在，请核实后重试")
         return self._build_skill_package_detail(package)
+
+    def update_emerged_skill_package(self, skill_id: UUID | str, payload: dict[str, Any]) -> dict[str, Any]:
+        """更新涌现技能对应的个人技能包（不升版本：同一技能事实刷新）。
+
+        只允许更新 `owner_account_id` 非空的个人技能；平台技能不由此入口改写。
+        """
+        package = self._get_skill_package_record(skill_id)
+        if not package:
+            raise NotFoundException("该技能包不存在，请核实后重试")
+        if package.owner_account_id is None:
+            raise ValidateErrorException("平台技能不能通过涌现刷新入口更新")
+        version_record = self._get_skill_package_version_record(
+            package.id, package.current_version
+        )
+        if version_record is None:
+            raise NotFoundException("技能包版本不存在，请核实后重试")
+
+        name = _normalize_text(payload.get("name")) or package.name
+        description = _normalize_text(payload.get("description")) or package.description
+        readme = _normalize_text(payload.get("readme"))
+        enabled = payload.get("enabled")
+        manifest = dict(version_record.manifest or {})
+        bundle = dict(version_record.bundle or {})
+        manifest["name"] = name
+        manifest["description"] = description
+        if readme:
+            manifest["readme"] = readme
+            bundle["skill.md"] = readme
+
+        with self.db.auto_commit():
+            self.update(
+                package,
+                name=name[:255],
+                label=(_normalize_text(payload.get("label")) or package.label or name)[:255],
+                description=description,
+                enabled=bool(package.enabled if enabled is None else enabled),
+                updated_at=utc_now_naive(),
+            )
+        with self.db.auto_commit():
+            self.update(
+                version_record,
+                manifest=manifest,
+                bundle=bundle,
+                updated_at=utc_now_naive(),
+            )
+        return self.get_skill_package(package.id)
+
+    @staticmethod
+    def _normalize_owner_account_id(value: UUID | str | None) -> UUID | None:
+        text = _normalize_text(value)
+        if not text:
+            return None
+        try:
+            return UUID(text)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _owner_visibility_filter(owner_account_id: UUID):
+        """可见范围：平台技能（owner 为空）+ 本人私有技能。"""
+        return or_(
+            SkillPackage.owner_account_id.is_(None),
+            SkillPackage.owner_account_id == owner_account_id,
+        )
 
     def get_skill_package_icon(self, skill_id: UUID | str) -> tuple[bytes | None, str | None, str | None]:
         """获取技能包图标。"""
@@ -601,6 +682,14 @@ class SkillService(BaseService):
         skill_code = _normalize_text(payload.get("skill_code")) if executor_type == "scf" else ""
         task_keywords = [str(k).strip() for k in (payload.get("task_keywords") or []) if isinstance(k, str) and str(k).strip()]
         requested_version = _normalize_int(payload.get("version"), 1)
+        # 归属：NULL = 平台技能；非空 = 用户私有（涌现技能同源写入时使用）
+        owner_account_id = None
+        raw_owner = _normalize_text(payload.get("owner_account_id"))
+        if raw_owner:
+            try:
+                owner_account_id = UUID(raw_owner)
+            except (TypeError, ValueError):
+                raise ValidateErrorException("owner_account_id 必须是合法 UUID")
 
         manifest = {
             "source_key": source_key,
@@ -667,6 +756,7 @@ class SkillService(BaseService):
                 sync_error="",
                 published_at=None,
                 task_keywords=task_keywords,
+                owner_account_id=owner_account_id,
                 updated_at=utc_now_naive(),
             )
             self.db.session.add(package)
@@ -1198,6 +1288,8 @@ class SkillService(BaseService):
             "tags": package.tags or [],
             "capabilities": package.capabilities or {},
             "executor_type": package.executor_type,
+            "owner_account_id": str(package.owner_account_id) if package.owner_account_id else "",
+            "is_personal": bool(package.owner_account_id),
             "tool_count": current_tool_count,
             "tools": tools,
             "task_keywords": list(getattr(package, "task_keywords", None) or []),

@@ -115,7 +115,10 @@ def register_routes(quart_app):
 
         return _ok(
             GetSkillsCategoriesResp().dump(
-                await _to_thread(_get_service(SkillService).get_skill_categories)
+                await _to_thread(
+                    _get_service(SkillService).get_skill_categories,
+                    owner_account_id=getattr(account, "id", None),
+                )
             )
         )
 
@@ -136,7 +139,9 @@ def register_routes(quart_app):
             category=_field(request.args.get("category"), None),
         )
         skills, paginator = await _to_thread(
-            _get_service(SkillService).get_skill_packages_with_page, req
+            _get_service(SkillService).get_skill_packages_with_page,
+            req,
+            owner_account_id=getattr(account, "id", None),
         )
         resp = SkillPackageResp(many=True)
         return _ok({"list": resp.dump(skills), "paginator": asdict(paginator)})
@@ -152,7 +157,9 @@ def register_routes(quart_app):
         from internal.service.skill_service import SkillService
 
         skill_package = await _to_thread(
-            _get_service(SkillService).get_skill_package, skill_id
+            _get_service(SkillService).get_skill_package,
+            skill_id,
+            owner_account_id=getattr(account, "id", None),
         )
         return _ok(SkillPackageResp().dump(skill_package))
 

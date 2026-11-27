@@ -139,6 +139,45 @@ class AppRuntimeService(BaseService):
         )
 
     @staticmethod
+    def _hydrate_skill_bindings(
+        bindings: list[dict[str, Any]] | None,
+    ) -> list[dict[str, Any]]:
+        """按 skill_id 补齐 label/readme，供 prompt 型技能正文注入。
+
+        不校验归属：App 可能引用创建者的个人技能（发布后他人调用 App 即间接使用）。
+        查询失败保留原 binding（不让单个失效技能影响整体运行）。
+        """
+        if not isinstance(bindings, list) or not bindings:
+            return bindings or []
+        try:
+            from app.http.app import injector
+            from internal.service.skill_service import SkillService
+
+            service = injector.get(SkillService)
+        except Exception:
+            return bindings
+        hydrated: list[dict[str, Any]] = []
+        for binding in bindings:
+            if not isinstance(binding, dict) or str(binding.get("readme") or "").strip():
+                hydrated.append(binding)
+                continue
+            skill_id = str(binding.get("skill_id") or binding.get("id") or "").strip()
+            if not skill_id:
+                hydrated.append(binding)
+                continue
+            try:
+                detail = service.get_skill_package(skill_id)
+            except Exception:
+                hydrated.append(binding)
+                continue
+            enriched = dict(binding)
+            enriched.setdefault("readme", detail.get("readme") or "")
+            enriched.setdefault("label", detail.get("label") or "")
+            enriched.setdefault("name", detail.get("name") or "")
+            hydrated.append(enriched)
+        return hydrated
+
+    @staticmethod
     def build_skill_prompt_appendix(skill_bindings: list[dict[str, Any]] | None) -> str:
         """把已绑定 Skill 的正文拼成一段额外提示词（带长度预算）。
 
@@ -854,7 +893,10 @@ class AppRuntimeService(BaseService):
         else:
             agent_class = FunctionCallAgent if ModelFeature.TOOL_CALL.value in (getattr(llm, "features", None) or []) else ReACTAgent
 
-        skill_prompt_appendix = cls.build_skill_prompt_appendix(draft_app_config.get("skills", []))
+        # App 配置的 skills 只存 skill_id；prompt 型技能正文需按 id 补齐后再注入，
+        # 否则「绑定技能」在运行时是空操作（2026-11-28 实测断链）。
+        skill_bindings = cls._hydrate_skill_bindings(draft_app_config.get("skills", []))
+        skill_prompt_appendix = cls.build_skill_prompt_appendix(skill_bindings)
         agent_binding_prompt_appendix = cls.build_agent_binding_prompt_appendix(
             draft_app_config.get("agent_bindings", [])
         )

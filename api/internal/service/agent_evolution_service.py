@@ -789,12 +789,21 @@ class AgentEvolutionService(BaseService):
             from internal.model import App
             from internal.service.app_service import AppService
 
-            states = (
-                self.db.session.query(AgentEvolutionState)
-                .filter(AgentEvolutionState.app_id.isnot(None))
-                .limit(200)
-                .all()
-            )
+            # 分页扫描（每批 200，最多 1000）：单次 limit 200 在账号多时会漏扫，
+            # 导致「过期 App 一直不下架」。
+            states: list[AgentEvolutionState] = []
+            for offset in range(0, 1000, 200):
+                batch = (
+                    self.db.session.query(AgentEvolutionState)
+                    .filter(AgentEvolutionState.app_id.isnot(None))
+                    .order_by(AgentEvolutionState.updated_at.asc())
+                    .offset(offset)
+                    .limit(200)
+                    .all()
+                )
+                if not batch:
+                    break
+                states.extend(batch)
             if not states:
                 return 0
             app_ids = [state.app_id for state in states]

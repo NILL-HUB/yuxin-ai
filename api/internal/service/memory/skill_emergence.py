@@ -771,7 +771,10 @@ class SkillEmergence:
 
             name = data.get("name", "")
             if not name:
-                return None
+                logger.info("_extract_template: LLM 未给出技能名，使用规则兜底模板")
+                return self._fallback_template(
+                    pattern_memories, available_tools=available_tools
+                )
 
             skill_id = f"skill_{hashlib.md5(name.encode('utf-8')).hexdigest()[:12]}"
 
@@ -800,10 +803,58 @@ class SkillEmergence:
                 "_extract_template: LLM 探针检测到死机，终止写入（不写垃圾）: %s",
                 exc,
             )
-            return None
+            logger.info("_extract_template: 改用规则兜底模板")
+            return self._fallback_template(
+                pattern_memories, available_tools=available_tools
+            )
         except Exception:
             logger.warning("_extract_template: LLM 提取失败", exc_info=True)
+            logger.info("_extract_template: 改用规则兜底模板")
+            return self._fallback_template(
+                pattern_memories, available_tools=available_tools
+            )
+
+    def _fallback_template(
+        self,
+        pattern_memories: list[dict],
+        *,
+        available_tools: Optional[list[str]] = None,
+    ) -> Optional[Skill]:
+        """LLM 不可用/输出不可用时的规则兜底：仍产出可读技能模板。
+
+        质量低于 LLM 提取，但避免「技能涌现静默为空」；成熟度低会自然停留在
+        低频/候选状态，不会假装高频能力。
+        """
+        samples = [
+            str(item.get("content") or "").strip()
+            for item in (pattern_memories or [])[:5]
+            if str(item.get("content") or "").strip()
+        ]
+        if not samples:
             return None
+        base = samples[0][:60]
+        name = f"重复流程：{base}"[:64]
+        steps = "\n".join(f"{i + 1}) {s[:160]}" for i, s in enumerate(samples[:3]))
+        template = (
+            f"处理「{base}」这类重复任务时：\n"
+            f"1) 先确认输入是否完整（主题/时间范围/输出格式）；\n"
+            f"2) 参考最近执行：\n{steps}\n"
+            f"3) 用可用工具获取真实数据后按固定结构输出；\n"
+            f"4) 完成后说明结果位置。"
+        )
+        skill_id = f"skill_{hashlib.md5(name.encode('utf-8')).hexdigest()[:12]}"
+        return Skill(
+            skill_id=skill_id,
+            name=name,
+            description=f"由重复任务自动沉淀（规则兜底）：{base}",
+            template=template,
+            parameters=[],
+            required_capabilities=[],
+            required_tools=[str(t) for t in (available_tools or [])][:8],
+            status=SkillStatus.CANDIDATE,
+            use_count=0,
+            maturity=0.0,
+        )
 
     def _update_skill(
         self,
@@ -919,7 +970,7 @@ class SkillEmergence:
         else:
             recency_factor = 1.0
 
-        raw = freq_factor * 0.4 + usage_factor * 0.4 + recency_factor * 0.2
+        raw = freq_factor * 0.5 + usage_factor * 0.3 + recency_factor * 0.2
         maturity = 1.0 / (1.0 + math.exp(-5.0 * (raw - 0.5)))
 
         return max(0.0, min(1.0, maturity))
@@ -1033,8 +1084,88 @@ class SkillEmergence:
                     redis_client.delete(f"skill:pool:{skill.user_id}")
                 except Exception:
                     logger.warning("_persist_skill: Redis 缓存失效失败", exc_info=True)
+            # 与 Skills 同源：同步个人 SkillPackage（失败不阻断 Neo4j 技能）
+            self._sync_skill_package(skill)
         except Exception:
             logger.warning("_persist_skill: 持久化失败", exc_info=True)
+
+    def _sync_skill_package(self, skill: Skill) -> None:
+        """涌现技能与 Skills 同源：写入/更新个人 SkillPackage（prompt 型）。
+
+        归属 ``owner_account_id``：仅技能主体可见/可绑定；他人只能通过引用该技能的
+        已发布 App（用户分身的载体）间接使用。失败静默——Neo4j 技能仍可用。
+        """
+        template = str(skill.template or "").strip()
+        if not template:
+            return
+        try:
+            from app.http.app import injector
+            from internal.service.skill_service import SkillService
+
+            owner = MemoryOwnerKey.parse(skill.user_id)
+            account_id = owner.owner_account_id
+            if account_id is None:
+                return
+            signature = str(skill.source_signature or skill.name or skill.skill_id)
+            source_key = (
+                f"emerged:{account_id}:"
+                f"{hashlib.md5(signature.encode('utf-8')).hexdigest()[:12]}"
+            )
+            service = injector.get(SkillService)
+            enabled = skill.status in {SkillStatus.EMERGING, SkillStatus.ACTIVE}
+            payload = {
+                "name": (skill.name or "涌现技能")[:128],
+                "label": (skill.name or "涌现技能")[:128],
+                "description": (
+                    skill.description or f"由重复任务自动沉淀：{skill.name}"
+                )[:2000],
+                "readme": self._render_skill_markdown(skill),
+                "enabled": enabled,
+            }
+            existing = None
+            try:
+                existing = service.get_skill_package_by_source_key(source_key)
+            except Exception:
+                # 未收录时服务抛 NotFoundException（语义而非 None），按不存在处理
+                existing = None
+            if existing:
+                service.update_emerged_skill_package(existing["id"], payload)
+            else:
+                service.create_skill_package_for_admin(
+                    {
+                        "source_key": source_key,
+                        "owner_account_id": str(account_id),
+                        "category": "个人技能",
+                        "executor_type": "prompt",
+                        "task_keywords": [
+                            str(item)[:64]
+                            for item in (skill.required_capabilities or [])[:8]
+                        ],
+                        **payload,
+                    }
+                )
+        except Exception:
+            logger.warning(
+                "涌现技能同步 SkillPackage 失败 skill=%s",
+                getattr(skill, "skill_id", ""),
+                exc_info=True,
+            )
+
+    @staticmethod
+    def _render_skill_markdown(skill: Skill) -> str:
+        """把技能模板渲染为可读的 SKILL.md（供个人技能包正文）。"""
+        lines = [f"# {skill.name}", "", str(skill.template or "").strip()]
+        params = skill.parameters or []
+        if params:
+            lines += ["", "## 参数"]
+            for item in params[:12]:
+                if isinstance(item, dict):
+                    label = item.get("name") or item.get("key") or "参数"
+                    lines.append(f"- {label}：{item.get('description') or ''}")
+        tools = skill.required_tools or []
+        if tools:
+            lines += ["", "## 需要的工具"] + [f"- {tool}" for tool in tools[:12]]
+        return "\n".join(lines)[:8000]
 
     def _node_to_skill(self, node: dict) -> Optional[Skill]:
         """将 Neo4j 节点转换为 Skill 对象。"""

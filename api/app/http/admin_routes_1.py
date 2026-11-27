@@ -1097,6 +1097,28 @@ def register_routes(quart_app):
         )
         return a._ok(result)
 
+    @quart_app.post("/admin/agent-evolution/run")
+    async def admin_agent_evolution_run():
+        """手动触发单账号的「重复任务 → App 提案/进化」扫描（每日巩固之外的补跑）。"""
+        from app.http import asgi_app as a
+        from internal.service.agent_evolution_service import AgentEvolutionService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        raw = str(payload.get("account_id") or "").strip()
+        try:
+            account_id = UUID(raw)
+        except (TypeError, ValueError):
+            return a._json_resp(
+                code="validate_error", message="account_id 必须是合法 UUID", status=400
+            )
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        result = await a._to_thread(
+            a._get_service(AgentEvolutionService).run_for_account, account_id
+        )
+        return a._ok(result)
+
     @quart_app.post("/admin/agent-proposals")
     async def admin_agent_proposal_create():
         from app.http import asgi_app as a

@@ -38,6 +38,7 @@ class SkillPackage(Base):
         Index("skill_package_source_key_idx", "source_key"),
         Index("skill_package_category_idx", "category"),
         Index("skill_package_enabled_idx", "enabled"),
+        Index("skill_package_owner_account_idx", "owner_account_id"),
         Index("skill_package_current_version_idx", "current_version"),
         Index("skill_package_task_keywords_idx", "task_keywords", postgresql_using="gin"),
     )
@@ -54,6 +55,9 @@ class SkillPackage(Base):
     capabilities = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     task_keywords = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 任务关键词列表，用于 ToolSelector 关键词快速匹配
     executor_type = Column(String(64), nullable=False, server_default=text("'scf'::character varying"))
+    # 归属：NULL = 平台技能（所有人可用）；非空 = 用户私有技能（仅本人可见/可绑定，
+    # 他人只能通过引用该技能的已发布 App 间接使用）
+    owner_account_id = Column(UUID(as_uuid=True), nullable=True)
     enabled = Column(Boolean, nullable=False, server_default=text("true"))
     current_version = Column(Integer, nullable=False, server_default=text("1"))
     latest_source_version = Column(Integer, nullable=False, server_default=text("1"))
