@@ -3,6 +3,7 @@ import proactiveStats from './proactiveStats'
 import workflowsAdmin from './workflowsAdmin'
 import workflowComponents from './workflowComponents'
 import agentEvolution from './agentEvolution'
+import evolutionApprovals from './evolutionApprovals'
 import storeOps from './storeOps'
 import systemKnowledge from './systemKnowledge'
 import recycleBin from './recycleBin'
@@ -52,6 +53,7 @@ export default {
   dashboard,
   proactiveStats,
   agentEvolution,
+  evolutionApprovals,
     workflowComponents,
     workflowsAdmin,
   storeOps,

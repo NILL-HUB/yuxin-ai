@@ -340,10 +340,10 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['workflow:read'] },
             },
             {
+              // 2026-11-27 合并：工作流组件不再单独成板块，统一到「工作流」的组件库视图；
+              // 旧路径重定向，保留书签/外链可用。
               path: 'workflow-components',
-              name: 'admin-workflow-components',
-              component: () => import('@/admin/views/WorkflowComponentsView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['workflow:read'] },
+              redirect: { path: '/admin/workflows', query: { view: 'components' } },
             },
             {
               path: 'system-knowledge',
@@ -635,9 +635,23 @@ const router = createRouter({
               redirect: { path: '/admin/pool-governance', query: { tab: 'agents' } },
             },
             {
+              path: 'evolution/approvals',
+              name: 'admin-evolution-approvals',
+              component: () => import('@/admin/views/EvolutionApprovalsView.vue'),
+              meta: {
+                adminRequired: true,
+                requiresAuth: true,
+                realm: 'admin',
+                anyPermissions: ['app:update', 'tool_governance:manage'],
+              },
+            },
+            {
               path: 'agent-proposals',
               name: 'admin-agent-proposals',
-              redirect: { path: '/admin/m/inbox', query: { type: 'agent_proposal' } },
+              redirect: {
+                path: '/admin/evolution/approvals',
+                query: { type: 'agent_proposal' },
+              },
             },
             {
               path: 'tool-catalog',
@@ -648,7 +662,10 @@ const router = createRouter({
             {
               path: 'tool-proposals',
               name: 'admin-tool-proposals',
-              redirect: { path: '/admin/m/inbox', query: { type: 'tool_proposal' } },
+              redirect: {
+                path: '/admin/evolution/approvals',
+                query: { type: 'tool_proposal' },
+              },
             },
             {
               path: 'agents',
@@ -887,6 +904,12 @@ export const getAdminAuthGuardRedirect = ({
   return null
 }
 
+// 管理端权限快照刷新节流：此前每次 admin 导航都 await /admin/auth/me，真实网络下
+// 等于给每个菜单点击额外加一次 RTT（实测接口 200ms 延迟 → 每次导航多等 200ms）。
+// 60s 内复用成功结果；权限调整最迟 60s 生效，足以覆盖后台操作节奏。
+const ADMIN_ME_REFRESH_INTERVAL_MS = 60_000
+let adminMeRefreshedAt = 0
+
 router.beforeEach(async (to) => {
   const adminStore = useAdminStore()
   const path = to.fullPath
@@ -909,18 +932,26 @@ router.beforeEach(async (to) => {
   // 在首次路由守卫内恢复登录态（仅第一次导航 await，后续导航该 Promise 已 resolve，近乎零开销）。
   await restoreCredentialFromDesktop()
 
-  // 已登录的管理员：每次导航前刷新资料/权限快照，保证新增权限
-  // （如 storage:read）与角色调整即时生效，无需重新登录。
+  // 已登录的管理员：按节流刷新资料/权限快照（60s 一次），保证新增权限
+  // （如 storage:read）与角色调整无需重新登录即可生效，同时避免每次导航都多一次 RTT。
   // /admin/auth/me 失败（如 token 失效）时标记登录失效，由下方守卫统一拦截
   // 并带上 reason=expired，管理端登录页据此提示「登录已失效」。
   let adminSessionExpired = false
-  if (isAdminPath(path) && isAdminCredentialLoggedIn(getStoredAdminCredential())) {
-    try {
-      const { getCurrentAdmin } = await import('@/shared/services/admin-auth')
-      await getCurrentAdmin()
-    } catch {
-      adminSessionExpired = true
+  const adminLoggedIn = isAdminCredentialLoggedIn(getStoredAdminCredential())
+  if (isAdminPath(path) && adminLoggedIn) {
+    if (Date.now() - adminMeRefreshedAt > ADMIN_ME_REFRESH_INTERVAL_MS) {
+      try {
+        const { getCurrentAdmin } = await import('@/shared/services/admin-auth')
+        await getCurrentAdmin()
+        adminMeRefreshedAt = Date.now()
+      } catch {
+        adminSessionExpired = true
+        adminMeRefreshedAt = 0
+      }
     }
+  } else if (isAdminPath(path) && !adminLoggedIn) {
+    // 退出/换账号后，下一次登录必须立即刷新权限快照
+    adminMeRefreshedAt = 0
   }
 
   const adminRedirect = getAdminAuthGuardRedirect({

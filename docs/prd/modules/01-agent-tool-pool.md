@@ -2614,6 +2614,15 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 不接入排队；管理端应用调试走 `/admin/apps/<app_id>/conversations/<id>/queue`（admin token 不允许访问
 用户端接口），复用同一 `ChatQueueService`。
 
+### 自进化审批与观测入口（2026-11-27）
+
+管理端把「App 自进化」与「工具自进化」的审批/观测收敛为清晰入口：
+
+- **自进化审批**：`/admin/evolution/approvals`（`EvolutionApprovalsView.vue`）——App 创建提案与工具获取提案统一列表、筛选、详情与批准/驳回；权限分别按 `app:update` / `tool_governance:manage` 控制；底部说明移动端收件箱同样可审批。
+- **自进化观测**：`/admin/observability/agent-evolution`（`AgentEvolutionView.vue`）——顶部 App 4 卡 + 工具 4 卡（能力缺口簇 / 待审批提案 / 观察中 / 已淘汰），子页签「App 进化档案」与「工具进化档案」（缺口列表、提案分布与最近提案、生命周期淘汰记录与阈值摘要）；工具区块接口失败只做局部提示。
+- **旧路由**：`/admin/agent-proposals`、`/admin/tool-proposals` 均重定向到自进化审批页（带 `type` 过滤）；移动端 `/admin/m/inbox` 保留（还承载 agent_draft / failed_run / workflow_version 等）。
+- **工具目录**：`/admin/tool-catalog` 的「获取提案」页签保留只读列表与回滚，并提供「去自进化审批」链接；审批动作不再分散到两个页面。
+
 ### 断点重连与断网重试（2026-11-17）
 
 手动发送与自动派发的 run 共用同一套断点续传能力：
@@ -2855,3 +2864,18 @@ revision 覆盖历史轮次）。
 - 探针流：17 条叙述 / 9 个 event_id、8 条带真实口语汇报；
 - 测试：后端 `test_user_progress` +2（按迭代唯一、同迭代稳定）；前端
   `ChatNarration` +3（动作句 / 静默 / 多轮各占一行）。
+
+## 外部工具目录、获取提案与生命周期治理（2026-11-27 管理端重做）
+
+管理端入口：`/admin/tool-catalog`（菜单「资源运营 → 工具目录」），三个页签对应工具的三个阶段：
+
+| 页签 | 数据源 | 页面能力 |
+|---|---|---|
+| 目录 | `ToolSourceCatalog` + `ToolCatalogSourceState`（`GET /admin/tool-catalog`、`/stats`、`POST /sync`、`POST /{id}/status`） | 指标卡（目录条目 / 待评估 / 已通过 / 已安装）、按来源的同步状态（上次同步相对时间、条目数、错误）、状态胶囊筛选（带计数）+ 接入方式 + 关键词搜索、条目卡（风险提示与通过/拒绝同区，仓库链接外跳） |
+| 获取提案 | `ToolAcquisitionProposal` + 能力缺口簇（`GET /admin/tool-proposals`、`/stats`、`/admin/capability-gaps`） | 指标卡（待审批 / 自动通过 / 已安装 / 已回滚）、近 14 天缺口簇列表（描述 + 次数 + 账号数）、状态/档位/关键词筛选、提案卡（档位与风险语义化、观察期、回滚带二次确认） |
+| 生命周期淘汰 | 审计日志 `tool_lifecycle.*` + 配置（`GET /admin/tool-lifecycle/records`、`/config`、`POST /sweep`） | 预演与执行扫描（执行需二次确认）、**最近一次扫描**置顶摘要（5 个计数，历史扫描不再逐条混排）、阈值默认折叠（摘要一行：启用状态 / 闲置下架天数 / 成功率门槛）、记录改为**紧凑表格行**（时间 / 动作 / 工具 / 一句变更摘要，详情点击才展开 before/after 与原始 JSON） |
+
+- **目录同步状态口径**：以 `stats.sources[]`（每个来源的 `last_synced_at` / `last_error` / `item_count`）为准；旧页面读取不存在的 `stats.last_sync`，导致「上次同步/上次错误」永远为空（本次修复）。
+- **提案边界**：A/B 档由规则引擎自动通过（B 进入观察期），C 档人工审批（审批动作在工作台收件箱），D 档直接拒绝；页面只做只读查询与「回滚安装」，回滚前二次确认。
+- **生命周期记录**：审计日志的 `before_data/after_data` 由前端结构化为「字段：值」（`90d_no_call` → 「90 天未调用」、成功率转百分比、扫描汇总拆成 5 个计数），未知字段可展开原始 JSON；执行扫描会真实下架/禁用工具，必须确认。
+- **前端单测**：`ui/src/admin/utils/tool-market-format.ts`（`latestSyncOf` / `changeEntries` / `sweepSummaryCounts`，`tool-market-format.spec.ts`）；相对时间统一走 `admin/utils/relative-time.ts`（与自进化观测共用）。

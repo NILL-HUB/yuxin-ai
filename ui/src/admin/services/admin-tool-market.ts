@@ -15,10 +15,36 @@ export const setToolCatalogStatus = (id: string, status: string) =>
 export const listCapabilityGaps = (params?: Record<string, unknown>) =>
   get<any>('/admin/capability-gaps', { params })
 
-/** 工具获取提案（历史查询；审批决议统一走管理员工作台收件箱） */
+/** 工具获取提案（PC 自进化审批页与移动端收件箱共用同一后端接口） */
+export interface ToolAcquisitionCandidate {
+  source?: string
+  action?: string
+  title?: string
+  external_id?: string
+}
+
+export interface ToolProposal {
+  id: string
+  status: string
+  gap_key: string
+  gap_descriptor: string
+  approval_tier: string
+  risk_level: string
+  decision_reason: string
+  selected_candidate: ToolAcquisitionCandidate
+  observation_until: number | null
+  observation_result: string
+  rollback_reason: string
+  created_at: number | null
+}
+
 export const listToolProposals = (params?: Record<string, unknown>) =>
   get<any>('/admin/tool-proposals', { params })
 export const getToolProposalStats = () => get<any>('/admin/tool-proposals/stats')
+export const approveToolProposal = (id: string) =>
+  post<any>(`/admin/tool-proposals/${id}/approve`, { body: {} })
+export const rejectToolProposal = (id: string, reason = '') =>
+  post<any>(`/admin/tool-proposals/${id}/reject`, { body: { reason } })
 export const rollbackToolProposal = (id: string, reason = 'manual') =>
   post<any>(`/admin/tool-proposals/${id}/rollback`, { body: { reason } })
 
