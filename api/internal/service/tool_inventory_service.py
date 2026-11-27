@@ -644,11 +644,23 @@ class ToolCandidateCollector:
 
         治理粒度：skill:{skill_package_id} 整体治理，每个 skill_package 作为一个候选，
         不展开内部 tool（细粒度 skill:{id}:{tool_name} 留给远期）。
-        SkillPackage 为系统级共享，无 account_id 字段，不做账号过滤。
+
+        可见范围：平台技能（owner 为空）+ **本人**涌现技能（`owner_account_id`）；
+        他人的个人技能不进候选池（个人技能只给本人/其发布 App 使用）。
         """
-        packages = self.session.query(SkillPackage).filter(
-            SkillPackage.enabled.is_(True),
-        ).all()
+        filters = [SkillPackage.enabled.is_(True)]
+        if account_id is not None:
+            from sqlalchemy import or_
+
+            filters.append(
+                or_(
+                    SkillPackage.owner_account_id.is_(None),
+                    SkillPackage.owner_account_id == account_id,
+                )
+            )
+        else:
+            filters.append(SkillPackage.owner_account_id.is_(None))
+        packages = self.session.query(SkillPackage).filter(*filters).all()
 
         result = []
         for package in packages:
