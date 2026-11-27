@@ -85,12 +85,19 @@ PY
 
 # compose 的 ${VAR} 插值只读 docker/.env（不是 api/.env）：
 # worker token 必须写这里，否则 browser/computer worker 会以「未配置」fail-fast 退出。
+# NEO4J_AUTH 也走 compose 插值（只读 docker/.env），漏了会用默认弱密码
+NEO4J_PASSWORD_VALUE="$(grep -E '^NEO4J_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
 cat > "$ROOT/docker/.env" <<DOCKERENV
 NGINX_DOMAIN_NAME=$DOMAIN
 IMAGE_VERSION=1.0.0
 BROWSER_AUTOMATION_TOKEN=$BROWSER_TOKEN
 COMPUTER_CONTROL_TOKEN=$COMPUTER_TOKEN
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=$NEO4J_PASSWORD_VALUE
 DOCKERENV
+
+# 桌面端更新源目录（nginx 挂载为 /desktop-updates）
+mkdir -p "$ROOT/desktop-updates"
 
 cat <<EOF
 

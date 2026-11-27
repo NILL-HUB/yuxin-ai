@@ -1,0 +1,199 @@
+# 生产部署手册（腾讯云 CVM + 域名 + HTTPS）
+
+本手册只描述**在云服务器上把本项目跑起来**的最短路径。所有步骤都基于仓库现有资产
+（`docker/docker-compose.yaml` + `docker-compose.api-prod.yaml` + `docker-compose.ui-prod.yaml`
++ `docker/nginx`），没有第二套编排。
+
+---
+
+## 0. 服务器规格建议
+
+| 项目 | 建议 | 说明 |
+|---|---|---|
+| CPU / 内存 | **≥ 4C / 8G** | 11 个容器（api/celery×2/beat/ui/nginx/db/redis/neo4j + 可选 worker）+ PG + Redis + Neo4j；2C4G 会在镜像构建与 Celery 并发时 OOM |
+| 磁盘 | ≥ 60G SSD | 镜像约 8-12G，PG/Neo4j 数据与上传文件持续增长 |
+| 系统 | Ubuntu 22.04 / 24.04 LTS | `bootstrap-server.sh` 按 Debian 系编写 |
+| 安全组 | 放行 **22 / 80 / 443** | 内部服务端口全部绑定 `127.0.0.1`，不需要对外 |
+
+> 腾讯云控制台的**安全组**与系统内 `ufw` 是两层，两者都要放行 80/443，否则域名打不开。
+
+---
+
+## 1. 上传代码
+
+推荐 `git clone`（便于后续更新）：
+
+```bash
+sudo mkdir -p /opt/openagent && sudo chown "$USER" /opt/openagent
+git clone <你的仓库地址> /opt/openagent
+cd /opt/openagent
+```
+
+无仓库时用 rsync 从开发机推送（**排除**本地 env 与数据卷）：
+
+```bash
+rsync -avz --exclude 'api/.env' --exclude 'docker/volumes' --exclude 'node_modules' --exclude 'ui/node_modules' \
+  ./ user@<服务器IP>:/opt/openagent/
+```
+
+---
+
+## 2. 生成生产配置
+
+```bash
+cd /opt/openagent
+sudo bash docker/production/gen-production-env.sh --domain your-domain.com --server-ip <公网IP>
+```
+
+该脚本会从 `api/.env.example` 复制并替换为**强随机值**：
+
+| 键 | 处理 |
+|---|---|
+| `JWT_SECRET_KEY` | 64 位十六进制随机 |
+| `POSTGRES_PASSWORD` | 40 位随机 |
+| `REDIS_PASSWORD` | 40 位随机 |
+| `BROWSER_AUTOMATION_TOKEN` / `COMPUTER_CONTROL_TOKEN` | 各 40 位随机（worker 空值会 fail-fast 拒绝启动） |
+| `MODEL_KEY_ENCRYPTION_KEY` | Fernet 密钥（44 字符 urlsafe base64）。**缺它会在启动迁移 `encrypt_historical_tool_credentials` 时直接抛错退出**（2026-11-27 实测）；该值同时用于运行时模型 KEY 加解密，**必须长期保持不变** |
+| `SERVICE_IP` | 你的公网 IP |
+| `VITE_API_PREFIX` | `/api`（生产由外层 nginx 同源代理，前端不直连 5001） |
+
+**仍需人工补的键**（模型/工具凭证按需）：`api/.env` 里各供应商 `*_API_KEY`、支付/邮件/短信配置等，
+也可部署后在管理后台对应板块配置（推荐，走 admin 而非 env）。
+
+脚本会**同时写入 `docker/.env`**（`NGINX_DOMAIN_NAME` / `IMAGE_VERSION` / 两个 worker token）。
+注意：compose 的 `${VAR}` 插值只读 `docker/.env`，**不是** `api/.env` —— 只写后者会导致
+`browser-worker` 以「BROWSER_AUTOMATION_TOKEN 未配置」fail-fast 退出（实测踩过）。
+
+如需手工覆盖域名：
+
+```bash
+# docker/.env 已由脚本生成，改域名直接编辑该文件
+sed -i 's/^NGINX_DOMAIN_NAME=.*/NGINX_DOMAIN_NAME=your-domain.com/' docker/.env
+docker restart llmops-nginx
+```
+
+---
+
+## 3. HTTPS 证书
+
+两种方式二选一。
+
+### A. 已有证书（腾讯云 SSL 申请或购买）
+
+放到 `docker/nginx/ssl/`，文件名与 `docker/nginx/entrypoint.sh` 的默认值一致（或用 `NGINX_SSL_*` 覆盖）：
+
+```bash
+mkdir -p docker/nginx/ssl
+# 将证书与私钥分别放为：
+#   docker/nginx/ssl/cert.pem
+#   docker/nginx/ssl/key.pem
+chmod 600 docker/nginx/ssl/key.pem
+```
+
+> 证书需包含**完整链**（服务器证书 + 中间证书），否则部分安卓/iOS 会报不受信任。
+
+### B. Let's Encrypt（免费，自动续期）
+
+```bash
+sudo apt-get install -y certbot
+sudo certbot certonly --standalone -d your-domain.com   # 需先停用 80 端口占用（或首次未启动 nginx）
+sudo cp /etc/letsencrypt/live/your-domain.com/fullchain.pem docker/nginx/ssl/cert.pem
+sudo cp /etc/letsencrypt/live/your-domain.com/privkey.pem   docker/nginx/ssl/key.pem
+```
+
+续期后需 `docker restart llmops-nginx`（可加到 cron）。
+
+---
+
+## 4. 部署
+
+```bash
+# 首次：初始化服务器（Docker、swap、防火墙、时区）
+sudo bash docker/production/bootstrap-server.sh
+
+# 构建 + 启动 + 健康检查 + 冒烟
+sudo bash docker/production/deploy.sh
+```
+
+冒烟通过会打印 `🎉 冒烟通过`，包括：API `/healthz`、nginx 首页、nginx `/api` 转发、
+6 个关键容器 `running`。
+
+后续更新：
+
+```bash
+git pull
+sudo bash docker/production/deploy.sh            # 重建并滚动重启
+sudo bash docker/production/deploy.sh --no-build # 仅重启（镜像未变）
+sudo bash docker/production/deploy.sh --smoke-only
+```
+
+---
+
+## 5. 域名解析
+
+在域名 DNS 添加 A 记录指向 CVM 公网 IP：
+
+| 主机记录 | 类型 | 值 |
+|---|---|---|
+| `@` | A | `<公网IP>` |
+| `www` | A | `<公网IP>`（可选） |
+
+解析生效后（`dig your-domain.com +short` 能看到 IP）再申请证书/访问。
+
+---
+
+## 6. 部署后必做
+
+1. **首次登录后台**：`https://your-domain.com/admin/login`，创建第一个管理员账号（若 seed 未初始化）。
+2. **改默认凭据**：任何 `admin/Root123456` 一类测试账号必须在生产改掉或禁用。
+3. **删测试数据**：本地那套 `QC-*` 测试数据不要带到生产（用干净库）。
+4. **模型/工具凭证**：走管理后台（`/admin/models`、`/admin/tools`、`/admin/public-ai-features`），
+   不要写进 env 后提交。
+5. **备份**：
+   ```bash
+   docker exec llmops-db pg_dump -U postgres llmops | gzip > backup-$(date +%F).sql.gz
+   ```
+   建议 cron 每日 + 保留 7 天。
+6. **监控**：`docker stats`、`docker logs -f llmops-api`；路由质量/工具诊断在 admin「观测中心」。
+
+---
+
+## 6.1 磁盘与内存预算（实测）
+
+| 项 | 实测占用 | 说明 |
+|---|---|---|
+| Docker 镜像 | **~9.3 GB** | api 4.9G（含 ffmpeg/fonts/Chromium 层）+ worker 2.52G + neo4j 1.05G + pgvector 657M + redis 174M + nginx 102M + ui 160M，`docker system df` 已按共享层去重 |
+| volumes | ~650 MB | neo4j 517M + PG 132M + redis/app 少量 |
+| 桌面更新源 | ~434 MB | `desktop-updates/` 里的安装包 |
+| 系统 | ~3.3 GB | Ubuntu 24.04 + Docker |
+| **40G 盘结论** | 用 ~24G，余 15G | 可跑，但上传素材/日志增长快，长期建议 80G+ |
+
+**swap 说明**：`bootstrap-server.sh` 在 <8G 内存时创建 **8G `/swapfile`（磁盘上的交换文件，不是物理内存）**。
+它是构建期与峰值余量，常态用量应接近 0（实测 4G 物理内存下 `Swap used = 0`）；若长期大量 swap，说明内存不足，应升配而不是依赖它。
+
+## 7. 常见问题
+
+| 现象 | 原因与处理 |
+|---|---|
+| 域名打不开、IP 能开 | 安全组未放行 80/443；或 DNS 未生效（`dig`） |
+| 改了 `api/.env` 或 `docker/.env` 却不生效 | **`docker restart` 不会重读 env**，必须 `docker compose up -d --force-recreate <服务>`（deploy.sh 已内置 `--force-recreate`）。实测踩过：域名仍 `localhost`、worker 报 token 未配置、`No such image: llmops-api:0.1.0` |
+| 构建报 `docker/volumes/db/data: permission denied` | `llmops-ui` 的构建上下文是仓库根，必须保证**根目录 `.dockerignore` 存在且含 `docker/volumes/`**（否则 PG 数据目录被当上下文，root 属主直接失败） |
+| 磁盘被占满后文件变空 | 40G 盘在磁盘 100% 时，`sed`/重定向会**静默写出 0 字节文件**（实测 `docker-compose.yaml`、`Dockerfile`、`docker/.env` 被清空）。留 ≥10G 余量；怀疑时 `wc -l` 校验关键文件 + `docker builder prune -af` |
+| 首页 502 | `llmops-ui` 或 `llmops-api` 未就绪；`docker ps` 看状态，`docker logs llmops-ui` |
+| `/api` 502 | UI 内部 nginx 上游缓存旧 IP；`docker restart llmops-ui`（脚本已内置，Docker 整体重启后需手动） |
+| 容器反复重启 | 多为 env 缺项 fail-fast：`docker logs <容器>` 会给出缺失键名 |
+| 构建 OOM | 内存 < 8G：`bootstrap-server.sh` 已加 4G swap；仍失败则先 `docker compose build llmops-api` 分批构建 |
+| 迁移没生效 | 迁移只在容器启动时跑一次：`docker restart llmops-api`；务必确认 `alembic_version` 与唯一 head 一致 |
+| `llmops-nginx` 状态 Created 未启动 | compose 依赖 `service_healthy` 未满足时只创建不启动；`docker start llmops-nginx` 即可（后续 up 会自动修正） |
+| browser-worker 反复退出（exit 1） | `docker logs llmops-browser-worker` 若报 token 未配置 → 说明只写了 `api/.env`，需在 `docker/.env` 补 `BROWSER_AUTOMATION_TOKEN` |
+| api 反复重启、日志停在 alembic | 多为迁移缺 env（如 `MODEL_KEY_ENCRYPTION_KEY`）；按报错补齐后重启，迁移会从断点继续 |
+| Celery 任务一直 queued | `docker logs llmops-celery`；Redis 满/连不上时先 `docker restart llmops-redis llmops-celery` |
+
+---
+
+## 8. 安全红线
+
+- `api/.env` 含全部密钥，**禁止**提交到 git、上传到工单/聊天、打进镜像。仓库 `.gitignore` 已忽略。
+- 云厂商 SecretId/SecretKey **不要**写进任何仓库文件或脚本；仅在部署机本地注入。
+- 生产必须 `APP_ENV=production` / `APP_DEBUG=0`（模板已默认），否则 dev 端点（`/openapi.json`、`/api-docs`）会暴露。
+- 若密钥曾以明文出现在聊天/文档/提交中，**视为已泄露并立即轮换**（腾讯云控制台 → 访问管理 → API 密钥管理）。

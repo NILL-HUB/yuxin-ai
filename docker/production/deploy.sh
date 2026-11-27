@@ -31,6 +31,8 @@ fail() { echo "❌ $*" >&2; exit 1; }
 ok() { echo "✅ $*"; }
 
 echo "== 0/6 前置检查 =="
+# 兜底：从 Windows 复制过来的 .sh 可能是 CRLF，Linux 下会报 `pipefail`
+find "$ROOT/docker" -name "*.sh" -type f -exec sed -i 's/$//' {} + 2>/dev/null || true
 [ -f "$ENV_FILE" ] || fail "缺少 api/.env（先跑 gen-production-env.sh）"
 command -v docker >/dev/null || fail "docker 未安装（先跑 bootstrap-server.sh）"
 docker compose version >/dev/null || fail "docker compose v2 不可用"
@@ -54,8 +56,10 @@ fi
 
 if [ "$SMOKE_ONLY" -eq 0 ]; then
   echo "== 2/6 启动全栈 =="
-  docker compose "${COMPOSE_ARGS[@]}" up -d
-  ok "容器已启动"
+  # 改过 api/.env 或 docker/.env 后必须重建容器：`docker restart` 不会重读 env，
+  # 表现为「域名还是 localhost / worker 说 token 未配置 / 镜像版本找不到」。
+  IMAGE_VERSION="${IMAGE_VERSION:-1.0.0}" docker compose "${COMPOSE_ARGS[@]}" up -d --force-recreate
+  ok "容器已（重建）启动"
 fi
 
 echo "== 3/6 等待 API 健康（最多 180s）=="

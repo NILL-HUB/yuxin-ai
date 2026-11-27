@@ -1,2 +1,4 @@
 * text=auto eol=lf
+# Shell scripts must be LF: CRLF breaks `set -o pipefail` on Linux and container entrypoints.
+*.sh text eol=lf
 graphify-out/graph.json merge=graphify
