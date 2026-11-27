@@ -54,6 +54,8 @@ DEFAULT_AGENT_METADATA = {
     "enabled": True,
     # 是否由指挥官自进化创建/维护（仅平台 App 使用；用户不可见）
     "evolution_managed": False,
+    # 由哪些涌现技能沉淀而来（只做 provenance/使用回传，不直接绑定 SkillPackage）
+    "source_skill_ids": [],
 }
 
 
@@ -110,6 +112,9 @@ def normalize_agent_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     normalized["enabled"] = _normalize_bool(normalized.get("enabled"), True)
     normalized["evolution_managed"] = _normalize_bool(
         normalized.get("evolution_managed"), False
+    )
+    normalized["source_skill_ids"] = _normalize_string_list(
+        normalized.get("source_skill_ids")
     )
     return normalized
 

@@ -284,14 +284,26 @@ class AgentEvolutionService(BaseService):
     def build_draft(
         self, cluster: RepeatedTaskCluster, *, account_id=None
     ) -> Optional[dict[str, Any]]:
-        """生成完整草稿；拼不齐时返回 None（不建空壳）。"""
+        """生成完整草稿；拼不齐时返回 None（不建空壳）。
+
+        若该任务签名已有 ACTIVE 的涌现技能，把技能模板作为“已验证流程”证据
+        注入草稿（Skill → App 闭环），并把 skill_id 记入 agent_metadata 供后续
+        使用回传；不直接把 Neo4j Skill 塞进 App.skills（那是 SkillPackage 域）。
+        """
         catalog = self._tool_catalog()
         knowledge_bases = self._platform_knowledge_bases()
+        skill_evidence = self._skill_evidence(account_id, cluster.signature)
         draft = self._llm_draft(
-            cluster, catalog, knowledge_bases, account_id=account_id
+            cluster,
+            catalog,
+            knowledge_bases,
+            account_id=account_id,
+            skill_evidence=skill_evidence,
         )
         if draft is None:
-            draft = self._fallback_draft(cluster, catalog)
+            draft = self._fallback_draft(
+                cluster, catalog, skill_evidence=skill_evidence
+            )
             if draft is not None:
                 draft["_draft_source"] = "fallback"
         else:
@@ -300,6 +312,34 @@ class AgentEvolutionService(BaseService):
             return None
         return draft
 
+    def _skill_evidence(
+        self, account_id, signature: str
+    ) -> Optional[dict[str, Any]]:
+        """按任务签名取该用户已验证（ACTIVE）的涌现技能。"""
+        if not account_id or not signature:
+            return None
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.service.memory.skill_emergence import SkillEmergence
+
+            owner_key = MemoryOwnerKey.for_user(account_id).to_key()
+            skill = SkillEmergence().find_active_skill_by_signature(
+                owner_key, signature
+            )
+            if skill is None:
+                return None
+            return {
+                "skill_id": skill.skill_id,
+                "name": skill.name,
+                "description": skill.description,
+                "template": skill.template,
+                "source_signature": skill.source_signature,
+                "use_count": int(skill.use_count or 0),
+            }
+        except Exception:
+            logger.warning("读取技能证据失败（跳过 Skill→App 增强）", exc_info=True)
+            return None
+
     def _llm_draft(
         self,
         cluster: RepeatedTaskCluster,
@@ -307,6 +347,7 @@ class AgentEvolutionService(BaseService):
         knowledge_bases: list[dict[str, str]],
         *,
         account_id=None,
+        skill_evidence: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         if not self._consume_llm_budget(account_id):
             return None
@@ -334,6 +375,9 @@ class AgentEvolutionService(BaseService):
                 ),
                 tool_catalog=json.dumps(catalog, ensure_ascii=False),
                 knowledge_bases=json.dumps(knowledge_bases, ensure_ascii=False),
+                skill_evidence=json.dumps(
+                    skill_evidence or {}, ensure_ascii=False, default=str
+                ),
             )
             if not prompt:
                 logger.warning("垂直 Agent 草稿 prompt 不存在 key=%s", PROMPT_KEY)
@@ -348,7 +392,13 @@ class AgentEvolutionService(BaseService):
             data = self._parse_json(str(raw or ""))
             if not data:
                 return None
-            return self._validate_draft(data, cluster, catalog, knowledge_bases)
+            return self._validate_draft(
+                data,
+                cluster,
+                catalog,
+                knowledge_bases,
+                skill_evidence=skill_evidence,
+            )
         except Exception:
             logger.info("垂直 Agent 草稿 LLM 不可用，使用确定性兜底", exc_info=True)
             return None
@@ -388,6 +438,8 @@ class AgentEvolutionService(BaseService):
         cluster: RepeatedTaskCluster,
         catalog: list[dict[str, Any]],
         knowledge_bases: list[dict[str, str]],
+        *,
+        skill_evidence: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         name = self._clean_name(str(data.get("name") or ""), cluster)
         prompt = str(data.get("preset_prompt") or "").strip()
@@ -444,14 +496,20 @@ class AgentEvolutionService(BaseService):
                     "routing_priority": 60,
                     "evolution_managed": True,
                     "enabled": True,
+                    "source_skill_ids": (
+                        [skill_evidence["skill_id"]] if skill_evidence else []
+                    ),
                 }
             ),
+            "skill_refs": [skill_evidence] if skill_evidence else [],
         }
 
     def _fallback_draft(
         self,
         cluster: RepeatedTaskCluster,
         catalog: list[dict[str, Any]],
+        *,
+        skill_evidence: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         name = self._clean_name("", cluster)
         tools = self._heuristic_tools(cluster, catalog)
@@ -463,6 +521,11 @@ class AgentEvolutionService(BaseService):
             "3. 按固定结构输出结果，便于用户直接使用；\n"
             "4. 完成后简要说明做了什么、结果在哪里。"
         )
+        if skill_evidence and str(skill_evidence.get("template") or "").strip():
+            preset_prompt += (
+                "\n\n已验证流程（来自用户重复任务，参数不明确时先向用户确认）：\n"
+                + str(skill_evidence["template"]).strip()[:1500]
+            )
         pool = self._pool_for(cluster)
         return {
             "name": name or "自动化任务助手",
@@ -481,8 +544,12 @@ class AgentEvolutionService(BaseService):
                     "routing_priority": 60,
                     "evolution_managed": True,
                     "enabled": True,
+                    "source_skill_ids": (
+                        [skill_evidence["skill_id"]] if skill_evidence else []
+                    ),
                 }
             ),
+            "skill_refs": [skill_evidence] if skill_evidence else [],
         }
 
     def _clean_name(self, name: str, cluster: RepeatedTaskCluster) -> str:

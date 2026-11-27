@@ -379,7 +379,40 @@ class TaskEpisodeService(BaseService):
         else:
             episode = self.create(TaskEpisode, **payload)
         self._record_capability_gap(episode)
+        self._bump_source_skill_usage(episode)
         return episode
+
+    def _bump_source_skill_usage(self, episode: TaskEpisode | None) -> None:
+        """App 执行 → 来源技能的真实使用计数（Skill ↔ App 闭环）。
+
+        只对由涌现技能沉淀的 App（agent_metadata.source_skill_ids 非空）生效；
+        计 Redis 实时 hash，由每小时 flush 合并到 Neo4j。失败静默，不影响任务。
+        """
+        if episode is None or episode.app_id is None:
+            return
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.entity.agent_entity import normalize_agent_metadata
+            from internal.model import App
+            from internal.service.memory.skill_emergence import SkillEmergence
+
+            app = self.db.session.get(App, episode.app_id)
+            if app is None:
+                return
+            skill_ids = normalize_agent_metadata(app.agent_metadata).get(
+                "source_skill_ids"
+            ) or []
+            if not skill_ids:
+                return
+            owner_key = MemoryOwnerKey.for_user(episode.account_id).to_key()
+            emergence = SkillEmergence()
+            for skill_id in skill_ids:
+                if str(skill_id).strip():
+                    emergence.bump_use(owner_key, str(skill_id))
+        except Exception:
+            logger.warning(
+                "App 来源技能使用计数失败 episode=%s", getattr(episode, "id", ""), exc_info=True
+            )
 
     def _record_capability_gap(self, episode: TaskEpisode | None) -> None:
         """把 `attribution=capability_gap` 的片段写成能力缺口事件（幂等）。

@@ -161,6 +161,7 @@
 | 提案审批 → 建 App | `AgentCreationProposalService.approve` | 管理员批准后创建并发布平台 App（`created_by_admin=审批人`），画像含 `evolution_managed=true` |
 | 存量 App 持续进化 | `AgentEvolutionService._evolve_existing` → `AppService.evolve_platform_agent` | 只进化 `evolution_managed` 的平台 App；样本比上次多 ≥3 且距上次 ≥3 天才触发；补丁覆盖 App 全部可配置面（workflow_id 除外）；质量门禁 + 版本回滚 |
 | 质量信号 | `QualityInsightService`（task_episodes / feedback / agent_health） | 提供失败归因、健康度与看板 |
+| 技能证据（2026-11-27） | `SkillEmergence.find_active_skill_by_signature` → `AgentEvolutionService.build_draft` | 同一 `task_signature` 的 ACTIVE 涌现技能作为「已验证流程」注入草稿；`agent_metadata.source_skill_ids` 记录来源，App 执行时回写技能使用；不直接绑定 `App.skills`（那是 SkillPackage 域） |
 
 ### 9.3 融合原则
 

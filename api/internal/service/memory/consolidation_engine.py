@@ -119,6 +119,9 @@ class ConsolidationEngine:
             (ConsolidationPhase.DIARY_ROLLUP.value, self._phase_diary_rollup),
             (ConsolidationPhase.REPEAT.value, self._phase_repeat_detection),
             (ConsolidationPhase.ATTRIBUTION.value, self._phase_failure_attribution),
+            # 技能先于 App 提案：App 草稿要消费本轮已验证技能（Skill→App 闭环）；
+            # 两者都以 TaskEpisode 为信号源，顺序调整不改变其它阶段语义。
+            (ConsolidationPhase.SKILL.value, self._phase5_skill_emergence),
             (ConsolidationPhase.AGENT_GAP.value, self._phase_agent_gap_proposal),
             (ConsolidationPhase.BEHAVIOR.value, self._phase_behavior_digest),
             (ConsolidationPhase.EXTRACT.value, self._phase1_episodic_to_semantic),
@@ -129,7 +132,6 @@ class ConsolidationEngine:
             (ConsolidationPhase.RESOLVE.value, self._phase2_conflict_detection),
             (ConsolidationPhase.TIER.value, self._phase3_weight_scan),
             (ConsolidationPhase.MERGE.value, self._phase4_redundancy_merge),
-            (ConsolidationPhase.SKILL.value, self._phase5_skill_emergence),
             (ConsolidationPhase.REPORT.value, self._phase6_stats_summary),
         ]
 

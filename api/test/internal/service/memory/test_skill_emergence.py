@@ -113,3 +113,156 @@ class TestSkillEmergenceScan:
     def test_find_existing_skill_without_driver(self):
         emergence = SkillEmergence(neo4j_driver=None)
         assert emergence._find_existing_skill("u1", "pattern") is None
+
+
+def test_scan_uses_task_episode_memories_and_sets_signature(monkeypatch):
+    """技能由 TaskEpisode 重复簇驱动：模板输入是任务片段，签名写回技能。"""
+    from internal.service.memory.skill_emergence import Skill, SkillEmergence
+
+    emergence = SkillEmergence()
+    pattern = {
+        "pattern": "整理运营周报并发送",
+        "count": 3,
+        "keys": ["m1", "m2", "m3"],
+        "memories": [
+            {"id": "m1", "content": "整理运营周报"},
+            {"id": "m2", "content": "整理运营周报"},
+            {"id": "m3", "content": "整理运营周报"},
+        ],
+    }
+    monkeypatch.setattr(
+        emergence, "_scan_high_frequency_patterns", lambda _owner: [pattern]
+    )
+    monkeypatch.setattr(emergence, "_get_seed_hints", lambda _owner: {})
+    monkeypatch.setattr(emergence, "_find_existing_skill", lambda *_args: None)
+    monkeypatch.setattr(
+        emergence,
+        "_extract_template",
+        lambda _memories: Skill(
+            skill_id="skill-weekly", name="运营周报", template="先收集数据再排版"
+        ),
+    )
+    saved = {}
+    monkeypatch.setattr(
+        emergence, "_persist_skill", lambda skill: saved.update(skill=skill)
+    )
+
+    result = emergence.scan_and_emerge(str(uuid4()))
+
+    assert len(result) == 1
+    assert result[0].source_signature == "整理运营周报并发送"
+    assert saved["skill"].source_signature == "整理运营周报并发送"
+    assert saved["skill"].source_memories == ["m1", "m2", "m3"]
+    assert saved["skill"].frequency == 3
+
+
+def test_update_skill_does_not_count_emergence_as_usage(monkeypatch):
+    """再次涌现只更新证据，不增加 use_count（真实使用由 bump_use 负责）。"""
+    from internal.service.memory.skill_emergence import Skill, SkillEmergence
+
+    emergence = SkillEmergence()
+    skill = Skill(
+        skill_id="s1",
+        name="周报",
+        user_id=str(uuid4()),
+        use_count=2,
+        frequency=1,
+        source_memories=["old"],
+    )
+    monkeypatch.setattr(emergence, "_persist_skill", lambda _skill: None)
+    monkeypatch.setattr(emergence, "_llm_update_judgment", lambda *_a, **_k: "keep")
+
+    updated = emergence._update_skill(
+        skill,
+        {
+            "frequency": 5,
+            "memory_ids": ["new-1", "new-2"],
+            "source_signature": "sig-1",
+        },
+        new_memories=[{"id": "new-1", "content": "x"}, {"id": "new-2", "content": "y"}],
+    )
+
+    assert updated is not None
+    assert updated.use_count == 2
+    assert updated.frequency == 5
+    assert updated.source_signature == "sig-1"
+    assert updated.source_memories == ["old", "new-1", "new-2"]
+
+
+def test_find_active_skill_by_signature_uses_source_signature():
+    from internal.entity.memory_owner_entity import MemoryOwnerKey
+    from internal.service.memory.skill_emergence import SkillEmergence
+
+    class _Session:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, cypher, params=None, **kwargs):
+            self.calls.append((cypher, params or kwargs))
+            return self
+
+        def single(self):
+            return {"s": {"id": "s1", "name": "周报", "user_id": str(uuid4()), "status": "active"}}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _Driver:
+        def __init__(self):
+            self.session_obj = _Session()
+
+        def session(self):
+            return self.session_obj
+
+    driver = _Driver()
+    emergence = SkillEmergence(neo4j_driver=driver)
+    owner = MemoryOwnerKey.for_user(uuid4()).to_key()
+
+    skill = emergence.find_active_skill_by_signature(owner, "sig-1")
+
+    assert skill is not None
+    assert skill.name == "周报"
+    cypher, params = driver.session_obj.calls[0]
+    assert "s.source_signature = $signature" in cypher
+    assert "s.status = 'active'" in cypher
+    assert params["signature"] == "sig-1"
+
+
+def test_curate_skills_scans_emerging_so_it_can_promote():
+    """治理必须覆盖 candidate/emerging，否则新技能永远停在 EMERGING。"""
+    from internal.service.memory.skill_emergence import SkillEmergence
+
+    class _Session:
+        def __init__(self, calls):
+            self.calls = calls
+
+        def run(self, cypher, params=None, **kwargs):
+            self.calls.append((cypher, params or {}))
+            return self
+
+        def __iter__(self):
+            return iter([])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _Driver:
+        def __init__(self):
+            self.calls = []
+
+        def session(self):
+            return _Session(self.calls)
+
+    driver = _Driver()
+    emergence = SkillEmergence(neo4j_driver=driver)
+
+    emergence.curate_skills(str(uuid4()))
+
+    cypher, _params = driver.calls[0]
+    assert "s.status IN ['candidate', 'emerging', 'active', 'stale']" in cypher

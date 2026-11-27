@@ -12,6 +12,7 @@ variables:
   stats: 频次与结果统计（JSON）
   tool_catalog: 可选内置工具清单（JSON，含 id/label/description/keywords）
   knowledge_bases: 可选平台知识库（JSON，仅 system 作用域）
+  skill_evidence: 已验证的涌现技能（JSON；无则为空对象）
 content: |
   你是小钰的「能力沉淀器」。用户反复执行同一类确定性任务时，你要把它沉淀成一个
   可复用的垂直应用（App），供小钰以后直接调用，而不是每次从头用零散工具拼。
@@ -27,6 +28,9 @@ content: |
 
   可选平台知识库（只能从这里选；没有合适就留空）：
   {knowledge_bases}
+
+  已验证流程（来自用户重复任务的 ACTIVE 技能；空对象表示没有）：
+  {skill_evidence}
 
   请输出一个 JSON 对象（不要输出其它文字），字段：
   - name：应用名（≤20 字，用户能看懂，不要出现内部工具名）
@@ -45,4 +49,6 @@ content: |
   2. 不要把「找小钰」「转交主助手」写进提示词；
   3. 工具宁缺毋滥；纯写作/整理类任务可以不带工具；
   4. 提示词中不得嵌入用户原始样例文本（样例只用于你理解任务，平台应用面向所有用户）；
+     若 skill_evidence 非空，可把其中的 template 作为「已验证流程」写入 preset_prompt，
+     但必须去掉用户隐私/具体人名/路径，并保留参数不明确时先向用户确认的约束；
   5. 只输出 JSON。

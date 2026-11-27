@@ -56,7 +56,7 @@ def test_llm_draft_reads_prompt_from_prompt_template(monkeypatch):
     """
     service = _service()
     service._consume_llm_budget = lambda _account_id: True
-    service._validate_draft = lambda data, cluster, catalog, kbs: data
+    service._validate_draft = lambda data, cluster, catalog, kbs, **kwargs: data
     captured = {}
 
     class _Model:

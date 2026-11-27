@@ -176,3 +176,88 @@ def test_canonical_tools_sorted_ids():
             {"provider_id": "a", "tool_id": "1"},
         ]
     ) == ["a:1", "b:2"]
+
+
+def test_validate_draft_carries_skill_provenance():
+    service = _service()
+    service._default_model_config = MagicMock(return_value={})
+    evidence = {
+        "skill_id": "skill-weekly",
+        "name": "运营周报",
+        "template": "先收集数据，再按固定结构输出",
+    }
+
+    draft = service._validate_draft(
+        {
+            "name": "周报助手",
+            "preset_prompt": "你是周报助手，负责整理运营数据并输出结构化周报。",
+            "tools": [],
+            "knowledge_base_ids": [],
+            "capabilities": ["周报"],
+            "task_types": ["report"],
+            "primary_pool": "office",
+            "model_tier": "2",
+        },
+        _cluster(),
+        [],
+        [],
+        skill_evidence=evidence,
+    )
+
+    assert draft is not None
+    assert draft["agent_metadata"]["source_skill_ids"] == ["skill-weekly"]
+    assert draft["skill_refs"] == [evidence]
+
+
+def test_fallback_draft_embeds_skill_template():
+    service = _service()
+    service._default_model_config = MagicMock(return_value={})
+    evidence = {
+        "skill_id": "skill-weekly",
+        "name": "运营周报",
+        "template": "步骤一：收集数据\n步骤二：输出周报",
+    }
+
+    draft = service._fallback_draft(_cluster(), [], skill_evidence=evidence)
+
+    assert draft is not None
+    assert "已验证流程" in draft["preset_prompt"]
+    assert "步骤一：收集数据" in draft["preset_prompt"]
+    assert draft["agent_metadata"]["source_skill_ids"] == ["skill-weekly"]
+
+
+def test_skill_evidence_reads_active_skill_by_signature(monkeypatch):
+    from internal.service.memory.skill_emergence import Skill, SkillEmergence
+
+    skill = Skill(
+        skill_id="skill-weekly",
+        name="运营周报",
+        template="先收集数据",
+        source_signature="sig-weekly",
+        status="active",
+    )
+    monkeypatch.setattr(
+        SkillEmergence,
+        "find_active_skill_by_signature",
+        lambda self, owner_key, signature: skill,
+    )
+    service = _service()
+
+    from uuid import uuid4
+
+    evidence = service._skill_evidence(uuid4(), "sig-weekly")
+
+    assert evidence is not None
+    assert evidence["skill_id"] == "skill-weekly"
+    assert evidence["template"] == "先收集数据"
+
+
+def test_agent_metadata_preserves_source_skill_ids():
+    from internal.entity.agent_entity import normalize_agent_metadata
+
+    metadata = normalize_agent_metadata(
+        {"source_skill_ids": ["skill-a", "skill-b"], "evolution_managed": True}
+    )
+
+    assert metadata["source_skill_ids"] == ["skill-a", "skill-b"]
+    assert metadata["evolution_managed"] is True

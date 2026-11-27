@@ -487,11 +487,12 @@ class DigestManager:
             cypher = f"""
             MATCH (s:Skill)
             WHERE {owner.neo4j_filter_condition("s")}
-              AND s.status = 'active'
+              AND s.status IN ['active', 'emerging']
               AND s.is_active <> false
             RETURN s.name AS name, s.description AS description,
                    s.use_count AS use_count
-            ORDER BY s.maturity DESC, s.use_count DESC
+            ORDER BY CASE s.status WHEN 'active' THEN 0 ELSE 1 END,
+                     s.maturity DESC, s.use_count DESC
             LIMIT $limit
             """
             tier0_max = settings.digest.skill_tier0_max_items
@@ -562,7 +563,8 @@ class DigestManager:
                 WHERE {owner.neo4j_filter_condition("s")}
                   AND s.status IN ['active', 'emerging']
                   AND s.name CONTAINS $skill_name
-                RETURN s.name AS name, s.description AS description,
+                RETURN s.id AS skill_id, s.name AS name,
+                       s.description AS description,
                        s.template AS template, s.parameters AS parameters,
                        s.use_count AS use_count, s.maturity AS maturity
                 LIMIT 1
@@ -574,7 +576,8 @@ class DigestManager:
                 WHERE {owner.neo4j_filter_condition("s")}
                   AND s.status IN ['active', 'emerging']
                   AND s.name CONTAINS $skill_name
-                RETURN s.name AS name, s.description AS description,
+                RETURN s.id AS skill_id, s.name AS name,
+                       s.description AS description,
                        s.template AS template, s.parameters AS parameters,
                        s.use_count AS use_count, s.maturity AS maturity,
                        s.source_memories AS source_memories
@@ -591,10 +594,28 @@ class DigestManager:
             if record is None:
                 return f"未找到名称包含 '{skill_name}' 的技能"
 
+            # 真实使用计数：只有 Agent 主动加载技能详情才算 use，Digest 曝光不算。
+            skill_id = str(record.get("skill_id") or "")
+            if skill_id:
+                try:
+                    from internal.service.memory.skill_emergence import SkillEmergence
+
+                    SkillEmergence(redis_client=self.redis_client).bump_use(
+                        owner_key, skill_id
+                    )
+                except Exception:
+                    logger.warning("get_skill_detail: bump_use 失败", exc_info=True)
+
             name = record.get("name", "")
             desc = record.get("description", "")
             template = record.get("template", "")
             parameters = record.get("parameters", [])
+            if isinstance(parameters, str):
+                # Neo4j 属性不支持 list[map]，SkillEmergence 以 JSON 字符串落库
+                try:
+                    parameters = json.loads(parameters)
+                except (ValueError, TypeError):
+                    parameters = []
             use_count = record.get("use_count", 0)
             maturity = record.get("maturity", 0.0)
 

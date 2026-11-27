@@ -359,17 +359,40 @@ class PostExecutionHook:
             existing = emergence._find_existing_skill(user_id, new_skill.name)
 
             if existing is not None:
-                # 4a. 基因3: 通过 bump_use 累加 Redis 实时计数（§8.7）
-                # 不调用 _update_skill 以避免 use_count 重复计数（_update_skill 已在
-                # scan_and_emerge 批量巩固路径中更新 use_count）。frequency/maturity
-                # 由 curate_skills 定期重算。flush 任务每小时合并 Redis → Neo4j。
-                emergence.bump_use(user_id, existing.skill_id)
+                # 命中已有技能：只更新证据/频次。真正“使用”由 Agent 加载技能
+                # （get_skill_detail）时 bump_use 计数，避免把“再次涌现”当使用。
+                signature = ""
+                try:
+                    from internal.service.task_episode_service import (
+                        normalize_task_signature,
+                    )
+
+                    signature = normalize_task_signature(query)
+                except Exception:
+                    logger.debug("即时技能：任务签名计算失败", exc_info=True)
+                emergence._update_skill(
+                    existing,
+                    {
+                        "frequency": 1,
+                        "memory_ids": [m.get("id", "") for m in memories],
+                        "source_signature": signature,
+                    },
+                    new_memories=memories,
+                )
                 logger.info(
-                    "即时技能涌现-bump_use: user=%s skill=%s",
+                    "即时技能涌现-更新证据: user=%s skill=%s",
                     user_id, existing.name,
                 )
             else:
-                # 4b. 创建新技能
+                # 4b: 创建新技能
+                try:
+                    from internal.service.task_episode_service import (
+                        normalize_task_signature,
+                    )
+
+                    new_skill.source_signature = normalize_task_signature(query)
+                except Exception:
+                    logger.debug("即时技能：任务签名计算失败", exc_info=True)
                 new_skill.user_id = user_id
                 new_skill.frequency = 1
                 new_skill.source_memories = [m.get("id", "") for m in memories]

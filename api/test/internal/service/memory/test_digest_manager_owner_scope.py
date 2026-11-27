@@ -104,11 +104,12 @@ USER_CASES = [
         """\
         MATCH (s:Skill)
         WHERE s.user_id = $user_id
-          AND s.status = 'active'
+          AND s.status IN ['active', 'emerging']
           AND s.is_active <> false
         RETURN s.name AS name, s.description AS description,
                s.use_count AS use_count
-        ORDER BY s.maturity DESC, s.use_count DESC
+        ORDER BY CASE s.status WHEN 'active' THEN 0 ELSE 1 END,
+                 s.maturity DESC, s.use_count DESC
         LIMIT $limit
         """,
     ),

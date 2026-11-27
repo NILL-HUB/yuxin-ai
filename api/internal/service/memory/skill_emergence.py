@@ -24,7 +24,7 @@ import json
 import logging
 import math
 from datetime import UTC, datetime
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
@@ -53,6 +53,9 @@ class Skill(BaseModel):
     maturity: float = 0.0
     use_count: int = 0
     frequency: int = 0
+    # 触发本技能的任务签名（TaskEpisode.task_signature）：技能 ↔ 重复任务 ↔ App 提案
+    # 的唯一关联键；即时涌现路径也会尽力回填。
+    source_signature: str = ""
     first_seen_at: Optional[datetime] = None
     last_used_at: Optional[datetime] = None
     last_updated_at: Optional[datetime] = None
@@ -74,6 +77,39 @@ SKILL_TRANSITIONS: dict[SkillStatus, list[SkillStatus]] = {
     SkillStatus.STALE: [SkillStatus.ACTIVE, SkillStatus.DEPRECATED],
     SkillStatus.DEPRECATED: [],
 }
+
+
+def _to_python_datetime(value: Any) -> Optional[datetime]:
+    """Neo4j DateTime → Python datetime（Pydantic 不接受 neo4j.time.DateTime）。"""
+    if value is None or isinstance(value, datetime):
+        return value
+    to_native = getattr(value, "to_native", None)
+    if callable(to_native):
+        try:
+            native = to_native()
+            if isinstance(native, datetime):
+                return native
+        except Exception:
+            pass
+    try:
+        return datetime.fromisoformat(str(value))
+    except (ValueError, TypeError):
+        return None
+
+
+def _parse_parameters(value: Any) -> list[dict]:
+    """还原 Neo4j 里的 parameters（JSON 字符串）；兼容空/异常值。"""
+    import json as _json
+
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, dict)]
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = _json.loads(value)
+        except (ValueError, TypeError):
+            return []
+        return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+    return []
 
 
 class SkillEmergence:
@@ -123,38 +159,51 @@ class SkillEmergence:
         results: list[Skill] = []
         for pattern in patterns:
             pattern_key = pattern.get("pattern", "")
-            frequency = pattern.get("count", 0)
-            memory_ids = pattern.get("keys", [])
+            frequency = int(pattern.get("count", 0) or 0)
+            memories = pattern.get("memories") or []
+            memory_ids = [
+                str(item.get("id") or "")
+                for item in memories
+                if str(item.get("id") or "").strip()
+            ]
 
-            # 检查已有技能
             existing = self._find_existing_skill(owner_key, pattern_key)
 
             if existing is not None:
-                # 增量更新
-                updated = self._update_skill(existing, {"frequency": frequency, "memory_ids": memory_ids})
+                # 同签名再次出现：只更新证据/频次，不把“再次涌现”当实际使用
+                updated = self._update_skill(
+                    existing,
+                    {
+                        "frequency": frequency,
+                        "memory_ids": memory_ids,
+                        "source_signature": pattern_key,
+                    },
+                    new_memories=memories,
+                )
                 if updated is not None:
                     results.append(updated)
-            else:
-                # 确定频次阈值：有 positive 种子提示 → 降为 1，否则用配置默认值（3）
-                min_freq = self._config.min_pattern_frequency
-                seed = self._match_seed_hint(seed_hints, pattern_key)
-                if seed and seed.get("polarity") == "positive":
-                    min_freq = 1
+                continue
 
-                if frequency >= min_freq:
-                    # 新技能提取（需行为验证：frequency >= min_freq）
-                    memories = self._fetch_memories(memory_ids, owner_key=owner_key)
-                    if memories:
-                        new_skill = self._extract_template(memories)
-                        if new_skill is not None:
-                            new_skill.user_id = owner_key
-                            new_skill.frequency = frequency
-                            new_skill.source_memories = memory_ids
-                            new_skill.first_seen_at = datetime.now(UTC)
-                            new_skill.last_updated_at = datetime.now(UTC)
-                            new_skill.status = self._transition_status(new_skill)
-                            self._persist_skill(new_skill)
-                            results.append(new_skill)
+            # 新技能阈值：positive 种子降为 1，否则沿用配置（默认 3）
+            min_freq = self._config.min_pattern_frequency
+            seed = self._match_seed_hint(seed_hints, pattern_key)
+            if seed and seed.get("polarity") == "positive":
+                min_freq = 1
+            if frequency < min_freq or not memories:
+                continue
+
+            new_skill = self._extract_template(memories)
+            if new_skill is None:
+                continue
+            new_skill.user_id = owner_key
+            new_skill.source_signature = pattern_key
+            new_skill.frequency = frequency
+            new_skill.source_memories = memory_ids
+            new_skill.first_seen_at = datetime.now(UTC)
+            new_skill.last_updated_at = datetime.now(UTC)
+            new_skill.status = self._transition_status(new_skill)
+            self._persist_skill(new_skill)
+            results.append(new_skill)
 
         MetricsCollector.update_skill_count(len(results))
         return results
@@ -274,50 +323,87 @@ class SkillEmergence:
     # =========================================================
 
     def _scan_high_frequency_patterns(self, owner_key: str) -> list[dict]:
-        """扫描高频行为模式（30 天内出现 ≥ min_pattern_frequency 次）。
+        """从重复任务片段（TaskEpisode）提取候选技能模式。
 
-        Args:
-            owner_key: 记忆主体键（用户主体为裸 UUID）
+        为什么不再按 `Episode.content` 完全相等分组（2026-11-27）：
+        自然语言摘要几乎不会逐字重复，旧实现长期返回空；而 TaskEpisode 的
+        `task_signature` 已经做了归一化，且与 App 自进化共用同一聚类口径。
+        技能只服务用户主体；admin 主体没有 account_id，直接返回空。
         """
-        driver = self._get_driver()
-        if driver is None:
+        owner = MemoryOwnerKey.parse(owner_key)
+        account_id = owner.owner_account_id
+        if account_id is None:
             return []
-
         try:
-            window_days = self._config.pattern_window_days
-            min_freq = self._config.min_pattern_frequency
+            from datetime import timedelta
 
-            owner = MemoryOwnerKey.parse(owner_key)
-            cypher = f"""
-            MATCH (e:Episode)
-            WHERE {owner.neo4j_filter_condition("e")}
-              AND e.created_at >= datetime() - duration({{days: $window_days}})
-            WITH e.content AS pattern, collect(e.id) AS eids
-            WHERE size(eids) >= $min_freq
-            RETURN pattern AS pattern, size(eids) AS count, eids AS keys
-            ORDER BY count DESC
-            LIMIT 20
-            """
+            from sqlalchemy import func
 
-            with driver.session() as session:
-                result = session.run(
-                    cypher,
-                    {
-                        "window_days": window_days,
-                        "min_freq": min_freq,
-                        **owner.neo4j_props(),
-                    },
+            from internal.extension.database_extension import db
+            from internal.model.task_episode import TaskEpisode
+
+            window_days = max(int(self._config.pattern_window_days), 1)
+            cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=window_days)
+            rows = (
+                db.session.query(
+                    TaskEpisode.task_signature,
+                    func.count().label("count"),
                 )
-                records = list(result)
-
-            return [
-                {
-                    "pattern": record.get("pattern", ""),
-                    "count": record.get("count", 0),
-                    "keys": record.get("keys", []),
-                }
-                for record in records
-            ]
+                .filter(
+                    TaskEpisode.account_id == account_id,
+                    TaskEpisode.created_at >= cutoff,
+                    TaskEpisode.task_signature != "",
+                )
+                .group_by(TaskEpisode.task_signature)
+                .having(func.count() >= 1)
+                .order_by(func.count().desc())
+                .limit(20)
+                .all()
+            )
+            patterns: list[dict] = []
+            for signature, count in rows:
+                signature_text = str(signature or "").strip()
+                if len(signature_text) < 4:
+                    continue
+                samples = (
+                    db.session.query(
+                        TaskEpisode.message_id,
+                        TaskEpisode.query_excerpt,
+                        TaskEpisode.tool_calls,
+                        TaskEpisode.created_at,
+                    )
+                    .filter(
+                        TaskEpisode.account_id == account_id,
+                        TaskEpisode.task_signature == signature_text,
+                        TaskEpisode.created_at >= cutoff,
+                    )
+                    .order_by(TaskEpisode.created_at.desc())
+                    .limit(10)
+                    .all()
+                )
+                memories = []
+                for message_id, excerpt, tool_calls, created_at in samples:
+                    content = str(excerpt or "").strip() or signature_text
+                    if tool_calls:
+                        content = f"{content}\n（本任务工具调用 {int(tool_calls)} 次）"
+                    memories.append(
+                        {
+                            "id": str(message_id or ""),
+                            "content": content,
+                            "created_at": created_at,
+                        }
+                    )
+                if not memories:
+                    continue
+                patterns.append(
+                    {
+                        "pattern": signature_text,
+                        "count": int(count or 0),
+                        "keys": [item["id"] for item in memories],
+                        "memories": memories,
+                    }
+                )
+            return patterns
         except Exception:
             logger.warning("_scan_high_frequency_patterns: 查询失败", exc_info=True)
             return []
@@ -342,7 +428,7 @@ class SkillEmergence:
             MATCH (s:Skill)
             WHERE {owner.neo4j_filter_condition("s")}
               AND s.status IN ['candidate', 'emerging', 'active']
-              AND s.name CONTAINS $pattern_key
+              AND (s.source_signature = $pattern_key OR s.name CONTAINS $pattern_key)
             RETURN s
             LIMIT 1
             """
@@ -361,6 +447,43 @@ class SkillEmergence:
             return self._node_to_skill(node)
         except Exception:
             logger.warning("_find_existing_skill: 查询失败", exc_info=True)
+            return None
+
+    def find_active_skill_by_signature(
+        self, owner_key: str, signature: str
+    ) -> Optional[Skill]:
+        """按任务签名取该主体已验证（ACTIVE）的技能；不存在返回 None。
+
+        App 自进化用它把“重复任务 + 已验证流程”合成完整草稿；只取 ACTIVE
+        避免把刚涌现、尚未验证的候选流程固化进平台 App。
+        """
+        signature_text = str(signature or "").strip()
+        if not signature_text:
+            return None
+        driver = self._get_driver()
+        if driver is None:
+            return None
+        try:
+            owner = MemoryOwnerKey.parse(owner_key)
+            cypher = f"""
+            MATCH (s:Skill)
+            WHERE {owner.neo4j_filter_condition("s")}
+              AND s.source_signature = $signature
+              AND s.status = 'active'
+              AND coalesce(s.is_active, true) <> false
+            RETURN s
+            LIMIT 1
+            """
+            with driver.session() as session:
+                record = session.run(
+                    cypher,
+                    {"signature": signature_text[:255], **owner.neo4j_props()},
+                ).single()
+            if record is None:
+                return None
+            return self._node_to_skill(record.get("s", {}))
+        except Exception:
+            logger.warning("find_active_skill_by_signature: 查询失败", exc_info=True)
             return None
 
     def _fetch_memories(
@@ -467,42 +590,56 @@ class SkillEmergence:
             logger.warning("_extract_template: LLM 提取失败", exc_info=True)
             return None
 
-    def _update_skill(self, existing: Skill, new_evidence: dict) -> Optional[Skill]:
-        """根据新证据增量更新已有技能。"""
+    def _update_skill(
+        self,
+        existing: Skill,
+        new_evidence: dict,
+        *,
+        new_memories: Optional[list[dict]] = None,
+    ) -> Optional[Skill]:
+        """根据新的重复任务证据增量更新已有技能。
+
+        注意：再次涌现 != 实际使用。``use_count`` 只由 ``bump_use``（真实加载/使用）
+        增加；这里仅刷新 frequency / 证据 / 成熟度，避免成熟度被巩固频率灌水。
+        """
         try:
-            # 更新 frequency（取 max）、use_count、时间戳
             new_freq = new_evidence.get("frequency", existing.frequency)
-            existing.frequency = max(existing.frequency, new_freq)
-            existing.use_count += 1
-            existing.last_used_at = datetime.now(UTC)
+            existing.frequency = max(existing.frequency, int(new_freq or 0))
             existing.last_updated_at = datetime.now(UTC)
 
-            # 重新计算 maturity
+            memory_ids = new_evidence.get("memory_ids", [])
+            if memory_ids:
+                existing.source_memories = list(
+                    dict.fromkeys([*(existing.source_memories or []), *memory_ids])
+                )[:20]
+            signature = str(new_evidence.get("source_signature") or "").strip()
+            if signature:
+                existing.source_signature = signature
+
             existing.maturity = self._compute_maturity(existing)
 
-            # 新记忆数 > 2 时调用 LLM 判定
-            new_memories = new_evidence.get("memory_ids", [])
-            if len(new_memories) > 2:
-                action = self._llm_update_judgment(existing, new_memories)
+            evidence_memories = new_memories
+            if evidence_memories is None and len(memory_ids) > 2:
+                evidence_memories = self._fetch_memories(memory_ids[:5])
+            if evidence_memories and len(evidence_memories) > 2:
+                action = self._llm_update_judgment(existing, memories=evidence_memories)
                 if action == "deprecate":
                     existing.status = SkillStatus.DEPRECATED
-                elif action == "update":
-                    # LLM 可能返回更新字段，此处简化处理
-                    pass
-                # keep: 不变
 
-            # 状态转移
             existing.status = self._transition_status(existing)
-
-            # 持久化
             self._persist_skill(existing)
-
             return existing
         except Exception:
             logger.warning("_update_skill: 更新失败", exc_info=True)
             return existing
 
-    def _llm_update_judgment(self, skill: Skill, new_memory_ids: list[str]) -> str:
+    def _llm_update_judgment(
+        self,
+        skill: Skill,
+        new_memory_ids: Optional[list[str]] = None,
+        *,
+        memories: Optional[list[dict]] = None,
+    ) -> str:
         """调用 LLM 判断技能更新操作（keep/update/deprecate）。"""
         try:
             from internal.service.language_model_service import LanguageModelService
@@ -511,7 +648,8 @@ class SkillEmergence:
                 LLMActivityTimeoutError,
             )
 
-            memories = self._fetch_memories(new_memory_ids[:5])
+            if memories is None:
+                memories = self._fetch_memories((new_memory_ids or [])[:5])
             new_evidence_text = "\n".join(f"- {m.get('content', '')}" for m in memories)
 
             from internal.service.system_prompt_library_service import SystemPromptLibraryService
@@ -634,6 +772,7 @@ class SkillEmergence:
                 s.maturity = $maturity,
                 s.use_count = $use_count,
                 s.frequency = $frequency,
+                s.source_signature = $source_signature,
                 s.first_seen_at = $first_seen_at,
                 s.last_used_at = $last_used_at,
                 s.last_updated_at = $last_updated_at,
@@ -649,11 +788,16 @@ class SkillEmergence:
                         "name": skill.name,
                         "description": skill.description,
                         "template": skill.template,
-                        "parameters": skill.parameters,
+                        # Neo4j 属性不支持 list[map]：parameters 以 JSON 字符串落库，
+                        # 读取时再还原；否则带参数的技能持久化会静默失败（22N01）。
+                        "parameters": json.dumps(
+                            skill.parameters or [], ensure_ascii=False
+                        ),
                         "status": skill.status.value,
                         "maturity": skill.maturity,
                         "use_count": skill.use_count,
                         "frequency": skill.frequency,
+                        "source_signature": skill.source_signature,
                         "first_seen_at": skill.first_seen_at,
                         "last_used_at": skill.last_used_at,
                         "last_updated_at": skill.last_updated_at,
@@ -692,15 +836,16 @@ class SkillEmergence:
                 name=node.get("name", ""),
                 description=node.get("description", ""),
                 template=node.get("template", ""),
-                parameters=node.get("parameters", []) or [],
                 user_id=owner.to_key(),
                 status=status,
                 maturity=float(node.get("maturity", 0.0)),
                 use_count=int(node.get("use_count", 0)),
                 frequency=int(node.get("frequency", 0)),
-                first_seen_at=node.get("first_seen_at"),
-                last_used_at=node.get("last_used_at"),
-                last_updated_at=node.get("last_updated_at"),
+                parameters=_parse_parameters(node.get("parameters")),
+                source_signature=str(node.get("source_signature") or ""),
+                first_seen_at=_to_python_datetime(node.get("first_seen_at")),
+                last_used_at=_to_python_datetime(node.get("last_used_at")),
+                last_updated_at=_to_python_datetime(node.get("last_updated_at")),
                 source_memories=node.get("source_memories", []) or [],
             )
         except Exception:
@@ -748,13 +893,14 @@ class SkillEmergence:
         if driver is None:
             return {"scanned": 0, "transitioned": 0, "deprecated": 0}
 
-        # 1. 查询所有 ACTIVE/STALE 技能
+        # 1. 查询所有未废弃技能（candidate/emerging 也必须进入治理，
+        #    否则新技能永远停在 EMERGING、无法升 ACTIVE 进入 Digest）
         try:
             owner = MemoryOwnerKey.parse(owner_key)
             cypher = f"""
             MATCH (s:Skill)
             WHERE {owner.neo4j_filter_condition("s")}
-              AND s.status IN ['active', 'stale']
+              AND s.status IN ['candidate', 'emerging', 'active', 'stale']
             RETURN s
             """
             with driver.session() as session:
@@ -827,11 +973,12 @@ class SkillEmergence:
         Args:
             owner_key: 记忆主体键（用户主体为裸 UUID）
         """
-        if not self._redis:
+        redis_client = self._get_redis()
+        if redis_client is None:
             return {}
         try:
             key = f"skill:stats:{owner_key}"
-            raw = self._redis.hgetall(key)
+            raw = redis_client.hgetall(key)
             if not raw:
                 return {}
             stats: dict[str, dict] = {}

@@ -214,3 +214,52 @@ def test_bump_use_sets_expiry():
     em.bump_use(str(uuid4()), "skill_x")
 
     assert calls.get("ttl", 0) > 0, "bump_use 必须对 skill:stats 设 TTL"
+
+
+def test_persist_skill_serializes_parameters_for_neo4j():
+    """Neo4j 属性不支持 list[map]：参数必须以 JSON 字符串落库。"""
+    from internal.service.memory.skill_emergence import Skill
+
+    driver = _Driver()
+    em = _emergence(driver=driver)
+
+    em._persist_skill(
+        Skill(
+            skill_id="skill_x",
+            name="周报",
+            user_id=str(uuid4()),
+            parameters=[{"name": "range", "type": "string"}],
+        )
+    )
+
+    _cypher, params = driver.calls[0]
+    assert isinstance(params["parameters"], str)
+    assert '"name": "range"' in params["parameters"]
+
+
+def test_node_to_skill_parses_json_parameters_and_neo4j_datetime():
+    """Neo4j 的 DateTime 与 JSON 参数必须还原，否则读取技能整体失败。"""
+    from datetime import UTC, datetime
+
+    from internal.service.memory.skill_emergence import SkillEmergence
+
+    class _Neo4jDateTime:
+        def to_native(self):
+            return datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
+
+    node = {
+        "id": "skill_x",
+        "name": "周报",
+        "user_id": str(uuid4()),
+        "parameters": '[{"name": "range", "type": "string"}]',
+        "first_seen_at": _Neo4jDateTime(),
+        "last_used_at": _Neo4jDateTime(),
+        "last_updated_at": _Neo4jDateTime(),
+    }
+
+    skill = SkillEmergence()._node_to_skill(node)
+
+    assert skill is not None
+    assert skill.parameters == [{"name": "range", "type": "string"}]
+    assert skill.first_seen_at is not None
+    assert skill.first_seen_at.year == 2026

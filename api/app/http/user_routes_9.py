@@ -1125,26 +1125,9 @@ def register_routes(quart_app):
 
         user_id = str(account.id)
 
-        redis_client = _flask_ext("redis")
-        if redis_client is not None:
-            try:
-                cached = await a._to_thread(redis_client.get, f"skill:pool:{user_id}")
-                if cached:
-                    cached_text = cached.decode("utf-8") if isinstance(cached, bytes) else cached
-                    if cached_text:
-                        skills = [
-                            {"name": line.strip("- ").strip(), "cached": True}
-                            for line in cached_text.split("\n")
-                            if line.strip()
-                        ]
-                        return a._ok(SkillListResp().dump({
-                            "user_id": user_id,
-                            "skills": skills,
-                            "total": len(skills),
-                        }))
-            except Exception:
-                pass
-
+        # 技能列表必须直接从 Neo4j 读取：``skill:pool:{owner}`` 是 Digest 的
+        # Tier0 文本缓存（"- 名称: 描述 (使用 N 次)"），把整行当技能名会丢
+        # status/maturity 并混入提示行。两种消费者不得共用同一缓存格式。
         driver = _flask_ext("neo4j")
         if driver is None:
             return a._ok(SkillListResp().dump({
@@ -1186,15 +1169,6 @@ def register_routes(quart_app):
                     "maturity": node.get("maturity", 0.0),
                     "use_count": node.get("use_count", 0),
                 })
-
-            if redis_client is not None:
-                try:
-                    cache_text = "\n".join(f"- {s['name']}" for s in skills)
-                    await a._to_thread(
-                        redis_client.setex, f"skill:pool:{user_id}", 300, cache_text
-                    )
-                except Exception:
-                    pass
 
             resp_data = SkillListResp().dump({
                 "user_id": user_id,

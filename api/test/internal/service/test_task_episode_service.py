@@ -631,3 +631,31 @@ def test_attribute_failures_returns_empty_without_samples(monkeypatch):
         "scanned": 0,
         "attributed": 0,
     }
+
+
+def test_bump_source_skill_usage_only_for_skill_backed_app(monkeypatch):
+    """App 执行 → 来源技能真实使用计数（Skill↔App 闭环）。"""
+    from internal.core.agent import tool_runtime  # noqa: F401 - keep runtime import shape
+    from internal.service.memory import skill_emergence
+
+    service, session = _service()
+    calls = []
+    monkeypatch.setattr(
+        skill_emergence.SkillEmergence,
+        "bump_use",
+        lambda self, owner_key, skill_id: calls.append((owner_key, skill_id)) or True,
+    )
+    app = SimpleNamespace(
+        agent_metadata={"source_skill_ids": ["skill-a", "skill-b"]}
+    )
+    session.get = lambda _model, _app_id: app
+    account_id = uuid4()
+
+    service._bump_source_skill_usage(
+        SimpleNamespace(
+            id=uuid4(), app_id=uuid4(), account_id=account_id
+        )
+    )
+
+    assert [skill_id for _owner, skill_id in calls] == ["skill-a", "skill-b"]
+    assert all(owner == str(account_id) for owner, _skill in calls)

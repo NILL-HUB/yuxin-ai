@@ -314,3 +314,49 @@ class TestDigestCacheVersion:
         payload = json_module.loads(stored[f"memory:digest:v2:{owner}"])
         assert payload["format_version"] == dm.DIGEST_FORMAT_VERSION == "v2"
         assert "# 用户记忆摘要" in payload["text"]
+
+
+def test_get_skill_detail_counts_real_use(monkeypatch):
+    """Agent 主动加载技能详情才算真实使用（Digest 曝光不算）。"""
+    from internal.service.memory import skill_emergence
+
+    calls = []
+
+    class _Session:
+        def run(self, _cypher, params=None, **kwargs):
+            self.params = params or kwargs
+            return self
+
+        def single(self):
+            return {
+                "skill_id": "skill-1",
+                "name": "周报",
+                "description": "整理周报",
+                "template": "步骤",
+                "parameters": "[]",
+                "use_count": 0,
+                "maturity": 0.5,
+            }
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _Driver:
+        def session(self):
+            return _Session()
+
+    monkeypatch.setattr(DigestManager, "_get_driver", lambda self: _Driver())
+    monkeypatch.setattr(
+        skill_emergence.SkillEmergence,
+        "bump_use",
+        lambda self, owner_key, skill_id: calls.append((owner_key, skill_id)) or True,
+    )
+    manager = DigestManager(redis_client=object())
+
+    result = manager.get_skill_detail(str(uuid4()), "周报", tier=1)
+
+    assert "技能: 周报" in result
+    assert calls and calls[0][1] == "skill-1"
