@@ -57,6 +57,8 @@ import pathlib
 import sys
 
 path, domain, server_ip, jwt, pg, redis_pw, browser_tok, computer_tok, model_key = sys.argv[1:10]
+import os as _os
+pg_user = _os.environ.get("PG_USER_FOR_URI", "postgres")
 p = pathlib.Path(path)
 lines = p.read_text(encoding="utf-8").splitlines()
 out, touched = [], []
@@ -70,6 +72,11 @@ replacements = {
     "SERVICE_IP": server_ip,
     # 生产由外层 nginx 同源代理 /api，前端不再直连 5001
     "VITE_API_PREFIX": "/api",
+    # URI 里的密码必须与 POSTGRES_PASSWORD 一致、host 用 compose 服务名：
+    # 曾有部署只改了 POSTGRES_PASSWORD，任何读 URI 的脚本都认证失败（2026-11-27 实测）
+    "SQLALCHEMY_DATABASE_URI": (
+        f"postgresql://{pg_user}:{pg}@llmops-db:5432/llmops?client_encoding=utf8"
+    ),
 }
 for line in lines:
     key = line.split("=", 1)[0] if "=" in line and not line.lstrip().startswith("#") else ""
