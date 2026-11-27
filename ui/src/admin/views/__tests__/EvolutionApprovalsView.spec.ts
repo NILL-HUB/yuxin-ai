@@ -39,6 +39,7 @@ const mountView = () =>
     global: {
       stubs: {
         'a-input': passthrough,
+        'a-select': passthrough,
         'a-spin': passthrough,
         'a-empty': passthrough,
         'a-pagination': passthrough,

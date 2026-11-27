@@ -77,6 +77,11 @@ const rejectReason = ref('')
 const rejectLoading = ref(false)
 const detailTarget = ref<Row | null>(null)
 
+const statusOptions = computed(() => [
+  { value: 'pending', label: t('admin.evolutionApprovals.statusPending') },
+  { value: 'all', label: t('admin.evolutionApprovals.statusAll') },
+])
+
 const canApproveAgent = computed(() => adminStore.hasPermission('app:update'))
 const canApproveTool = computed(() => adminStore.hasPermission('tool_governance:manage'))
 const canAct = (row: Row) =>
@@ -104,6 +109,10 @@ const draftTools = (raw: AgentCreationProposal) => {
 const draftKnowledgeBases = (raw: AgentCreationProposal) => {
   const ids = draftOf(raw).knowledge_base_ids
   return Array.isArray(ids) ? ids.length : 0
+}
+const draftSkillRefs = (raw: AgentCreationProposal) => {
+  const refs = draftOf(raw).skill_refs
+  return Array.isArray(refs) ? refs : []
 }
 
 const agentRows = computed<Row[]>(() =>
@@ -321,37 +330,34 @@ onMounted(() => {
       </div>
 
       <div class="toolbar">
-        <div class="filters">
-          <AppButton
-            v-for="option in (['all', 'agent', 'tool'] as TypeFilter[])"
-            :key="option"
-            :variant="typeFilter === option ? 'primary' : 'text'"
-            size="small"
-            @click="typeFilter = option"
-          >
-            {{
-              option === 'all'
-                ? t('admin.evolutionApprovals.typeAll')
-                : option === 'agent'
-                  ? t('admin.evolutionApprovals.typeAgent')
-                  : t('admin.evolutionApprovals.typeTool')
-            }}
-          </AppButton>
+        <div class="filter-group">
+          <span class="filter-label">{{ t('admin.evolutionApprovals.typeLabel') }}</span>
+          <div class="filters">
+            <AppButton
+              v-for="option in (['all', 'agent', 'tool'] as TypeFilter[])"
+              :key="option"
+              :variant="typeFilter === option ? 'primary' : 'text'"
+              size="small"
+              @click="typeFilter = option"
+            >
+              {{
+                option === 'all'
+                  ? t('admin.evolutionApprovals.typeAll')
+                  : option === 'agent'
+                    ? t('admin.evolutionApprovals.typeAgent')
+                    : t('admin.evolutionApprovals.typeTool')
+              }}
+            </AppButton>
+          </div>
         </div>
-        <div class="filters">
-          <AppButton
-            v-for="option in (['pending', 'all'] as StatusFilter[])"
-            :key="option"
-            :variant="statusFilter === option ? 'primary' : 'text'"
+        <div class="filter-group">
+          <span class="filter-label">{{ t('admin.evolutionApprovals.statusLabel') }}</span>
+          <a-select
+            v-model="statusFilter"
+            class="status-select"
+            :options="statusOptions"
             size="small"
-            @click="statusFilter = option"
-          >
-            {{
-              option === 'pending'
-                ? t('admin.evolutionApprovals.statusPending')
-                : t('admin.evolutionApprovals.statusAll')
-            }}
-          </AppButton>
+          />
         </div>
         <a-input
           v-model="keyword"
@@ -486,6 +492,18 @@ onMounted(() => {
               <dt>{{ t('admin.evolutionApprovals.toolCount', { count: draftTools(detailTarget.raw as AgentCreationProposal) }) }}</dt>
               <dd>{{ t('admin.evolutionApprovals.kbCount', { count: draftKnowledgeBases(detailTarget.raw as AgentCreationProposal) }) }}</dd>
             </div>
+            <div v-if="draftSkillRefs(detailTarget.raw as AgentCreationProposal).length">
+              <dt>{{ t('admin.evolutionApprovals.skillEvidence') }}</dt>
+              <dd>
+                <span
+                  v-for="ref in draftSkillRefs(detailTarget.raw as AgentCreationProposal)"
+                  :key="String(ref.skill_id || ref.name)"
+                  class="mr-2"
+                >
+                  {{ ref.name || ref.skill_id }}
+                </span>
+              </dd>
+            </div>
             <div>
               <dt>{{ t('admin.evolutionApprovals.similarAgents') }}</dt>
               <dd>{{ (detailTarget.raw as AgentCreationProposal).similar_agents?.length || 0 }}</dd>
@@ -574,10 +592,29 @@ onMounted(() => {
   gap: 12px;
 }
 
+.filter-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.filter-group + .filter-group {
+  padding-left: 16px;
+  border-left: 1px solid var(--aicss-border);
+}
+.filter-label {
+  flex: none;
+  font-size: 12px;
+  color: var(--aicss-muted);
+  white-space: nowrap;
+}
 .filters {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+.status-select {
+  width: 132px;
 }
 
 .search {
