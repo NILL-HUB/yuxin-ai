@@ -1025,6 +1025,17 @@ class RepresentationRepulsion:
 8. 技能池
 灵感来源： procedural memory（程序性记忆）— 通过重复练习形成的自动化技能模式。
 
+> **技能与 Skills 同源（2026-11-28）**：涌现技能除了 Neo4j `Skill` 节点外，同步写入
+> `skill_package`（`executor_type=prompt`，`source_key=emerged:{account_id}:{signature}`），
+> 正文为模板 + 参数 + 所需工具。`owner_account_id` 非空 = **个人技能**：
+> - 只有本人能在技能列表/详情中看到并绑定到自己的 App（用户端接口按「平台 + 本人」过滤）；
+> - 其他账号看不到、也不能直接调用；
+> - 本人把绑定该技能的 App 发布到广场后，**他人调用 App 时按 skill_id 加载正文注入**
+>   （运行时 `_hydrate_skill_bindings`，不校验归属），即通过「用户分身/已发布 App」间接使用。
+>
+> 其他修复：LLM 提取失败时用规则兜底模板（不再静默无技能）；成熟度频次权重 0.4→0.5
+> （高频任务可达 ACTIVE）；App 运行时补正文修复了「绑定 prompt 技能却注入为空」的断链。
+
 ### 8.1 SkillEmergence 完整 Python 实现
 
 ```python
