@@ -1196,6 +1196,9 @@ class AssistantAgentService(BaseService):
                 yield from self._write_memory_from_conversation(
                     account, req.query.data, answer_to_persist, conversation.id, invoke_from,
                     str(message.id),
+                    image_urls=list(
+                        getattr(getattr(req, "image_urls", None), "data", []) or []
+                    ),
                 )
         except Exception:
             logger.warning("direct_answer 真流式执行失败", exc_info=True)
@@ -1537,6 +1540,9 @@ class AssistantAgentService(BaseService):
                     account, req.query.data, collected_answer, conversation.id,
                     (invoke_from or ""),
                     str(message.id),
+                    image_urls=list(
+                        getattr(getattr(req, "image_urls", None), "data", []) or []
+                    ),
                 )
         except Exception as e:
             logger.warning("单智能体经协调器执行失败: %s", e, exc_info=True)
@@ -1763,6 +1769,9 @@ class AssistantAgentService(BaseService):
                     account, req.query.data, collected_answer, conversation.id,
                     (invoke_from or ""),
                     str(message.id),
+                    image_urls=list(
+                        getattr(getattr(req, "image_urls", None), "data", []) or []
+                    ),
                 )
         except Exception as e:
             logger.warning("多智能体经协调器执行失败: %s", e, exc_info=True)
@@ -2297,6 +2306,7 @@ class AssistantAgentService(BaseService):
     def _write_memory_from_conversation(
         self, account, query, ai_response, conversation_id, invoke_from: str = "",
         message_id: str = "",
+        image_urls: list[str] | None = None,
     ):
         """对话后自动写入记忆，无需用户确认。降级时跳过。
 
@@ -2322,16 +2332,21 @@ class AssistantAgentService(BaseService):
                 # 此前是裸 `Thread(daemon=True)`：进程重启即丢、LLM 429 无重试、
                 # 线程数无上限。账号/子会话校验与技能涌现钩子已随任务一起迁移
                 # （见 internal/task/memory_write_tasks.py），此处只负责派发。
+                is_schedule = str(invoke_from or "") == InvokeFrom.SCHEDULE.value
                 MemoryWriteDispatcher.enqueue_user(
                     account_id=str(account.id),
                     query=query,
                     ai_response=ai_response,
                     conversation_id=str(conversation_id),
-                    allow_long_term=(
-                        str(invoke_from or "") != InvokeFrom.SCHEDULE.value
-                    ),
+                    allow_long_term=not is_schedule,
                     message_id=str(message_id or ""),
                     invoke_from=str(invoke_from or ""),
+                    # 来源与置信：用户对话=明确陈述 0.9；定时/后台=系统观察 0.7
+                    source_kind=(
+                        "system_observation" if is_schedule else "user_message"
+                    ),
+                    fact_confidence=0.7 if is_schedule else 0.9,
+                    image_urls=list(image_urls or []),
                 )
         except Exception:
             logger.warning("记忆写入调度失败，不影响主流程", exc_info=True)
@@ -5710,14 +5725,15 @@ class AssistantAgentService(BaseService):
 
         @tool("create_app", args_schema=CreateAppInput)
         def create_app(name: str, description: str) -> str:
-            """仅当用户明确要求你创建/新建/生成/搭建一个新的Agent或应用时，才调用此工具。不要将其用于普通问答，不要用于“请使用某个智能体回答”这类场景，也不要因为一时未检索到合适的公共Agent就自动创建新应用。"""
-            # 1.调用celery异步任务在后端创建应用
+            """仅当用户明确要求你创建/新建/生成/搭建一个新的分身、Agent 或应用时，才调用此工具。不要将其用于普通问答，不要用于“请使用某个智能体回答”这类场景，也不要因为一时未检索到合适的公共Agent就自动创建新应用。"""
+            # 1.调用celery异步任务在后端创建应用与分身草稿
             auto_create_app.delay(name, description, account_id)
 
             # 2.返回成功提示
             return (
-                "已调用后端异步任务创建Agent应用，并自动生成开场白和开场建议问题。"
-                f"\n应用名称: {name}\n应用描述: {description}"
+                "已开始创建分身草稿，并自动生成开场白和开场建议问题。"
+                f"\n名称: {name}\n描述: {description}"
+                "\n完成后会出现在「我的应用 → 我的分身」，可以试跑、修改并提交审核。"
             )
 
         return create_app

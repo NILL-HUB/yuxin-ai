@@ -46,6 +46,18 @@ from internal.service.memory.metrics import MetricsCollector, observe_latency
 
 logger = logging.getLogger(__name__)
 
+
+def _event_created_from(event, default: str = "memory_system") -> str:
+    """来源归一：把事件 metadata 的 source_kind 映射到 user_memory.created_from。
+
+    旧数据/缺省事件仍回退 memory_system，避免读路径按来源过滤时丢历史行。
+    """
+    try:
+        return str((getattr(event, "metadata", None) or {}).get("source_kind") or default)
+    except Exception:
+        return default
+
+
 def _is_noise_entity(entity: dict) -> bool:
     """实体是否属于"角色/指代噪音"（对话角色、通用指代、括号注解形态）。
 
@@ -498,7 +510,7 @@ class LedgerWriter:
                 "session_id": event.session_id,
                 "source": event.source.value if event.source else None,
                 "event_id": str(event.event_id),
-                "created_from": "memory_system",
+                "created_from": _event_created_from(event),
                 "sensitivity": sensitivity,
                 "sensitivity_types": list(sensitivity_types or []),
                 "importance": importance,
@@ -729,7 +741,7 @@ class LedgerWriter:
                     "session_id": event.session_id,
                     "source": event.source.value if event.source else None,
                     "event_id": str(event.event_id),
-                    "created_from": "memory_system",
+                    "created_from": _event_created_from(event),
                     "sensitivity": sensitivity,
                     "sensitivity_types": list(sensitivity_types or []),
                     **(
@@ -831,7 +843,7 @@ class LedgerWriter:
                             "digest_kind": result.get("digest_kind") or digest_kind,
                             "period_start": result.get("period_start") or period_start,
                             "period_end": result.get("period_end") or period_end,
-                            "created_from": "memory_system",
+                            "created_from": _event_created_from(event),
                             "owner": (owner_key or MemoryOwnerKey.for_user(event.user_id)).to_key(),
                         },
                     )
@@ -913,7 +925,7 @@ class LedgerWriter:
                 "session_id": event.session_id,
                 "source": event.source.value if event.source else None,
                 "event_id": str(event.event_id),
-                "created_from": "memory_system",
+                "created_from": _event_created_from(event),
                 "owner": owner_key_obj.to_key(),
             }
             row = UserMemory(
@@ -928,7 +940,7 @@ class LedgerWriter:
                 content=content,
                 embedding_node_id=node_id or "",
                 scope="user_memory",
-                created_from="memory_system",
+                created_from=_event_created_from(event),
                 metadata_=payload,
             )
             self.db.session.add(row)

@@ -1935,6 +1935,9 @@ class MemoryRetriever:
             # 同等相关性下，情绪强/目标相关/高新颖的记忆更容易被召回；
             # 上限 +15%，只做排序微调，不改变主题相关性过滤。
             attention = self._attention_boost(result.metadata)
+            # 来源置信（用户明确陈述 > 工具/系统观察 > 模型推断）：
+            # 与显著性同一层级，只做 ±5% 排序微调，不绕过相关性过滤。
+            confidence = self._source_confidence_factor(result.metadata)
             # 时间衰减是「新鲜度加成」而非「相关性惩罚」（2026-11-06 实测）：
             # 纯乘性 `hybrid * decay` 会把两个月前的记忆压到 0.02（余弦 0.52 ×
             # exp(-0.05×60)≈0.05），低于 min_score 0.20 后被整条丢弃——
@@ -1942,7 +1945,7 @@ class MemoryRetriever:
             # 改为保底 50%：老记忆最多降一半，排序仍体现新鲜度，但不会因时间
             # 被排除出召回。层级（hot/warm/cold）仍由 RetentionPolicy 独立计算。
             freshness = 0.5 + 0.5 * decay
-            final_score = hybrid * freshness * attention
+            final_score = hybrid * freshness * attention * confidence
 
             scored_result = RetrievalResult(
                 memory_id=result.memory_id,
@@ -2644,6 +2647,21 @@ class MemoryRetriever:
             salience = 0.0
         salience = max(0.0, min(1.0, salience))
         return 1.0 + 0.15 * salience
+
+    @staticmethod
+    def _source_confidence_factor(metadata: Optional[dict]) -> float:
+        """来源置信度微调（0.95–1.05）。
+
+        读取写入时落库的 ``fact_confidence``（0-1）：
+        用户明确陈述 0.9 / 工具结果 0.8 / 系统观察 0.7 / 模型推断 0.6。
+        缺失按 0.8 处理，保证历史数据行为等价。
+        """
+        try:
+            conf = float((metadata or {}).get("fact_confidence", 0.8))
+        except (TypeError, ValueError):
+            conf = 0.8
+        conf = max(0.0, min(1.0, conf))
+        return 0.95 + 0.1 * conf
 
     def _time_decay(
         self,

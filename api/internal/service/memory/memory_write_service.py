@@ -118,6 +118,9 @@ class MemoryWriteService:
         conversation_id: str,
         *,
         allow_long_term: bool = True,
+        source_kind: str = "user_message",
+        fact_confidence: float = 0.9,
+        image_urls: list[str] | None = None,
     ) -> Optional[dict[str, Any]]:
         """从对话内容构建 MemoryEvent 并写入。
 
@@ -172,16 +175,27 @@ class MemoryWriteService:
             return None
 
         content = f"User: {query}\nAssistant: {ai_response}"
+        event_source = {
+            "system_observation": EventSource.SYSTEM_OBSERVATION,
+            "agent_action": EventSource.AGENT_ACTION,
+            "external_feed": EventSource.EXTERNAL_FEED,
+        }.get(str(source_kind or ""), EventSource.USER_MESSAGE)
         event = MemoryEvent(
             event_id=uuid4(),
             timestamp=datetime.now(UTC),
-            source=EventSource.USER_MESSAGE,
+            source=event_source,
             content=content,
             context_messages=[],
             metadata={
                 "query": query,
                 "answer": ai_response,
                 "conversation_id": conversation_id,
+                # 来源 / 置信 / 多模态：随事件落图节点与 PG 投影 metadata
+                "source_kind": str(source_kind or "user_message"),
+                "fact_confidence": float(fact_confidence),
+                "image_urls": list(image_urls or []),
+                "image_captions": list(captions),
+                "valid_from": datetime.now(UTC).isoformat(),
             },
             session_id=str(conversation_id),
             user_id=str(account.id),

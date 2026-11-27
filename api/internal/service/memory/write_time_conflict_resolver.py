@@ -481,10 +481,15 @@ class WriteTimeConflictResolver:
             db.session.execute(
                 _text(
                     "UPDATE user_memory SET status = 'deprecated', "
+                    "metadata = jsonb_set(coalesce(metadata, '{}'::jsonb), "
+                    "'{valid_to}', to_jsonb(CAST(:valid_to AS text))), "
                     "updated_at = CURRENT_TIMESTAMP(0) "
                     "WHERE embedding_node_id = :node_id AND status = 'active'"
                 ),
-                {"node_id": node_id},
+                {
+                    "node_id": node_id,
+                    "valid_to": datetime.now(UTC).isoformat(),
+                },
             )
             db.session.commit()
         except Exception:

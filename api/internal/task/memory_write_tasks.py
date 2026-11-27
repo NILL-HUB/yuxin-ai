@@ -43,6 +43,9 @@ def _invoke_write(**kwargs) -> dict:
             ai_response=kwargs["ai_response"],
             conversation_id=kwargs["conversation_id"],
             allow_long_term=kwargs.get("allow_long_term", True),
+            source_kind=str(kwargs.get("source_kind") or "user_message"),
+            fact_confidence=float(kwargs.get("fact_confidence", 0.9)),
+            image_urls=list(kwargs.get("image_urls") or []),
         )
     return service.write_admin_conversation(
         admin_user_id=kwargs["admin_user_id"],

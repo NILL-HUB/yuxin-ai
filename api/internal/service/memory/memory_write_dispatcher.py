@@ -41,6 +41,9 @@ class MemoryWriteDispatcher:
         allow_long_term: bool = True,
         message_id: str = "",
         invoke_from: str = "",
+        source_kind: str = "user_message",
+        fact_confidence: float = 0.9,
+        image_urls: list[str] | None = None,
     ) -> str | None:
         """用户端（首页助手 / WebApp）对话结束后写记忆。
 
@@ -63,6 +66,9 @@ class MemoryWriteDispatcher:
                 "allow_long_term": bool(allow_long_term),
                 "message_id": str(message_id or ""),
                 "invoke_from": str(invoke_from or ""),
+                "source_kind": str(source_kind or "user_message"),
+                "fact_confidence": float(fact_confidence),
+                "image_urls": list(image_urls or []),
             }
         )
 
