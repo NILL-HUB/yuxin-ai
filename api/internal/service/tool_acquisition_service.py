@@ -76,6 +76,23 @@ def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def _split_skill_frontmatter(text: str) -> tuple[dict, str]:
+    """拆分魔搭 SKILL.md 的 YAML frontmatter（name/description）与正文。"""
+    import yaml
+
+    raw = str(text or "")
+    if not raw.startswith("---"):
+        return {}, raw
+    parts = raw.split("---", 2)
+    if len(parts) < 3:
+        return {}, raw
+    try:
+        meta = yaml.safe_load(parts[1]) or {}
+    except Exception:
+        meta = {}
+    return (meta if isinstance(meta, dict) else {}), parts[2].lstrip("\n")
+
+
 def normalize_gap_key(text: str) -> str:
     """能力描述归一化：小写、去标点、压缩空白、截断 512。
 
@@ -369,8 +386,14 @@ class ToolAcquisitionService:
         local = self._search_local_disabled(keywords)
         candidates.extend(local)
 
-        # L1：已审目录
+        # L1：已收录目录
         catalog_candidates = self._search_catalog(keywords)
+
+        # L1.2：魔搭按需检索（MCP + Skills）。目录无命中才触发，命中即收录为目录项
+        # （status=discovered），供审批后装配；外部 API 失败降级为空，不阻断提案。
+        if not catalog_candidates:
+            catalog_candidates = self._search_modelscope(keywords)
+
         # L1.5：**自动开源探测**（不依赖人工点按钮）。
         # 用户决策：能收录就收录；开源本地候选排在远端目录候选之前。
         open_source_candidates = self._search_open_source(keywords)
@@ -618,29 +641,81 @@ class ToolAcquisitionService:
         scored = [(row, _score(row)) for row in rows]
         scored = [item for item in scored if item[1][0] + item[1][1] + item[1][2] > 0]
         scored.sort(key=lambda item: item[1], reverse=True)
-        return [
-            {
-                "source": "catalog",
-                "action": "install_mcp",
-                "catalog_id": str(row.id),
-                "external_id": row.external_id,
-                "title": row.title or row.name or row.external_id,
-                "description": row.description or "",
-                "transport_kind": row.transport_kind,
-                "transport_spec": row.transport_spec or {},
-                "open_source": bool((row.transport_spec or {}).get("packages"))
-                or bool(row.repository_url),
-                "preferred_policy": (
-                    "local" if (row.transport_spec or {}).get("packages") else "remote"
-                ),
-                "risk_hints": {
-                    **(row.risk_hints or {}),
-                    # 本地收录=平台内执行：档位评估必须知道（决定 B 档观察期）
-                    "local_execution": bool((row.transport_spec or {}).get("packages")),
-                },
-            }
-            for row, _score_value in scored[:8]
-        ]
+        return [self._catalog_candidate(row) for row, _score_value in scored[:8]]
+
+    @staticmethod
+    def _catalog_candidate(row) -> dict:
+        """目录行（ORM 行或序列化 dict）→ 获取提案候选。
+
+        MCP 走 ``install_mcp``，Skill 走 ``install_skill``；两种类型共用目录与审批链。
+        """
+
+        def _get(key: str, default=None):
+            if isinstance(row, dict):
+                return row.get(key, default)
+            return getattr(row, key, default)
+
+        kind = _get("kind") or "mcp"
+        spec = _get("transport_spec") or {}
+        has_packages = bool(spec.get("packages"))
+        return {
+            "source": "catalog",
+            "kind": kind,
+            "action": "install_skill" if kind == "skill" else "install_mcp",
+            "catalog_id": _get("id") if isinstance(row, dict) else str(_get("id")),
+            "external_id": _get("external_id"),
+            "title": _get("title") or _get("name") or _get("external_id"),
+            "description": _get("description") or "",
+            "transport_kind": _get("transport_kind") or "",
+            "transport_spec": spec,
+            "open_source": has_packages or bool(_get("repository_url")),
+            "preferred_policy": "local" if has_packages else "remote",
+            "risk_hints": {
+                **(_get("risk_hints") or {}),
+                # 本地收录=平台内执行：档位评估必须知道（决定 B 档观察期）
+                "local_execution": has_packages,
+            },
+        }
+
+    def _search_modelscope(self, keywords: list[str]) -> list[dict]:
+        """魔搭按需检索：MCP + Skills 各取前 2 条，收录为目录项后返回候选。
+
+        只在目录（已收录条目）无命中时调用；外部接口失败/超时降级为空，
+        不阻断缺口记录与提案（每日聚合任务仍会兜底）。
+        """
+        if not keywords:
+            return []
+        query = " ".join(keywords[:3]).strip()
+        if not query:
+            return []
+        try:
+            from internal.service.external_tool_search_service import (
+                ExternalToolSearchService,
+            )
+            from internal.service.tool_catalog_service import ToolCatalogService
+
+            search = ExternalToolSearchService()
+            catalog = ToolCatalogService(self.session)
+        except Exception:
+            logger.debug("魔搭按需检索初始化失败，跳过", exc_info=True)
+            return []
+
+        candidates: list[dict] = []
+        for kind in ("mcp", "skill"):
+            try:
+                entries = search.search(kind=kind, query=query, page=1, page_size=5)
+            except Exception:
+                logger.debug("魔搭检索失败 kind=%s query=%s", kind, query, exc_info=True)
+                continue
+            if not entries:
+                continue
+            try:
+                imported = catalog.import_entries(entries[:2], status="discovered")
+            except Exception:
+                logger.warning("魔搭检索结果收录失败 kind=%s", kind, exc_info=True)
+                continue
+            candidates.extend(self._catalog_candidate(row) for row in imported)
+        return candidates
 
     def assess_tier(self, candidate: dict | None) -> tuple[str, str, str]:
         """规则引擎定档。LLM 不参与结论。
@@ -673,6 +748,12 @@ class ToolAcquisitionService:
                 TIER_MANUAL,
                 "medium",
                 "目录仅提供参考信息（无直连 endpoint），安装方式需人工确认",
+            )
+        if candidate.get("kind") == "skill" or action == "install_skill":
+            return (
+                TIER_MANUAL,
+                "medium",
+                "Skill 属提示词/脚本能力（可能含可执行脚本），需人工确认后装配",
             )
         if requires_credentials:
             return TIER_MANUAL, "high", "需要凭证/授权，必须人工确认密钥来源"
@@ -735,6 +816,8 @@ class ToolAcquisitionService:
             self._enable_existing(proposal, candidate)
         elif action == "install_mcp":
             self._install_mcp(proposal, candidate)
+        elif action == "install_skill":
+            self._install_skill(proposal, candidate)
         elif action == "install_local_package":
             self._install_local_package(proposal, candidate)
         else:
@@ -820,6 +903,123 @@ class ToolAcquisitionService:
             source_url=catalog_row.repository_url or "",
             remotes=remotes if decision.get("policy") == "local" else [],
             catalog_row=catalog_row,
+        )
+
+    def _install_skill(
+        self, proposal: ToolAcquisitionProposal, candidate: dict
+    ) -> None:
+        """魔搭 Skill 装配：clone 仓库 → SKILL.md → prompt 型 SkillPackage。
+
+        **只装配提示词内容，不执行仓库里的脚本**（含脚本时在目录 risk_hints 标注，
+        提案理由由人工审阅）；后续如要沙箱执行，另行接入 scf 与信任审核。
+        """
+        catalog_id = candidate.get("catalog_id")
+        catalog_row = (
+            self.session.query(ToolSourceCatalog)
+            .filter(ToolSourceCatalog.id == UUID(str(catalog_id)))
+            .one_or_none()
+        )
+        if catalog_row is None:
+            raise ValueError("目录项不存在")
+        spec = catalog_row.transport_spec or {}
+        git_url = str(spec.get("git_url") or "").strip()
+        path = str(spec.get("path") or "").strip()
+        name = str(spec.get("name") or "").strip()
+        source_key = f"modelscope:skill:{path}:{name}"[:128]
+
+        existing = (
+            self.session.query(SkillPackage)
+            .filter(SkillPackage.source_key == source_key)
+            .one_or_none()
+        )
+        if existing is None:
+            readme, readme_name, readme_desc, has_scripts = self._fetch_modelscope_skill(
+                path, name, git_url
+            )
+            from internal.extension.database_extension import db as _db
+            from internal.service.skill_service import SkillService
+
+            SkillService(_db).create_skill_package_for_admin(
+                {
+                    "source_key": source_key,
+                    "name": (readme_name or name or catalog_row.name)[:128],
+                    "label": (catalog_row.title or catalog_row.name or name)[:128],
+                    "description": (readme_desc or catalog_row.description or "")[:2000],
+                    "category": "魔搭",
+                    "executor_type": "prompt",
+                    "enabled": True,
+                    "readme": readme,
+                }
+            )
+            existing = (
+                self.session.query(SkillPackage)
+                .filter(SkillPackage.source_key == source_key)
+                .one_or_none()
+            )
+            risk_hints = dict(catalog_row.risk_hints or {})
+            risk_hints["has_scripts"] = bool(has_scripts)
+            catalog_row.risk_hints = risk_hints
+        if existing is None:
+            raise ValueError("Skill 装配失败：SkillPackage 未落库")
+
+        catalog_row.status = "installed"
+        catalog_row.installed_provider_id = str(existing.id)
+        self.session.commit()
+
+    @staticmethod
+    def _fetch_modelscope_skill(
+        path: str, name: str, git_url: str = ""
+    ) -> tuple[str, str, str, bool | None]:
+        """取魔搭 Skill 的 SKILL.md：优先详情接口（API 容器无 git，不依赖 clone）。
+
+        返回 ``(正文, name, description, has_scripts)``；``has_scripts`` 为 None 表示
+        无法从详情判断（脚本是否执行由人工审核，首版一律不执行）。
+        """
+        from internal.service.external_tool_search_service import (
+            ExternalToolSearchService,
+        )
+
+        detail = ExternalToolSearchService().fetch_skill_readme(path, name)
+        text = str(detail.get("ReadMeContent") or "").strip()
+        if text:
+            meta, body = _split_skill_frontmatter(text)
+            return (
+                body or text,
+                str(meta.get("name") or detail.get("DisplayName") or detail.get("Name") or ""),
+                str(meta.get("description") or detail.get("Description") or ""),
+                None,
+            )
+
+        # 详情无正文时的兜底：开发机可 clone 仓库读 SKILL.md；容器无 git 则转人工
+        if not git_url:
+            raise ValueError("魔搭 Skill 详情缺少 SKILL.md 正文，且无仓库地址可拉取")
+        import tempfile
+        from pathlib import Path
+
+        from internal.lib.process_runner import run_command
+
+        with tempfile.TemporaryDirectory(prefix="modelscope-skill-") as tmp:
+            result = run_command(
+                ["git", "clone", "--depth", "1", git_url, tmp],
+                timeout=90,
+            )
+            if result.returncode != 0:
+                raise ValueError(f"Skill 仓库拉取失败：{(result.stderr or '')[:300]}")
+            skill_file = Path(tmp) / "SKILL.md"
+            if not skill_file.exists():
+                raise ValueError("Skill 仓库缺少 SKILL.md")
+            text = skill_file.read_text(encoding="utf-8", errors="ignore")
+            has_scripts = any(
+                p.is_file() and p.suffix.lower() in {".py", ".sh", ".js", ".ts", ".ps1"}
+                for p in Path(tmp).rglob("*")
+                if ".git" not in p.parts
+            )
+        meta, body = _split_skill_frontmatter(text)
+        return (
+            body or text,
+            str(meta.get("name") or ""),
+            str(meta.get("description") or ""),
+            has_scripts,
         )
 
     def _install_local_package(

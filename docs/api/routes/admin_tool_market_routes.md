@@ -8,13 +8,15 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/admin_tool_market_routes.py`
-- 路由数：15
-- 鉴权分布：admin(rbac) 15
+- 路由数：17
+- 鉴权分布：admin(rbac) 17
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
 | GET | `/admin/capability-gaps` | admin(rbac) | query(days:int, min_count:int, limit:int) | {list} | — |
-| GET | `/admin/tool-catalog` | admin(rbac) | query(current_page:int, page_size:int, keyword:?, source:?, status:?, transport_kind:?) | unknown | — |
+| GET | `/admin/tool-catalog` | admin(rbac) | query(current_page:int, page_size:int, keyword:?, source:?, status:?, transport_kind:?, kind:?) | unknown | — |
+| POST | `/admin/tool-catalog/modelscope/import` | admin(rbac) | body(items:?, auto_propose:?) | {imported, proposals} | 收录检索结果（人工勾选）：写入目录为 approved，可选立即发起获取提案 |
+| POST | `/admin/tool-catalog/modelscope/search` | admin(rbac) | body(query:?, kind:?, page:?, page_size:?) | {kind, list} | 按关键词检索魔搭（MCP / Skills），只返回预览，不落库 |
 | GET | `/admin/tool-catalog/stats` | admin(rbac) | — | unknown | — |
 | POST | `/admin/tool-catalog/sync` | admin(rbac) | body(sources:?, max_pages:?) | unknown | — |
 | POST | `/admin/tool-catalog/{catalog_id}/status` | admin(rbac) | path(catalog_id:str!); body(status:?) | unknown | — |

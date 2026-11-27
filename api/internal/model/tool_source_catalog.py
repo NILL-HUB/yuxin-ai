@@ -37,13 +37,18 @@ class ToolSourceCatalog(Base):
         PrimaryKeyConstraint("id", name="pk_tool_source_catalog_id"),
         UniqueConstraint("source", "external_id", name="uq_tool_source_catalog_source_external"),
         Index("tool_source_catalog_status_idx", "status"),
+        Index("tool_source_catalog_kind_idx", "kind"),
         Index("tool_source_catalog_name_idx", "name"),
         Index("tool_source_catalog_fetched_idx", "fetched_at"),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
-    # 来源标识：mcp_registry / smithery / mcphub / manual / vendor_official
+    # 来源标识：mcp_registry / smithery / modelscope / manual / vendor_official
     source = Column(String(64), nullable=False)
+    # 工具类型：mcp / skill（Skills 与 MCP 共用目录与获取提案审批链）
+    kind = Column(
+        String(32), nullable=False, server_default=text("'mcp'::character varying")
+    )
     # 源内唯一标识（官方 registry 是命名空间化的 server name）
     external_id = Column(String(512), nullable=False)
     name = Column(String(256), nullable=False, server_default=text("''::character varying"))

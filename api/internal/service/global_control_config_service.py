@@ -173,10 +173,11 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "usage_warmup_days": 14,
         "sweep_dry_run": False,
     },
-    # 外部工具目录源开关（2026-11-07 多源聚合）：官方 Registry 默认开、
-    # Smithery 因条款未确认默认关；单次同步页数上限防止误拉全量。
+    # 外部工具目录源开关（2026-11-27 调整）：官方 Registry / Smithery 全量英文条目
+    # 无法人工评估，默认全部关闭；改为运行时从魔搭按需检索 MCP + Skills（见
+    # ExternalToolSearchService）。需要全量索引时仍可在 admin 重新开启。
     "tool_catalog": {
-        "mcp_registry_enabled": True,
+        "mcp_registry_enabled": False,
         "smithery_enabled": False,
         "sync_page_limit": 200,
     },

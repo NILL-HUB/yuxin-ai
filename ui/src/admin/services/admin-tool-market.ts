@@ -11,6 +11,27 @@ export const syncToolCatalog = (maxPages?: number) =>
 export const setToolCatalogStatus = (id: string, status: string) =>
   post<any>(`/admin/tool-catalog/${id}/status`, { body: { status } })
 
+/** 魔搭按需检索（MCP / Skills）：只返回预览，收录走 import */
+export const searchModelScopeTools = (payload: {
+  kind: 'mcp' | 'skill'
+  query: string
+  page?: number
+  page_size?: number
+}) =>
+  post<{ data?: { list?: unknown[]; kind?: string } }>(
+    '/admin/tool-catalog/modelscope/search',
+    { body: payload },
+  )
+/** 收录勾选的检索结果（写入目录 approved）；auto_propose 时立即发起获取提案 */
+export const importModelScopeTools = (payload: {
+  items: Array<Record<string, unknown>>
+  auto_propose?: boolean
+}) =>
+  post<{ data?: { imported?: unknown[]; proposals?: unknown[] } }>(
+    '/admin/tool-catalog/modelscope/import',
+    { body: payload },
+  )
+
 /** 能力缺口簇 */
 export const listCapabilityGaps = (params?: Record<string, unknown>) =>
   get<any>('/admin/capability-gaps', { params })

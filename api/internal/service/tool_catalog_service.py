@@ -236,10 +236,10 @@ class ToolCatalogService:
 
             cfg = GlobalControlConfigService.get_tool_catalog()
         except Exception:
-            logger.warning("tool_catalog 配置读取失败，仅启用官方 Registry", exc_info=True)
-            cfg = {"mcp_registry_enabled": True, "smithery_enabled": False}
+            logger.warning("tool_catalog 配置读取失败，不启用任何全量目录源", exc_info=True)
+            cfg = {"mcp_registry_enabled": False, "smithery_enabled": False}
         sources = []
-        if bool(cfg.get("mcp_registry_enabled", True)):
+        if bool(cfg.get("mcp_registry_enabled", False)):
             sources.append(MCP_REGISTRY_SOURCE)
         if bool(cfg.get("smithery_enabled", False)):
             sources.append(SMITHERY_SOURCE)
@@ -330,6 +330,7 @@ class ToolCatalogService:
         values = {
             "id": uuid4(),
             "source": source,
+            "kind": str(entry.get("kind") or "mcp")[:32],
             "external_id": external_id,
             "name": str(entry.get("name") or external_id)[:256],
             "title": str(entry.get("title") or "")[:256],
@@ -402,6 +403,7 @@ class ToolCatalogService:
         source: str = "",
         status: str = "",
         transport_kind: str = "",
+        kind: str = "",
     ) -> dict[str, Any]:
         current_page = max(int(current_page or 1), 1)
         page_size = max(min(int(page_size or 20), 100), 1)
@@ -423,6 +425,8 @@ class ToolCatalogService:
             query = query.filter(ToolSourceCatalog.status == status)
         if transport_kind:
             query = query.filter(ToolSourceCatalog.transport_kind == transport_kind)
+        if kind:
+            query = query.filter(ToolSourceCatalog.kind == kind)
         total = query.count()
         rows = (
             query.order_by(ToolSourceCatalog.last_seen_at.desc())
@@ -499,11 +503,89 @@ class ToolCatalogService:
             logger.warning("目录状态变更审计失败", exc_info=True)
         return self.serialize(row)
 
+    def import_entries(
+        self,
+        entries: list[dict[str, Any]],
+        *,
+        status: str = "discovered",
+    ) -> list[dict[str, Any]]:
+        """收录外部检索结果（魔搭 MCP / Skills）到目录。
+
+        - 只接受 ``source == "modelscope"`` 的归一化结果（ExternalToolSearchService）；
+        - 重复收录按 ``(source, external_id)`` 更新元数据，**不覆盖已有状态**
+          （人工通过/拒绝的结论不会被再次收录改掉）；
+        - 返回落库后的目录行（含 catalog id），供获取提案引用。
+        """
+        if status not in {"discovered", "approved", "rejected"}:
+            raise ValueError("非法状态")
+        imported: list[dict[str, Any]] = []
+        for entry in entries or []:
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("source") or "").strip() != "modelscope":
+                continue
+            external_id = str(entry.get("external_id") or "").strip()
+            if not external_id:
+                continue
+            values = {
+                "id": uuid4(),
+                "source": "modelscope",
+                "kind": str(entry.get("kind") or "mcp")[:32],
+                "external_id": external_id,
+                "name": str(entry.get("name") or external_id)[:256],
+                "title": str(entry.get("title") or "")[:256],
+                "description": str(entry.get("description") or ""),
+                "transport_kind": str(entry.get("transport_kind") or "")[:32],
+                "transport_spec": entry.get("transport_spec") or {},
+                "repository_url": str(entry.get("source_url") or "")[:512],
+                "version": str(entry.get("version") or "")[:64],
+                "is_latest": True,
+                "publisher_verified": False,
+                "publisher_name": "",
+                "risk_hints": entry.get("risk_hints") or {},
+                "license_note": str(entry.get("license") or "")[:2000],
+                "status": status,
+                "last_seen_at": _utcnow_naive(),
+                "fetched_at": _utcnow_naive(),
+            }
+            statement = pg_insert(ToolSourceCatalog).values(**values)
+            statement = statement.on_conflict_do_update(
+                constraint="uq_tool_source_catalog_source_external",
+                set_={
+                    "kind": statement.excluded.kind,
+                    "name": statement.excluded.name,
+                    "title": statement.excluded.title,
+                    "description": statement.excluded.description,
+                    "transport_kind": statement.excluded.transport_kind,
+                    "transport_spec": statement.excluded.transport_spec,
+                    "repository_url": statement.excluded.repository_url,
+                    "risk_hints": statement.excluded.risk_hints,
+                    "license_note": statement.excluded.license_note,
+                    "last_seen_at": statement.excluded.last_seen_at,
+                    "fetched_at": statement.excluded.fetched_at,
+                    "updated_at": _utcnow_naive(),
+                },
+            )
+            self.session.execute(statement)
+            row = (
+                self.session.query(ToolSourceCatalog)
+                .filter(
+                    ToolSourceCatalog.source == "modelscope",
+                    ToolSourceCatalog.external_id == external_id,
+                )
+                .one_or_none()
+            )
+            if row is not None:
+                imported.append(self.serialize(row))
+        self.session.commit()
+        return imported
+
     @staticmethod
     def serialize(row: ToolSourceCatalog) -> dict[str, Any]:
         return {
             "id": str(row.id),
             "source": row.source,
+            "kind": row.kind or "mcp",
             "external_id": row.external_id,
             "name": row.name or "",
             "title": row.title or "",

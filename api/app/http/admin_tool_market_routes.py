@@ -41,6 +41,7 @@ def register_routes(quart_app):
             source=request.args.get("source") or "",
             status=request.args.get("status") or "",
             transport_kind=request.args.get("transport_kind") or "",
+            kind=request.args.get("kind") or "",
         )
         return a._ok(result)
 
@@ -71,6 +72,68 @@ def register_routes(quart_app):
             max_pages=max_pages,
         )
         return a._ok(result)
+
+    @quart_app.post("/admin/tool-catalog/modelscope/search")
+    async def admin_tool_catalog_modelscope_search():
+        """按关键词检索魔搭（MCP / Skills），只返回预览，不落库。"""
+        from app.http import asgi_app as a
+        from internal.service.external_tool_search_service import (
+            ExternalToolSearchService,
+        )
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        kind = str(payload.get("kind") or "mcp").strip().lower()
+        query = str(payload.get("query") or "").strip()
+        if kind not in {"mcp", "skill"}:
+            return a._json_resp(code="validate_error", message="kind 必须为 mcp/skill", status=400)
+        if not query:
+            return a._json_resp(code="validate_error", message="query 不能为空", status=400)
+        try:
+            results = await a._to_thread(
+                a._get_service(ExternalToolSearchService).search,
+                kind=kind,
+                query=query,
+                page=int(payload.get("page") or 1),
+                page_size=int(payload.get("page_size") or 10),
+            )
+        except ValueError as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
+        return a._ok({"list": results, "kind": kind})
+
+    @quart_app.post("/admin/tool-catalog/modelscope/import")
+    async def admin_tool_catalog_modelscope_import():
+        """收录检索结果（人工勾选）：写入目录为 approved，可选立即发起获取提案。"""
+        from app.http import asgi_app as a
+        from internal.service.tool_acquisition_service import ToolAcquisitionService
+        from internal.service.tool_catalog_service import ToolCatalogService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        items = payload.get("items") if isinstance(payload.get("items"), list) else []
+        if not items:
+            return a._json_resp(code="validate_error", message="items 不能为空", status=400)
+        imported = await a._to_thread(
+            a._get_service(ToolCatalogService).import_entries,
+            items,
+            status="approved",
+        )
+        proposals: list[dict] = []
+        if bool(payload.get("auto_propose")):
+            acquisition = a._get_service(ToolAcquisitionService)
+            for row in imported:
+                try:
+                    result = await a._to_thread(
+                        acquisition.create_proposal,
+                        gap_key=row.get("external_id") or row.get("id"),
+                        gap_descriptor=(
+                            f"{row.get('title') or ''} {row.get('description') or ''}"
+                        )[:1000],
+                        evidence={"source": "admin_import", "catalog_id": row.get("id")},
+                        auto_decide=True,
+                    )
+                    proposals.append(result)
+                except Exception as exc:  # 单条失败不影响其它收录
+                    proposals.append({"status": "error", "error": str(exc)[:300]})
+        return a._ok({"imported": imported, "proposals": proposals})
 
     @quart_app.post("/admin/tool-catalog/<uuid:catalog_id>/status")
     async def admin_tool_catalog_status(catalog_id):

@@ -2891,3 +2891,15 @@ revision 覆盖历史轮次）。
 - **提案边界**：A/B 档由规则引擎自动通过（B 进入观察期），C 档人工审批（审批动作在工作台收件箱），D 档直接拒绝；页面只做只读查询与「回滚安装」，回滚前二次确认。
 - **生命周期记录**：审计日志的 `before_data/after_data` 由前端结构化为「字段：值」（`90d_no_call` → 「90 天未调用」、成功率转百分比、扫描汇总拆成 5 个计数），未知字段可展开原始 JSON；执行扫描会真实下架/禁用工具，必须确认。
 - **前端单测**：`ui/src/admin/utils/tool-market-format.ts`（`latestSyncOf` / `changeEntries` / `sweepSummaryCounts`，`tool-market-format.spec.ts`）；相对时间统一走 `admin/utils/relative-time.ts`（与自进化观测共用）。
+
+### 按需收录：魔搭 MCP + Skills（2026-11-27 二次调整）
+
+**背景**：官方 MCP Registry 全量条目（本机 26,207 条）几乎全是英文，无法人工评估。改为默认不囤全量、需要时从魔搭按需检索 MCP 与 Skills，人工收录后走同一套获取提案审批装配。
+
+- **数据清理**：迁移 `u1f2a3b4c5d6` 定向删除 `source IN ('mcp_registry','smithery')` 的目录与同步游标；`DEFAULT_CONFIGS["tool_catalog"]` 两个源默认 false。适配器与 `POST /admin/tool-catalog/sync` 保留，需要全量时可重新开启。
+- **目录模型**：`tool_source_catalog` 增加 `kind`（`mcp` / `skill`，默认 `mcp`），Skills 与 MCP 共用目录、状态机与审批链；`external_id` 前缀区分（`modelscope:mcp:{Id}` / `modelscope:skill:{Path}/{Name}`）。
+- **检索服务**：`ExternalToolSearchService`（`kind=mcp|skill`）——魔搭 MCP `PUT /api/v1/dolphin/mcpServers`、Skills `PUT /api/v1/dolphin/skills`；MCP 归一化 `ChineseName/AbstractCN/Hosted/DeployedUrl/EnvSchema`，Skill 归一化 `DisplayName/Description/L1/git_url`；单次 8s 超时、进程内 TTL 缓存 30 分钟、失败降级为空（不阻断提案）。
+- **管理端入口**：`POST /admin/tool-catalog/modelscope/search`（预览，不落库）、`POST /admin/tool-catalog/modelscope/import`（勾选收录为 `approved`，可选 `auto_propose` 立即发起提案）；前端工具目录页「从魔搭搜索」弹窗（全部 / MCP / Skill 筛选、中文名/描述/分类/许可证/下载量、`含脚本` 风险标记）。
+- **运行时按需检索**：`ToolAcquisitionService._search_candidates` 在目录（`discovered/approved`）无命中时触发 L1.2——MCP + Skills 各取前 2 条，`import_entries(status=discovered)` 入库并作为 `catalog` 候选；同一 query 缓存期内不重复请求外部 API。
+- **装配**：MCP 走 `_install_mcp`（远程走 `McpSourceResolver.resolve_spec`）；Skill 走 `_install_skill`——优先详情接口 `ReadMeContent`（API 容器无 git），缺正文时才 `git clone` 兜底；解析 `SKILL.md` frontmatter 后创建 `executor_type=prompt` 的 SkillPackage，**不执行仓库脚本**；定档一律 C（人工审批），装完目录项置 `installed` 并回填 `skill_package.id`。
+- **测试**：`test_external_tool_search_service.py`（归一化 / 缓存 / 降级）、`test_tool_acquisition_modelscope.py`（候选 action、Skill 定档 C、MCP+Skill 收录）；真实链路已验证：魔搭中文 Skill 检索、MCP 检索、收录、候选命中、`_install_skill` 装配出 prompt 型 SkillPackage。

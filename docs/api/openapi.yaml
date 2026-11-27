@@ -17319,6 +17319,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: kind
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: page_size
         in: query
         schema:
@@ -17347,6 +17352,130 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/tool-catalog/modelscope/import:
+    post:
+      tags:
+      - admin_tool_market_routes
+      operationId: admin_tool_catalog_modelscope_import
+      summary: 收录检索结果（人工勾选）：写入目录为 approved，可选立即发起获取提案
+      x-auth: admin
+      x-handler: admin_tool_catalog_modelscope_import
+      x-source: app/http/admin_tool_market_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: auto_propose
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: items
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                items:
+                  x-type: unknown
+                auto_propose:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        imported: {}
+                        proposals: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/tool-catalog/modelscope/search:
+    post:
+      tags:
+      - admin_tool_market_routes
+      operationId: admin_tool_catalog_modelscope_search
+      summary: 按关键词检索魔搭（MCP / Skills），只返回预览，不落库
+      x-auth: admin
+      x-handler: admin_tool_catalog_modelscope_search
+      x-source: app/http/admin_tool_market_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: kind
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: page
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: page_size
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: query
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                query:
+                  x-type: unknown
+                kind:
+                  x-type: unknown
+                page:
+                  x-type: unknown
+                page_size:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        kind: {}
+                        list: {}
         default:
           description: 业务错误（HTTP 200，code != success）
           content:
