@@ -501,6 +501,9 @@ onMounted(() => {
                   class="mr-2"
                 >
                   {{ ref.name || ref.skill_id }}
+                  <span v-if="ref.source_owners" class="text-xs text-gray-400">
+                    （{{ t('admin.evolutionApprovals.skillOwners', { count: ref.source_owners }) }}）
+                  </span>
                 </span>
               </dd>
             </div>

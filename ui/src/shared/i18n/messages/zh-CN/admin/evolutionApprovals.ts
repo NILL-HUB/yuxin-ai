@@ -49,6 +49,7 @@ export default {
   draftDescription: '描述',
   toolCount: '绑定工具 {count} 个',
   kbCount: '绑定知识库 {count} 个',
+  skillOwners: '来自 {count} 个账号',
   skillEvidence: '来源技能',
   similarAgents: '相似 Agent',
   gap: '能力缺口',

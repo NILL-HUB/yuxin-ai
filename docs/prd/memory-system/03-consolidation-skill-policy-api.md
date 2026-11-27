@@ -152,7 +152,9 @@
 > Neo4j `DateTime` 统一转 Python datetime。`curate_skills` 覆盖 candidate/emerging/active/stale，
 > Digest Tier0 注入 active+emerging；`get_skill_detail` 成功加载才 `bump_use`（真实使用），
 > App 执行按 `agent_metadata.source_skill_ids` 回写使用。`/memory/skills` 不再复用 Digest 的
-> `skill:pool:*` 文本缓存，避免把摘要行当技能名。
+> `skill:pool:*` 文本缓存，避免把摘要行当技能名。Skill 另记录 `required_capabilities/required_tools`；
+> 任务片段与 `request_more_tools` 的能力缺口 evidence 携带 `skill_refs`，工具安装成功后由
+> `refresh_skills_for_capability` 异步刷新关联技能模板；跨账号统计只作审批证据，不自动公开。
 >
 > **实现口径说明（2026-10-03 复核）**：§7~§10 的「完整 Python 实现 / FastAPI 路由定义」为 **v5.x 设计期参考实现**（async + FastAPI + `src.consolidation.engine` 风格），**与仓库当前实现不一致、不代表现状**。仓库当前实现为同步 + Quart：巩固引擎 `api/internal/service/memory/consolidation_engine.py`、冲突检测 `conflict_detector.py`、技能涌现 `skill_emergence.py`、策略路由 `policy_router.py`、记忆 API 路由在 `api/app/http/user_routes_9.py`（`/memory/*`）。读代码以仓库源码为准。（§9.1 清单中的意图枚举现名为 `ConversationIntent`；`PolicyRouter` 已接线：`MemoryRetriever.route_policy` / `retrieve_for_chat` 消费，用户侧与 admin 侧对话召回共用，REST `/memory/retrieve` 回填 `intent`——2026-10-04。§9.1 的 `PREDEFINED_VIEWS` 标签/边名已按真实 schema 修正并新增 `themes` 视图，见 `02-storage-and-retrieval.md` §6.2 注记。）
 

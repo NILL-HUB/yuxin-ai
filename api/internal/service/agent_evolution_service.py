@@ -323,11 +323,11 @@ class AgentEvolutionService(BaseService):
             from internal.service.memory.skill_emergence import SkillEmergence
 
             owner_key = MemoryOwnerKey.for_user(account_id).to_key()
-            skill = SkillEmergence().find_active_skill_by_signature(
-                owner_key, signature
-            )
+            emergence = SkillEmergence()
+            skill = emergence.find_active_skill_by_signature(owner_key, signature)
             if skill is None:
                 return None
+            stats = emergence.cross_owner_stats(skill.source_signature or signature)
             return {
                 "skill_id": skill.skill_id,
                 "name": skill.name,
@@ -335,6 +335,9 @@ class AgentEvolutionService(BaseService):
                 "template": skill.template,
                 "source_signature": skill.source_signature,
                 "use_count": int(skill.use_count or 0),
+                # 审批页隐私参考：同签名技能来自多少账号（不自动公开）
+                "source_owners": int(stats.get("owners") or 0),
+                "cross_owner_use_count": int(stats.get("use_count") or 0),
             }
         except Exception:
             logger.warning("读取技能证据失败（跳过 Skill→App 增强）", exc_info=True)

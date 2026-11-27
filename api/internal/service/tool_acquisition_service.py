@@ -832,6 +832,23 @@ class ToolAcquisitionService:
         proposal.observation_until = _utcnow_naive() + timedelta(days=days) if days else None
         self.session.commit()
         self._audit("tool_acquisition.apply", proposal, before, admin_user_id=admin_user_id)
+        # Skill→Tool 闭环：安装成功后异步刷新关联技能模板（不阻塞审批响应）
+        try:
+            from internal.task.consolidation_tasks import (
+                refresh_skills_for_capability,
+            )
+
+            tool_name = str(
+                candidate.get("tool_id")
+                or candidate.get("tool_name")
+                or candidate.get("title")
+                or ""
+            )
+            refresh_skills_for_capability.delay(proposal.gap_key, tool_name)
+        except Exception:
+            logger.warning(
+                "技能刷新任务派发失败 gap=%s", getattr(proposal, "gap_key", ""), exc_info=True
+            )
         return self._serialize(proposal)
 
     def _enable_existing(

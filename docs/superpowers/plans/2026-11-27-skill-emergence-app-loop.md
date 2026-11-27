@@ -1,6 +1,6 @@
 # 技能涌现 → App 自进化最小闭环（P0+P1）
 
-> 状态：**P0 + P1 已落地（2026-11-27）**；Skill → Tool（P2）未实现。
+> 状态：**P0 + P1 + P2 已落地（2026-11-28）**——技能涌现、App 证据、Skill→Tool 缺口/刷新均接通。
 > 关联：`docs/prd/memory-system/03-consolidation-skill-policy-api.md`、
 > `docs/prd/app-agent-boundary.md` §9、`docs/superpowers/plans/2026-11-26-tool-scheduling-with-routing.md`。
 
@@ -48,14 +48,14 @@
 
 ## 四、明确边界
 
-1. **单用户技能不等于平台 App**：当前只对“同一账号重复任务 + ACTIVE 技能”生成草稿，仍必须管理员审批；跨用户聚合与隐私门槛尚未实现（P2）。
+1. **单用户技能不等于平台 App**：当前只对“同一账号重复任务 + ACTIVE 技能”生成草稿，仍必须管理员审批；P2 已补 `cross_owner_stats` 并在审批页展示来源账号数，但**不自动跨用户公开**。
 2. **App prompt 是技能快照**：不直接把 Neo4j Skill 绑定到 `App.skills`（该字段属于 `SkillPackage` 域）；后续技能更新靠 App 持续进化生成新版本，不做运行时热绑定。
 3. **使用计数口径**：`get_skill_detail`（Agent 主动加载）与 App 执行计入使用；Digest Tier0 曝光不计使用。
 4. **TaskEpisode 不新增 skill_ids 列**：App 来源技能走 `agent_metadata.source_skill_ids`，避免与并行迁移/旧数据耦合；若要按任务统计技能命中，P2 再加列/关联表。
-5. **P2（Skill → Tool）未实现**：技能模板的 `required_tools` 与 `capability_gap_event` 的联动尚未接入，工具获取链路保持现状。
+5. **P2（Skill → Tool）已落地**：技能提取 `required_capabilities/required_tools`；任务片段能力缺口与 `request_more_tools` 缺口都附带 `skill_refs`；`ToolAcquisitionService.apply` 成功后派发 `refresh_skills_for_capability` 异步刷新关联技能模板；跨账号统计进入审批证据（仍必须管理员审批）。
 
 ## 五、验收与回归
 
 - 单元：技能扫描/签名去重/参数序列化/Neo4j 时间转换/curate 覆盖/使用计数/App 草稿证据/元数据保留/来源展示。
 - 实测：真实 TaskEpisode → Skill → bump_use → curate ACTIVE → App 草稿证据（脚本输出已记录；测试节点已清理）。
-- 后续 P2：Skill 依赖缺失 → `capability_gap_event(skill_id)` → 工具提案/安装 → 技能模板刷新。
+- P2：Skill 依赖缺失 → `capability_gap_event(skill_id)` → 工具提案/安装 → `refresh_skills_for_capability` 刷新技能模板（已落地）。

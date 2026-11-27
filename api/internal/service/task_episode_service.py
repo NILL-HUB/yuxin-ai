@@ -433,6 +433,27 @@ class TaskEpisodeService(BaseService):
             )
             if exists is not None:
                 return
+            evidence = {
+                "task_category": str(getattr(episode, "task_category", "") or ""),
+                "task_signature": str(getattr(episode, "task_signature", "") or ""),
+                "subtask_total": int(getattr(episode, "subtask_total", 0) or 0),
+                "subtask_failed": int(getattr(episode, "subtask_failed", 0) or 0),
+                "tool_failures": int(getattr(episode, "tool_failures", 0) or 0),
+                "tool_blocked": int(getattr(episode, "tool_blocked", 0) or 0),
+            }
+            # Skill→Tool 证据链：把缺口关联到该任务签名对应的涌现技能（若有）
+            try:
+                from internal.entity.memory_owner_entity import MemoryOwnerKey
+                from internal.service.memory.skill_emergence import SkillEmergence
+
+                owner_key = MemoryOwnerKey.for_user(episode.account_id).to_key()
+                evidence.update(
+                    SkillEmergence().skill_gap_evidence(
+                        owner_key, str(getattr(episode, "task_signature", "") or "")
+                    )
+                )
+            except Exception:
+                logger.debug("技能缺口证据附加失败", exc_info=True)
             ToolAcquisitionService(self.db.session).record_gap(
                 capability_descriptor=episode.query_excerpt or episode.end_reason or "capability_gap",
                 source="capability_gap_attribution",
@@ -441,13 +462,7 @@ class TaskEpisodeService(BaseService):
                 message_id=episode.message_id,
                 task_episode_id=episode.id,
                 reason=str(episode.end_reason or ""),
-                evidence={
-                    "task_category": str(getattr(episode, "task_category", "") or ""),
-                    "subtask_total": int(getattr(episode, "subtask_total", 0) or 0),
-                    "subtask_failed": int(getattr(episode, "subtask_failed", 0) or 0),
-                    "tool_failures": int(getattr(episode, "tool_failures", 0) or 0),
-                    "tool_blocked": int(getattr(episode, "tool_blocked", 0) or 0),
-                },
+                evidence=evidence,
             )
         except Exception:
             logger.warning("能力缺口事件写入失败 episode=%s", getattr(episode, "id", ""), exc_info=True)

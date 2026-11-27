@@ -460,3 +460,53 @@ def _query_active_users() -> list[str]:
     except Exception:
         logger.warning("_query_active_users: 查询活跃用户失败", exc_info=True)
         return []
+
+
+@shared_task(
+    name="internal.task.consolidation_tasks.refresh_skills_for_capability",
+    bind=True,
+    max_retries=1,
+    default_retry_delay=120,
+)
+def refresh_skills_for_capability(self, gap_key: str, tool_name: str = ""):
+    """工具安装成功后，刷新关联技能的模板（Skill→Tool 闭环）。
+
+    只刷新「缺口事件 evidence.skill_refs」指向的技能；按 (owner, signature)
+    去重，避免同一技能被多次 LLM 刷新。失败不阻塞工具安装主流程。
+    """
+    try:
+        from internal.extension.database_extension import db
+        from internal.model import CapabilityGapEvent
+        from internal.service.memory.skill_emergence import SkillEmergence
+
+        events = (
+            db.session.query(CapabilityGapEvent)
+            .filter(CapabilityGapEvent.gap_key == str(gap_key)[:255])
+            .order_by(CapabilityGapEvent.created_at.desc())
+            .limit(100)
+            .all()
+        )
+        refs: dict[tuple[str, str], dict] = {}
+        for event in events:
+            evidence = event.evidence if isinstance(event.evidence, dict) else {}
+            for ref in evidence.get("skill_refs") or []:
+                if not isinstance(ref, dict):
+                    continue
+                owner_key = str(ref.get("owner_key") or "").strip()
+                signature = str(ref.get("source_signature") or "").strip()
+                if owner_key and signature:
+                    refs[(owner_key, signature)] = ref
+        refreshed = 0
+        emergence = SkillEmergence()
+        for (owner_key, signature), ref in refs.items():
+            skill = emergence.refresh_skill_for_tools(
+                owner_key,
+                signature,
+                available_tools=[tool_name] if tool_name else [],
+            )
+            if skill is not None:
+                refreshed += 1
+        return {"gap_key": gap_key, "refs": len(refs), "refreshed": refreshed}
+    except Exception:
+        logger.exception("技能刷新任务失败 gap=%s", gap_key)
+        raise

@@ -266,3 +266,78 @@ def test_curate_skills_scans_emerging_so_it_can_promote():
 
     cypher, _params = driver.calls[0]
     assert "s.status IN ['candidate', 'emerging', 'active', 'stale']" in cypher
+
+
+def test_refresh_skill_for_tools_keeps_status_and_usage(monkeypatch):
+    """工具安装后刷新模板：保留技能 id/状态/使用计数，仅更新流程与所需能力。"""
+    from internal.service.memory.skill_emergence import (
+        Skill,
+        SkillEmergence,
+        SkillStatus,
+    )
+
+    emergence = SkillEmergence()
+    existing = Skill(
+        skill_id="s1",
+        name="旧周报",
+        user_id=str(uuid4()),
+        status=SkillStatus.ACTIVE,
+        use_count=7,
+        frequency=3,
+        template="旧流程",
+    )
+    refreshed = Skill(
+        skill_id="s2",
+        name="新周报",
+        template="使用新工具导出",
+        required_tools=["export_document"],
+    )
+    monkeypatch.setattr(
+        emergence,
+        "_scan_high_frequency_patterns",
+        lambda _owner: [
+            {"pattern": "sig", "count": 5, "keys": ["m1"], "memories": [{"id": "m1", "content": "x"}]}
+        ],
+    )
+    monkeypatch.setattr(emergence, "_find_existing_skill", lambda *_a: existing)
+    monkeypatch.setattr(emergence, "_extract_template", lambda *_a, **_k: refreshed)
+    monkeypatch.setattr(emergence, "_persist_skill", lambda _s: None)
+
+    result = emergence.refresh_skill_for_tools(
+        str(uuid4()), "sig", available_tools=["export_document"]
+    )
+
+    assert result is not None
+    assert result.skill_id == "s1"
+    assert result.status == SkillStatus.ACTIVE
+    assert result.use_count == 7
+    assert result.name == "新周报"
+    assert result.template == "使用新工具导出"
+    assert result.required_tools == ["export_document"]
+
+
+def test_skill_gap_evidence_carries_refs_and_cross_owner_stats(monkeypatch):
+    """能力缺口证据应携带技能引用，供工具提案/安装后刷新定位。"""
+    from internal.service.memory.skill_emergence import Skill, SkillEmergence
+
+    skill = Skill(
+        skill_id="s1",
+        name="周报",
+        user_id="owner-1",
+        source_signature="sig",
+        status="active",
+    )
+    em = SkillEmergence()
+    monkeypatch.setattr(em, "list_owner_skills", lambda *_a, **_k: [skill])
+    monkeypatch.setattr(
+        em,
+        "cross_owner_stats",
+        lambda _sig: {"owners": 2, "skills": 2, "use_count": 9},
+    )
+
+    evidence = em.skill_gap_evidence("owner-1", "sig")
+
+    assert evidence["skill_ids"] == ["s1"]
+    assert evidence["skill_refs"][0]["owner_key"] == "owner-1"
+    assert evidence["skill_refs"][0]["source_signature"] == "sig"
+    assert evidence["skill_source_owners"] == {"s1": 2}

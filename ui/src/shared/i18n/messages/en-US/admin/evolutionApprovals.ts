@@ -52,6 +52,7 @@ export default {
   draftDescription: 'Description',
   toolCount: '{count} tools bound',
   kbCount: '{count} knowledge bases bound',
+  skillOwners: '{count} account(s)',
   skillEvidence: 'Source skills',
   similarAgents: 'Similar agents',
   gap: 'Capability gap',

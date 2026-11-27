@@ -56,6 +56,9 @@ class Skill(BaseModel):
     # 触发本技能的任务签名（TaskEpisode.task_signature）：技能 ↔ 重复任务 ↔ App 提案
     # 的唯一关联键；即时涌现路径也会尽力回填。
     source_signature: str = ""
+    # 技能执行所需能力/工具（P2：Skill→Tool 证据；由提取 LLM 给出，可能为空）
+    required_capabilities: list[str] = Field(default_factory=list)
+    required_tools: list[str] = Field(default_factory=list)
     first_seen_at: Optional[datetime] = None
     last_used_at: Optional[datetime] = None
     last_updated_at: Optional[datetime] = None
@@ -449,6 +452,193 @@ class SkillEmergence:
             logger.warning("_find_existing_skill: 查询失败", exc_info=True)
             return None
 
+    def cross_owner_stats(self, signature: str) -> dict:
+        """同签名技能跨主体统计（供 App 审批展示隐私来源，不自动公开）。"""
+        signature_text = str(signature or "").strip()
+        if not signature_text:
+            return {"owners": 0, "skills": 0, "use_count": 0}
+        driver = self._get_driver()
+        if driver is None:
+            return {"owners": 0, "skills": 0, "use_count": 0}
+        try:
+            cypher = """
+            MATCH (s:Skill)
+            WHERE s.source_signature = $signature
+              AND s.status IN ['active', 'emerging']
+              AND s.user_id IS NOT NULL
+            RETURN count(DISTINCT s.user_id) AS owners,
+                   count(s) AS skills,
+                   sum(coalesce(s.use_count, 0)) AS use_count
+            """
+            with driver.session() as session:
+                record = session.run(
+                    cypher, {"signature": signature_text[:255]}
+                ).single()
+            if record is None:
+                return {"owners": 0, "skills": 0, "use_count": 0}
+            return {
+                "owners": int(record.get("owners") or 0),
+                "skills": int(record.get("skills") or 0),
+                "use_count": int(record.get("use_count") or 0),
+            }
+        except Exception:
+            logger.warning("cross_owner_stats: 查询失败", exc_info=True)
+            return {"owners": 0, "skills": 0, "use_count": 0}
+
+    def list_owner_skills(
+        self,
+        owner_key: str,
+        *,
+        statuses: tuple[str, ...] = ("active", "emerging"),
+        limit: int = 8,
+    ) -> list[Skill]:
+        """列出主体当前可用技能（按使用/成熟度排序）。"""
+        driver = self._get_driver()
+        if driver is None:
+            return []
+        try:
+            owner = MemoryOwnerKey.parse(owner_key)
+            cypher = f"""
+            MATCH (s:Skill)
+            WHERE {owner.neo4j_filter_condition("s")}
+              AND s.status IN $statuses
+              AND coalesce(s.is_active, true) <> false
+            RETURN s
+            ORDER BY s.use_count DESC, s.maturity DESC
+            LIMIT $limit
+            """
+            with driver.session() as session:
+                records = list(
+                    session.run(
+                        cypher,
+                        {
+                            "statuses": list(statuses),
+                            "limit": max(1, int(limit)),
+                            **owner.neo4j_props(),
+                        },
+                    )
+                )
+            return [
+                skill
+                for skill in (
+                    self._node_to_skill(record.get("s", {})) for record in records
+                )
+                if skill is not None
+            ]
+        except Exception:
+            logger.warning("list_owner_skills: 查询失败", exc_info=True)
+            return []
+
+    def skill_gap_evidence(
+        self,
+        owner_key: str,
+        signature: str = "",
+        *,
+        limit: int = 3,
+    ) -> dict:
+        """把能力缺口关联到主体技能（Tool 获取证据链）。
+
+        优先按任务签名精确命中；无签名/未命中时附上最近可用技能列表。
+        返回可并入 ``CapabilityGapEvent.evidence`` 的 JSON 字段。
+        """
+        try:
+            skills = self.list_owner_skills(owner_key, limit=limit)
+            if signature:
+                matched = [
+                    item
+                    for item in skills
+                    if str(item.source_signature or "") == str(signature)
+                ]
+                if matched:
+                    skills = matched + [item for item in skills if item not in matched]
+            if not skills:
+                return {}
+            return {
+                "skill_ids": [item.skill_id for item in skills[:limit]],
+                "skill_names": [item.name for item in skills[:limit]],
+                "skill_source_signatures": [
+                    item.source_signature for item in skills[:limit]
+                ],
+                "skill_source_owners": {
+                    item.skill_id: self.cross_owner_stats(
+                        item.source_signature
+                    ).get("owners", 0)
+                    for item in skills[:limit]
+                    if item.source_signature
+                },
+                # 供工具安装后的技能刷新任务定位主体（仅服务端证据，不对外展示）
+                "skill_owner_keys": {
+                    item.skill_id: item.user_id for item in skills[:limit]
+                },
+                "skill_refs": [
+                    {
+                        "skill_id": item.skill_id,
+                        "name": item.name,
+                        "owner_key": item.user_id,
+                        "source_signature": item.source_signature,
+                    }
+                    for item in skills[:limit]
+                ],
+            }
+        except Exception:
+            logger.warning("skill_gap_evidence: 构建失败", exc_info=True)
+            return {}
+
+    def refresh_skill_for_tools(
+        self,
+        owner_key: str,
+        signature: str,
+        *,
+        available_tools: Optional[list[str]] = None,
+    ) -> Optional[Skill]:
+        """工具安装后按同一任务签名重提技能模板（保留 id/状态/使用计数）。
+
+        只刷新模板/参数/所需能力，不改变技能归属与生命周期；失败返回 None。
+        """
+        signature_text = str(signature or "").strip()
+        if not signature_text:
+            return None
+        patterns = self._scan_high_frequency_patterns(owner_key)
+        pattern = next(
+            (item for item in patterns if item.get("pattern") == signature_text),
+            None,
+        )
+        if pattern is None or not pattern.get("memories"):
+            return None
+        existing = self._find_existing_skill(owner_key, signature_text)
+        if existing is None:
+            return None
+        refreshed = self._extract_template(
+            pattern["memories"], available_tools=available_tools
+        )
+        if refreshed is None:
+            return None
+        existing.name = refreshed.name or existing.name
+        existing.description = refreshed.description or existing.description
+        existing.template = refreshed.template or existing.template
+        existing.parameters = refreshed.parameters or existing.parameters
+        existing.required_capabilities = (
+            refreshed.required_capabilities or existing.required_capabilities
+        )
+        existing.required_tools = refreshed.required_tools or existing.required_tools
+        existing.source_signature = signature_text
+        existing.frequency = max(
+            int(existing.frequency or 0), int(pattern.get("count") or 0)
+        )
+        existing.source_memories = list(
+            dict.fromkeys(
+                [
+                    *(existing.source_memories or []),
+                    *(pattern.get("keys") or []),
+                ]
+            )
+        )[:20]
+        existing.maturity = self._compute_maturity(existing)
+        existing.last_updated_at = datetime.now(UTC)
+        existing.status = self._transition_status(existing)
+        self._persist_skill(existing)
+        return existing
+
     def find_active_skill_by_signature(
         self, owner_key: str, signature: str
     ) -> Optional[Skill]:
@@ -532,8 +722,17 @@ class SkillEmergence:
             logger.warning("_fetch_memories: 查询失败", exc_info=True)
             return []
 
-    def _extract_template(self, pattern_memories: list[dict]) -> Optional[Skill]:
-        """使用 LLM 从重复行为序列提取技能模板。"""
+    def _extract_template(
+        self,
+        pattern_memories: list[dict],
+        *,
+        available_tools: Optional[list[str]] = None,
+    ) -> Optional[Skill]:
+        """使用 LLM 从重复行为序列提取技能模板。
+
+        ``available_tools`` 用于工具安装后的技能刷新：把新可用工具名告诉模型，
+        但明确要求不确定时不得编造。
+        """
         if not pattern_memories:
             return None
 
@@ -554,7 +753,13 @@ class SkillEmergence:
 
             prompt = SystemPromptLibraryService().get_prompt_or_default(
                 "memory_skill_extraction_prompt"
-            ).format(sequences=sequences_text)
+            ).format(
+                sequences=sequences_text,
+                available_tools="\n".join(
+                    f"- {name}" for name in (available_tools or [])[:20]
+                )
+                or "（无新增工具）",
+            )
 
             llm = LanguageModelService.get_feature_model("memory_skill_emergence")
             response = LLMActivityProbe.invoke_with_probe(
@@ -576,6 +781,16 @@ class SkillEmergence:
                 description=data.get("description", ""),
                 template=data.get("template", ""),
                 parameters=data.get("parameters", []) or [],
+                required_capabilities=[
+                    str(item).strip()[:120]
+                    for item in (data.get("required_capabilities") or [])
+                    if str(item).strip()
+                ][:8],
+                required_tools=[
+                    str(item).strip()[:120]
+                    for item in (data.get("required_tools") or [])
+                    if str(item).strip()
+                ][:8],
                 status=SkillStatus.CANDIDATE,
                 use_count=0,
                 maturity=0.0,
@@ -776,7 +991,9 @@ class SkillEmergence:
                 s.first_seen_at = $first_seen_at,
                 s.last_used_at = $last_used_at,
                 s.last_updated_at = $last_updated_at,
-                s.source_memories = $source_memories
+                s.source_memories = $source_memories,
+                s.required_capabilities = $required_capabilities,
+                s.required_tools = $required_tools
             SET s += $owner_props
             """
 
@@ -802,6 +1019,8 @@ class SkillEmergence:
                         "last_used_at": skill.last_used_at,
                         "last_updated_at": skill.last_updated_at,
                         "source_memories": skill.source_memories,
+                        "required_capabilities": skill.required_capabilities,
+                        "required_tools": skill.required_tools,
                         "owner_props": owner.neo4j_props(),
                         **owner.neo4j_props(),
                     },
@@ -844,6 +1063,16 @@ class SkillEmergence:
                 frequency=int(node.get("frequency", 0)),
                 parameters=_parse_parameters(node.get("parameters")),
                 source_signature=str(node.get("source_signature") or ""),
+                required_capabilities=[
+                    str(item)[:120]
+                    for item in (node.get("required_capabilities") or [])
+                    if str(item).strip()
+                ],
+                required_tools=[
+                    str(item)[:120]
+                    for item in (node.get("required_tools") or [])
+                    if str(item).strip()
+                ],
                 first_seen_at=_to_python_datetime(node.get("first_seen_at")),
                 last_used_at=_to_python_datetime(node.get("last_used_at")),
                 last_updated_at=_to_python_datetime(node.get("last_updated_at")),

@@ -2878,16 +2878,30 @@ class AssistantAgentService(BaseService):
                 try:
                     from internal.service.tool_acquisition_service import ToolAcquisitionService
 
+                    gap_evidence = {
+                        "tool_context": tool_context or {},
+                        "selected_count": 0,
+                    }
+                    # Skill→Tool 证据链：当前账号的可用技能一并归因
+                    try:
+                        from internal.entity.memory_owner_entity import MemoryOwnerKey
+                        from internal.service.memory.skill_emergence import (
+                            SkillEmergence,
+                        )
+
+                        owner_key = MemoryOwnerKey.for_user(account.id).to_key()
+                        gap_evidence.update(
+                            SkillEmergence().skill_gap_evidence(owner_key, limit=3)
+                        )
+                    except Exception:
+                        logger.debug("技能缺口证据附加失败", exc_info=True)
                     ToolAcquisitionService().record_gap(
                         capability_descriptor=description,
                         source="request_more_tools_miss",
                         account_id=getattr(account, "id", None),
                         message_id=_uuid_or_none(message_id),
                         reason=reason or "",
-                        evidence={
-                            "tool_context": tool_context or {},
-                            "selected_count": 0,
-                        },
+                        evidence=gap_evidence,
                         # 用户当场申请补充工具：立即自动探测开源包并按档位安装，
                         # 不等每日聚合任务（每日任务仍作为兜底）。
                         auto_probe=True,

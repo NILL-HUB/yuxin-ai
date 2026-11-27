@@ -1342,12 +1342,15 @@ prompts:
 
   - key: memory_skill_extraction_prompt
     name: 技能提取提示词
-    description: 从重复行为序列提取参数化技能模板（含 sequences 占位符）
+    description: 从重复行为序列提取参数化技能模板（含 sequences/available_tools 占位符）
     content: |
       请从以下重复行为序列中提取参数化技能模板。
 
       行为序列:
       {sequences}
+
+      当前新可用工具（可为空；只在确定适配时写入模板，不得编造工具名）：
+      {available_tools}
 
       请分析这些行为的共同模式，提取一个可复用的技能模板。
       返回 JSON，格式:
@@ -1355,7 +1358,9 @@ prompts:
         "name": "技能名称（简短）",
         "description": "技能描述",
         "template": "技能模板（参数化后的通用形式）",
-        "parameters": [{{"name": "参数名", "type": "string|number|boolean", "description": "参数说明"}}]
+        "parameters": [{{"name": "参数名", "type": "string|number|boolean", "description": "参数说明"}}],
+        "required_capabilities": ["完成该技能所需的通用能力（如：读取 Excel、发送邮件；没有就空数组）"],
+        "required_tools": ["明确需要的平台工具名（不确定就空数组，不要编造）"]
       }}
 
       只返回 JSON，不要其他内容。
