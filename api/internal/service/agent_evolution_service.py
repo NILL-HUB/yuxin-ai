@@ -310,6 +310,15 @@ class AgentEvolutionService(BaseService):
             draft["_draft_source"] = "llm"
         if draft is None:
             return None
+        # Skill → App 确定性收口：LLM 草稿不保证把技能模板写进提示词（实测丢失），
+        # 这里补齐「已验证流程」段；兜底草稿已拼过则不重复。
+        template = str((skill_evidence or {}).get("template") or "").strip()
+        if template and template[:40] not in str(draft.get("preset_prompt") or ""):
+            draft["preset_prompt"] = (
+                str(draft.get("preset_prompt") or "").rstrip()
+                + "\n\n已验证流程（来自用户重复任务，参数不明确时先向用户确认）：\n"
+                + template[:1500]
+            )
         return draft
 
     def _skill_evidence(
