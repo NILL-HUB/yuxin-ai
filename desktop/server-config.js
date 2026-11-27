@@ -8,9 +8,14 @@ const PRODUCTION_ENTRY_ORIGIN = 'https://yjwai.cn'
 // 解析内置入口：显式环境变量 > 开发版安装包（连本机） > 生产域名。
 // 开发版判定按 productName / package name 里的 Dev 标识（打包脚本 dist:dev 会写成
 // 「钰见我 Dev」/ yujianwo-desktop-dev），目的是让开发版与生产版同机共存时各连各的后端。
-function resolveDefaultEntryOrigin({ appName = '', env = process.env } = {}) {
-  const explicit = String(env.DESKTOP_ENTRY_ORIGIN || '').trim()
-  if (explicit) return explicit
+function resolveDefaultEntryOrigin({ appName = '', env = process.env, packaged = true } = {}) {
+  // 环境变量只服务开发模式（npm start / 未打包运行）。安装包必须完全按应用名判定：
+  // Windows 上删除用户环境变量后 explore.exe 仍持有旧环境块，双击启动的进程会继承
+  // 旧值——曾导致生产版被旧 DESKTOP_ENTRY_ORIGIN 强指到本地（2026-11-27 实测）。
+  if (!packaged) {
+    const explicit = String(env.DESKTOP_ENTRY_ORIGIN || '').trim()
+    if (explicit) return explicit
+  }
   if (/(^|[\s_.-])dev($|[\s_.-])/i.test(String(appName || ''))) return 'http://127.0.0.1'
   return PRODUCTION_ENTRY_ORIGIN
 }

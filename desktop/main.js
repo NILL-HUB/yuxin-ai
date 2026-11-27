@@ -43,7 +43,10 @@ const { createDeviceGateway } = require('./device-gateway')
 
 // 内置入口：开发版安装包（「钰见我 Dev」）默认连本机后端，生产版连生产域名；
 // 显式 DESKTOP_ENTRY_ORIGIN 仍优先（本地 npm start 调试用）。
-const RESOLVED_ENTRY_ORIGIN = resolveDefaultEntryOrigin({ appName: app.getName() })
+const RESOLVED_ENTRY_ORIGIN = resolveDefaultEntryOrigin({
+  appName: app.getName(),
+  packaged: app.isPackaged,
+})
 const {
   PLATFORM_LOGIN_POLL_INTERVAL_MS,
   buildLoginWindowOptions,
