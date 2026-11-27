@@ -6,7 +6,10 @@ const path = require('path')
 const fs = require('fs')
 const { createBridge } = require('./bridge')
 const localFileService = require('./local-file-service')
-const { loadServerConfig, DEFAULT_ENTRY_ORIGIN } = require('./server-config')
+const {
+  loadServerConfig,
+  resolveDefaultEntryOrigin,
+} = require('./server-config')
 const { createCredentialStore } = require('./credential-store')
 const {
   loadOrCreateDeviceId,
@@ -28,6 +31,7 @@ const { setupUpdater, configureUpdater, checkForUpdates, schedulePeriodicChecks,
 const { computeWindowOptions, loadState, saveState } = require('./window-state')
 const {
   WIDGET,
+  DEFAULT_WIDGET_PINNED,
   loadAppMode,
   normalizeMode,
   sanitizeStatusPeek,
@@ -36,6 +40,10 @@ const {
   saveAppMode,
 } = require('./app-mode')
 const { createDeviceGateway } = require('./device-gateway')
+
+// 内置入口：开发版安装包（「钰见我 Dev」）默认连本机后端，生产版连生产域名；
+// 显式 DESKTOP_ENTRY_ORIGIN 仍优先（本地 npm start 调试用）。
+const RESOLVED_ENTRY_ORIGIN = resolveDefaultEntryOrigin({ appName: app.getName() })
 const {
   PLATFORM_LOGIN_POLL_INTERVAL_MS,
   buildLoginWindowOptions,
@@ -80,6 +88,8 @@ let appModeState = {
   mode: 'widget',
   chosen: false,
   tutorialDone: false,
+  // 组件窗口置顶：默认开启；用户在组件右下角铆钉上取消后允许被其他窗口覆盖。
+  widgetPinned: DEFAULT_WIDGET_PINNED,
   widgetPosition: null,
   widgetSize: { width: 560, height: 780 },
 }
@@ -219,6 +229,8 @@ function appModePayload() {
     // 组件展开态：渲染层据此同步（从完整面板切回时默认收起，
     // 若渲染层自认为仍是展开会显示一条被压扁的面板）
     expanded: appModeState.mode === 'widget' && widgetExpanded,
+    // 置顶开关：组件右下角铆钉的状态以主进程为唯一权威
+    pinned: appModeState.widgetPinned,
   }
 }
 
@@ -256,7 +268,7 @@ function createWidgetWindow() {
     maximizable: false,
     fullscreenable: false,
     skipTaskbar: true,
-    alwaysOnTop: true,
+    alwaysOnTop: appModeState.widgetPinned,
     // 透明窗口的系统阴影在 Windows 上按**矩形**绘制，会在圆角外露出四角黑边；
     // 阴影改由页面 CSS 提供（窗口内留白不足以承载时宁可不要阴影）。
     hasShadow: false,
@@ -274,8 +286,8 @@ function createWidgetWindow() {
       sandbox: true,
     },
   })
-  // floating 层级：普通置顶之上但不抢全屏演示/游戏
-  widgetWindow.setAlwaysOnTop(true, 'floating')
+  // floating 层级：普通置顶之上但不抢全屏演示/游戏；取消置顶后窗口回到普通层级
+  widgetWindow.setAlwaysOnTop(appModeState.widgetPinned, 'floating')
   if (typeof global.__attachDesktopContextMenu === 'function') {
     global.__attachDesktopContextMenu(widgetWindow)
   }
@@ -336,6 +348,24 @@ function openInFullPanel(target) {
   } else {
     send()
   }
+}
+
+/**
+ * 组件窗口置顶开关（组件右下角铆钉）。
+ *
+ * 主进程是唯一权威：状态写 app-mode.json（`widgetPinned`），窗口存在时同步
+ * `setAlwaysOnTop`，并通过 `app:mode-changed` 广播给渲染层。窗口尚未创建时只持久化，
+ * 下次 `createWidgetWindow()` 按状态决定初始层级。
+ */
+function setWidgetPinned(pinned) {
+  appModeState = { ...appModeState, widgetPinned: Boolean(pinned) }
+  if (widgetWindow && !widgetWindow.isDestroyed()) {
+    // floating 层级：普通置顶之上但不抢全屏演示/游戏；false 时回到普通窗口层级
+    widgetWindow.setAlwaysOnTop(appModeState.widgetPinned, 'floating')
+  }
+  persistAppMode()
+  broadcastAppMode()
+  return appModeState.widgetPinned
 }
 
 /** 展开/收起组件窗口（宽度不变，高度在胶囊与面板之间切换）。 */
@@ -1343,7 +1373,7 @@ async function refreshServerConfig() {
   serverConfigRefreshing = true
   try {
     const cfg = await loadServerConfig({
-      entryOrigin: DEFAULT_ENTRY_ORIGIN,
+      entryOrigin: RESOLVED_ENTRY_ORIGIN,
       cachePath: serverConfigCachePath,
     })
     const next = toDesktopConfig(cfg)
@@ -1369,7 +1399,7 @@ async function refreshServerConfig() {
 function syncConfig() {
   if (!desktopConfigCache) {
     const serverCfg = readDiskConfigCache() || {
-      api_origin: DEFAULT_ENTRY_ORIGIN,
+      api_origin: RESOLVED_ENTRY_ORIGIN,
       api_prefix: '/api',
       app_name: '钰见我',
     }
@@ -1909,7 +1939,7 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('desktop:get-config', async () => {
     const cached = syncConfig()
-    if (!desktopRuntimeConfig || desktopRuntimeConfig.api_origin === DEFAULT_ENTRY_ORIGIN) {
+    if (!desktopRuntimeConfig || desktopRuntimeConfig.api_origin === RESOLVED_ENTRY_ORIGIN) {
       await refreshServerConfig()
     }
     return desktopConfigCache || cached
@@ -2124,6 +2154,7 @@ app.whenReady().then(async () => {
     return appModePayload()
   })
   ipcMain.handle('widget:set-expanded', (_event, expanded) => setWidgetExpanded(expanded))
+  ipcMain.handle('widget:set-pinned', (_event, pinned) => setWidgetPinned(pinned))
   ipcMain.handle('widget:set-status-peek', (_event, height) => setWidgetStatusPeek(height))
   ipcMain.handle('widget:open-in-full', (_event, target) => {
     openInFullPanel(target)

@@ -1,6 +1,6 @@
 {
   "name": "yujianwo-desktop",
-  "version": "0.1.50",
+  "version": "0.1.51",
   "private": true,
   "description": "钰见我 Windows 桌面端：Web UI + 本地 Worker（OS/回收站/浏览器/计算机/唤醒词）",
   "author": "钰见我",
@@ -14,7 +14,8 @@
     "stage:cua": "node scripts/stage-cua-driver.js",
     "stage:render": "node scripts/stage-render-runtime.js",
     "pack": "npm run check:packaging && npm run stage:cua && npm run stage:render && electron-builder --dir",
-    "dist": "npm run build:ui && npm run check:packaging && npm run stage:cua && npm run stage:render && electron-builder --win"
+    "dist": "npm run build:ui && npm run check:packaging && npm run stage:cua && npm run stage:render && electron-builder --win",
+    "dist:dev": "npm run check:packaging && npm run stage:cua && npm run stage:render && electron-builder --win --config.productName=\"钰见我 Dev\" --config.appId=ai.yujianwo.desktop.dev --config.extraMetadata.name=yujianwo-desktop-dev"
   },
   "dependencies": {
     "electron-updater": "^6.8.9",
@@ -85,7 +86,7 @@
     },
     "publish": {
       "provider": "generic",
-      "url": "https://openllm.cloud/desktop-updates"
+      "url": "https://yjwai.cn/desktop-updates"
     },
     "releaseInfo": {
       "releaseNotesFile": "release-notes.md"

@@ -4,7 +4,19 @@ const path = require('node:path')
 // 内置入口域名：桌面端首次启动从这里拉取 desktop-config 决定 API 地址。
 // 生产默认 openllm.cloud；开发/自测可用环境变量 DESKTOP_ENTRY_ORIGIN 覆盖
 // （如 http://127.0.0.1 指向本地后端，admin 端可配桌面连接地址后自动跟随）。
-const DEFAULT_ENTRY_ORIGIN = process.env.DESKTOP_ENTRY_ORIGIN || 'https://yjwai.cn'
+const PRODUCTION_ENTRY_ORIGIN = 'https://yjwai.cn'
+// 解析内置入口：显式环境变量 > 开发版安装包（连本机） > 生产域名。
+// 开发版判定按 productName / package name 里的 Dev 标识（打包脚本 dist:dev 会写成
+// 「钰见我 Dev」/ yujianwo-desktop-dev），目的是让开发版与生产版同机共存时各连各的后端。
+function resolveDefaultEntryOrigin({ appName = '', env = process.env } = {}) {
+  const explicit = String(env.DESKTOP_ENTRY_ORIGIN || '').trim()
+  if (explicit) return explicit
+  if (/(^|[\s_.-])dev($|[\s_.-])/i.test(String(appName || ''))) return 'http://127.0.0.1'
+  return PRODUCTION_ENTRY_ORIGIN
+}
+
+// 兼容旧导入：模块级常量按当前进程默认（测试/无 electron 场景即生产域名）
+const DEFAULT_ENTRY_ORIGIN = resolveDefaultEntryOrigin()
 const FETCH_TIMEOUT_MS = 8000
 
 async function loadServerConfig({ entryOrigin = DEFAULT_ENTRY_ORIGIN, cachePath, fetchImpl } = {}) {
@@ -47,4 +59,9 @@ async function loadServerConfig({ entryOrigin = DEFAULT_ENTRY_ORIGIN, cachePath,
   return { api_origin: entryOrigin, api_prefix: '/api', app_name: '钰见我' }
 }
 
-module.exports = { loadServerConfig, DEFAULT_ENTRY_ORIGIN }
+module.exports = {
+  loadServerConfig,
+  DEFAULT_ENTRY_ORIGIN,
+  PRODUCTION_ENTRY_ORIGIN,
+  resolveDefaultEntryOrigin,
+}
