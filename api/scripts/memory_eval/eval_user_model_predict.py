@@ -37,7 +37,6 @@ from collections import Counter
 from app.http.app import app
 
 JUDGE_PROMPT = """判断下面两者是否指向**同一需求或同一主题**。
-
 预测（系统猜用户下一步可能需要）：{label}（类型 {action_type}）
 用户实际下一句：{actual}
 
@@ -46,6 +45,19 @@ JUDGE_PROMPT = """判断下面两者是否指向**同一需求或同一主题**�
 - 「否」= 无关，或只是泛泛相关（如预测「提醒体检」vs 实际「今天天气怎么样」）。
 只输出 JSON：{{"related": true 或 false}}
 """
+
+# 定时任务注入的执行 query 不是用户需求，不能作为「下一轮意图」的回放样本。
+# 2026-11-28 实测：xiaobai 账号最近 20 条 message 几乎全是 cron 执行提示，
+# 预测器输出「买猫粮/房租到期」等用户需求，judge 全判 false → top1=0% 是
+# 口径问题，不是预测能力问题。
+SCHEDULE_PREFIXES = ("现在是定时任务的执行时刻", "现在是定时任务")
+
+
+def is_schedule_injected(query: str, invoke_from: str | None) -> bool:
+    if str(invoke_from or "") == "schedule":
+        return True
+    text = str(query or "").lstrip()
+    return any(text.startswith(prefix) for prefix in SCHEDULE_PREFIXES)
 
 
 def _json(raw: str):
@@ -83,14 +95,19 @@ def main() -> None:
 
         rows = db.session.execute(
             text(
-                """SELECT m.query, m.created_at
+                """SELECT m.query, m.created_at, m.invoke_from
                    FROM message m
                    WHERE m.created_by = :a AND coalesce(m.query,'') <> ''
                    ORDER BY m.created_at ASC"""
             ),
             {"a": acc_id},
         ).fetchall()
-        turns = [(str(r[0]).strip(), r[1]) for r in rows if str(r[0]).strip()]
+        turns = [
+            (str(r[0]).strip(), r[1])
+            for r in rows
+            if str(r[0]).strip()
+            and not is_schedule_injected(str(r[0]), r[2])
+        ]
         if len(turns) < 3:
             raise SystemExit("历史轮次不足（%d）" % len(turns))
 
