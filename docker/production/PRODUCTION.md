@@ -196,6 +196,13 @@ docker exec -e PYTHONPATH=/app/api llmops-api python /tmp/verify_model_pool.py  
 | Docker 镜像 | **~9.3 GB** | api 4.9G（含 ffmpeg/fonts/Chromium 层）+ worker 2.52G + neo4j 1.05G + pgvector 657M + redis 174M + nginx 102M + ui 160M，`docker system df` 已按共享层去重 |
 | volumes | ~650 MB | neo4j 517M + PG 132M + redis/app 少量 |
 | 桌面更新源 | ~434 MB | `desktop-updates/` 里的安装包 |
+
+**桌面端发版检查（2026-11-27 实测踩坑）**：`latest.yml` 的 `path` / `files[].url` 必须与
+`desktop-updates/` 里实际的安装包文件名**逐字一致**（`curl -s <domain>/desktop-updates/latest.yml`
+核对），否则客户端拼出的下载地址 404；`sha512` 必须是该文件的 base64 摘要
+（`openssl dgst -sha512 -binary <exe> | base64 -w0`），与 `latest.yml` 不一致时更新包校验失败。
+另注意 electron-builder 先写安装包、**最后才写 latest.yml**——批量脚本复制产物要等 latest.yml
+mtime 也更新，否则拷到的是上一轮（可能是开发版）的清单。
 | 系统 | ~3.3 GB | Ubuntu 24.04 + Docker |
 | **40G 盘结论** | 用 ~24G，余 15G | 可跑，但上传素材/日志增长快，长期建议 80G+ |
 

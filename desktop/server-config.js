@@ -2,8 +2,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 // 内置入口域名：桌面端首次启动从这里拉取 desktop-config 决定 API 地址。
-// 生产默认 openllm.cloud；开发/自测可用环境变量 DESKTOP_ENTRY_ORIGIN 覆盖
-// （如 http://127.0.0.1 指向本地后端，admin 端可配桌面连接地址后自动跟随）。
+// 首次成功后以 admin 端 desktop_client_config.api_origin 为准（本文件只是引导入口）。
 const PRODUCTION_ENTRY_ORIGIN = 'https://yjwai.cn'
 // 解析内置入口：显式环境变量 > 开发版安装包（连本机） > 生产域名。
 // 开发版判定按 productName / package name 里的 Dev 标识（打包脚本 dist:dev 会写成
