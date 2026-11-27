@@ -140,7 +140,7 @@ const props = defineProps({
     required: false,
   },
 })
-const emits = defineEmits(['selectSuggestedQuestion'])
+const emits = defineEmits(['selectSuggestedQuestion', 'regenerate'])
 const { t } = useI18n()
 // Pinia 可能尚未安装（组件被独立挂载时，如部分单测）；缺失时退化为「无回填产物」，
 // 而不是让整个消息组件挂掉——回填是增强能力，不该成为渲染的硬依赖。
@@ -158,6 +158,16 @@ const resolvedAnswerParts = computed(() => {
   return normalizeChatOutputParts(props.answer_parts, props.answer, normalizedArtifacts.value) as ChatOutputPart[]
 })
 const renderedTextParts = ref<Array<{ key: string, text: string }>>([])
+/** 完成卡摘要：最终回答首段（去空白 + 截断），不含工具细节 */
+const answerSummary = computed(() => {
+  const text = renderedTextParts.value
+    .map((part) => part.text)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!text) return ''
+  return text.length > 120 ? `${text.slice(0, 120)}…` : text
+})
 const revealedSensitive = ref(false)
 const showPrivacyDialog = ref(false)
 const hasSensitiveContent = computed(() =>
@@ -319,8 +329,8 @@ const taskProgressThoughts = computed(() => {
 const latestProgressLabel = computed(() => {
   const progress = taskProgressThoughts.value
   for (let i = progress.length - 1; i >= 0; i -= 1) {
-    const item = progress[i] as Record<string, any>
-    const narration = item.narration || {}
+    const item = progress[i] as Record<string, unknown>
+    const narration = (item.narration || {}) as Record<string, unknown>
     const label = String(
       item.tool_label || narration.tool_label || narration.summary || item.thought || '',
     ).trim()
@@ -512,6 +522,9 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
           :technical="props.show_technical_details"
           :drawer-width="props.progress_drawer_width"
           :stopped="props.stopped"
+          :loading="props.loading"
+          :latency="props.latency"
+          :summary="answerSummary"
           @send="(text: string) => emits('selectSuggestedQuestion', text)"
         />
         <!-- AI消息（仅在无思考框且无答案时显示加载动画，避免与思考框重复） -->

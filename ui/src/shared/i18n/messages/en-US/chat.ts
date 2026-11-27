@@ -68,6 +68,28 @@ export default  {
       ratingThanks: 'Thanks for your rating',
       ratingFailed: 'Failed to submit rating, please try again',
     },
+    duration: {
+      hours: 'h',
+      minutes: 'm',
+      seconds: 's',
+    },
+    reasoning: {
+      thinking: 'Thinking',
+      done: 'Thought for {duration}',
+      title: 'Reasoning',
+    },
+    activity: {
+      status: {
+        running: 'Working',
+        completed: 'Completed',
+        stopped: 'Stopped',
+        failed: 'Failed',
+      },
+      duration: 'Took {duration}',
+      steps: '{steps} steps · {tools} tools',
+      showDetails: 'Show work details',
+      hideDetails: 'Hide work details',
+    },
     narration: {
       title: 'Steps',
       thought: '{text}',

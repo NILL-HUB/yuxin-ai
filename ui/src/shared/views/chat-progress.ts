@@ -338,7 +338,7 @@ export const buildProgressTimeline = (
       continue
     }
 
-    if (kind && kind !== 'tool') {
+    if (kind && kind !== 'tool' && kind !== 'thought') {
       flushStep()
       narrationRun.push(entry)
       continue
@@ -365,4 +365,105 @@ export const buildProgressTimeline = (
   flushStep()
   flushNarration()
   return items
+}
+
+// ── 思考行与运行活动（ZCode 风格，2026-11-28）──────────────────────────────
+
+/**
+ * 思考行：`agent_progress` 里 narration.kind=thought 的条目（模型前言/推理摘要，
+ * 以及规划阶段的「先理一下需求」）。它们在时间线里被拆成独立的 reasoning 行，
+ * 折叠展示「思考中 / 思考了 N 秒」，不和技术细节混在一起。
+ */
+export const extractReasoningEntries = (entries: ProgressEntry[]): ProgressEntry[] =>
+  entries.filter(
+    (entry) => String(entry.payload.narration?.kind || '') === 'thought',
+  )
+
+export type RunActivityStatus = 'running' | 'completed' | 'stopped' | 'failed'
+
+export type RunActivity = {
+  status: RunActivityStatus
+  /** 整轮耗时（秒）；0 表示暂无数据 */
+  durationSeconds: number
+  /** 主时间线步骤数（合并同类前的事件条目数） */
+  stepCount: number
+  /** 工具调用条目数 */
+  toolCount: number
+  /** 完成摘要（优先最终回答首段，否则最后一条叙述摘要） */
+  summary: string
+}
+
+/**
+ * 一轮 run 的活动汇总（ZCode 的 activity capsule 口径）：
+ * 状态（进行中/已完成/已停止/失败）+ 用时 + 步骤数 + 摘要。
+ *
+ * 数据全部来自既有事件与消息字段：`loading`/`stopped`/`latency`（消息已记录整轮
+ * 秒数）+ 进度条目的状态；不新增后端字段。
+ */
+export const buildRunActivity = (
+  entries: ProgressEntry[],
+  options: {
+    loading?: boolean
+    stopped?: boolean
+    latency?: number
+    summary?: string
+  } = {},
+): RunActivity => {
+  const stepEntries = entries.filter((entry) =>
+    ['tool', 'subagent'].includes(String(entry.payload.stage)),
+  )
+  const toolEntries = stepEntries.filter(
+    (entry) => String(entry.payload.stage) === 'tool',
+  )
+  const hasError = entries.some((entry) => {
+    const status = String(entry.payload.status || '')
+    const narrationStatus = String(entry.payload.narration?.status || '')
+    return status === 'error' || narrationStatus === 'error'
+  })
+
+  let status: RunActivityStatus
+  if (options.stopped) status = 'stopped'
+  else if (options.loading) status = 'running'
+  else if (hasError) status = 'failed'
+  else status = 'completed'
+
+  let summary = String(options.summary || '').trim()
+  if (!summary) {
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const payload = entries[i].payload
+      const narration = (payload.narration || {}) as Record<string, unknown>
+      const candidate = String(
+        narration.summary || narration.text || payload.tool_label || '',
+      ).trim()
+      if (candidate) {
+        summary = candidate
+        break
+      }
+    }
+  }
+
+  const duration = Number(options.latency || 0)
+  return {
+    status,
+    durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : 0,
+    stepCount: stepEntries.length,
+    toolCount: toolEntries.length,
+    summary: summary.length > 160 ? `${summary.slice(0, 160)}…` : summary,
+  }
+}
+
+/** 秒 → 「1小时 2分钟 3秒」（与 ZCode 的 duration 文案同口径）。 */
+export const formatRunDuration = (
+  seconds: number,
+  t: (key: string, params?: Record<string, unknown>) => string,
+): string => {
+  const total = Math.max(0, Math.floor(seconds))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  const parts: string[] = []
+  if (hours > 0) parts.push(`${hours}${t('chat.duration.hours')}`)
+  if (minutes > 0) parts.push(`${minutes}${t('chat.duration.minutes')}`)
+  if (secs > 0 || !parts.length) parts.push(`${secs}${t('chat.duration.seconds')}`)
+  return parts.join(' ')
 }

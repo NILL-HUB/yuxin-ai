@@ -66,6 +66,28 @@ export default  {
       ratingThanks: '感谢你的评价',
       ratingFailed: '评价提交失败，请稍后重试',
     },
+    duration: {
+      hours: '小时',
+      minutes: '分钟',
+      seconds: '秒',
+    },
+    reasoning: {
+      thinking: '思考中',
+      done: '思考了 {duration}',
+      title: '思考过程',
+    },
+    activity: {
+      status: {
+        running: '执行中',
+        completed: '已完成',
+        stopped: '已停止',
+        failed: '失败',
+      },
+      duration: '用时 {duration}',
+      steps: '{steps} 步 · {tools} 个工具',
+      showDetails: '展开工作细节',
+      hideDetails: '收起工作细节',
+    },
     narration: {
       title: '过程',
       thought: '{text}',

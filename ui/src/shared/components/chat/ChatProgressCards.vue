@@ -14,9 +14,10 @@ import ChatStepCard from './ChatStepCard.vue'
 import ChatAgentCard from './ChatAgentCard.vue'
 import ChatDiskToolCard from './ChatDiskToolCard.vue'
 import ChatNarration from './ChatNarration.vue'
+import ChatReasoningBlock from './ChatReasoningBlock.vue'
+import ChatRunActivityCapsule from './ChatRunActivityCapsule.vue'
 import ChatTaskDetail from './ChatTaskDetail.vue'
 import ChatTaskOverview from './ChatTaskOverview.vue'
-import AppEmpty from '@/shared/components/AppEmpty.vue'
 import {
   getBackgroundTaskStatus,
   getConversationTaskDetail,
@@ -24,7 +25,9 @@ import {
 } from '@/shared/services/assistant-agent'
 import {
   buildProgressTimeline,
+  buildRunActivity,
   collectProgressEntries,
+  extractReasoningEntries,
   groupProgressEntries,
   type ProgressEntry,
 } from '@/shared/views/chat-progress'
@@ -41,8 +44,22 @@ const props = withDefaults(
     drawerWidth?: number | string
     /** 消息已停止/中断：仍在 running 的步骤按已取消渲染，避免永远转圈 */
     stopped?: boolean
+    /** 本轮是否仍在流式生成（决定活动胶囊「执行中」与细节默认展开） */
+    loading?: boolean
+    /** 整轮耗时（秒，消息 latency） */
+    latency?: number
+    /** 最终回答摘要（活动胶囊展示） */
+    summary?: string
   }>(),
-  { technical: false, conversationId: '', drawerWidth: 560, stopped: false },
+  {
+    technical: false,
+    conversationId: '',
+    drawerWidth: 560,
+    stopped: false,
+    loading: false,
+    latency: 0,
+    summary: '',
+  },
 )
 
 /** 磁盘卡按钮 → 一条对话指令（由上层转成用户消息发回给小钰）。 */
@@ -136,8 +153,61 @@ const effectiveEntries = computed<ProgressEntry[]>(() =>
 
 // 时间线：叙述与工具按顺序交替，同一批工具不再出现两份（叙述层 + 步骤卡）
 const timeline = computed(() => buildProgressTimeline(effectiveEntries.value))
+// 思考行独立于工具时间线（ZCode reasoning 行）：不和技术细节混排
+const reasoningEntries = computed(() => extractReasoningEntries(effectiveEntries.value))
 const hasContent = computed(
-  () => timeline.value.length > 0 || grouped.value.agentCards.length > 0,
+  () =>
+    timeline.value.length > 0 ||
+    grouped.value.agentCards.length > 0 ||
+    reasoningEntries.value.length > 0,
+)
+
+// 活动胶囊（完成卡）：状态 / 用时 / 步数 / 摘要，全部来自既有事件与消息字段
+const activity = computed(() =>
+  buildRunActivity(effectiveEntries.value, {
+    loading: props.loading,
+    stopped: props.stopped,
+    latency: props.latency,
+    summary: props.summary,
+  }),
+)
+
+// 工作细节默认展开（进行中）；终态默认收起，只留「完成胶囊 + 最终回答」
+const detailsExpanded = ref(true)
+watch(
+  () => [props.loading, props.stopped],
+  ([loading, stopped]) => {
+    detailsExpanded.value = Boolean(loading) && !stopped
+  },
+  { immediate: true },
+)
+
+// 思考耗时：首次出现思考行开始计时，loading 结束时定格（历史消息不显示秒数）
+const reasoningStartedAt = ref<number | null>(null)
+const reasoningDuration = ref(0)
+watch(
+  () => reasoningEntries.value.length,
+  (count) => {
+    if (count > 0 && reasoningStartedAt.value === null) {
+      reasoningStartedAt.value = Date.now()
+    }
+  },
+  { immediate: true },
+)
+watch(
+  () => props.loading,
+  (loading) => {
+    if (!loading && reasoningStartedAt.value !== null) {
+      reasoningDuration.value = Math.max(
+        1,
+        Math.round((Date.now() - reasoningStartedAt.value) / 1000),
+      )
+      reasoningStartedAt.value = null
+    }
+  },
+)
+const reasoningStreaming = computed(
+  () => props.loading && !props.stopped && reasoningEntries.value.length > 0,
 )
 
 const runningBackgroundTaskIds = computed(() => {
@@ -211,43 +281,59 @@ onUnmounted(() => {
 
 <template>
   <div v-if="hasContent" class="chat-progress-cards" data-test="chat-progress-cards">
-    <!-- 总览条：进行中 / 子代理并行数 / 步骤完成度（数据全部来自既有进度事件） -->
-    <ChatTaskOverview :entries="effectiveEntries" />
-
-    <!-- 时间线：叙述（思考/记忆/计划汇报）与工具步骤按发生顺序混排；工具只出现一次 -->
-    <template v-for="(item, index) in timeline" :key="item.key">
-      <ChatNarration
-        v-if="item.type === 'narration'"
-        :entries="item.entries"
-        :show-header="index === 0"
-      />
-      <ChatTodoCard
-        v-else-if="item.type === 'plan'"
-        :steps="item.payload.steps || []"
-        :status="String(item.payload.status || 'success')"
-      />
-      <ChatDiskToolCard
-        v-else-if="item.type === 'step' && item.payload.disk_card"
-        :payload="item.payload"
-        @send="(text: string) => emit('send', text)"
-      />
-      <ChatStepCard
-        v-else-if="item.type === 'step'"
-        :payload="item.payload"
-        :technical="props.technical"
-        :show-stop="true"
-        :repeat="item.repeat"
-        @send="(text: string) => emit('send', text)"
-      />
-    </template>
-
-    <ChatAgentCard
-      v-for="card in grouped.agentCards"
-      :key="card.id"
-      :card="card"
-      :technical="props.technical"
-      @open="openTaskDetail"
+    <!-- 活动胶囊（ZCode 风格完成卡）：状态 + 用时 + 步数 + 摘要；点击展开/收起工作细节 -->
+    <ChatRunActivityCapsule
+      :activity="activity"
+      :expanded="detailsExpanded"
+      @toggle="detailsExpanded = !detailsExpanded"
     />
+
+    <div v-show="detailsExpanded" class="chat-progress-cards__details">
+      <!-- 总览条：进行中 / 子代理并行数 / 步骤完成度（数据全部来自既有进度事件） -->
+      <ChatTaskOverview :entries="effectiveEntries" />
+
+      <!-- 思考行：进行中「思考中」→ 结束后「思考了 N 秒」，默认折叠可展开 -->
+      <ChatReasoningBlock
+        :entries="reasoningEntries"
+        :duration-seconds="reasoningDuration"
+        :streaming="reasoningStreaming"
+      />
+
+      <!-- 时间线：叙述（记忆/计划汇报）与工具步骤按发生顺序混排；工具只出现一次 -->
+      <template v-for="(item, index) in timeline" :key="item.key">
+        <ChatNarration
+          v-if="item.type === 'narration'"
+          :entries="item.entries"
+          :show-header="index === 0"
+        />
+        <ChatTodoCard
+          v-else-if="item.type === 'plan'"
+          :steps="item.payload.steps || []"
+          :status="String(item.payload.status || 'success')"
+        />
+        <ChatDiskToolCard
+          v-else-if="item.type === 'step' && item.payload.disk_card"
+          :payload="item.payload"
+          @send="(text: string) => emit('send', text)"
+        />
+        <ChatStepCard
+          v-else-if="item.type === 'step'"
+          :payload="item.payload"
+          :technical="props.technical"
+          :show-stop="true"
+          :repeat="item.repeat"
+          @send="(text: string) => emit('send', text)"
+        />
+      </template>
+
+      <ChatAgentCard
+        v-for="card in grouped.agentCards"
+        :key="card.id"
+        :card="card"
+        :technical="props.technical"
+        @open="openTaskDetail"
+      />
+    </div>
 
     <a-drawer
       v-model:visible="taskDrawerOpen"
@@ -267,6 +353,12 @@ onUnmounted(() => {
 
 <style scoped>
 .chat-progress-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+.chat-progress-cards__details {
   display: flex;
   flex-direction: column;
   gap: 6px;

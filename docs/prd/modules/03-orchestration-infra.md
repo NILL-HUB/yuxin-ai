@@ -1128,6 +1128,8 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - **维度取值**：`model` 依次取 `model_display_name → model_id → execution_model`（**不再回退 model_tier**，避免模型名混入档位数字）；`model_tier` 取 `routing_decision.recommended_model_tier → model_selection.model_tier`（0-5 档位）；`agent_pool` 取首个 `agent_pool_hits[*].agent_pool`（否则 `metadata.primary_pool`），返回 `general/coding/...` 等池名；`provider` 不在 routing_log 中，按模型名回查 `model_pool_config`（`model_type='chat'`，子查询 limit 1），查不到归 `unknown`。前端「模型档位」对应 `model_tier`，「Agent 池」对应 `agent_pool`，两者不得混用（2026-11-13 修复）。
 - **枚举语义**：`source/channel` 的名称经 `invoke_from_label` 输出中文语义（`assistant_agent→助手`、`web_app→Web 应用`、`debugger→调试`、`schedule→定时任务`、`service_api→开放 API`、`sms→短信`；未登记代码原样，空/unknown→`未知`），不把 Python repr 直接给前端。
 - **粒度**：`timeseries` 仅接受 `day` / `hour`（`SUPPORTED_GRANULARITIES`），其余 → 400；`by_dimension` 的 `limit` 夹紧到 1~200。
+- **时区分桶**（2026-11-26）：`timeseries` 新增 `tz_offset_minutes`（分钟，UTC 东为正，夹紧 −720..840，默认 0 保持 UTC）。`routing_log.created_at` 是 naive UTC，直接 `date_trunc` 会把东八区自然日拆到两个 UTC 日桶（00:00–08:00 落到前一日）。实现为先 `created_at + make_interval(secs => offset)` 再截断，返回的 `timestamp` 减回偏移，语义是「本地桶起点对应的 UTC epoch」；前端按本地时区格式化即用户看到的日期/小时。`overview` / `by_dimension` 的时间过滤不受影响（前端按本地日边界换算 Unix 秒）。
+- **管理端面板**（2026-11-26）：`CostDashboardView.vue` 重做为「日期范围 + 快捷区间（今天/近 7 天/近 30 天/本月）→ 4 张指标卡（消耗算力 / 请求次数 / Token 用量 / 消耗最高）→ 双轴趋势图（柱=算力、线=请求次数）→ 维度排行（6 个口径、占比条、分页）」。颜色全部走 `--aicss-*` 主题 token（明暗主题自适应）；纯展示逻辑收敛在 `ui/src/admin/utils/cost-stats-format.ts`（单测 `cost-stats-format.spec.ts`）。
 
 #### 15.4.8 发布检查 routing_metrics 真实聚合（2026-10-27）
 
@@ -1268,6 +1270,10 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 - 数据装配单一权威 `ui/src/shared/views/chat-progress.ts`（`collectProgressEntries` 按 `progress.event_id` 合并同一事件的多行 + `groupProgressEntries` 归组）；
   渲染由对话 UI 组件层承担：`ChatProgressCards.vue` 装配 + `ChatNarration.vue`（第一人称过程流，优先记忆/思考/计划，工具取最近 3 条）+ 任务清单卡 / 工具调用卡 / 子代理卡。
+- **思考行 + 活动胶囊（2026-11-28，对齐 ZCode）**：
+  - 思考行 `ChatReasoningBlock.vue`：`agent_progress` 的 `narration.kind=thought` 独立成行——进行中显示「思考中」（渐变文字），结束后「思考了 N 秒」（`formatRunDuration` 小时/分钟/秒），默认折叠、点击展开全文；不再和工具卡混排。
+  - 活动胶囊 `ChatRunActivityCapsule.vue`：每轮显示「已完成 / 已停止 / 失败 · 用时 X · N 步 · M 个工具 · 摘要」，点击展开/收起工作细节；**进行中「执行中」且细节默认展开，终态默认收起**——用户只看到「完成胶囊 + 最终回答」，不必在刷屏过程卡里找信息。
+  - 数据口径：`extractReasoningEntries` / `buildRunActivity`（状态、消息 `latency` 用时、步数/工具数、摘要；摘要优先最终回答首段）/ `formatRunDuration`；全部来自既有事件与消息字段，无新增后端字段。
 - `AiMessage.show_technical_details` 默认 **false**（用户面不渲染 CoT/深度轨迹），管理端调试面（`PreviewDebugChat` 的 `adminMode`）显式传 true 保留技术细节。
 - 事件名归一：`chat-stream.ts` 的 `resolveThoughtEvent` 在 payload 无 `event` 字段时回填 SSE 事件行的事件名——单/多智能体执行器的 payload 不含 `event`，此前实时流期间按事件类型过滤的渲染（深度轨迹/产物/进度）认不出类型（仅刷新后正常）。
 - 旧页面级子任务看板 `SubtaskProgressPanel.vue` 及其状态（`StreamState.subtasks` / `taskPlan`）已删除；`subtask_started/running/completed` 事件仅保留在协议面（`GET /subtasks/<request_id>` 实时状态查询），前端显式识别并忽略，不再落进 `agent_thoughts`。
@@ -1355,6 +1361,26 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - 管理端：`POST /admin/workflows/<id>/debug`，不校验用户归属；执行账号优先取 `workflow.account_id`，平台级工作流回退内置 `platform` 账号。管理端 `DebugModal` 传 `admin=true`，请求打到 admin 路径。
 
 历史缺陷：管理端编辑器复用用户端路径，管理员 JWT 被 `_resolve_account` 拒绝，调试失败提示「该接口仅管理员可用」。
+
+### 15.9.3 管理端工作流板块合并（2026-11-27）
+
+原来「工作流编排」与「工作流组件」是管理端两个独立菜单/页面，同一个工作流对象在两处分别管理，读起来割裂。现合并为**单一入口 `/admin/workflows`（菜单「工作流编排」）**，页内用两个视图切换：
+
+| 视图 | 内容 | 深链 |
+| --- | --- | --- |
+| 编排（默认） | 工作流的创建/导入/批量上下架/编辑/预览/删除；卡片内部（`AdminWorkflowCard` 的 `#meta` 插槽）展示组件指标：近 30 天调用次数、成功率、最近一次调用时间、待审批版本数 | `/admin/workflows` |
+| 组件库 | `AdminWorkflowComponentsPanel`：组件契约（输入/输出/错误码）+ 组件库独占的质量信息（近 30 天每日趋势、版本使用分布、失败构成、版本历史、待审版本契约 diff）+ 待审批版本的通过/驳回 | `/admin/workflows?view=components` |
+
+- 旧路径 `/admin/workflow-components` 保留为**路由重定向**（→ `/admin/workflows?view=components`），原 `WorkflowComponentsView.vue` 与 `admin-workflow-components` 路由名已删除，管理端菜单只剩一项。
+- 组件库视图数据来自 `GET /admin/workflows/components`，编排卡片的组件指标复用同一份 catalog（按 `workflow.id` 关联），不新增后端接口。响应字段 `last_called_at` 取**全历史**最近一次调用（naive UTC ISO，不受 `days` 窗口限制；从未调用为 `null`），前端以相对时间展示（`common.relativeTime.*`），悬停显示绝对时间。
+- **组件库独占信息**（编排页不展示，回答「对外是否稳定、新版本能不能放行」）：
+  - `daily_calls / daily_success` + 顶层 `trend_dates`：近 N 天每日调用/成功数，空日补 0；前端渲染为迷你柱状图，有失败的日期高亮，悬停显示当日失败数。
+  - `version_stats`：近 N 天按版本的调用量与成功率（版本号升序）。
+  - `error_stats`：近 N 天失败构成（`error_code × count`，降序前 5）。
+  - `versions`：版本历史（全历史最近 8 个，含 `review_status` 与 `is_current_published`），卡片以 vN 胶囊展示「当前 / 待审 / 已驳回」。
+  - `pending_versions[].contract_diff`：待审版本相对**当前线上 graph** 的契约字段增删（`added_inputs / removed_inputs / added_outputs / removed_outputs`，由 `diff_component_contract` 派生）。
+- **未实现（愿景设计）**：调用方分布（App / 小钰 / 子流程）暂不可得——`workflow_component_call` 的 `app_id` 列没有写入点，也没有调用来源标记；要做准确分布需在工具装配链路注入调用方并在写入点落库，另行排期。
+- 审批动作走既有版本审批接口（`POST /admin/workflows/<id>/versions/<version_id>/approve|reject`），审批后同时刷新组件库与编排列表；通过审批会切换线上图并把工作流置为 `published`，驳回则线上图不变。
 
 
 ### 15.10 对话 UI 对齐 ZCode：统一交互与组件抽象（2026-10-09）
