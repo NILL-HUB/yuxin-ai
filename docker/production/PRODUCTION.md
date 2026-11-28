@@ -38,6 +38,17 @@ rsync -avz --exclude 'api/.env' --exclude 'docker/volumes' --exclude 'node_modul
 
 ---
 
+**手工 tar 上传时必须先转 LF（2026-11-28 实测事故）**：Windows 工作区的 `docker/**/*.sh`
+可能带 CRLF，直接打包上传后容器启动报 `set: illegal option -` / `line 2: : not found`，
+nginx 进入重启循环、整站 502。上传前在本机执行：
+
+```bash
+for f in $(grep -rlI $'' docker --include="*.sh"); do sed -i 's/$//' "$f"; done
+```
+
+或在服务器解压后立刻 `find docker -maxdepth 2 -name "*.sh" -exec sed -i 's/$//' {} +`
+（`deploy.sh` 开头已内置该兜底，只有手工 tar 流程会绕过它）。
+
 ## 2. 生成生产配置
 
 ```bash
