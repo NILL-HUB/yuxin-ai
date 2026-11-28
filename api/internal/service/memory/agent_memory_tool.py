@@ -353,6 +353,82 @@ class MemoryRemoveTool(BaseTool):
         return self._run(memory_id=memory_id, content=content, **kwargs)
 
 
+class MediaMemoryReadInput(BaseModel):
+    query: str = Field(
+        default="",
+        description="要查的是哪段媒体，用自然语言描述（如「那个辛特尔的预告片」「刚才发的录音」）",
+    )
+    media_id: str = Field(default="", description="媒体 id（可选；不知道就用 query 定位）")
+    start_sec: float | None = Field(default=None, description="读取起始秒（可选）")
+    end_sec: float | None = Field(default=None, description="读取结束秒（可选）")
+
+
+class MediaMemoryReadTool(BaseTool):
+    """读取媒体记忆原文：图片完整描述 / 音频全文 / 视频时间轴片段。
+
+    记忆正文只有摘要（参与召回）；用户追问媒体细节时，模型必须读这里的原文，
+    否则只能编。返回内容按时间段或语义片段裁剪，避免一次塞满上下文。
+    """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    name: str = "media_memory_read"
+    display_label: str = "查看媒体记忆"
+    description: str = (
+        "读取用户之前发的图片/录音/视频的**原始内容**：图片完整文字描述、音频全文转写、"
+        "视频时间轴（每段起止秒 + 画面描述 + 语音转写）。"
+        "当用户追问媒体里的具体细节时使用，例如「视频第3分钟讲了什么」「那张图里写了什么字」"
+        "「那段录音里我提到的时间」。先用 query 定位媒体；返回的 media_id 可在后续"
+        "按 start_sec/end_sec 精确读取片段。只根据返回内容回答，不要编造。"
+    )
+    args_schema: type[BaseModel] = MediaMemoryReadInput
+
+    flask_app: Any = None
+    account_id: Any = None
+
+    def _run(
+        self,
+        query: str = "",
+        media_id: str = "",
+        start_sec: float | None = None,
+        end_sec: float | None = None,
+        **kwargs: Any,
+    ) -> str:
+        if self.flask_app is None:
+            return "媒体记忆不可用：缺少应用上下文"
+        import json
+
+        try:
+            with app_session_scope():
+                from app.http.app import injector
+                from internal.entity.memory_owner_entity import MemoryOwnerKey
+                from internal.service.memory.media_memory_service import (
+                    MediaMemoryService,
+                )
+
+                result = injector.get(MediaMemoryService).read(
+                    owner_key=MemoryOwnerKey.for_user(self.account_id),
+                    query=str(query or ""),
+                    media_id=str(media_id or ""),
+                    start_sec=start_sec,
+                    end_sec=end_sec,
+                )
+            return json.dumps(result, ensure_ascii=False, default=str)
+        except Exception as exc:
+            logger.warning("MediaMemoryReadTool._run 失败", exc_info=True)
+            return json.dumps({"found": False, "error": str(exc)}, ensure_ascii=False)
+
+    async def _arun(
+        self,
+        query: str = "",
+        media_id: str = "",
+        start_sec: float | None = None,
+        end_sec: float | None = None,
+        **kwargs: Any,
+    ) -> str:
+        return self._run(query, media_id, start_sec, end_sec, **kwargs)
+
+
 def create_agent_memory_tools(
     *,
     flask_app: Any,
@@ -376,4 +452,5 @@ def create_agent_memory_tools(
         ),
         MemoryReplaceTool(flask_app=flask_app, account_id=account_id),
         MemoryRemoveTool(flask_app=flask_app, account_id=account_id),
+        MediaMemoryReadTool(flask_app=flask_app, account_id=account_id),
     ]

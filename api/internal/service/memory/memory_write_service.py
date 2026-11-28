@@ -199,25 +199,69 @@ class MemoryWriteService:
         if not query or not ai_response:
             return None
 
-        # 多模态记忆：图片只记文本描述（不建多模态向量库）
-        from internal.service.memory.media_caption_service import MediaCaptionService
+        # 多模态记忆：媒体资产（原文保真）与记忆正文（摘要）分离。
+        from internal.service.memory.media_caption_service import (
+            AUDIO_SUMMARY_PROMPT,
+            MediaCaptionService,
+        )
 
+        media = MediaCaptionService()
+        media_assets: list[dict] = []
         captions: list[str] = []
         if image_urls:
             try:
-                captions = MediaCaptionService().captions(image_urls)
+                for url, detail in zip(image_urls, media.captions(image_urls)):
+                    media_assets.append(
+                        {
+                            "id": str(uuid4()),
+                            "kind": "image",
+                            "url": str(url),
+                            "detail_text": detail,
+                            "summary": detail[:200],
+                        }
+                    )
+                    captions.append(detail[:800])
             except Exception:
                 logger.warning("图片描述生成失败（按纯文本写入记忆）", exc_info=True)
         transcripts: list[str] = []
         if audio_urls:
             try:
-                transcripts = MediaCaptionService().transcribe(audio_urls)
+                for item in media.transcribe_with_segments(audio_urls):
+                    summary = (
+                        media.summarize_with_llm(item["transcript"], AUDIO_SUMMARY_PROMPT)
+                        or item["transcript"][:300]
+                    )
+                    media_assets.append(
+                        {
+                            "id": str(uuid4()),
+                            "kind": "audio",
+                            "url": item["url"],
+                            "duration": item["duration"],
+                            "transcript": item["transcript"],
+                            "timeline": item["segments"],
+                            "summary": summary,
+                        }
+                    )
+                    transcripts.append(summary)
             except Exception:
                 logger.warning("语音转写失败（按纯文本写入记忆）", exc_info=True)
         videos: list[str] = []
         if video_urls:
             try:
-                videos = MediaCaptionService().describe_videos(video_urls)
+                for item in media.describe_videos_detailed(video_urls):
+                    media_assets.append(
+                        {
+                            "id": str(uuid4()),
+                            "kind": "video",
+                            "url": item["url"],
+                            "duration": item["duration"],
+                            "summary": item["summary"],
+                            "transcript": item["transcript"],
+                            "timeline": item["timeline"],
+                            "detail_text": item.get("detail_text") or "",
+                        }
+                    )
+                    videos.append(item["summary"])
             except Exception:
                 logger.warning("视频描述生成失败（按纯文本写入记忆）", exc_info=True)
         content = MediaCaptionService.build_content(
@@ -247,13 +291,35 @@ class MemoryWriteService:
                 "audio_transcripts": list(transcripts),
                 "video_urls": list(video_urls or []),
                 "video_descriptions": list(videos),
+                "media_asset_ids": [asset["id"] for asset in media_assets],
                 "valid_from": datetime.now(UTC).isoformat(),
             },
             session_id=str(conversation_id),
             user_id=str(account.id),
         )
 
-        return self.write_from_event(event, allow_long_term=allow_long_term)
+        result = self.write_from_event(event, allow_long_term=allow_long_term)
+        # 媒体资产单独落库（原文保真层）：记忆正文只有摘要，细节按需读取。
+        if media_assets:
+            try:
+                from app.http.module import injector
+                from internal.service.memory.media_memory_service import (
+                    MediaMemoryService,
+                )
+
+                projection_id = ""
+                if isinstance(result, dict):
+                    projection_id = str(
+                        result.get("vector_id") or result.get("projection_id") or ""
+                    )
+                injector.get(MediaMemoryService).save_assets(
+                    owner_key=MemoryOwnerKey.for_user(account.id),
+                    memory_id=projection_id or None,
+                    assets=media_assets,
+                )
+            except Exception:
+                logger.warning("媒体资产落库失败（记忆摘要仍已写入）", exc_info=True)
+        return result
 
     def write_admin_conversation(
         self,

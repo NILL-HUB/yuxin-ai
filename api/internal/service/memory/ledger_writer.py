@@ -70,6 +70,7 @@ _MEDIA_METADATA_KEYS = (
     "audio_transcripts",
     "video_urls",
     "video_descriptions",
+    "media_asset_ids",
     "valid_from",
 )
 

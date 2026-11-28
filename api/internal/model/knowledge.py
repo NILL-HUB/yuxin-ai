@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, PrimaryKeyConstraint, String, Text, UUID, text
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, PrimaryKeyConstraint, String, Text, UUID, text
 from sqlalchemy.dialects.postgresql import JSONB
 from pgvector.sqlalchemy import Vector
 from sqlalchemy.orm import relationship
@@ -216,3 +216,42 @@ class ExternalDataSource(Base):
     created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))
 
     knowledge_base = relationship("KnowledgeBase", lazy="joined")
+
+
+class MemoryMediaAsset(Base):
+    """多模态记忆的媒体资产（原文保真层，2026-11-28）。
+
+    为什么单独一张表：记忆正文只放摘要参与召回；图片完整描述、语音全文、
+    视频时间轴放这里，按需读取（``media_memory_read`` 工具）。
+    把全文塞进 user_memory.content 会撑大召回上下文，且无法按时间段查询。
+    """
+
+    __tablename__ = "memory_media_asset"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="pk_memory_media_asset_id"),
+        Index("memory_media_asset_owner_idx", "owner_account_id", "created_at"),
+        Index("memory_media_asset_memory_idx", "memory_id"),
+    )
+
+    id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
+    owner_account_id = Column(UUID, ForeignKey("account.id"), nullable=True)
+    owner_type = Column(
+        String(16), nullable=False, server_default=text("'user'::character varying")
+    )
+    owner_admin_user_id = Column(UUID, ForeignKey("admin_user.id"), nullable=True)
+    owner_agent_id = Column(UUID, ForeignKey("admin_agent.id"), nullable=True)
+    # 关联的记忆行（写入完成后回填；记忆被删时置空，资产保留可追溯）
+    memory_id = Column(UUID, ForeignKey("user_memory.id", ondelete="SET NULL"), nullable=True)
+    # image / audio / video
+    kind = Column(String(16), nullable=False, server_default=text("'image'::character varying"))
+    url = Column(Text, nullable=False, server_default=text("''::text"))
+    duration_sec = Column(Float, nullable=True)
+    # 核心要点（进记忆正文，浅检索命中）
+    summary = Column(Text, nullable=False, server_default=text("''::text"))
+    # 图片完整文字描绘 / 音视频概览
+    detail_text = Column(Text, nullable=False, server_default=text("''::text"))
+    # 音频全文转写（视频为音轨全文）
+    transcript = Column(Text, nullable=False, server_default=text("''::text"))
+    # 视频/音频时间轴：[{start,end,caption,transcript}]
+    timeline = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))

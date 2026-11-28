@@ -45,7 +45,8 @@ def test_captions_limit_failure_and_order(_mock_vision):
         "data:bad.png",
         "data:c.png",
     ]
-    assert "记忆检索" in _mock_vision[0][1]
+    # 图片要求「完整详细描绘」，不是 1-2 句摘要
+    assert "完整详细" in _mock_vision[0][1]
 
 
 def test_captions_empty_input():
@@ -152,3 +153,54 @@ def test_describe_videos_limit_and_failure(monkeypatch):
     ]
     assert service.describe_videos(None) == []
     assert service.describe_videos([]) == []
+
+
+def test_transcribe_with_segments_and_duration(monkeypatch):
+    service = mod.MediaCaptionService()
+    monkeypatch.setattr(
+        service, "_download_audio", lambda url: (b"bytes", "audio/wav")
+    )
+
+    class _FakeAudio:
+        def audio_to_text_with_segments(self, _audio):
+            return (
+                "明天下午三点开会，记得带合同",
+                [
+                    {"start": 0.0, "end": 3.5, "text": "明天下午三点开会"},
+                    {"start": 3.5, "end": 6.0, "text": "记得带合同"},
+                ],
+            )
+
+    import app.http.module as http_module
+
+    monkeypatch.setattr(http_module.injector, "get", lambda _cls: _FakeAudio())
+
+    items = service.transcribe_with_segments(["a.wav"])
+    assert items[0]["transcript"] == "明天下午三点开会，记得带合同"
+    assert items[0]["segments"][1] == {
+        "start": 3.5,
+        "end": 6.0,
+        "transcript": "记得带合同",
+    }
+    assert items[0]["duration"] == 6.0
+
+
+def test_build_timeline_merges_frames_and_transcript():
+    timeline = mod.MediaCaptionService._build_timeline(
+        25.0,
+        [{"start": 2.0, "caption": "一名女子走进房间"}, {"start": 12.0, "caption": "桌上有文件"}],
+        [
+            {"start": 1.0, "end": 5.0, "transcript": "大家好"},
+            {"start": 11.0, "end": 14.0, "transcript": "我们开始吧"},
+        ],
+        window=10.0,
+    )
+
+    # 25s → 3 个 10s 窗，但第 3 窗（20–25s）无帧无语音：不生成空段
+    assert len(timeline) == 2
+    assert timeline[0]["start"] == 0.0 and timeline[0]["end"] == 10.0
+    assert "一名女子走进房间" in timeline[0]["caption"]
+    assert "大家好" in timeline[0]["transcript"]
+    assert timeline[1]["start"] == 10.0 and timeline[1]["end"] == 20.0
+    assert "桌上有文件" in timeline[1]["caption"]
+    assert "我们开始吧" in timeline[1]["transcript"]

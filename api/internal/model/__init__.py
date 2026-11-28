@@ -23,7 +23,7 @@ from .task_episode import TaskEpisode
 from .message_feedback import MessageFeedback
 from .agent_creation_proposal import AgentCreationProposal
 from .conversation_variable import ConversationVariable
-from .knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeSegment, UserMemory, ExternalDataSource
+from .knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeSegment, UserMemory, ExternalDataSource, MemoryMediaAsset
 from .knowledge_partition import KnowledgePartition
 from .knowledge_tag import KnowledgeBaseTag, KnowledgeDocumentTag
 from .end_user import EndUser
@@ -94,7 +94,7 @@ from .ai_video_job import AiVideoJob
 __all__ = [
     "ModelPoolConfig", "ModelProviderConfig",
     "DesktopDevice", "SessionWorkspaceScope",
-    "KnowledgeBase", "KnowledgeDocument", "KnowledgeSegment", "KnowledgePartition", "KnowledgeBaseTag", "KnowledgeDocumentTag", "UserMemory", "ExternalDataSource",
+    "KnowledgeBase", "KnowledgeDocument", "KnowledgeSegment", "KnowledgePartition", "KnowledgeBaseTag", "KnowledgeDocumentTag", "UserMemory", "ExternalDataSource", "MemoryMediaAsset",
     "ToolConfirmation",
     "WorkItem", "WorkMandate", "WorkItemEvent", "Effect",
     "PlatformSession",

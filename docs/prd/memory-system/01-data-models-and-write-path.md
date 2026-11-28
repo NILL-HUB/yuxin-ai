@@ -2242,3 +2242,23 @@ nudge_model: str = "gpt-4o-mini"  # nudge 条件判定用轻量模型
   视频投影 `video_urls` + `video_descriptions`（英文对白转写 + 3 帧中文画面描述）。
 - 顺带修复既有断链：`vision_invoke._run_process` 未接 `capture_output`，ffmpeg 抽帧/抽音轨
   （知识库视频解析、video_analyze、视频记忆）此前会 `TypeError`。
+
+### 媒体保真层与分层检索（2026-11-28 重做）
+
+**为什么重做**：把媒体压成 1–2 句摘要写进记忆，细节永久丢失；用户追问「视频第 3 分钟讲了什么」
+时记忆里没有原文，模型只能编。
+
+- **新表 `memory_media_asset`**：`kind/url/duration_sec/summary/detail_text/transcript/timeline(JSONB)`，
+  按 owner 隔离；`user_memory.metadata.media_asset_ids` 关联资产。
+- **处理粒度**：
+  - 图片：**完整详细描绘**（主体/环境/文字/构图/细节，≤1200 字），正文写入完整描述；
+  - 音频：`audio_to_text_with_segments` 全文转写 + 分段 → `timeline`；LLM 提炼核心要点进正文；
+  - 视频：抽音轨分段 + 每 10 秒一帧描述合成 `timeline`（起止秒 + 画面 + 语音）；LLM 从时间轴提炼整体摘要进正文。
+- **分层检索**：
+  - 浅检索：正常记忆召回命中正文摘要；
+  - 深检索：新增助手工具 **`media_memory_read`**（随 `create_agent_memory_tools` 挂载）：
+    按 `query` 先按类型（视频/录音/照片）收窄候选并定位资产，返回摘要 + 时间轴目录；
+    带 `media_id + start_sec/end_sec` 读片段，或带 `query` 对时间轴段打分取 topN 原文。
+- **实测（真实媒体）**：图片 detail 1200 字；音频 transcript + 1 段时间轴 + 要点摘要；
+  视频 5 段时间轴 + LLM 摘要（不再降级为原文）；工具按「录音/视频/照片」分别命中对应资产，
+  视频 0–10s 片段可按时间段取回。
