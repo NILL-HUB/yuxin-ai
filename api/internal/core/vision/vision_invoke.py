@@ -112,8 +112,13 @@ def _resolve_ffmpeg_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def _run_process(command, *, timeout, check=False):
-    """统一子进程出口：进程组超时杀树 + 用户停止联动（见 internal.lib.process_runner）。"""
+def _run_process(command, *, timeout, check=False, capture_output=True):
+    """统一子进程出口：进程组超时杀树 + 用户停止联动（见 internal.lib.process_runner）。
+
+    ``capture_output`` 只用于兼容 ffmpeg 调用点签名：``run_command`` 始终捕获
+    stdout/stderr（返回 CommandResult / 在 CalledProcessError 上带 stderr），
+    无需再转发给 Popen。
+    """
     from internal.lib.process_runner import run_command
 
     return run_command(command, timeout=timeout, check=check)
