@@ -128,6 +128,8 @@ def register_routes(quart_app):
         data = {
             "id": account.id,
             "name": account.name,
+            "username": account.username or "",
+            "user_no": account.user_no or "",
             "email": account.email,
             "email_verified": account.email_verified_at is not None,
             "phone": mask_phone(account.phone),

@@ -6,6 +6,8 @@ import storage from '@/shared/utils/storage'
 const initAccount = {
   id: '',
   name: '',
+  username: '',
+  user_no: '',
   email: '',
   email_verified: false,
   phone: '',

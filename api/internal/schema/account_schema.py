@@ -17,6 +17,8 @@ class GetCurrentUserResp(Schema):
     """获取当前登陆账号响应"""
     id = fields.UUID(dump_default="")
     name = fields.String(dump_default="")
+    username = fields.String(dump_default="")
+    user_no = fields.String(dump_default="")
     email = fields.String(dump_default="")
     email_verified = fields.Boolean(dump_default=False)
     phone = fields.String(dump_default="")
@@ -53,10 +55,14 @@ class GetCurrentUserResp(Schema):
             return {
                 "id": data.get("id"),
                 "name": data.get("name", ""),
+                "username": data.get("username", ""),
+                "user_no": data.get("user_no", ""),
                 "email": data.get("email", ""),
                 "email_verified": bool(data.get("email_verified", False)),
                 "phone": data.get("phone", ""),
                 "phone_verified": bool(data.get("phone_verified", False)),
+                "sms_notify_enabled": bool(data.get("sms_notify_enabled", True)),
+                "sms_notify_available": bool(data.get("sms_notify_available", False)),
                 "avatar": data.get("avatar", ""),
                 "last_login_at": _timestamp(data.get("last_login_at")),
                 "last_login_ip": data.get("last_login_ip", ""),
@@ -71,10 +77,14 @@ class GetCurrentUserResp(Schema):
         return {
             "id": data.id,
             "name": data.name,
+            "username": getattr(data, "username", ""),
+            "user_no": getattr(data, "user_no", ""),
             "email": data.email,
             "email_verified": getattr(data, "email_verified_at", None) is not None,
             "phone": getattr(data, "phone", ""),
             "phone_verified": getattr(data, "phone_verified_at", None) is not None,
+            "sms_notify_enabled": bool(getattr(data, "sms_notify_enabled", True)),
+            "sms_notify_available": False,
             "avatar": data.avatar,
             "last_login_at": _timestamp(data.last_login_at),
             "last_login_ip": data.last_login_ip,

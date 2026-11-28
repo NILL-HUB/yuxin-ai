@@ -346,6 +346,10 @@ onMounted(async () => {
                 <div class="cell-stack">
                   <span class="font-medium text-gray-900">{{ record.name || '-' }}</span>
                   <span v-if="record.email" class="cell-sub">{{ record.email }}</span>
+                  <span v-if="record.user_no" class="cell-sub">
+                    {{ t('admin.customerUsers.userNo') }} {{ record.user_no }}
+                    <template v-if="record.username"> · {{ record.username }}</template>
+                  </span>
                   <div class="cell-id-row">
                     <code class="cell-id">{{ record.id }}</code>
                     <a-button size="mini" type="text" @click="copyUserId(record.id)">{{ t('admin.customerUsers.copyId') }}</a-button>

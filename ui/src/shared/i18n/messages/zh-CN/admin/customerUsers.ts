@@ -28,6 +28,7 @@ export default  {
       search: '查询',
       userId: '用户 ID',
       copyId: '复制',
+      userNo: '用户ID',
       idCopied: '用户 ID 已复制',
       copyFailed: '复制失败',
       user: '用户',

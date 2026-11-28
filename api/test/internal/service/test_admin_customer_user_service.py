@@ -117,6 +117,8 @@ class TestAdminCustomerUserService:
         assert len(query.filters) == 2
         assert result["list"] == [{
             "id": str(account.id),
+            "username": "",
+            "user_no": "",
             "email": "USER@example.com",
             "name": "User One",
             "avatar": "",

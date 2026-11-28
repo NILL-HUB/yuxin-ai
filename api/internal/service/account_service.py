@@ -12,6 +12,7 @@ from uuid import NAMESPACE_DNS, UUID, uuid4, uuid5
 from internal.context import current_app, has_request_context, request
 from injector import inject
 import requests
+from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 
 from internal.exception import (
@@ -21,6 +22,14 @@ from internal.exception import (
     ValidateErrorException,
 )
 from internal.extension.redis_extension import redis_client
+from internal.lib.username_policy import (
+    USER_NO_RULE_MESSAGE,
+    generate_user_no,
+    is_user_no,
+    normalize_identifier,
+    normalize_username,
+    validate_username,
+)
 from internal.model import Account, AccountOAuth, AccountSession, AdminUser
 from pkg.password import (
     PASSWORD_HASH_VERSION_CURRENT,
@@ -57,7 +66,6 @@ class AccountService(BaseService):
     SESSION_TOUCH_INTERVAL_SECONDS = 5 * 60
     LOGIN_HISTORY_LIMIT = 20
     LOGIN_CHALLENGE_TTL_SECONDS = 10 * 60
-    USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9]{3,32}$")
     PHONE_PATTERN = re.compile(r"1[3-9]\d{9}")
     # 控制字符（含 NUL / 换行 / DEL）：入口即拒绝，避免下游 DB/邮件通道报 500
     CONTROL_CHAR_PATTERN = re.compile(r"[\x00-\x1f\x7f]")
@@ -109,16 +117,14 @@ class AccountService(BaseService):
 
     @classmethod
     def _normalize_username(cls, username: str) -> str:
-        return (username or "").strip()
+        return normalize_username(username)
 
     @classmethod
     def _validate_username(cls, username: str) -> str:
-        normalized_username = cls._normalize_username(username)
-        if not normalized_username:
-            return ""
-        if cls.USERNAME_PATTERN.match(normalized_username) is None:
-            raise FailException("用户名仅支持大小写字母和数字，长度3~32位")
-        return normalized_username
+        try:
+            return validate_username(username)
+        except ValueError as exc:
+            raise FailException(str(exc)) from exc
 
     @classmethod
     def _ensure_no_control_chars(cls, value: str, *, field: str, label: str) -> str:
@@ -690,12 +696,21 @@ class AccountService(BaseService):
         ).one_or_none()
 
     def get_account_by_username(self, username: str) -> Account:
-        """根据用户名查询账号信息"""
+        """根据用户名查询账号信息（英文大小写不敏感，中文按码位精确比对）。"""
         normalized_username = self._normalize_username(username)
         if not normalized_username:
             return None
         return self.db.session.query(Account).filter(
-            Account.username == normalized_username,
+            func.lower(Account.username) == normalized_username.lower(),
+        ).one_or_none()
+
+    def get_account_by_user_no(self, user_no: str) -> Account:
+        """根据 8 位用户ID查询账号信息。"""
+        normalized_user_no = str(user_no or "").strip()
+        if not is_user_no(normalized_user_no):
+            return None
+        return self.db.session.query(Account).filter(
+            Account.user_no == normalized_user_no,
         ).one_or_none()
 
     def get_account_by_phone(self, phone: str) -> Account:
@@ -708,12 +723,21 @@ class AccountService(BaseService):
         ).one_or_none()
 
     def get_account_by_identifier(self, identifier: str) -> Account:
-        """按登录标识查询账号：含 `@` 按邮箱，否则按用户名（不做交叉回退）。"""
-        normalized_identifier = (identifier or "").strip()
+        """按登录标识查询账号：邮箱 / 8 位用户ID / 用户名。
+
+        - 含 ``@`` 按邮箱；
+        - 8 位纯数字优先按用户ID，未命中再兼容历史纯数字用户名（新账号禁止纯数字用户名）；
+        - 其余按用户名（英文大小写不敏感）。
+        """
+        normalized_identifier = normalize_identifier(identifier)
         if not normalized_identifier:
             return None
         if "@" in normalized_identifier:
             return self.get_account_by_email(normalized_identifier)
+        if is_user_no(normalized_identifier):
+            account = self.get_account_by_user_no(normalized_identifier)
+            if account is not None:
+                return account
         return self.get_account_by_username(normalized_identifier)
 
     def get_account_session(self, session_id: UUID | str) -> AccountSession | None:
@@ -729,12 +753,36 @@ class AccountService(BaseService):
             AccountSession.created_at.desc(),
         ).all()
 
+    def _user_no_exists(self, candidate: str) -> bool:
+        """用户ID唯一性判定：同时避开已有用户ID与历史纯数字用户名（防登录歧义）。"""
+        if (
+            self.db.session.query(Account.id)
+            .filter(Account.user_no == candidate)
+            .first()
+            is not None
+        ):
+            return True
+        return (
+            self.db.session.query(Account.id)
+            .filter(func.lower(Account.username) == candidate)
+            .first()
+            is not None
+        )
+
+    def _generate_user_no(self) -> str:
+        try:
+            return generate_user_no(self._user_no_exists)
+        except RuntimeError as exc:
+            raise FailException(USER_NO_RULE_MESSAGE) from exc
+
     def create_account(self, **kwargs) -> Account:
-        """根据传递的键值对创建账号信息"""
+        """根据传递的键值对创建账号信息；未显式指定时自动分配 8 位用户ID。"""
         if "email" in kwargs:
             kwargs["email"] = self._normalize_email(kwargs["email"])
         if "username" in kwargs:
             kwargs["username"] = self._validate_username(kwargs["username"])
+        if not str(kwargs.get("user_no") or "").strip():
+            kwargs["user_no"] = self._generate_user_no()
         return self.create(Account, **kwargs)
 
     def create_account_session(
@@ -1564,7 +1612,7 @@ class AccountService(BaseService):
     def password_login(self, identifier: str, password: str) -> dict[str, Any]:
         """根据传递的账号标识和密码登录账号（含防暴力破解锁定）。"""
         normalized_identifier = self._ensure_no_control_chars(
-            (identifier or "").strip(), field="identifier", label="登录账号"
+            normalize_identifier(identifier), field="identifier", label="登录账号"
         )
         client_ip = self._resolve_client_ip()
 

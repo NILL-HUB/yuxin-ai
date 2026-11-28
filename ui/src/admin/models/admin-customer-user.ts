@@ -4,6 +4,10 @@ export type CustomerUserStatus = 'active' | 'disabled' | 'recycled' | 'deleted'
 
 export type CustomerUser = {
   id: string
+  /** 登录用户名（支持中文；OAuth-only 账号可能为空） */
+  username?: string
+  /** 系统分配的 8 位数字用户ID */
+  user_no?: string
   email: string
   name: string
   avatar: string

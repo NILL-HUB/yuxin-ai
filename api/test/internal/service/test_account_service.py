@@ -373,6 +373,64 @@ class TestAccountService:
         with pytest.raises(FailException, match="注册需要填写邀请码"):
             service.phone_register(phone="13800138000", code="123456")
 
+    def test_validate_username_should_accept_chinese(self):
+        assert _AccountService._validate_username("小明") == "小明"
+        assert _AccountService._validate_username("阿依古丽·买买提") == "阿依古丽·买买提"
+
+    def test_validate_username_should_reject_pure_digits(self):
+        with pytest.raises(FailException, match="纯数字"):
+            _AccountService._validate_username("12345678")
+
+    def test_get_account_by_identifier_should_prefer_user_no_for_eight_digits(self, monkeypatch):
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+        calls = []
+        monkeypatch.setattr(
+            service,
+            "get_account_by_user_no",
+            lambda value: calls.append(("user_no", value)) or "by-user-no",
+        )
+        monkeypatch.setattr(
+            service,
+            "get_account_by_username",
+            lambda value: calls.append(("username", value)) or "by-username",
+        )
+
+        assert service.get_account_by_identifier("12345678") == "by-user-no"
+        assert calls == [("user_no", "12345678")]
+
+    def test_get_account_by_identifier_should_fall_back_to_username_for_eight_digits(self, monkeypatch):
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+        calls = []
+        monkeypatch.setattr(service, "get_account_by_user_no", lambda value: calls.append("user_no"))
+        monkeypatch.setattr(
+            service,
+            "get_account_by_username",
+            lambda value: calls.append("username") or "legacy-digit-username",
+        )
+
+        assert service.get_account_by_identifier("12345678") == "legacy-digit-username"
+        assert calls == ["user_no", "username"]
+
+    def test_create_account_should_assign_eight_digit_user_no(self, monkeypatch):
+        session = _SessionStub({Account: _QueryStub(one_or_none_result=None)})
+        service = _new_account_service(
+            db=_DBStub(session),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+
+        account = service.create_account(username="小明", name="小明")
+
+        assert account.username == "小明"
+        assert len(account.user_no) == 8
+        assert account.user_no.isdigit()
+        assert account.user_no not in {"12345678"}
+
     def test_password_login_should_accept_username_identifier(self, monkeypatch):
         account = Account(id=uuid4(), username="AtlasUser1", email="tester@example.com", password="hashed", password_salt="salt", status="active")
         service = _new_account_service(
@@ -1119,6 +1177,7 @@ class TestAccountService:
     def test_create_account_should_delegate_to_base_create(self, monkeypatch):
         service = self._build_service()
         captures = []
+        monkeypatch.setattr(service, "_generate_user_no", lambda: "12345678")
         monkeypatch.setattr(
             service,
             "create",
@@ -1129,6 +1188,7 @@ class TestAccountService:
 
         assert captures[0][0] is Account
         assert captures[0][1]["email"] == "new@example.com"
+        assert captures[0][1]["user_no"] == "12345678"
         assert created.name == "new-user"
 
     def test_update_account_should_delegate_update_and_return_account(self, monkeypatch):

@@ -5,9 +5,12 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from sqlalchemy import func
+
 from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
 from internal.lib.helper import escape_like_pattern
+from internal.lib.username_policy import generate_user_no, validate_username
 from internal.model.account import Account, AccountSession
 from internal.model.admin import AdminUser
 from internal.service.audit_log_service import AuditLogService
@@ -76,7 +79,12 @@ class AdminCustomerUserService:
         keyword = (keyword or "").strip()
         if keyword:
             like_value = f"%{escape_like_pattern(keyword)}%"
-            query = query.filter((Account.email.ilike(like_value)) | (Account.name.ilike(like_value)))
+            query = query.filter(
+                (Account.email.ilike(like_value))
+                | (Account.name.ilike(like_value))
+                | (Account.username.ilike(like_value))
+                | (Account.user_no.ilike(like_value))
+            )
         if status:
             query = query.filter(Account.status == status)
         else:
@@ -288,7 +296,10 @@ class AdminCustomerUserService:
         """
         email = (email or "").strip().lower()
         name = (name or "").strip()
-        username = (username or "").strip()
+        try:
+            username = validate_username(username)
+        except ValueError as exc:
+            raise FailException(str(exc)) from exc
         phone = (phone or "").strip()
         if not email or "@" not in email:
             raise FailException("邮箱格式不正确")
@@ -301,9 +312,14 @@ class AdminCustomerUserService:
             raise FailException("该用户名已被使用")
 
         display_name = name or email.split("@", 1)[0]
+        user_no = generate_user_no(
+            lambda candidate: self._account_user_no_exists(candidate)
+            or self._account_username_exists(candidate)
+        )
         account = Account(
             email=email,
             username=username,
+            user_no=user_no,
             name=display_name,
             phone=phone,
             status="active",
@@ -467,7 +483,15 @@ class AdminCustomerUserService:
     def _account_username_exists(self, username: str) -> bool:
         return (
             self.session.query(Account.id)
-            .filter(Account.username == username)
+            .filter(func.lower(Account.username) == str(username or "").lower())
+            .first()
+            is not None
+        )
+
+    def _account_user_no_exists(self, user_no: str) -> bool:
+        return (
+            self.session.query(Account.id)
+            .filter(Account.user_no == str(user_no or "").strip())
             .first()
             is not None
         )
@@ -588,6 +612,8 @@ class AdminCustomerUserService:
     def _serialize_account(self, account: Account) -> dict[str, object]:
         return {
             "id": str(account.id),
+            "user_no": account.user_no or "",
+            "username": account.username or "",
             "email": account.email,
             "name": account.name,
             "avatar": account.avatar or "",

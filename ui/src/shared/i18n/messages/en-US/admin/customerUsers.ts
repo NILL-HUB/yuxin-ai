@@ -28,6 +28,7 @@ export default  {
       search: 'Search',
       userId: 'User ID',
       copyId: 'Copy',
+      userNo: 'User ID',
       idCopied: 'User ID copied',
       copyFailed: 'Copy failed',
       user: 'User',

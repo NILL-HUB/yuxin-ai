@@ -96,6 +96,10 @@ export default  {
       emailHintWithPassword:
         'The verification code will be sent to your new email. You also need your current password to confirm the change.',
       confirmChangeEmail: 'Confirm Email Change',
+      username: 'Username',
+      usernameNotSet: 'Not set',
+      userNo: 'User ID',
+      userNoHint: 'Can be used to sign in',
       accountId: 'Account ID',
       registeredAt: 'Registered At',
       lastLoginAt: 'Last Login',
@@ -213,6 +217,7 @@ export default  {
     },
     messages: {
       copyAccountIdSuccess: 'Account ID copied',
+      copyUserNoSuccess: 'User ID copied',
       enterNewEmail: 'Please enter a new email address',
       invalidEmail: 'Please enter a valid email address',
       newEmailSameAsCurrent: 'The new email must be different from the current email',

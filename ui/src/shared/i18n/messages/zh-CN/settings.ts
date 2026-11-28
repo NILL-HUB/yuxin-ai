@@ -91,6 +91,10 @@ export default  {
       emailHintWithoutPassword: '验证码会发送到新邮箱，验证通过后会立即替换当前绑定邮箱。',
       emailHintWithPassword: '验证码会发送到新邮箱；提交时还需要输入当前密码完成二次确认。',
       confirmChangeEmail: '确认换绑',
+      username: '用户名',
+      usernameNotSet: '未设置',
+      userNo: '用户ID',
+      userNoHint: '可用于登录',
       accountId: '账号 ID',
       registeredAt: '注册时间',
       lastLoginAt: '最近登录时间',
@@ -203,6 +207,7 @@ export default  {
     },
     messages: {
       copyAccountIdSuccess: '账号 ID 已复制',
+      copyUserNoSuccess: '用户ID已复制',
       enterNewEmail: '请输入新邮箱地址',
       invalidEmail: '请输入有效的邮箱地址',
       newEmailSameAsCurrent: '新邮箱不能与当前邮箱相同',

@@ -209,7 +209,7 @@ const renderForm = () => {
 }
 
 const fillLoginForm = async (wrapper: ReturnType<typeof mount>, identifier: string, password: string) => {
-  await wrapper.get('input[placeholder="用户名或邮箱"]').setValue(identifier)
+  await wrapper.get('input[placeholder="用户名 / 用户ID / 邮箱"]').setValue(identifier)
   await wrapper.get('input[placeholder="账号密码"]').setValue(password)
 }
 
@@ -383,7 +383,7 @@ describe('LoginForm auto register flow', () => {
     await registerEntryButton!.trigger('click')
     await flushPromises()
 
-    await wrapper.get('input[placeholder="请输入用户名(大小写字母或数字)"]').setValue('AtlasUser1')
+    await wrapper.get('input[placeholder="请输入用户名（支持中文、字母或数字）"]').setValue('AtlasUser1')
     await wrapper.get('input[placeholder="请设置密码(字母+数字，可含_和.，6-32位)"]').setValue('Abcd_1234.')
 
     const registerButton = findButtonContainingText(wrapper, '注册')
@@ -448,7 +448,7 @@ describe('LoginForm login tabs', () => {
     const wrapper = renderForm()
     await flushPromises()
 
-    expect(wrapper.find('input[placeholder="用户名或邮箱"]').exists()).toBe(true)
+    expect(wrapper.find('input[placeholder="用户名 / 用户ID / 邮箱"]').exists()).toBe(true)
     expect(wrapper.findAll('.tab-pane-stub').some((el) => el.attributes('data-title')?.includes('手机'))).toBe(false)
     expect(wrapper.findAll('.tab-pane-stub').some((el) => el.attributes('data-title')?.includes('邮箱'))).toBe(false)
   })
@@ -585,7 +585,7 @@ describe('LoginForm phone registration', () => {
     await flushPromises()
 
     await wrapper.get('input[placeholder="请输入手机号"]').setValue('13800138000')
-    await wrapper.get('input[placeholder="用户名(选填，字母或数字)"]').setValue('PhoneUser')
+    await wrapper.get('input[placeholder="用户名(选填，支持中文)"]').setValue('PhoneUser')
     await wrapper.get('input[placeholder="设置密码(选填，字母+数字，6-32位)"]').setValue('Abcd1234')
 
     const getCodeButton = wrapper.findAll('button').find((button) => button.text().includes('发送验证码'))
@@ -625,7 +625,7 @@ describe('LoginForm challenge flow', () => {
   })
 
   const submitPasswordLogin = async (wrapper: ReturnType<typeof mount>) => {
-    await wrapper.get('input[placeholder="用户名或邮箱"]').setValue('user@example.com')
+    await wrapper.get('input[placeholder="用户名 / 用户ID / 邮箱"]').setValue('user@example.com')
     await wrapper.get('input[placeholder="账号密码"]').setValue('Abcd1234')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -760,7 +760,7 @@ describe('LoginForm challenge flow', () => {
       })
 
       const wrapper = renderForm()
-      await wrapper.get('input[placeholder="用户名或邮箱"]').setValue('user@example.com')
+      await wrapper.get('input[placeholder="用户名 / 用户ID / 邮箱"]').setValue('user@example.com')
       await wrapper.get('input[placeholder="账号密码"]').setValue('Abcd1234')
       await wrapper.get('form').trigger('submit')
       await flushPromises()
@@ -807,7 +807,7 @@ describe('LoginForm challenge flow', () => {
     await flushPromises()
 
     await wrapper
-      .get('input[placeholder="请输入用户名(大小写字母或数字)"]')
+      .get('input[placeholder="请输入用户名（支持中文、字母或数字）"]')
       .setValue('AtlasUser1')
     await wrapper
       .get('input[placeholder="请设置密码(字母+数字，可含_和.，6-32位)"]')

@@ -480,6 +480,11 @@ const handleCopyAccountId = async () => {
   Message.success(t('settings.messages.copyAccountIdSuccess'))
 }
 
+const handleCopyUserNo = async () => {
+  await copyTextToClipboard(accountStore.account.user_no)
+  Message.success(t('settings.messages.copyUserNoSuccess'))
+}
+
 // 上传组件 custom-request 回调参数
 interface AvatarUploadRequestOption {
   fileItem: { file?: File }
@@ -1092,6 +1097,32 @@ onBeforeUnmount(() => {
           </a-form>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-6">
+            <div class="rounded-xl border border-border-c bg-surface-2 px-4 py-4">
+              <div class="text-sm text-muted mb-1">{{ $t('settings.profile.username') }}</div>
+              <div class="text-sm text-text break-all">
+                {{ accountStore.account.username || $t('settings.profile.usernameNotSet') }}
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-border-c bg-surface-2 px-4 py-4">
+              <div class="text-sm text-muted mb-1">{{ $t('settings.profile.userNo') }}</div>
+              <div class="flex items-center gap-2">
+                <div class="text-sm text-text">{{ accountStore.account.user_no || '—' }}</div>
+                <a-button
+                  v-if="accountStore.account.user_no"
+                  type="text"
+                  size="mini"
+                  class="!text-text-2"
+                  @click="handleCopyUserNo"
+                >
+                  <template #icon>
+                    <icon-copy />
+                  </template>
+                </a-button>
+                <span class="text-xs text-muted">{{ $t('settings.profile.userNoHint') }}</span>
+              </div>
+            </div>
+
             <div class="rounded-xl border border-border-c bg-surface-2 px-4 py-4">
               <div class="text-sm text-muted mb-1">{{ $t('settings.profile.accountId') }}</div>
               <div class="flex items-center gap-2">

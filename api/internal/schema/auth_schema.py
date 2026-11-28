@@ -4,14 +4,15 @@ from wtforms.validators import DataRequired, Email, Length, Optional, regexp
 from pkg.password import password_pattern
 from marshmallow import Schema, fields, pre_dump
 
-USERNAME_PATTERN = r"^[A-Za-z0-9]{3,32}$"
+from internal.lib.username_policy import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH
+
 PASSWORD_RULE_MESSAGE = "密码需包含字母和数字，可使用下划线、点等常规字符，长度6~32位"
 
 class PasswordLoginReq(Form):
     """账号密码登陆请求结构"""
     identifier = StringField('identifier', validators=[
         Optional(),
-        Length(min=3, max=254, message="登录账号长度在3~254之间")
+        Length(min=2, max=254, message="登录账号长度在2~254之间")
     ])
     email = StringField('email', validators=[
         Optional(),
@@ -52,7 +53,7 @@ class PrepareRegisterReq(Form):
     """准备注册请求结构"""
     username = StringField('username', validators=[
         Optional(),
-        regexp(regex=USERNAME_PATTERN, message="用户名仅支持大小写字母和数字，长度3~32位")
+        Length(min=USERNAME_MIN_LENGTH, max=USERNAME_MAX_LENGTH, message="用户名长度不符合要求")
     ])
     email = StringField('email', validators=[
         DataRequired("邮箱不能为空"),
@@ -69,7 +70,7 @@ class DirectRegisterReq(Form):
     """直接注册请求结构（无需邮箱验证码）"""
     username = StringField('username', validators=[
         DataRequired("用户名不能为空"),
-        regexp(regex=USERNAME_PATTERN, message="用户名仅支持大小写字母和数字，长度3~32位")
+        Length(min=USERNAME_MIN_LENGTH, max=USERNAME_MAX_LENGTH, message="用户名长度不符合要求")
     ])
     password = StringField('password', validators=[
         DataRequired("密码不能为空"),
@@ -81,7 +82,7 @@ class VerifyRegisterReq(Form):
     """验证码注册请求结构"""
     username = StringField('username', validators=[
         Optional(),
-        regexp(regex=USERNAME_PATTERN, message="用户名仅支持大小写字母和数字，长度3~32位")
+        Length(min=USERNAME_MIN_LENGTH, max=USERNAME_MAX_LENGTH, message="用户名长度不符合要求")
     ])
     email = StringField('email', validators=[
         DataRequired("邮箱不能为空"),

@@ -29,10 +29,13 @@ class Account(Base):
         PrimaryKeyConstraint("id", name="pk_account_id"),
         Index("account_email_idx", "email"),
         Index("account_username_idx", "username"),
+        Index("account_user_no_uidx", "user_no", unique=True),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
     name = Column(String(255), nullable=False, server_default=text("''::character varying"))
+    # 系统分配的 8 位数字用户ID：可替代用户名登录（用户名允许中文后解决输入成本）
+    user_no = Column(String(16), nullable=False, server_default=text("''::character varying"))
     username = Column(String(64), nullable=False, server_default=text("''::character varying"))
     email = Column(String(255), nullable=False, server_default=text("''::character varying"))
     email_verified_at = Column(DateTime, nullable=True)
