@@ -172,6 +172,7 @@ class MemoryAddTool(BaseTool):
     flask_app: Any = None
     account_id: Any = None
     conversation_id: str = ""
+    message_id: str = ""
 
     def _run(self, content: str, memory_type: str = "preference", **kwargs: Any) -> str:
         if self.flask_app is None:
@@ -201,11 +202,14 @@ class MemoryAddTool(BaseTool):
 
                         redis_client = current_app.extensions.get("redis")
                         if redis_client is not None and str(self.conversation_id or "").strip():
-                            redis_client.set(
-                                f"memory:agent_curated:{self.conversation_id}",
-                                "1",
-                                ex=120,
-                            )
+                            # 键含 message_id：会话级键在 worker 并发/乱序时会把
+                            # 下一轮的标记消费掉（漏写/重复，2026-11-28 审计）。
+                            marker = f"memory:agent_curated:{self.conversation_id}"
+                            if str(self.message_id or "").strip():
+                                marker = (
+                                    f"{marker}:{str(self.message_id).strip()}"
+                                )
+                            redis_client.set(marker, "1", ex=600)
                     except Exception:
                         logger.debug("设置 Agent 策展标记失败（不影响写入）", exc_info=True)
                     return f"记忆已记录（ID: {memory_id}）"
@@ -442,6 +446,7 @@ def create_agent_memory_tools(
     flask_app: Any,
     account_id: UUID,
     conversation_id: str = "",
+    message_id: str = "",
 ) -> list[BaseTool]:
     """创建 Agent 记忆策展工具集（memory_add + memory_replace + memory_remove）。
 
@@ -457,6 +462,7 @@ def create_agent_memory_tools(
             flask_app=flask_app,
             account_id=account_id,
             conversation_id=str(conversation_id or ""),
+            message_id=str(message_id or ""),
         ),
         MemoryReplaceTool(flask_app=flask_app, account_id=account_id),
         MemoryRemoveTool(flask_app=flask_app, account_id=account_id),

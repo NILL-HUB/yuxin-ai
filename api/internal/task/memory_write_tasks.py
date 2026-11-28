@@ -94,6 +94,23 @@ def _write_memory_impl(
     if subject not in {"user", "admin"}:
         raise ValueError(f"未知记忆写入主体：{subject}")
 
+    def _clear_curated_marker() -> None:
+        """跳过分支清理 agent_curated 标记，避免下一轮被它误跳过。"""
+        try:
+            from internal.context import current_app
+
+            redis_client = current_app.extensions.get("redis")
+            if redis_client is None:
+                return
+            keys = [f"memory:agent_curated:{conversation_id}"]
+            if str(message_id or "").strip():
+                keys.append(
+                    f"memory:agent_curated:{conversation_id}:{str(message_id).strip()}"
+                )
+            redis_client.delete(*keys)
+        except Exception:
+            logger.debug("清理 agent_curated 标记失败（忽略）", exc_info=True)
+
     def _non_chat() -> bool:
         if not conversation_id:
             return False
@@ -105,11 +122,14 @@ def _write_memory_impl(
     if subject == "user":
         if str(invoke_from or "").strip() == "schedule":
             logger.info("定时任务来源，跳过记忆写入 conv=%s", conversation_id)
+            _clear_curated_marker()
             return {"skipped": "schedule_session"}
         account_obj = db.session.get(Account, account_id)
         if account_obj is None:
+            _clear_curated_marker()
             return {"skipped": "account_missing"}
         if _non_chat():
+            _clear_curated_marker()
             return {"skipped": "non_chat_conversation"}
         result = _invoke_write(
             subject="user",

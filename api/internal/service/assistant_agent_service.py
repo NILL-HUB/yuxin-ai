@@ -2691,6 +2691,7 @@ class AssistantAgentService(BaseService):
                         flask_app=current_app._get_current_object(),
                         account_id=account_id,
                         conversation_id=conversation_id,
+                        message_id=message_id,
                     )
                 )
         except Exception:

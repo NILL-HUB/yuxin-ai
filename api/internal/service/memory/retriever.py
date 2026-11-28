@@ -2147,6 +2147,15 @@ class MemoryRetriever:
             # 时间窗与其它通道同源（此前该分支没接 time_cutoff：主召回与近期日记
             # 补召的时间约束都会被它绕过，2026-11-10 修）
             time_clause = " AND um.created_at >= :cutoff" if time_cutoff is not None else ""
+            # 层级与 _vector_recall 同源：此前该分支只过滤 status/类型/时间，
+            # tier_mode=hot_warm 时仍召回冷层记忆（2026-11-28 审计）。
+            if str(tier_mode or "") == "cold":
+                tier_clause = " AND um.metadata->>'storage_tier' = 'cold'"
+            else:
+                tier_clause = (
+                    " AND (um.metadata->>'storage_tier' IS NULL"
+                    " OR um.metadata->>'storage_tier' IN ('hot', 'warm'))"
+                )
             rows = db.session.execute(
                 text(
                     f"""
@@ -2162,6 +2171,7 @@ class MemoryRetriever:
                       AND um.status = 'active'
                       {type_clause}
                       {time_clause}
+                      {tier_clause}
                     GROUP BY um.id, um.content, um.memory_type, um.created_at, um.embedding_node_id
                     ORDER BY score DESC
                     LIMIT :top_k
@@ -2454,6 +2464,11 @@ class MemoryRetriever:
                 )
                 records = list(result)
 
+            # Lucene 原始分没有上界：不归一化会在 _hybrid_score 里被 clamp 成 1.0，
+            # 主题节点恒排最前（2026-11-28 审计；BM25 分支已按本次最高分归一化）。
+            max_raw = (
+                max((float(r.get("score") or 0.0) for r in records), default=0.0) or 1.0
+            )
             results: list[RetrievalResult] = []
             for record in records:
                 node_id = str(record.get("node_id", ""))
@@ -2462,7 +2477,7 @@ class MemoryRetriever:
                 content = f"{title}: {summary}" if title else (summary or "")
                 if not content:
                     continue
-                score = float(record.get("score", 0.0))
+                score = float(record.get("score", 0.0)) / max_raw
                 created_at = self._coerce_datetime(record.get("created_at"))
 
                 rr = RetrievalResult(

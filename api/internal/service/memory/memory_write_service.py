@@ -170,6 +170,8 @@ class MemoryWriteService:
 
             redis_client = current_app.extensions.get("redis")
             curated_key = f"memory:agent_curated:{conversation_id}"
+            if str(message_id or "").strip():
+                curated_key = f"{curated_key}:{str(message_id).strip()}"
             if redis_client is not None and redis_client.get(curated_key):
                 redis_client.delete(curated_key)
                 logger.info("本轮已由 Agent 主动策展记忆，跳过系统记忆写入 conv=%s", conversation_id)
