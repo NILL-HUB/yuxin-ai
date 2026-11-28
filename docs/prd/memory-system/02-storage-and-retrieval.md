@@ -3394,3 +3394,22 @@ consolidation RESOLVE 阶段）**待产品决策**，本批不强行接入（避
   返回 `0.95 + 0.1 × conf`；
 - 最终分：`hybrid × freshness × attention × confidence`。设计约束与显著性一致：只做同等相关性下的
   排序微调，**不改变主题相关性过滤**，也不把低置信事实排除出召回。
+
+## 2026-11-28 审计修复（检索/巩固）
+
+- **聚合体可召回**：`knowledge` 视图补 `pg_memory_types=["semantic"]`。此前主题聚合体写
+  `memory_type='semantic'` 但没有任何视图包含它，向量/词面/问法三通道全过滤，而原 Episode
+  已归档——聚合在运行时等于「删记忆」。实测用语义内容原文查询已能命中。
+- **失效入口收敛**：新增 `memory_invalidation.invalidate_memory_nodes` 作为「图节点失效 →
+  PG 投影失效」的**单一权威入口**（图 + PG 一次完成，支持 owner 谓词/extra_props），
+  写时冲突、批量冲突、聚合归档、冗余合并四处统一调用；同时在该入口失效词面索引缓存
+  （`LexicalRecallService.invalidate`），避免归档后 TTL 内仍被词面通道召回。
+- **候选池不变量**：候选池上限改为 `rerank.top_n`（此前池 500 > top_n 300，池尾无 rerank
+  分被门槛整批丢弃，「扩池」端到端无效）。
+- **Phase4 不再空转**：改为读 `EmbeddingTableRouter` 维度分表（旧列 `user_memory.embedding`
+  实测 1059/1110 为空）。
+- **日记提炼失败可重试**：LLM 超时/异常/摘要写入失败保留 `processed=false`（report 新增
+  `failed_days`），不再一天失败就永久跳过周/月摘要并在 30 天后被 purge。
+- **主题聚合去重**：同内容 active semantic 已存在时跳过持久化。
+- **孤儿投影对账**：`scripts/memory_eval/audit_orphan_projections.py`（默认报告、`--delete`
+  定向清理；实测 1067 投影中 3 条孤儿）。
