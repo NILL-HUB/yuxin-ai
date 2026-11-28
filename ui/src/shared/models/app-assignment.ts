@@ -14,5 +14,7 @@ export type MyAppListResponse = BaseResponse<{ list: MyApp[] }>
 export type MyAppChatRequest = {
   query: string
   image_urls?: string[]
+  audio_urls?: string[]
+  video_urls?: string[]
   conversation_id?: string
 }

@@ -58,6 +58,7 @@ def _diary_summary(
     answer: str,
     captions: list[str] | None = None,
     transcripts: list[str] | None = None,
+    video_descriptions: list[str] | None = None,
 ) -> str:
     """日记一行摘要：只记用户侧，但图片/语音属于用户发来的内容，必须保留。
 
@@ -144,6 +145,7 @@ class MemoryWriteService:
         fact_confidence: float = 0.9,
         image_urls: list[str] | None = None,
         audio_urls: list[str] | None = None,
+        video_urls: list[str] | None = None,
     ) -> Optional[dict[str, Any]]:
         """从对话内容构建 MemoryEvent 并写入。
 
@@ -212,8 +214,14 @@ class MemoryWriteService:
                 transcripts = MediaCaptionService().transcribe(audio_urls)
             except Exception:
                 logger.warning("语音转写失败（按纯文本写入记忆）", exc_info=True)
+        videos: list[str] = []
+        if video_urls:
+            try:
+                videos = MediaCaptionService().describe_videos(video_urls)
+            except Exception:
+                logger.warning("视频描述生成失败（按纯文本写入记忆）", exc_info=True)
         content = MediaCaptionService.build_content(
-            query, ai_response, captions, len(image_urls or []), transcripts
+            query, ai_response, captions, len(image_urls or []), transcripts, videos
         )
         event_source = {
             "system_observation": EventSource.SYSTEM_OBSERVATION,
@@ -237,6 +245,8 @@ class MemoryWriteService:
                 "image_captions": list(captions),
                 "audio_urls": list(audio_urls or []),
                 "audio_transcripts": list(transcripts),
+                "video_urls": list(video_urls or []),
+                "video_descriptions": list(videos),
                 "valid_from": datetime.now(UTC).isoformat(),
             },
             session_id=str(conversation_id),
@@ -589,6 +599,7 @@ class MemoryWriteService:
             answer,
             (event.metadata or {}).get("image_captions"),
             (event.metadata or {}).get("audio_transcripts"),
+            (event.metadata or {}).get("video_descriptions"),
         )
         try:
             embedding = self._embed_text(summary)

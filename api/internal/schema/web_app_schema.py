@@ -44,6 +44,8 @@ class WebAppChatReq(Form):
         DataRequired(message="用户提问query不能为空")
     ])
     image_urls = ListField("image_urls", default=[])
+    audio_urls = ListField("audio_urls", default=[])
+    video_urls = ListField("video_urls", default=[])
 
     def validate_image_urls(self, field: ListField) -> None:
         """校验传递的图片URL链接列表"""

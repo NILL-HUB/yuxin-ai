@@ -26,7 +26,7 @@
 | GET | `/assistant-agent/conversations` | user | query(limit:int) | GetAssistantAgentConversationsResp | async 获取与辅助智能体的最近会话列表 |
 | GET | `/assistant-agent/conversations/{conversation_id}/active-run` | user | path(conversation_id:str!) | {run} | 查询该会话当前进行中的 run（跨端/重新进入会话时恢复工作步骤） |
 | GET | `/assistant-agent/conversations/{conversation_id}/queue` | user | path(conversation_id:str!) | {active_frame_count, active_message_id, active_run_id, items, paused, running} | 读取会话排队：items（FIFO）、paused、running、执行中的 run |
-| POST | `/assistant-agent/conversations/{conversation_id}/queue` | user | path(conversation_id:str!); body(query:?, image_urls:?, reasoning_effort:?) | {item} | 追加一条排队消息（当前任务结束后由服务端自动发送） |
+| POST | `/assistant-agent/conversations/{conversation_id}/queue` | user | path(conversation_id:str!); body(query:?, image_urls:?, audio_urls:?, video_urls:?, reasoning_effort:?) | {item} | 追加一条排队消息（当前任务结束后由服务端自动发送） |
 | POST | `/assistant-agent/conversations/{conversation_id}/queue/ack` | user | path(conversation_id:str!); body(item_id:?, claim_token:?) | {acknowledged} | 确认认领项已成功发起（从 processing 移除并释放 active 锁） |
 | POST | `/assistant-agent/conversations/{conversation_id}/queue/claim` | user | path(conversation_id:str!) | unknown | 原子认领队首。多端同时触发时只有一端能拿到（active 锁） |
 | POST | `/assistant-agent/conversations/{conversation_id}/queue/pause` | user | path(conversation_id:str!); body(paused:bool) | {paused} | 暂停 / 恢复队列（用户点「停止」时暂停，点「继续发送」时恢复） |
@@ -44,7 +44,7 @@
 | POST | `/openapi/api-keys/{api_key_id}` | user | path(api_key_id:str!); body(name:?, description:?) | null | async 更新 API 密钥信息 |
 | POST | `/openapi/api-keys/{api_key_id}/delete` | user | path(api_key_id:str!) | null | async 删除 API 密钥 |
 | POST | `/openapi/api-keys/{api_key_id}/is-active` | user | path(api_key_id:str!); body(is_active:bool) | null | async 更新 API 密钥激活状态 |
-| POST | `/openapi/chat` | user | body(app_id:?, image_urls:?, end_user_id:str, conversation_id:str, query:str) | SSE | async 开放 Chat 对话接口（SSE 流式） |
+| POST | `/openapi/chat` | user | body(app_id:?, image_urls:?, audio_urls:?, video_urls:?, end_user_id:str, conversation_id:str, query:str) | SSE | async 开放 Chat 对话接口（SSE 流式） |
 | GET | `/schedule-tasks` | user | query(page:int, page_size:int) | {items, total} | async 获取定时任务列表 |
 | POST | `/schedule-tasks` | user | body(name:?, prompt:?, trigger_type:?, cron_expression:?, run_at:?, desktop_device_id:?, interval_config:?, app_id:?, task_type:?, input_params:?, description:?, cron_humanized:?) | unknown | async 创建定时任务 |
 | POST | `/schedule-tasks/confirm` | user | body(run_at:?, desktop_device_id:?, name:?, prompt:?, trigger_type:?, cron_expression:?, fingerprint:?, interval_config:?, app_id:?, task_type:?, input_params:?, cron_humanized:?) | unknown | async 确认创建定时任务（智能建议场景） |

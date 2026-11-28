@@ -17,6 +17,8 @@ import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
+import { useChatAudioUpload } from '@/shared/hooks/use-chat-audio-upload'
+import { useChatVideoUpload } from '@/shared/hooks/use-chat-video-upload'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
 import { subscribeRealtimeSignal } from '@/shared/services/realtime-signal'
@@ -30,7 +32,7 @@ import {
   confirmToolConfirmation,
   postToolConfirmationCancel,
 } from '@/shared/services/tool-confirmation'
-import { uploadImage } from '@/shared/services/upload-file'
+import { uploadAudio, uploadImage, uploadVideo } from '@/shared/services/upload-file'
 import { useAccountStore } from '@/shared/stores/account'
 import { Message } from '@arco-design/web-vue'
 import AudioRecorder from 'js-audio-recorder'
@@ -108,6 +110,12 @@ let offRealtimeSignal: (() => void) | null = null
 // 本轮 run_id（由流帧回写；停止优先走 run stop）
 const activeRunId = ref('')
 const image_urls = ref<string[]>([])
+const audio_urls = ref<string[]>([])
+const audioFileInput = ref<HTMLInputElement | null>(null)
+const audioUploadFileLoading = ref(false)
+const video_urls = ref<string[]>([])
+const videoFileInput = ref<HTMLInputElement | null>(null)
+const videoUploadFileLoading = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 const uploadFileLoading = ref(false)
 const isRecording = ref(false)
@@ -124,6 +132,22 @@ const { triggerFileInput, handleFileChange } = useChatImageUpload({
   onError: (message) => Message.error(message),
   onSuccess: (message) => Message.success(message),
 })
+const { triggerAudioInput, handleAudioFileChange } = useChatAudioUpload({
+  audioUrls: audio_urls,
+  uploadFileLoading: audioUploadFileLoading,
+  fileInput: audioFileInput,
+  uploadAudio,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
+const { triggerVideoInput, handleVideoFileChange } = useChatVideoUpload({
+  videoUrls: video_urls,
+  uploadFileLoading: videoUploadFileLoading,
+  fileInput: videoFileInput,
+  uploadVideo,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
 
 const setQueryTextareaRef = (element: HTMLTextAreaElement | null) => {
   queryTextareaRef.value = element
@@ -131,6 +155,14 @@ const setQueryTextareaRef = (element: HTMLTextAreaElement | null) => {
 
 const setFileInputRef = (element: HTMLInputElement | null) => {
   fileInput.value = element
+}
+
+const setAudioInputRef = (element: HTMLInputElement | null) => {
+  audioFileInput.value = element
+}
+
+const setVideoInputRef = (element: HTMLInputElement | null) => {
+  videoFileInput.value = element
 }
 
 const createStreamMessage = (queryText: string): MyAppChatMessage =>
@@ -146,6 +178,8 @@ const createStreamMessage = (queryText: string): MyAppChatMessage =>
       agent_thoughts: [],
       query: queryText,
       image_urls: [...image_urls.value],
+      audio_urls: [...audio_urls.value],
+      video_urls: [...video_urls.value],
       suggested_questions: [],
     },
     'my-app',
@@ -219,7 +253,7 @@ const handleSubmit = async () => {
   try {
     await chatWithMyApp(
       String(props.app?.id),
-      { query: currentQuery, image_urls: submitImageUrls, conversation_id: conversationId.value },
+      { query: currentQuery, image_urls: submitImageUrls, audio_urls: [...audio_urls.value], video_urls: [...video_urls.value], conversation_id: conversationId.value },
       handleStreamEvent,
     )
   } catch (error: unknown) {
@@ -321,6 +355,8 @@ useExternalRunStream({
         conversation_id: cid,
         query: queryText,
         image_urls: [],
+        audio_urls: [],
+        video_urls: [],
         input_parts: [],
         answer: '',
         answer_parts: [],
@@ -528,6 +564,12 @@ onUnmounted(() => {
           :textarea-ref-setter="setQueryTextareaRef"
           :file-input-ref-setter="setFileInputRef"
           :image-urls="image_urls"
+          :audio-urls="audio_urls"
+          :audio-upload-loading="audioUploadFileLoading"
+          :audio-input-ref-setter="setAudioInputRef"
+          :video-urls="video_urls"
+          :video-upload-loading="videoUploadFileLoading"
+          :video-input-ref-setter="setVideoInputRef"
           :show-image-previews="true"
           :show-upload-button="true"
           :show-voice-button="true"
@@ -552,6 +594,12 @@ onUnmounted(() => {
           @upload="triggerFileInput"
           @file-change="(event) => handleFileChange(event)"
           @remove-image="(index) => { image_urls.splice(index, 1) }"
+          @upload-audio="triggerAudioInput"
+          @audio-file-change="(event) => handleAudioFileChange(event)"
+          @remove-audio="(index) => { audio_urls.splice(index, 1) }"
+          @upload-video="triggerVideoInput"
+          @video-file-change="(event) => handleVideoFileChange(event)"
+          @remove-video="(index) => { video_urls.splice(index, 1) }"
           @start-record="handleStartRecord"
           @stop-record="handleStopRecord"
           @input="() => adjustQueryTextareaHeight()"

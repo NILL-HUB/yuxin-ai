@@ -21,6 +21,8 @@ import { QueueEvent, getDesktopDeviceId } from '@/shared/config'
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useGetHomeIntent } from '@/user/hooks/use-home'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
+import { useChatAudioUpload } from '@/shared/hooks/use-chat-audio-upload'
+import { useChatVideoUpload } from '@/shared/hooks/use-chat-video-upload'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { getActivePinia } from 'pinia'
 import { useWorkbenchComposeStore } from '@/user/stores/workbench-compose'
@@ -56,7 +58,7 @@ import {
   resumeAssistantAgentChat,
 } from '@/shared/services/assistant-agent'
 import { probeConversationActiveRun } from '@/shared/utils/active-run'
-import { uploadImage } from '@/shared/services/upload-file'
+import { uploadAudio, uploadImage, uploadVideo } from '@/shared/services/upload-file'
 import {
   confirmToolConfirmation,
   postToolConfirmationCancel,
@@ -130,6 +132,8 @@ defineOptions({
 const homePageRef = ref<HTMLElement | null>(null)
 const bottomAnchorRef = ref<HTMLElement | null>(null)
 const image_urls = ref<string[]>([])
+const audio_urls = ref<string[]>([])
+const video_urls = ref<string[]>([])
 const HOME_QUERY_DRAFT_STORAGE_KEY = 'draft:home:query'
 const HOME_INTRO_AUDIO_PLAYED_KEY = 'home:intro:audio:played' // localStorage key for tracking audio play status
 const INPUT_BREATHE_TIMEOUT_MS = 1200
@@ -165,12 +169,38 @@ const setQueryTextareaRef = (element: HTMLTextAreaElement | null) => {
 const setFileInputRef = (element: HTMLInputElement | null) => {
   fileInput.value = element
 }
+const audioFileInput = ref<HTMLInputElement | null>(null)
+const setAudioInputRef = (element: HTMLInputElement | null) => {
+  audioFileInput.value = element
+}
+const videoFileInput = ref<HTMLInputElement | null>(null)
+const setVideoInputRef = (element: HTMLInputElement | null) => {
+  videoFileInput.value = element
+}
 const uploadFileLoading = ref(false)
 const { triggerFileInput: triggerChatFileInput, handleFileChange } = useChatImageUpload({
   imageUrls: image_urls,
   uploadFileLoading,
   fileInput,
   uploadImage,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
+const audioUploadFileLoading = ref(false)
+const { triggerAudioInput, handleAudioFileChange } = useChatAudioUpload({
+  audioUrls: audio_urls,
+  uploadFileLoading: audioUploadFileLoading,
+  fileInput: audioFileInput,
+  uploadAudio,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
+const videoUploadFileLoading = ref(false)
+const { triggerVideoInput, handleVideoFileChange } = useChatVideoUpload({
+  videoUrls: video_urls,
+  uploadFileLoading: videoUploadFileLoading,
+  fileInput: videoFileInput,
+  uploadVideo,
   onError: (message) => Message.error(message),
   onSuccess: (message) => Message.success(message),
 })
@@ -1624,7 +1654,12 @@ const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolea
   ) {
     // 当前会话仍在执行（含服务端派发的外部 run）：弹「立即发送 / 排队等待」。
     if (!options?.fromQueue) {
-      chatQueue.openChoice({ query: query.value, imageUrls: [...image_urls.value] })
+      chatQueue.openChoice({
+        query: query.value,
+        imageUrls: [...image_urls.value],
+        audioUrls: [...audio_urls.value],
+        videoUrls: [...video_urls.value],
+      })
     } else {
       Message.warning(t('home.messages.pendingQueryWarning'))
     }
@@ -1664,6 +1699,8 @@ const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolea
         conversation_id: '',
         query: query.value,
         image_urls: image_urls.value,
+        audio_urls: audio_urls.value,
+        video_urls: video_urls.value,
         input_parts: [],
         answer: '',
         answer_parts: [],
@@ -1710,6 +1747,8 @@ const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolea
   }
   query.value = ''
   image_urls.value = []
+  audio_urls.value = []
+  video_urls.value = []
 
   // 本轮 SSE 中止器：与 stop 按钮共享（见 activeStreamAbortController 声明）。
   const abortController = new AbortController()
@@ -2832,6 +2871,12 @@ onUnmounted(() => {
               :textarea-ref-setter="setQueryTextareaRef"
               :file-input-ref-setter="setFileInputRef"
               :image-urls="image_urls"
+              :audio-urls="audio_urls"
+              :audio-upload-loading="audioUploadFileLoading"
+              :audio-input-ref-setter="setAudioInputRef"
+              :video-urls="video_urls"
+              :video-upload-loading="videoUploadFileLoading"
+              :video-input-ref-setter="setVideoInputRef"
               :show-image-previews="true"
               :show-upload-button="true"
               :show-voice-button="!voiceMode"
@@ -2863,6 +2908,20 @@ onUnmounted(() => {
               @remove-image="
                 (index) => {
                   image_urls.splice(index, 1)
+                }
+              "
+              @upload-audio="triggerAudioInput"
+              @audio-file-change="(event) => handleAudioFileChange(event)"
+              @remove-audio="
+                (index) => {
+                  audio_urls.splice(index, 1)
+                }
+              "
+              @upload-video="triggerVideoInput"
+              @video-file-change="(event) => handleVideoFileChange(event)"
+              @remove-video="
+                (index) => {
+                  video_urls.splice(index, 1)
                 }
               "
               @start-record="handleStartRecord"

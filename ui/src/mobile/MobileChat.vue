@@ -84,6 +84,13 @@
         :streaming="busy"
         :show-clear-button="false"
         :image-urls="imageUrls"
+        :audio-urls="audioUrls"
+        :audio-upload-loading="audioUploadFileLoading"
+        :audio-input-ref-setter="setAudioInputRef"
+        :video-urls="videoUrls"
+        :video-upload-loading="videoUploadFileLoading"
+        :video-input-ref-setter="setVideoInputRef"
+        :file-input-ref-setter="setFileInputRef"
         :show-image-previews="true"
         :upload-loading="uploadFileLoading"
         :upload-disabled="!canImageInput"
@@ -103,6 +110,12 @@
         @upload="triggerFileInput"
         @file-change="onFileChange"
         @remove-image="removeImage"
+        @upload-audio="triggerAudioInput"
+        @audio-file-change="(event) => handleAudioFileChange(event)"
+        @remove-audio="(index) => audioUrls.splice(index, 1)"
+        @upload-video="triggerVideoInput"
+        @video-file-change="(event) => handleVideoFileChange(event)"
+        @remove-video="(index) => videoUrls.splice(index, 1)"
         @start-record="startRecord"
         @stop-record="stopRecord"
       />
@@ -166,7 +179,9 @@ import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
 import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
 import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
-import { uploadImage } from '@/shared/services/upload-file'
+import { useChatAudioUpload } from '@/shared/hooks/use-chat-audio-upload'
+import { useChatVideoUpload } from '@/shared/hooks/use-chat-video-upload'
+import { uploadAudio, uploadImage, uploadVideo } from '@/shared/services/upload-file'
 import { getConversationName } from '@/shared/services/conversation'
 import { listDesktopDevices } from '@/shared/services/desktop-device'
 import MobileArtifactPreview, { type MobileArtifact } from './MobileArtifactPreview.vue'
@@ -221,6 +236,37 @@ const { triggerFileInput, handleFileChange } = useChatImageUpload({
   uploadFileLoading,
   fileInput,
   uploadImage,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
+const audioUrls = ref<string[]>([])
+const audioUploadFileLoading = ref(false)
+const audioFileInput = ref<HTMLInputElement | null>(null)
+const videoUrls = ref<string[]>([])
+const videoUploadFileLoading = ref(false)
+const videoFileInput = ref<HTMLInputElement | null>(null)
+const setAudioInputRef = (element: HTMLInputElement | null) => {
+  audioFileInput.value = element
+}
+const setFileInputRef = (element: HTMLInputElement | null) => {
+  fileInput.value = element
+}
+const setVideoInputRef = (element: HTMLInputElement | null) => {
+  videoFileInput.value = element
+}
+const { triggerAudioInput, handleAudioFileChange } = useChatAudioUpload({
+  audioUrls,
+  uploadFileLoading: audioUploadFileLoading,
+  fileInput: audioFileInput,
+  uploadAudio,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
+const { triggerVideoInput, handleVideoFileChange } = useChatVideoUpload({
+  videoUrls,
+  uploadFileLoading: videoUploadFileLoading,
+  fileInput: videoFileInput,
+  uploadVideo,
   onError: (message) => Message.error(message),
   onSuccess: (message) => Message.success(message),
 })
@@ -449,6 +495,8 @@ const send = async () => {
     conversation_id: conversationId.value,
     query: text,
     image_urls: sendingImages,
+    audio_urls: [...audioUrls.value],
+    video_urls: [...videoUrls.value],
     answer: '',
     answer_parts: [] as unknown[],
     artifacts: [] as unknown[],
@@ -694,6 +742,8 @@ const externalRunStream = useExternalRunStream({
       conversation_id: cid,
       query: queryText,
       image_urls: [],
+      audio_urls: [],
+      video_urls: [],
       answer: '',
       answer_parts: [] as unknown[],
       artifacts: [] as unknown[],

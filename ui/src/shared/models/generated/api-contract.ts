@@ -797,8 +797,10 @@ export type ApiRoute =
   | 'POST /tool-confirmations/{confirmation_id}/cancel'
   | 'POST /tool-confirmations/{confirmation_id}/confirm'
   | 'POST /tool-confirmations/{confirmation_id}/redirect'
+  | 'POST /upload-files/audio'
   | 'POST /upload-files/file'
   | 'POST /upload-files/image'
+  | 'POST /upload-files/video'
   | 'POST /video-drafts/{draft_id}/render'
   | 'POST /video-drafts/{draft_id}/rollback'
   | 'POST /web-apps/{token}/chat'
@@ -1397,6 +1399,8 @@ export interface AssistantAgentChat {
   /** reasoning_effort */
   reasoning_effort?: string;
   image_urls?: Array<unknown>;
+  audio_urls?: Array<unknown>;
+  video_urls?: Array<unknown>;
   /** conversation_id */
   conversation_id?: string;
   /** device_id */
@@ -2034,6 +2038,8 @@ export interface CreditTransactionResp {
 /** 来源：internal/schema/app_schema.py（form） */
 export interface DebugChatReq {
   image_urls?: Array<unknown>;
+  audio_urls?: Array<unknown>;
+  video_urls?: Array<unknown>;
   /** conversation_id */
   conversation_id?: string;
   /** query */
@@ -4905,6 +4911,8 @@ export interface WebAppChatReq {
   /** query */
   query: string;
   image_urls?: Array<unknown>;
+  audio_urls?: Array<unknown>;
+  video_urls?: Array<unknown>;
 }
 
 /** 来源：internal/schema/withdraw_schema.py（form） */

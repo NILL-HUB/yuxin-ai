@@ -223,6 +223,8 @@ class UpdateDebugConversationSummaryReq(Form):
 class DebugChatReq(Form):
     """应用调试会话请求结构体"""
     image_urls = ListField("image_urls", default=[])
+    audio_urls = ListField("audio_urls", default=[])
+    video_urls = ListField("video_urls", default=[])
     conversation_id = StringField("conversation_id", default="", validators=[Optional()])
     query = StringField("query", validators=[
         DataRequired("用户提问query不能为空"),

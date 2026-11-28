@@ -83,10 +83,11 @@ def _mock_asr(monkeypatch):
             calls.append(audio.filename)
             return "  明天下午三点开会，记得带合同  "
 
-    import internal.service.audio_service as audio_mod
+    import app.http.module as http_module
 
     monkeypatch.setattr(mod.MediaCaptionService, "_download_audio", staticmethod(_fake_download))
-    monkeypatch.setattr(audio_mod, "AudioService", _FakeAudioService)
+    # transcribe 走 injector.get(AudioService)（AudioService 构造需要 db/app_service）
+    monkeypatch.setattr(http_module.injector, "get", lambda _cls: _FakeAudioService())
     return calls
 
 
@@ -123,3 +124,31 @@ def test_build_content_includes_transcripts():
     )
     assert "[图片] 北欧风" in combined
     assert "[语音] 明天开会" in combined
+
+
+def test_build_content_includes_video_descriptions():
+    service = mod.MediaCaptionService()
+
+    content = service.build_content(
+        "看这段视频", "好", [], 0, None, ["语音：欢迎使用阿里云；画面：海边沙滩"]
+    )
+
+    assert "[视频] 语音：欢迎使用阿里云；画面：海边沙滩" in content
+
+
+def test_describe_videos_limit_and_failure(monkeypatch):
+    service = mod.MediaCaptionService()
+
+    def _fake_describe(url: str) -> str:
+        if "bad" in url:
+            raise RuntimeError("frame extract failed")
+        return "语音：明天开会；画面：一间会议室"
+
+    monkeypatch.setattr(service, "_describe_one_video", _fake_describe)
+
+    # 最多处理 2 段：a 成功、bad 失败被跳过（c 超出上限）
+    assert service.describe_videos(["a.mp4", "bad.mp4", "c.mp4"]) == [
+        "语音：明天开会；画面：一间会议室",
+    ]
+    assert service.describe_videos(None) == []
+    assert service.describe_videos([]) == []

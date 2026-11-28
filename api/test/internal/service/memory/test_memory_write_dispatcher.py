@@ -68,6 +68,7 @@ def test_enqueue_user_passes_full_contract(monkeypatch):
             "fact_confidence": 0.9,
             "image_urls": [],
             "audio_urls": [],
+            "video_urls": [],
         }
     ]
 

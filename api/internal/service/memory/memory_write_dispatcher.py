@@ -45,6 +45,7 @@ class MemoryWriteDispatcher:
         fact_confidence: float = 0.9,
         image_urls: list[str] | None = None,
         audio_urls: list[str] | None = None,
+        video_urls: list[str] | None = None,
     ) -> str | None:
         """用户端（首页助手 / WebApp）对话结束后写记忆。
 
@@ -71,6 +72,7 @@ class MemoryWriteDispatcher:
                 "fact_confidence": float(fact_confidence),
                 "image_urls": list(image_urls or []),
                 "audio_urls": list(audio_urls or []),
+                "video_urls": list(video_urls or []),
             }
         )
 

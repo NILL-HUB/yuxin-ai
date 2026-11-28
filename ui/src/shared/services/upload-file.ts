@@ -27,3 +27,19 @@ export const uploadAudio = (audio: File) => {
     data: formData,
   })
 }
+
+
+export type UploadVideoResponse = {
+  data: {
+    video_url: string
+  }
+}
+
+// 上传视频附件（记忆抽帧/抽音轨描述用，≤50MB）
+export const uploadVideo = (video: File) => {
+  const formData = new FormData()
+  formData.append('file', video)
+  return upload<UploadVideoResponse>(`/upload-files/video`, {
+    data: formData,
+  })
+}

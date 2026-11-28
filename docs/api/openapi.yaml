@@ -23732,6 +23732,11 @@ paths:
           description: account_id 的 header 等价写法
           x-inferred-type: true
         x-required: unknown
+      - name: audio_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: image_urls
         in: body
         schema:
@@ -23747,6 +23752,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: video_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       requestBody:
         content:
           application/json:
@@ -23756,6 +23766,10 @@ paths:
                 query:
                   x-type: unknown
                 image_urls:
+                  x-type: unknown
+                audio_urls:
+                  x-type: unknown
+                video_urls:
                   x-type: unknown
                 reasoning_effort:
                   x-type: unknown
@@ -31579,6 +31593,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: audio_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: conversation_id
         in: body
         schema:
@@ -31602,6 +31621,11 @@ paths:
           type: string
           x-inferred-type: true
         x-required: unknown
+      - name: video_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       requestBody:
         content:
           application/json:
@@ -31611,6 +31635,10 @@ paths:
                 app_id:
                   x-type: unknown
                 image_urls:
+                  x-type: unknown
+                audio_urls:
+                  x-type: unknown
+                video_urls:
                   x-type: unknown
                 end_user_id:
                   type: string
@@ -40424,6 +40452,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /upload-files/video:
+    post:
+      tags:
+      - account_auth_routes
+      operationId: async_upload_video
+      summary: async 上传视频附件（对话记忆抽帧/抽音轨描述用，≤50MB）
+      x-auth: user
+      x-handler: async_upload_video
+      x-source: app/http/account_auth_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        video_url: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /video-drafts:
     get:
       tags:
@@ -43214,6 +43290,9 @@ components:
         audio_urls:
           type: array
           items: {}
+        video_urls:
+          type: array
+          items: {}
         conversation_id:
           type: string
           description: conversation_id
@@ -44400,6 +44479,12 @@ components:
       type: object
       properties:
         image_urls:
+          type: array
+          items: {}
+        audio_urls:
+          type: array
+          items: {}
+        video_urls:
           type: array
           items: {}
         conversation_id:
@@ -49813,6 +49898,12 @@ components:
           type: string
           description: query
         image_urls:
+          type: array
+          items: {}
+        audio_urls:
+          type: array
+          items: {}
+        video_urls:
           type: array
           items: {}
       required:

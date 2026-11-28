@@ -19,6 +19,8 @@ import {
 export interface ChatQueueSubmitPayload {
   query: string
   imageUrls?: string[]
+  audioUrls?: string[]
+  videoUrls?: string[]
   deviceId?: string | null
 }
 
@@ -193,6 +195,8 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
       await api.enqueue(cid, {
         query: text,
         image_urls: payload.imageUrls || [],
+        audio_urls: payload.audioUrls || [],
+        video_urls: payload.videoUrls || [],
         device_id: payload.deviceId ?? null,
       })
       await refresh()

@@ -2223,3 +2223,22 @@ nudge_model: str = "gpt-4o-mini"  # nudge 条件判定用轻量模型
     `metadata.image_urls` 为空——这是已知边界，原图以当前消息为准。
 - 端到端验证（2026-11-28，`realpath_p0@scale500.local` + 真实图片 URL）：
   FULL 路径投影 `metadata.image_urls` 与 `image_captions` 均有值；DIARY 路径 content 含 `[图片]` 描述且 metadata 带原图 URL。
+
+### 音频与视频（2026-11-28 落地，与图片同一路线）
+
+- **音频**：`AssistantAgentChat.audio_urls`（≤3 段/20MB）→ `MediaCaptionService.transcribe`
+  用既有 `AudioService.audio_to_text` **ASR 转写**（不做「描述音频」）→ 正文 `[语音] 转写`；
+  单条失败只跳过。`POST /upload-files/audio` 提供上传入口（按 `ALLOWED_AUDIO_EXTENSION` 校验）。
+- **视频**：`video_urls`（≤2 段/50MB/60s）→ `MediaCaptionService.describe_videos`：
+  抽音轨 ASR + 抽 3 帧视觉描述，正文 `[视频] 语音：…；画面：…`；超时长只记「N 秒视频（超上限）」。
+  `POST /upload-files/video` 提供上传入口。
+- **全链路**：对话请求 → 队列 `entry_payload` → `ChatRunDispatchService` → Celery →
+  `MemoryWriteDispatcher.enqueue_user` → `write_from_conversation`；三条写入路径
+  （FULL/SUMMARY/DIARY）都透传 `audio_urls/audio_transcripts/video_urls/video_descriptions`，
+  日记摘要同样保留 `[语音]/[视频]`。
+- **入口**：首页助手、移动端、我的应用、管理端调试四个对话入口均已有音频/视频附件按钮；
+  公开应用预览匿名入口不接。
+- 实测（2026-11-28，真实媒体 URL）：音频投影 `audio_urls` + `audio_transcripts=["欢迎使用阿里云"]`；
+  视频投影 `video_urls` + `video_descriptions`（英文对白转写 + 3 帧中文画面描述）。
+- 顺带修复既有断链：`vision_invoke._run_process` 未接 `capture_output`，ffmpeg 抽帧/抽音轨
+  （知识库视频解析、video_analyze、视频记忆）此前会 `TypeError`。

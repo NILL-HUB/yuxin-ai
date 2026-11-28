@@ -45,6 +45,8 @@ def _build_req(payload: dict) -> SimpleNamespace:
         query=_Field(str(payload.get("query") or "")),
         conversation_id=_Field(str(payload.get("conversation_id") or "")),
         image_urls=_Field(list(payload.get("image_urls") or [])),
+        audio_urls=_Field(list(payload.get("audio_urls") or [])),
+        video_urls=_Field(list(payload.get("video_urls") or [])),
         reasoning_effort=_Field(str(payload.get("reasoning_effort") or "")),
     )
 

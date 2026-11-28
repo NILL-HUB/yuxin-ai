@@ -23,6 +23,7 @@ class AssistantAgentChat(Form):
     image_urls = ListField("image_urls", default=[])
     # 音频/语音附件：只做 ASR 转写进记忆正文，不建多模态向量库（2026-11-28）
     audio_urls = ListField("audio_urls", default=[])
+    video_urls = ListField("video_urls", default=[])
     conversation_id = StringField("conversation_id", default="", validators=[Optional()])
     # 会话级设备绑定（桌面设备 device_id）：
     # - 缺省/None：不改动现有绑定；- 空串：解绑回自动解析；- 非空：绑定该校验通过的设备

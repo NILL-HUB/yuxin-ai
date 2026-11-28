@@ -1158,3 +1158,53 @@ def register_routes(quart_app):
             _get_service(CosService).get_file_url, upload_file.key
         )
         return _ok({"audio_url": audio_url})
+
+    @quart_app.post("/upload-files/video")
+    async def async_upload_video() -> Response:
+        """async 上传视频附件（对话记忆抽帧/抽音轨描述用，≤50MB）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.entity.upload_file_entity import ALLOWED_VIDEO_EXTENSION
+        from internal.service import CosService
+
+        max_bytes = 50 * 1024 * 1024
+        content_length = request.content_length or 0
+        if content_length > max_bytes:
+            return _json_resp(
+                code="payload_too_large",
+                message="视频不能超过 50MB，请压缩后重试",
+                data=None,
+                status=413,
+            )
+
+        files = await request.files
+        file = files.get("file")
+        if file is None or not file.filename:
+            return _json_resp(
+                code="validate_error",
+                message="请选择要上传的视频",
+                data={"file": ["请选择要上传的视频"]},
+                status=400,
+            )
+
+        extension = (
+            file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
+        )
+        if extension not in ALLOWED_VIDEO_EXTENSION:
+            allowed = "/".join(ALLOWED_VIDEO_EXTENSION)
+            return _json_resp(
+                code="validate_error",
+                message=f"仅允许上传 {allowed} 视频文件",
+                data={"file": [f"仅允许上传 {allowed} 视频文件"]},
+                status=400,
+            )
+
+        upload_file = await _to_thread(
+            _get_service(CosService).upload_file, file, False, account
+        )
+        video_url = await _to_thread(
+            _get_service(CosService).get_file_url, upload_file.key
+        )
+        return _ok({"video_url": video_url})

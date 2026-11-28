@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/account_auth_routes.py`
-- 路由数：46
-- 鉴权分布：user 30、public 16
+- 路由数：47
+- 鉴权分布：user 31、public 16
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -59,3 +59,4 @@
 | POST | `/upload-files/audio` | user | — | {audio_url} | async 上传音频附件（对话记忆 ASR 转写用，≤20MB） |
 | POST | `/upload-files/file` | user | — | UploadFileResp | async 上传文件/文档 |
 | POST | `/upload-files/image` | user | — | {image_url} | async 上传图片 |
+| POST | `/upload-files/video` | user | — | {video_url} | async 上传视频附件（对话记忆抽帧/抽音轨描述用，≤50MB） |

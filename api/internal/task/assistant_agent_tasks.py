@@ -654,6 +654,8 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
     req.query.data = str(payload.get("query") or "")
     req.conversation_id.data = str(payload.get("conversation_id") or "")
     req.image_urls.data = list(payload.get("image_urls") or [])
+    req.audio_urls.data = list(payload.get("audio_urls") or [])
+    req.video_urls.data = list(payload.get("video_urls") or [])
     req.device_id.data = payload.get("device_id")
     req.reasoning_effort.data = str(payload.get("reasoning_effort") or "")
     # 断点续跑必须沿用原会话，不能再次强制新建。

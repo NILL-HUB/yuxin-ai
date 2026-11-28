@@ -30,6 +30,17 @@ MAX_AUDIO_ITEMS = 3
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
 MAX_TRANSCRIPT_CHARS = 300
 
+# 视频：抽音轨 ASR + 抽 3 帧视觉描述，不做全片理解（成本与时长双限制）
+MAX_VIDEO_ITEMS = 2
+MAX_VIDEO_BYTES = 50 * 1024 * 1024
+MAX_VIDEO_SECONDS = 60
+MAX_VIDEO_FRAMES = 3
+
+VIDEO_FRAME_PROMPT = (
+    "用 1 句话描述这一帧画面（主体、场景、可辨认的文字），"
+    "用于用户长期记忆检索；不要臆测画面里没有的信息。"
+)
+
 _AUDIO_EXT_BY_MIME = {
     "audio/mpeg": "mp3",
     "audio/mp3": "mp3",
@@ -88,10 +99,11 @@ class MediaCaptionService:
         if not urls:
             return []
 
+        from app.http.module import injector
         from internal.service.audio_service import AudioService
 
         results: list[str] = []
-        service = AudioService()
+        service = injector.get(AudioService)
         for url in urls:
             try:
                 raw, mime = self._download_audio(url)
@@ -120,6 +132,11 @@ class MediaCaptionService:
     @staticmethod
     def _download_audio(url: str) -> tuple[bytes, str]:
         """下载音频并做 URL 安全校验与大小上限（与图片同源守卫）。"""
+        return MediaCaptionService._download_media(url, MAX_AUDIO_BYTES)
+
+    @staticmethod
+    def _download_media(url: str, max_bytes: int) -> tuple[bytes, str]:
+        """下载媒体（音频/视频）并做 URL 安全校验与大小上限。"""
         from internal.core.tools.builtin_tools.providers.vision_tools.vision_analyze import (
             _is_safe_image_url,
         )
@@ -129,16 +146,114 @@ class MediaCaptionService:
         if not safe:
             raise ValueError(reason)
         raw, headers, _status = fetch_bytes(
-            url, timeout_total=30, max_bytes=MAX_AUDIO_BYTES + 1
+            url, timeout_total=60, max_bytes=max_bytes + 1
         )
-        if len(raw) > MAX_AUDIO_BYTES:
-            raise ValueError("音频超过大小限制")
+        if len(raw) > max_bytes:
+            raise ValueError("媒体文件超过大小限制")
         mime = ""
         for key, value in (headers or {}).items():
             if str(key).lower() == "content-type":
                 mime = str(value)
                 break
-        return raw, (mime or "audio/mpeg").split(";")[0].strip()
+        return raw, (mime or "application/octet-stream").split(";")[0].strip()
+
+    def describe_videos(self, video_urls: list[str] | None) -> list[str]:
+        """视频 → 文本：抽音轨 ASR + 抽帧视觉描述（不做全片理解）。
+
+        为什么不做全片：逐秒理解成本过高（历史实测单任务百万 token）；
+        记忆只需要「这段视频讲了什么/画面里有什么」这一层信息。
+        """
+        urls = [str(url or "").strip() for url in (video_urls or [])]
+        urls = [url for url in urls if url][:MAX_VIDEO_ITEMS]
+        if not urls:
+            return []
+
+        results: list[str] = []
+        for url in urls:
+            try:
+                text = self._describe_one_video(url)
+                if text:
+                    results.append(text)
+            except Exception:
+                logger.warning(
+                    "视频记忆描述失败（跳过该段）url=%s", url[:120], exc_info=True
+                )
+        return results
+
+    def _describe_one_video(self, url: str) -> str:
+        import base64
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from internal.core.vision.vision_invoke import (
+            extract_video_audio,
+            extract_video_frames_with_offsets,
+            invoke_vision_model,
+            probe_duration_sec,
+        )
+        from werkzeug.datastructures import FileStorage
+
+        raw, mime = self._download_media(url, MAX_VIDEO_BYTES)
+        suffix = {"video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm"}.get(
+            mime, ".mp4"
+        )
+        parts: list[str] = []
+        with tempfile.TemporaryDirectory(prefix="mem_video_") as tmp:
+            video_path = os.path.join(tmp, "input" + suffix)
+            Path(video_path).write_bytes(raw)
+
+            duration = 0.0
+            try:
+                duration = float(probe_duration_sec(video_path) or 0.0)
+            except Exception:
+                duration = 0.0
+            if duration > MAX_VIDEO_SECONDS:
+                return f"用户发送了 1 段约 {int(duration)} 秒的视频（超出 {MAX_VIDEO_SECONDS} 秒处理上限，仅记录时长）"
+
+            # 1) 音轨 → ASR
+            try:
+                wav_path = os.path.join(tmp, "audio.wav")
+                extract_video_audio(video_path, wav_path)
+                from app.http.module import injector
+                from internal.service.audio_service import AudioService
+
+                with open(wav_path, "rb") as fp:
+                    text = str(
+                        injector.get(AudioService).audio_to_text(
+                            FileStorage(stream=fp, filename="video.wav", content_type="audio/wav")
+                        )
+                        or ""
+                    ).strip()
+                text = " ".join(text.split())[:MAX_TRANSCRIPT_CHARS]
+                if text:
+                    parts.append("语音：" + text)
+            except Exception:
+                logger.info("视频无音轨或音轨转写失败（继续抽帧）url=%s", url[:120])
+
+            # 2) 抽帧 → 视觉描述
+            try:
+                frames = extract_video_frames_with_offsets(
+                    video_path, os.path.join(tmp, "frames"), MAX_VIDEO_FRAMES
+                )
+                caps: list[str] = []
+                for frame in frames[:MAX_VIDEO_FRAMES]:
+                    data = Path(frame.path).read_bytes()
+                    data_uri = (
+                        "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
+                    )
+                    caption = str(
+                        invoke_vision_model(data_uri, VIDEO_FRAME_PROMPT) or ""
+                    ).strip()
+                    caption = " ".join(caption.split())[:MAX_CAPTION_CHARS]
+                    if caption:
+                        caps.append(caption)
+                if caps:
+                    parts.append("画面：" + "；".join(caps))
+            except Exception:
+                logger.info("视频抽帧描述失败（保留音轨信息）url=%s", url[:120], exc_info=True)
+
+        return "；".join(parts)
 
     @staticmethod
     def build_content(
@@ -147,8 +262,9 @@ class MediaCaptionService:
         captions: list[str],
         image_count: int,
         transcripts: list[str] | None = None,
+        video_descriptions: list[str] | None = None,
     ) -> str:
-        """把图片描述与语音转写拼进记忆正文（保持 User/Assistant 结构便于抽取）。"""
+        """把图片/语音/视频描述拼进记忆正文（保持 User/Assistant 结构便于抽取）。"""
         media_parts: list[str] = []
         if captions:
             media_parts.append("[图片] " + "；".join(captions))
@@ -156,6 +272,10 @@ class MediaCaptionService:
             media_parts.append(f"[图片] 用户发送了 {image_count} 张图片（未能生成描述）")
         if transcripts:
             media_parts.append("[语音] " + "；".join(transcripts))
+        for description in video_descriptions or []:
+            text = str(description or "").strip()
+            if text:
+                media_parts.append("[视频] " + text)
         media = ("\n" + "\n".join(media_parts)) if media_parts else ""
         return f"User: {query}{media}\nAssistant: {ai_response}"
 

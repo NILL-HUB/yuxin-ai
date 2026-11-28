@@ -42,6 +42,8 @@ async def _create_chat_run(account, payload: dict):
         "query": str(payload.get("query") or ""),
         "conversation_id": str(payload.get("conversation_id") or ""),
         "image_urls": list(payload.get("image_urls") or []),
+        "audio_urls": list(payload.get("audio_urls") or []),
+        "video_urls": list(payload.get("video_urls") or []),
         "device_id": payload.get("device_id"),
         "reasoning_effort": str(payload.get("reasoning_effort") or ""),
         "resume": bool(payload.get("resume")),
@@ -93,6 +95,8 @@ async def _create_chat_run(account, payload: dict):
                     "query": task_payload["query"],
                     "conversation_id": task_payload["conversation_id"],
                     "image_urls": task_payload["image_urls"],
+                    "audio_urls": task_payload["audio_urls"],
+                    "video_urls": task_payload["video_urls"],
                     "device_id": task_payload["device_id"],
                     "reasoning_effort": task_payload["reasoning_effort"],
                     "new_conversation": task_payload["new_conversation"],
@@ -792,6 +796,8 @@ def register_routes(quart_app):
                 account.id,
                 query=query,
                 image_urls=list(payload.get("image_urls") or []),
+                audio_urls=list(payload.get("audio_urls") or []),
+                video_urls=list(payload.get("video_urls") or []),
                 device_id=conversation.desktop_device_id,
                 reasoning_effort=str(payload.get("reasoning_effort") or ""),
                 entry_kind=_infer_queue_entry_kind(conversation),
@@ -1398,6 +1404,8 @@ def register_routes(quart_app):
             conversation_id=_field(str(payload.get("conversation_id") or "")),
             query=_field(str(payload.get("query") or "")),
             image_urls=_field(payload.get("image_urls") or []),
+            audio_urls=_field(payload.get("audio_urls") or []),
+            video_urls=_field(payload.get("video_urls") or []),
         )
         response = await _to_thread(_get_service(OpenAPIService).chat, req, account)
         if _is_sync_iterator(response):

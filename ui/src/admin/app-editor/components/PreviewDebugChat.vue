@@ -12,6 +12,8 @@ import ScrollNavigator from '@/admin/components/ScrollNavigation/ScrollNavigator
 import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
+import { useChatAudioUpload } from '@/shared/hooks/use-chat-audio-upload'
+import { useChatVideoUpload } from '@/shared/hooks/use-chat-video-upload'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
@@ -32,7 +34,7 @@ import {
   useStopDebugChat,
 } from '@/admin/hooks/use-app'
 import { useAudioPlayer, useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
-import { uploadImage } from '@/shared/services/upload-file'
+import { uploadAudio, uploadImage, uploadVideo } from '@/shared/services/upload-file'
 import {
   confirmToolConfirmation,
   postToolConfirmationCancel,
@@ -117,9 +119,21 @@ const {
   maxHeight: 96,
 })
 const image_urls = ref<string[]>([])
+const audio_urls = ref<string[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const setQueryTextareaRef = (element: HTMLTextAreaElement | null) => {
   queryTextareaRef.value = element
+}
+const audioFileInput = ref<HTMLInputElement | null>(null)
+const audioUploadFileLoading = ref(false)
+const video_urls = ref<string[]>([])
+const videoUploadFileLoading = ref(false)
+const setAudioInputRef = (element: HTMLInputElement | null) => {
+  audioFileInput.value = element
+}
+const videoFileInput = ref<HTMLInputElement | null>(null)
+const setVideoInputRef = (element: HTMLInputElement | null) => {
+  videoFileInput.value = element
 }
 const setFileInputRef = (element: HTMLInputElement | null) => {
   fileInput.value = element
@@ -198,6 +212,22 @@ const { triggerFileInput, handleFileChange } = useChatImageUpload({
   uploadFileLoading,
   fileInput,
   uploadImage,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
+const { triggerAudioInput, handleAudioFileChange } = useChatAudioUpload({
+  audioUrls: audio_urls,
+  uploadFileLoading: audioUploadFileLoading,
+  fileInput: audioFileInput,
+  uploadAudio,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
+const { triggerVideoInput, handleVideoFileChange } = useChatVideoUpload({
+  videoUrls: video_urls,
+  uploadFileLoading: videoUploadFileLoading,
+  fileInput: videoFileInput,
+  uploadVideo,
   onError: (message) => Message.error(message),
   onSuccess: (message) => Message.success(message),
 })
@@ -559,6 +589,8 @@ const handleSubmit = async () => {
     conversation_id: '',
     query: query.value,
     image_urls: image_urls.value,
+    audio_urls: [...audio_urls.value],
+    video_urls: [...video_urls.value],
     input_parts: [],
     answer: '',
     answer_parts: [],
@@ -754,6 +786,8 @@ const externalRunStream = useExternalRunStream({
         conversation_id: cid,
         query: queryText,
         image_urls: [],
+        audio_urls: [],
+        video_urls: [],
         input_parts: [],
         answer: '',
         answer_parts: [],
@@ -1151,6 +1185,12 @@ onUnmounted(() => {
               :textarea-ref-setter="setQueryTextareaRef"
               :file-input-ref-setter="setFileInputRef"
               :image-urls="image_urls"
+              :audio-urls="audio_urls"
+              :audio-upload-loading="audioUploadFileLoading"
+              :audio-input-ref-setter="setAudioInputRef"
+              :video-urls="video_urls"
+              :video-upload-loading="videoUploadFileLoading"
+              :video-input-ref-setter="setVideoInputRef"
               :show-image-previews="true"
               :show-upload-button="true"
               :clear-disabled="deleteDebugConversationLoading || messages.length === 0"
@@ -1177,6 +1217,20 @@ onUnmounted(() => {
               @remove-image="
                 (index) => {
                   image_urls.splice(index, 1)
+                }
+              "
+              @remove-video="
+                (index) => {
+                  video_urls.splice(index, 1)
+                }
+              "
+              @upload-audio="triggerAudioInput"
+              @audio-file-change="(event) => handleAudioFileChange(event)"
+              @upload-video="triggerVideoInput"
+              @video-file-change="(event) => handleVideoFileChange(event)"
+              @remove-audio="
+                (index) => {
+                  audio_urls.splice(index, 1)
                 }
               "
               @start-record="handleStartRecord"

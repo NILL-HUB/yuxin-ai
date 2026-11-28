@@ -33,6 +33,13 @@ const props = defineProps({
     type: Function as PropType<(element: HTMLInputElement | null) => void>,
     default: undefined,
   },
+  /** 视频附件 URL（最多 2 段，转写/抽帧在记忆写入时做） */
+  videoUrls: { type: Array as PropType<string[]>, default: () => [] },
+  videoUploadLoading: { type: Boolean, default: false },
+  videoInputRefSetter: {
+    type: Function as PropType<(element: HTMLInputElement | null) => void>,
+    default: undefined,
+  },
   showImagePreviews: { type: Boolean, default: false },
   showClearButton: { type: Boolean, default: true },
   showUploadButton: { type: Boolean, default: true },
@@ -77,6 +84,9 @@ const emit = defineEmits([
   'upload-audio',
   'remove-audio',
   'audio-file-change',
+  'upload-video',
+  'remove-video',
+  'video-file-change',
   'start-record',
   'stop-record',
   'voice-interactive',
@@ -115,6 +125,16 @@ watch(
 )
 const onAudioInputChange = (event: Event) => emit('audio-file-change', event)
 const handleUploadAudio = () => emit('upload-audio')
+
+// 视频附件：独立 input accept="video/*"
+const videoInputRef = ref<HTMLInputElement | null>(null)
+watch(
+  videoInputRef,
+  (element) => props.videoInputRefSetter?.(element),
+  { immediate: true },
+)
+const onVideoInputChange = (event: Event) => emit('video-file-change', event)
+const handleUploadVideo = () => emit('upload-video')
 const audioFileName = (url: string) => {
   const clean = String(url || '').split('?')[0]
   const parts = clean.split('/')
@@ -294,6 +314,29 @@ const handleBlur = (event: FocusEvent) => {
         </div>
       </div>
 
+      <!-- 视频附件（只展示文件名；抽帧/转写发生在记忆写入） -->
+      <div v-if="videoUrls.length > 0" class="chat-composer__attachments">
+        <div
+          v-for="(videoUrl, index) in videoUrls"
+          :key="`${videoUrl}-${index}`"
+          class="chat-composer__attachment chat-composer__attachment--audio"
+        >
+          <span class="chat-composer__audio-name" :title="videoUrl">
+            {{ audioFileName(videoUrl) }}
+          </span>
+          <button
+            type="button"
+            class="chat-composer__attachment-remove"
+            :title="t('chat.composer.removeVideo')"
+            @click.stop="$emit('remove-video', index)"
+          >
+            <svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
       <!-- 文本域 -->
       <textarea
         :ref="assignTextareaRef"
@@ -353,6 +396,32 @@ const handleBlur = (event: FocusEvent) => {
               viewBox="0 0 24 24"
             >
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18.5a3.5 3.5 0 0 0 3.5-3.5V6a3.5 3.5 0 1 0-7 0v9a3.5 3.5 0 0 0 3.5 3.5Zm7-3.5a7 7 0 0 1-14 0M12 18.5V22" />
+            </svg>
+            <svg v-else :class="[iconSizeClass, 'animate-spin']" viewBox="0 0 24 24" fill="none">
+              <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
+              <path class="opacity-90" d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+
+          <!-- 视频附件入口：上传后随消息提交 video_urls，记忆写入时抽帧/抽音轨 -->
+          <button
+            v-if="showUploadButton"
+            type="button"
+            :disabled="videoUploadLoading || uploadDisabled"
+            :title="uploadDisabled ? resolvedUploadDisabledTitle : t('chat.composer.uploadVideo')"
+            :aria-label="t('chat.composer.uploadVideo')"
+            class="chat-composer__icon-btn"
+            data-test="chat-composer-upload-video"
+            @click.stop="handleUploadVideo"
+          >
+            <svg
+              v-if="!videoUploadLoading"
+              :class="iconSizeClass"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10.5 21 6v12l-6-4.5M3 7.5A1.5 1.5 0 0 1 4.5 6h8.25A1.5 1.5 0 0 1 14.25 7.5v9a1.5 1.5 0 0 1-1.5 1.5H4.5A1.5 1.5 0 0 1 3 16.5v-9Z" />
             </svg>
             <svg v-else :class="[iconSizeClass, 'animate-spin']" viewBox="0 0 24 24" fill="none">
               <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
@@ -515,6 +584,16 @@ const handleBlur = (event: FocusEvent) => {
       accept="image/*"
       class="chat-composer__file"
       @change="onFileInputChange"
+    />
+
+    <!-- 上传视频入口（隐藏）：由宿主 triggerVideoInput() 触发 click -->
+    <input
+      ref="videoInputRef"
+      type="file"
+      accept="video/*"
+      class="chat-composer__file"
+      data-test="chat-composer-video-input"
+      @change="onVideoInputChange"
     />
 
     <!-- 上传音频入口（隐藏）：由宿主 triggerAudioInput() 触发 click -->

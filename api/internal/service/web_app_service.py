@@ -431,6 +431,15 @@ class WebAppService(BaseService):
                                 query=req.query.data,
                                 ai_response=answer_text,
                                 conversation_id=str(conversation.id),
+                                image_urls=list(
+                                    getattr(getattr(req, "image_urls", None), "data", []) or []
+                                ),
+                                audio_urls=list(
+                                    getattr(getattr(req, "audio_urls", None), "data", []) or []
+                                ),
+                                video_urls=list(
+                                    getattr(getattr(req, "video_urls", None), "data", []) or []
+                                ),
                             )
                     except Exception:
                         logger.warning(
