@@ -593,7 +593,7 @@ type DistRow = {
 }
 
 const buildDistRows = (
-  items: Array<{ name: string; count: number }>,
+  items: Array<{ name: string; count: number; label?: string }>,
   labelFor: (name: string) => string,
   limit: number,
 ): DistRow[] => {
@@ -601,7 +601,8 @@ const buildDistRows = (
   const max = sorted.length ? sorted[0].count : 0
   return sorted.map((item, index) => ({
     name: item.name,
-    label: labelFor(item.name),
+    // 后端 label 优先（唯一权威）；旧缓存/旧接口无 label 时才走本地字典
+    label: item.label || labelFor(item.name),
     count: item.count,
     percent: max > 0 ? Math.max((item.count / max) * 100, 2) : 0,
     color: barColors[index % barColors.length],

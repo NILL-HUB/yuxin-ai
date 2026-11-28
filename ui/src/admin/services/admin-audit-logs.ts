@@ -8,7 +8,10 @@ export interface AuditLog {
   account_id?: string
   account_name?: string
   action: string
+  /** 后端唯一权威中文标签（新增动作无需改前端） */
+  action_label?: string
   resource_type?: string
+  resource_label?: string
   resource_id?: string
   resource_name?: string
   ip?: string
@@ -53,6 +56,8 @@ export type AuditLogOverviewParams = {
 export type AuditLogDistributionItem = {
   name: string
   count: number
+  /** 后端生成的中文标签；缺失时前端语义字典兜底 */
+  label?: string
 }
 
 export type AuditLogOverviewData = {

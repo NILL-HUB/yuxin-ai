@@ -726,12 +726,12 @@ onMounted(() => {
           >
             <div class="min-w-0">
               <p class="truncate text-sm font-medium text-slate-800">
-                {{ auditActionLabel(log.action) }} ·
+                {{ log.action_label || auditActionLabel(log.action) }} ·
                 <template v-if="log.resource_name">
                   <span class="text-slate-900">{{ log.resource_name }}</span>
                 </template>
                 <template v-else>
-                  {{ semanticLabel('resource_type', String(log.resource_type ?? ''), '-') }}
+                  {{ log.resource_label || semanticLabel('resource_type', String(log.resource_type ?? ''), '-') }}
                 </template>
               </p>
               <p class="mt-1 truncate text-xs text-slate-400">
@@ -739,7 +739,7 @@ onMounted(() => {
                 {{ formatTimestampShort(log.created_at) }}
               </p>
             </div>
-            <a-tag size="small" color="arcoblue">{{ semanticLabel('resource_type', String(log.resource_type ?? ''), '-') }}</a-tag>
+            <a-tag size="small" color="arcoblue">{{ log.resource_label || semanticLabel('resource_type', String(log.resource_type ?? ''), '-') }}</a-tag>
           </li>
         </ul>
         <p v-else class="py-8 text-center text-sm text-slate-400">

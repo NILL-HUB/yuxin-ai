@@ -4,6 +4,11 @@ from importlib import import_module
 
 from internal.extension.database_extension import db
 from internal.model.admin import AuditLog
+from internal.service.audit_labels import (
+    TOOL_NAME_LABELS,
+    action_label,
+    resource_label,
+)
 
 
 # 资源类型 -> （模型所在模块, 模型类名, 用于匹配 resource_id 的列, 名称列按优先级）
@@ -177,6 +182,10 @@ class AuditLogService:
             .all()
         )
 
+        tool_label_map = self._build_tool_label_map(
+            [str(row.action or "") for row in action_rows]
+        )
+
         admin_ids = [row.admin_user_id for row in admin_rows]
         admin_name_map = {}
         if admin_ids:
@@ -192,11 +201,24 @@ class AuditLogService:
         return {
             "total": total,
             "by_action": [
-                {"name": row.action or "unknown", "count": int(row.count or 0)}
+                {
+                    "name": row.action or "unknown",
+                    "count": int(row.count or 0),
+                    # 标签由后端唯一权威生成：前端不再维护 action 枚举映射，
+                    # 新增 action 只改 audit_labels.py 一处（2026-11-29）。
+                    "label": action_label(
+                        row.action,
+                        tool_label_map.get(str(row.action or ""), ""),
+                    ),
+                }
                 for row in action_rows
             ],
             "by_resource_type": [
-                {"name": row.resource_type or "unknown", "count": int(row.count or 0)}
+                {
+                    "name": row.resource_type or "unknown",
+                    "count": int(row.count or 0),
+                    "label": resource_label(row.resource_type),
+                }
                 for row in resource_rows
             ],
             "trend": [
@@ -360,6 +382,19 @@ class AuditLogService:
         # actor_type=agent 的记录需要展示"哪个 Agent 干的"（agent_id 是 UUID，
         # 直接展示对管理员没有意义）
         agent_name_map = self._build_agent_name_map(audit_logs)
+        tool_label_map = self._build_tool_label_map(
+            [str(log.action or "") for log in audit_logs]
+        )
+        # tool_invocation 的 resource_id 形如 run:call:memory_add，末段是工具名；
+        # 批量解析中文展示名，避免列表里出现 memory_add 这类裸标识符。
+        tool_names = {
+            str(log.resource_id or "").rsplit(":", 1)[-1]
+            for log in audit_logs
+            if str(log.action or "") == "tool_invocation"
+            and str(log.resource_type or "") == "tool"
+            and log.resource_id
+        }
+        tool_display_map = self._build_tool_display_map(tool_names)
 
         return {
             "list": [
@@ -369,6 +404,8 @@ class AuditLogService:
                     account_map,
                     resource_name_map,
                     agent_name_map,
+                    tool_label_map,
+                    tool_display_map,
                 )
                 for audit_log in audit_logs
             ],
@@ -402,6 +439,58 @@ class AuditLogService:
         except Exception:
             return {}
         return {str(row[0]): (row[1] or "") for row in rows}
+
+    def _build_tool_label_map(self, actions: list[str]) -> dict[str, str]:
+        """批量解析 tool_invocation.<tool> → 工具展示名（一次 IN 查询）。
+
+        返回 {完整 action: 工具中文名}；查不到/无工具动作时返回空 map，
+        由 audit_labels 的常见工具兜底表接住，绝不裸奔英文。
+        """
+        tool_names = {
+            action.split(".", 1)[1]
+            for action in actions
+            if str(action or "").startswith("tool_invocation.") and "." in str(action)
+        }
+        if not tool_names:
+            return {}
+        try:
+            from internal.model.builtin_tool import BuiltinTool
+
+            rows = (
+                self.session.query(BuiltinTool.name, BuiltinTool.label)
+                .filter(BuiltinTool.name.in_(list(tool_names)))
+                .all()
+            )
+        except Exception:
+            logger.debug("审计工具名解析失败（忽略）", exc_info=True)
+            return {}
+        by_name = {str(row[0]): str(row[1] or "").strip() for row in rows}
+        return {
+            action: by_name.get(action.split(".", 1)[1], "")
+            for action in actions
+            if str(action or "").startswith("tool_invocation.") and "." in str(action)
+        }
+
+    def _build_tool_display_map(self, tool_names: set[str]) -> dict[str, str]:
+        """工具名 → 中文展示名（builtin_tool.label，缺失走常见工具兜底表）。"""
+        if not tool_names:
+            return {}
+        rows = []
+        try:
+            from internal.model.builtin_tool import BuiltinTool
+
+            rows = (
+                self.session.query(BuiltinTool.name, BuiltinTool.label)
+                .filter(BuiltinTool.name.in_(list(tool_names)))
+                .all()
+            )
+        except Exception:
+            logger.debug("审计工具展示名解析失败（忽略）", exc_info=True)
+        by_name = {str(row[0]): str(row[1] or "").strip() for row in rows}
+        return {
+            name: (by_name.get(name) or TOOL_NAME_LABELS.get(name) or name)
+            for name in tool_names
+        }
 
     def _build_resource_name_map(self, audit_logs: list) -> dict[tuple[str, str], str]:
         """批量回源查询资源名称，补齐快照中缺失名称的审计记录。
@@ -515,11 +604,15 @@ class AuditLogService:
         account_map: dict | None = None,
         resource_name_map: dict | None = None,
         agent_name_map: dict | None = None,
+        tool_label_map: dict | None = None,
+        tool_display_map: dict | None = None,
     ) -> dict[str, object]:
         admin_user_map = admin_user_map or {}
         account_map = account_map or {}
         resource_name_map = resource_name_map or {}
         agent_name_map = agent_name_map or {}
+        tool_label_map = tool_label_map or {}
+        tool_display_map = tool_display_map or {}
         admin_user_name = admin_user_map.get(audit_log.admin_user_id, "") if audit_log.admin_user_id else ""
         account_name = account_map.get(audit_log.account_id, "") if audit_log.account_id else ""
         # 优先用快照里的名称；快照没有时用回源补全的名称
@@ -534,6 +627,20 @@ class AuditLogService:
         # 而非抛错——审计序列化不应因列缺失让列表整体 500。
         actor_type = getattr(audit_log, "actor_type", "human") or "human"
         agent_id = getattr(audit_log, "agent_id", None)
+        action_text = action_label(
+            audit_log.action, tool_label_map.get(str(audit_log.action or ""), "")
+        )
+        if (
+            str(audit_log.action or "") == "tool_invocation"
+            and str(audit_log.resource_type or "") == "tool"
+        ):
+            tool_name = str(audit_log.resource_id or "").rsplit(":", 1)[-1]
+            if tool_name:
+                display = tool_display_map.get(tool_name) or tool_name
+                action_text = f"工具调用 · {display}"
+                # 快照里可能已填了英文工具名（tool_name=memory_add），
+                # 工具调用一律用中文展示名覆盖，避免列表残留裸标识符。
+                resource_name = display
         return {
             "id": str(audit_log.id),
             "admin_user_id": str(audit_log.admin_user_id) if audit_log.admin_user_id else None,
@@ -541,7 +648,10 @@ class AuditLogService:
             "account_id": str(audit_log.account_id) if audit_log.account_id else None,
             "account_name": account_name,
             "action": audit_log.action,
+            # 语义标签（后端唯一权威）：前端直接展示，避免各页各写一套映射
+            "action_label": action_text,
             "resource_type": audit_log.resource_type,
+            "resource_label": resource_label(audit_log.resource_type),
             "resource_id": audit_log.resource_id,
             "resource_name": resource_name,
             "actor_type": actor_type,

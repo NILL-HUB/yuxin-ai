@@ -43364,7 +43364,11 @@ components:
           nullable: true
         action:
           type: string
+        action_label:
+          type: string
         resource_type:
+          type: string
+        resource_label:
           type: string
         resource_id:
           type: string

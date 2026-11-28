@@ -21,7 +21,10 @@ class AuditLogResp(Schema):
     account_id = fields.String(allow_none=True)
     account_name = fields.String(allow_none=True)
     action = fields.String()
+    # 后端唯一权威语义标签（前端直接展示，未知动作也是中文兜底）
+    action_label = fields.String(dump_default="")
     resource_type = fields.String()
+    resource_label = fields.String(dump_default="")
     resource_id = fields.String()
     resource_name = fields.String()
     # 操作者身份（设计 §9）：actor_type 区分人工 vs Agent 代操作；
