@@ -110,7 +110,7 @@ export default {
     desktopClient: {
       title: 'Desktop Client',
       description:
-        'Sets the desktop client API server address and update pushing (package address, whether to push).',
+        'Sets the desktop client API server address, update pushing, and web download entries (desktop installer / Android APK).',
     },
     siteFiling: {
       title: 'Site Filing',
@@ -266,6 +266,17 @@ export default {
     updateEnabled: 'Push updates to clients',
     updateEnabledHint:
       'When on, clients check for new versions, show release notes in a dialog, and download/install automatically. When off, clients skip the check silently.',
+    downloadSectionTitle: 'Client download entries',
+    downloadEnabled: 'Show download entries on the web',
+    desktopDownloadUrl: 'Desktop installer direct URL',
+    desktopDownloadUrlPlaceholder: 'Leave empty to resolve from latest.yml in the update feed',
+    desktopVersion: 'Desktop version (optional)',
+    androidDownloadUrl: 'Android APK direct URL',
+    androidDownloadUrlPlaceholder: 'Leave empty to hide the Android download',
+    androidVersion: 'Android version (optional)',
+    versionPlaceholder: 'e.g. 0.1.51',
+    downloadHint:
+      'Download entries appear on the login page, user/admin sidebars, and mobile H5. Platforms without a URL are hidden. When the desktop URL is empty, the backend reads latest.yml from the update feed (5-minute cache).',
     checkUpdate: 'Check for updates',
     updateLatestVersion: 'Latest upstream version: {version}',
     updatePublishedAt: 'Published at: {date}',

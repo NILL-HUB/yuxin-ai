@@ -248,6 +248,14 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 **部署前提（代码之外）**：更新包目录需由运维托管（nginx location 或对象存储）并可从公网读取，目录中须含 `latest.yml` 与安装包。目录地址不再写死在代码里——改用 admin 的 `update_feed_url` 指向任意可达位置即可；但**目录本身**仍需部署。
 
+### Web 端客户端下载入口（2026-11-29 落地）
+
+- **目的**：Web 端（用户端/管理端/登录页/手机 H5/Widget）提供桌面客户端与 Android App 的显式下载入口，用户不必去更新弹窗或询问客服。
+- **配置**：继续复用 `desktop_client_config` 单行 JSONB（不新建平行表/页面），新增 `download_enabled`（总开关）、`desktop_download_url` / `desktop_version`、`android_download_url` / `android_version`；admin 入口仍是「全局控制配置 → 桌面客户端」卡片。
+- **公开接口**：`GET /client-downloads`（无鉴权）返回 `{ enabled, desktop, android }`。桌面直链为空且配置了 `update_feed_url` 时，服务端读取 `<feed>/latest.yml`（5 分钟缓存）解析版本/文件名/大小并拼出下载地址；上游失败或未配置时该平台 `available=false`，前端隐藏；总开关关闭整体隐藏。接口不可用按「无可用平台」降级，不返回 500。
+- **前端**：`ui/src/shared/components/ClientDownloadButton.vue`（入口，自取数据+无可用平台不渲染）与 `ClientDownloadDialog.vue`（平台卡片、版本/大小、下载与复制链接）。接入用户端 `DefaultLayout`、管理端 `AdminLayout` 与 `AdminLoginView`、用户登录页、Widget 登录页。
+- **Android 包**：仓库不内置 APK；发版后将 APK 上传到可公网读取的位置，在 admin 填直链与版本即可，无需改代码发版。
+
 **⚠️ SPA fallback 假 200 坑（2026-10-13 实测）**：`https://openllm.cloud` 是平台自己的前端站点，所有未匹配路径会**回落成 SPA 的 index.html 并返回 HTTP 200**——因此 `curl -w "%{http_code}" https://openllm.cloud/desktop-updates/latest.yml` 会看到 200，但响应体是 HTML 而非 YAML（实测确认）。`electron-updater` 拉到这种"latest.yml"会因解析失败报错（表现为「检查更新失败」）。部署该目录时必须：① 在 nginx 中为 `/desktop-updates/` 配置**独立静态 location（含 `autoindex off` 亦可）并置于 SPA fallback 之前**，或在对象存储另开一个无 fallback 的桶/目录；② 用 `curl -s <feed>/latest.yml | head` **验证响应体是 YAML**（以 `version:` 开头），不要只看 HTTP 状态码；③ 也可用 admin 的 `POST /admin/desktop-update/check` 复验（它按同一路径解析 YAML，解析失败即是目录没配好）。
 
 仓库内 `desktop/dist-nsis/` 保留历史产物（0.1.0 起，按版本号递增、旧 exe 不删除以支持 blockmap 差分）；当前 `desktop/package.json` 版本为 **0.1.51**（2026-11-26 构建，含组件窗口置顶铆钉），发版时按「发布步骤」重新 `npm run dist` 并按上述第 ② 条自检上传。**结论：整条更新链路（构建产物、门控接口、admin 配置与检查、客户端检查/下载/安装）均已在代码内就绪，唯一代码之外的环节是"在已有站点/对象存储上把 3 个文件放到一个无 SPA fallback 的可公网读取目录"。**

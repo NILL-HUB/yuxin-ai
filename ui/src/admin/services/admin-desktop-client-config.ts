@@ -8,6 +8,14 @@ export interface DesktopClientConfigPayload {
   update_feed_url: string
   /** 是否向客户端推送更新（关闭后客户端静默跳过检查） */
   update_enabled: boolean
+  /** 是否在 Web 端展示客户端下载入口 */
+  download_enabled: boolean
+  /** 桌面安装包直链（空 = 从 update_feed_url 的 latest.yml 解析） */
+  desktop_download_url: string
+  desktop_version: string
+  /** Android APK 直链（空 = 不展示 Android 下载） */
+  android_download_url: string
+  android_version: string
 }
 
 /** 检查更新包目录的结果（读上游 latest.yml 解析） */

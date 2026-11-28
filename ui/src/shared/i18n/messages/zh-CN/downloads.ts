@@ -1,0 +1,17 @@
+export default {
+    button: '下载客户端',
+    link: '下载 App',
+    title: '下载客户端',
+    subtitle: '桌面端与手机 App，随时随地使用',
+    desktopTitle: '桌面客户端',
+    desktopDesc: 'Windows 桌面端，支持本机文件、浏览器与长任务',
+    androidTitle: 'Android App',
+    androidDesc: '手机随时对话、查看任务进度与审批',
+    version: '版本 {version}',
+    size: '安装包 {size}',
+    download: '下载安装',
+    empty: '暂无可用安装包',
+    copyLink: '复制链接',
+    copied: '下载链接已复制',
+    copyFailed: '复制失败，请手动打开下载地址',
+}

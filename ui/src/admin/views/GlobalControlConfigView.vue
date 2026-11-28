@@ -168,6 +168,11 @@ const form = reactive({
 const apiOrigin = ref('')
 const updateFeedUrl = ref('')
 const updateEnabled = ref(false)
+const downloadEnabled = ref(true)
+const desktopDownloadUrl = ref('')
+const desktopVersion = ref('')
+const androidDownloadUrl = ref('')
+const androidVersion = ref('')
 const checkingUpdate = ref(false)
 const updateCheckResult = ref<DesktopUpdateCheckResult | null>(null)
 
@@ -323,6 +328,11 @@ const loadConfig = async () => {
     apiOrigin.value = desktop.api_origin || ''
     updateFeedUrl.value = desktop.update_feed_url || ''
     updateEnabled.value = Boolean(desktop.update_enabled)
+    downloadEnabled.value = desktop.download_enabled !== false
+    desktopDownloadUrl.value = desktop.desktop_download_url || ''
+    desktopVersion.value = desktop.desktop_version || ''
+    androidDownloadUrl.value = desktop.android_download_url || ''
+    androidVersion.value = desktop.android_version || ''
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.globalControlConfig.loadFailed')))
   } finally {
@@ -626,6 +636,11 @@ const handleSave = async () => {
         api_origin: apiOrigin.value.trim(),
         update_feed_url: updateFeedUrl.value.trim(),
         update_enabled: updateEnabled.value,
+        download_enabled: downloadEnabled.value,
+        desktop_download_url: desktopDownloadUrl.value.trim(),
+        desktop_version: desktopVersion.value.trim(),
+        android_download_url: androidDownloadUrl.value.trim(),
+        android_version: androidVersion.value.trim(),
       }),
     ])
     Message.success(t('admin.globalControlConfig.saved'))
@@ -2030,6 +2045,60 @@ onMounted(() => {
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.updateFeedUrlHint') }}</p>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.updateEnabledHint') }}</p>
+
+          <div class="my-4 border-t border-border-c"></div>
+          <div class="mb-2 text-sm font-medium">
+            {{ t('admin.globalControlConfig.fields.downloadSectionTitle') }}
+          </div>
+          <a-form
+            :model="{ download_enabled: downloadEnabled, desktop_download_url: desktopDownloadUrl, android_download_url: androidDownloadUrl }"
+            layout="vertical"
+          >
+            <a-form-item :label="t('admin.globalControlConfig.fields.downloadEnabled')" field="download_enabled">
+              <a-switch v-model="downloadEnabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.desktopDownloadUrl')"
+              field="desktop_download_url"
+            >
+              <a-input
+                v-model="desktopDownloadUrl"
+                :placeholder="t('admin.globalControlConfig.fields.desktopDownloadUrlPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.desktopVersion')"
+              field="desktop_version"
+            >
+              <a-input
+                v-model="desktopVersion"
+                :placeholder="t('admin.globalControlConfig.fields.versionPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.androidDownloadUrl')"
+              field="android_download_url"
+            >
+              <a-input
+                v-model="androidDownloadUrl"
+                :placeholder="t('admin.globalControlConfig.fields.androidDownloadUrlPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.androidVersion')"
+              field="android_version"
+            >
+              <a-input
+                v-model="androidVersion"
+                :placeholder="t('admin.globalControlConfig.fields.versionPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.downloadHint') }}</p>
 
           <div class="mt-2 flex items-center gap-2">
             <a-button size="small" :loading="checkingUpdate" @click="handleCheckUpdate">

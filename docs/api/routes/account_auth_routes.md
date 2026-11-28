@@ -48,7 +48,7 @@
 | POST | `/auth/register/direct` | public | body(password:?, username:?, invite_code:?, phone:?, phone_code:?) | PasswordLoginResp | async 直接注册（无需邮箱验证码） |
 | GET | `/auth/register/invite-info` | public | query(code:?) | InviteInfoResp | 校验邀请码有效性并返回注册必填状态（扫码/分享链接预填用） |
 | POST | `/auth/register/phone-prepare` | public | body(phone:?) | null | async 手机号注册：发送注册验证码 |
-| POST | `/auth/register/phone-verify` | public | body(code:?, password:?, phone:?, username:?) | PasswordLoginResp | async 手机号注册：校验验证码并创建账号 |
+| POST | `/auth/register/phone-verify` | public | body(code:?, password:?, phone:?, username:?, invite_code:?) | PasswordLoginResp | async 手机号注册：校验验证码并创建账号 |
 | POST | `/auth/register/prepare` | public | body(password:?, email:?, username:?) | null | async 发送注册验证码 |
 | POST | `/auth/register/verify` | public | body(password:?, code:?, email:?, invite_code:?, username:?, phone:?, phone_code:?) | PasswordLoginResp | async 校验注册验证码并创建账号 |
 | POST | `/auth/reset-password` | public | body(code:?, new_password:?, email:?) | null | async 重置密码 |

@@ -101,6 +101,12 @@
 
 **构建产物一致性**：`docker/ui-prod.sh|ps1` 增加 `--no-cache` / `-NoCache` 开关。Docker 层缓存偶尔会命中旧 `ui/src` 快照（表现为「源码已改、页面依旧」），此时用强制重建；常规构建后可用 `docker exec llmops-ui grep <新类名> /usr/share/nginx/html/assets/*.css` 自证产物已更新。
 
+### 2.2 Android 安装包下载入口（2026-11-29 落地）
+
+- Web 端（含手机 H5、用户/管理端侧边栏、登录页、Widget）统一由 `ui/src/shared/components/ClientDownloadButton.vue` 呈现下载入口；Android 是否出现由后台 `desktop_client_config.android_download_url` 决定，总开关为 `download_enabled`。
+- **仓库不内置 APK**：`mobile/` 只是 Capacitor 工程，不产出安装包。发版后将 APK 上传到可公网读取的位置，在「全局控制配置 → 桌面客户端 → 客户端下载入口」填直链/版本即可，无需改代码发版。
+- 数据接口与桌面下载同源：`GET /client-downloads`（公开），详见 `modules/09-desktop-client.md` 的「Web 端客户端下载入口」。
+
 ## 3. 服务端支撑（本模块新增/扩展）
 
 | 能力 | 入口 | 说明 |

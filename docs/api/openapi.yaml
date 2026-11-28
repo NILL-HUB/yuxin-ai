@@ -25262,6 +25262,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: invite_code
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: password
         in: body
         schema:
@@ -25290,6 +25295,8 @@ paths:
                 phone:
                   x-type: unknown
                 username:
+                  x-type: unknown
+                invite_code:
                   x-type: unknown
       responses:
         '200':
@@ -26162,6 +26169,28 @@ paths:
           description: account_id 的 header 等价写法
           x-inferred-type: true
         x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /client-downloads:
+    get:
+      tags:
+      - desktop_routes
+      operationId: async_client_downloads
+      summary: 返回桌面客户端 / Android App 的下载信息（公开、无鉴权）
+      x-auth: public
+      x-handler: async_client_downloads
+      x-source: app/http/desktop_routes.py
       responses:
         '200':
           description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
@@ -45570,6 +45599,10 @@ components:
           type: string
           format: uuid
         name:
+          type: string
+        username:
+          type: string
+        user_no:
           type: string
         email:
           type: string

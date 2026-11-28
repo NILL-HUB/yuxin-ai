@@ -109,7 +109,7 @@ export default {
     },
     desktopClient: {
       title: '桌面客户端',
-      description: '配置桌面客户端的 API 服务器地址与更新推送（更新包地址、是否推送）。',
+      description: '配置桌面客户端的 API 服务器地址、更新推送，以及 Web 端客户端下载入口（桌面安装包 / Android APK）。',
     },
     siteFiling: {
       title: '站点备案',
@@ -264,6 +264,17 @@ export default {
     updateEnabled: '向客户端推送更新',
     updateEnabledHint:
       '开启后客户端会检查新版本、弹窗展示更新历程并自动下载安装；关闭后客户端静默跳过检查。',
+    downloadSectionTitle: '客户端下载入口',
+    downloadEnabled: '在 Web 端显示下载入口',
+    desktopDownloadUrl: '桌面安装包直链',
+    desktopDownloadUrlPlaceholder: '留空则从更新包地址的 latest.yml 自动解析',
+    desktopVersion: '桌面版本（可选）',
+    androidDownloadUrl: 'Android 安装包直链',
+    androidDownloadUrlPlaceholder: '留空则不展示 Android 下载',
+    androidVersion: 'Android 版本（可选）',
+    versionPlaceholder: '如 0.1.51',
+    downloadHint:
+      '下载入口出现在登录页、用户端/管理端侧边栏与手机 H5；未配置的平台自动隐藏。桌面直链留空时读取更新包地址下的 latest.yml（5 分钟缓存）。',
     checkUpdate: '检查更新',
     updateLatestVersion: '上游最新版本：{version}',
     updatePublishedAt: '发布时间：{date}',

@@ -35,6 +35,7 @@ import configEditors from './configEditors'
 import mobile from './mobile'
 import widget from './widget'
 import workbench from './workbench'
+import downloads from './downloads'
 
 export default {
   common,
@@ -74,4 +75,5 @@ export default {
   mobile,
   widget,
   workbench,
+  downloads,
 }

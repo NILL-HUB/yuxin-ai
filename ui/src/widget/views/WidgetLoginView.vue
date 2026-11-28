@@ -115,6 +115,7 @@
       <button type="button" class="wlg-link" @click="emit('fullLogin')">
         {{ t('widget.login.fullPanel') }}
       </button>
+      <ClientDownloadButton variant="link" />
     </div>
   </div>
 </template>
@@ -141,6 +142,7 @@ import type { LoginAuthorizationData } from '@/shared/models/auth'
 import { getErrorMessage } from '@/shared/utils/error'
 import { isPasswordValid } from '@/shared/utils/password-policy'
 import { isUsernameValid } from '@/shared/utils/auth-validation'
+import ClientDownloadButton from '@/shared/components/ClientDownloadButton.vue'
 
 const emit = defineEmits<{ (event: 'loggedIn'): void; (event: 'fullLogin'): void }>()
 

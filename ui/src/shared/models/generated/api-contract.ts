@@ -256,6 +256,7 @@ export type ApiRoute =
   | 'GET /builtin-tools/categories'
   | 'GET /builtin-tools/{provider_name}/icon'
   | 'GET /builtin-tools/{provider_name}/tools/{tool_name}'
+  | 'GET /client-downloads'
   | 'GET /conversations/placements'
   | 'GET /conversations/recent'
   | 'GET /conversations/schedule-groups'
@@ -1440,7 +1441,9 @@ export interface AuditLogResp {
   account_id: string | null;
   account_name: string | null;
   action: string;
+  action_label: string;
   resource_type: string;
+  resource_label: string;
   resource_id: string;
   resource_name: string;
   actor_type: string;
@@ -2606,6 +2609,8 @@ export interface GetCostStatsTimeseriesReq {
 export interface GetCurrentUserResp {
   id: string;
   name: string;
+  username: string;
+  user_no: string;
   email: string;
   email_verified: boolean;
   phone: string;

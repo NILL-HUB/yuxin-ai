@@ -1,7 +1,7 @@
 # 客户端下载入口 / 分销邀请码必填 / 中文用户名与用户ID
 
 - 日期：2026-11-29
-- 状态：实施中
+- 状态：已完成（2026-11-29）
 - 范围：Web 用户端、管理端、登录页、Widget、移动 H5；账号注册/登录；分销开关
 
 ## 1. 目标
@@ -113,9 +113,10 @@ Web 端：
 4. `pytest` 相关用例、`vitest` 相关用例、`api_contract.py check` 均通过。
 5. 文档同步：`docs/README.md`（如需新增文档）、架构/模块文档中的账号与下载能力描述更新；`graphify update`。
 
-## 7. 交付入口（完成后回填）
+## 7. 交付入口（已完成）
 
-- 下载信息接口：`GET /client-downloads`
-- 下载配置入口：管理端「全局控制 → 桌面客户端 → 客户端下载」
-- 邀请码必填：`/auth/login-methods` 的 `invite_required` 驱动前端必填
-- 用户ID登录：`POST /auth/password-login` 的 `identifier` 支持 8 位用户ID
+- 下载信息接口：`GET /client-downloads`（公开无鉴权）
+- 下载配置入口：管理端「全局控制 → 桌面客户端 → 客户端下载入口」
+- 邀请码必填：`/auth/login-methods` 的 `invite_required` 驱动登录页/Widget 必填；手机注册与 OAuth 首次建号同步收口
+- 用户ID登录：`POST /auth/password-login` 的 `identifier` 支持 8 位用户ID；资料页可见并可复制
+- 中文用户名：注册/登录全链路；策略单一权威 `api/internal/lib/username_policy.py`

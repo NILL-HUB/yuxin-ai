@@ -74,6 +74,31 @@ def register_routes(quart_app):
             logging.exception("读取桌面端更新推送配置失败，回退为不推送")
         return _ok(manifest)
 
+    @quart_app.get("/client-downloads")
+    async def async_client_downloads() -> Response:
+        """返回桌面客户端 / Android App 的下载信息（公开、无鉴权）。
+
+        数据源：admin「全局控制 → 桌面客户端」的下载配置；桌面直链未配置但配置了
+        更新包地址时，从 latest.yml 解析当前版本。DB/上游不可用时按「无可用平台」
+        回退，前端整体隐藏下载入口，不得 500。
+        """
+        payload = {
+            "enabled": False,
+            "desktop": {"available": False, "url": "", "version": "", "size": 0, "source": ""},
+            "android": {"available": False, "url": "", "version": "", "size": 0, "source": ""},
+        }
+        try:
+            from app.http.support import _to_thread
+            from internal.service.desktop_client_config_service import (
+                DesktopClientConfigService,
+            )
+
+            service = DesktopClientConfigService()
+            payload = await _to_thread(service.resolve_downloads)
+        except Exception:
+            logging.exception("读取客户端下载配置失败，回退为无可用平台")
+        return _ok(payload)
+
     @quart_app.post("/desktop/devices/register")
     async def async_desktop_device_register() -> Response:
         """桌面端登录后注册设备：上报 bridge 地址与访问 token（服务端加密存储）。"""

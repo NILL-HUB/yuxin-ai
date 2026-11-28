@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import LoginBanner from './components/LoginBanner.vue'
 import LoginForm from './components/LoginForm.vue'
+import ClientDownloadButton from '@/shared/components/ClientDownloadButton.vue'
 </script>
 
 <template>
@@ -11,6 +12,10 @@ import LoginForm from './components/LoginForm.vue'
     <!-- 居中登录表单 -->
     <div class="login-panel">
       <login-form />
+    </div>
+    <!-- 客户端下载入口（后台未配置安装包时组件自身不渲染） -->
+    <div class="login-download">
+      <client-download-button variant="link" />
     </div>
   </div>
 </template>
@@ -51,6 +56,13 @@ import LoginForm from './components/LoginForm.vue'
   justify-content: center;
   width: 100%;
   height: 100%;
+}
+
+.login-download {
+  position: fixed;
+  right: 24px;
+  bottom: 20px;
+  z-index: 2;
 }
 
 @media (max-width: 768px) {

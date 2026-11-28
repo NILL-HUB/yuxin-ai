@@ -9,6 +9,7 @@ import { resolveLoginRedirect } from '@/shared/utils/login-path'
 import { isMobileUserAgent } from '@/mobile/use-mobile-shell'
 import AdminLoginBackground from '@/admin/components/AdminLoginBackground.vue'
 import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
+import ClientDownloadButton from '@/shared/components/ClientDownloadButton.vue'
 
 defineOptions({ name: 'AdminLoginView' })
 
@@ -193,6 +194,9 @@ onMounted(() => {
         </section>
       </div>
     </section>
+    <div class="admin-login-download">
+      <client-download-button variant="link" />
+    </div>
   </main>
 </template>
 
@@ -202,6 +206,13 @@ onMounted(() => {
   background: #050814;
   color: #eaf1ff;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+.admin-login-download {
+  position: fixed;
+  right: 24px;
+  bottom: 20px;
+  z-index: 2;
 }
 
 .admin-stage {

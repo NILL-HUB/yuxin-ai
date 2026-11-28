@@ -23,6 +23,7 @@ import { redirectToLogin } from '@/shared/utils/login-redirect'
 
 import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
 import ThemeSwitch from '@/shared/components/ThemeSwitch.vue'
+import ClientDownloadButton from '@/shared/components/ClientDownloadButton.vue'
 import { syncThemeFromAccount } from '@/shared/theme'
 import { clearPrivacyUnlock, setPrivacyEnabled } from '@/shared/stores/privacy'
 import { useRoute } from 'vue-router'
@@ -373,6 +374,10 @@ watch(settingModalVisible, async (visible) => {
         <div class="mb-3 shrink-0"></div>
         <!-- 侧边栏导航 - 中间可滚动区域 -->
         <layout-sidebar class="flex-1 min-h-0 overflow-hidden" :collapsed="sidebarCollapsed" />
+        <!-- 客户端下载入口（后台未配置安装包时组件自身不渲染） -->
+        <div class="shrink-0 px-3 pb-1">
+          <client-download-button :collapsed="sidebarCollapsed" />
+        </div>
         <!-- 账号设置 - 固定在底部，不随滚动 -->
         <div class="shrink-0 border-t border-border-c px-3 py-3">
           <a-dropdown v-if="isLoggedIn" position="tl" trigger="click">

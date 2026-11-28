@@ -6,6 +6,7 @@ import { Message } from '@arco-design/web-vue'
 import { adminChangePassword, adminLogout } from '@/shared/services/admin-auth'
 import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
 import ThemePicker from '@/shared/components/ThemePicker.vue'
+import ClientDownloadButton from '@/shared/components/ClientDownloadButton.vue'
 import { useTheme } from '@/shared/theme'
 import { useAdminStore } from '@/shared/stores/admin'
 import storage from '@/shared/utils/storage'
@@ -298,6 +299,9 @@ const handleLogout = async () => {
           </template>
         </div>
       </nav>
+      <div class="sidebar-download" :class="{ 'is-collapsed': collapsed }">
+        <ClientDownloadButton :collapsed="collapsed" />
+      </div>
       <div class="sidebar-footer" :class="{ 'is-collapsed': collapsed }">
         <ThemePicker scope="admin" variant="popover" />
         <span v-if="!collapsed" class="sidebar-theme-label">{{ t('home.theme.label') }}</span>
@@ -681,6 +685,17 @@ h1 {
 .sidebar-footer.is-collapsed {
   justify-content: center;
   padding: 14px 0 18px;
+}
+
+.sidebar-download {
+  flex-shrink: 0;
+  padding: 0 18px 2px;
+}
+
+.sidebar-download.is-collapsed {
+  padding: 0 0 2px;
+  display: flex;
+  justify-content: center;
 }
 
 .sidebar-theme-label {

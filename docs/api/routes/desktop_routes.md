@@ -8,11 +8,12 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/desktop_routes.py`
-- 路由数：7
-- 鉴权分布：user 4、public 3
+- 路由数：8
+- 鉴权分布：public 4、user 4
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
+| GET | `/client-downloads` | public | — | unknown | 返回桌面客户端 / Android App 的下载信息（公开、无鉴权） |
 | GET | `/desktop-config` | public | — | {api_origin, api_prefix, app_name} | 返回桌面客户端连接地址：优先 admin 配置的 api_origin（desktop_client_config 表）， |
 | GET | `/desktop/devices` | user | — | unknown | 列出当前账号已注册的桌面设备（token 脱敏） |
 | POST | `/desktop/devices/register` | user | body(device_id:?, bridge_origin:?, bridge_token:?, name:?, platform:?, os_name:?, os_version:?, arch:?, client_version:?) | unknown | 桌面端登录后注册设备：上报 bridge 地址与访问 token（服务端加密存储） |

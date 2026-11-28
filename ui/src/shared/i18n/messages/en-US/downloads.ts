@@ -1,0 +1,17 @@
+export default {
+    button: 'Download app',
+    link: 'Get the app',
+    title: 'Download apps',
+    subtitle: 'Desktop and mobile apps, wherever you work',
+    desktopTitle: 'Desktop app',
+    desktopDesc: 'Windows desktop app with local files, browser, and long-running tasks',
+    androidTitle: 'Android app',
+    androidDesc: 'Chat, track tasks, and approve requests on your phone',
+    version: 'Version {version}',
+    size: 'Installer {size}',
+    download: 'Download',
+    empty: 'No installer available yet',
+    copyLink: 'Copy link',
+    copied: 'Download link copied',
+    copyFailed: 'Copy failed. Please open the download URL manually.',
+}

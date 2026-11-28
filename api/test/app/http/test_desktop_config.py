@@ -107,3 +107,64 @@ def test_update_manifest_exposes_feed_url_when_enabled():
         }
     finally:
         _set_desktop_update_config(False, "")
+
+
+def _set_download_config(**kwargs) -> None:
+    from internal.service.desktop_client_config_service import DesktopClientConfigService
+
+    DesktopClientConfigService().update_config(kwargs)
+
+
+def test_client_downloads_is_public_and_reads_admin_config():
+    _set_download_config(
+        download_enabled=True,
+        desktop_download_url="https://cdn.example.com/yujianwo-setup-0.1.51.exe",
+        desktop_version="0.1.51",
+        android_download_url="https://cdn.example.com/yujianwo.apk",
+        android_version="0.1.3",
+    )
+    try:
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get("/client-downloads")
+                return resp, await resp.json
+
+        resp, data = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert data["code"] == "success"
+        assert data["data"]["enabled"] is True
+        assert data["data"]["desktop"]["available"] is True
+        assert data["data"]["desktop"]["version"] == "0.1.51"
+        assert data["data"]["android"]["available"] is True
+        assert data["data"]["android"]["url"] == "https://cdn.example.com/yujianwo.apk"
+    finally:
+        _set_download_config(
+            download_enabled=True,
+            desktop_download_url="",
+            desktop_version="",
+            android_download_url="",
+            android_version="",
+        )
+
+
+def test_client_downloads_hides_platforms_when_master_switch_off():
+    _set_download_config(
+        download_enabled=False,
+        desktop_download_url="https://cdn.example.com/yujianwo-setup.exe",
+    )
+    try:
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get("/client-downloads")
+                return resp, await resp.json
+
+        resp, data = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert data["data"]["enabled"] is False
+        assert data["data"]["desktop"]["available"] is False
+    finally:
+        _set_download_config(
+            download_enabled=True,
+            desktop_download_url="",
+            desktop_version="",
+        )
