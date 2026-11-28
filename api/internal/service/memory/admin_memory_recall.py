@@ -88,6 +88,28 @@ def recall_admin_agent_memory_for_chat(
 
     def _do_retrieve() -> None:
         try:
+            # 与用户端同策：先过三档判定门（none/profile/full），此前 admin
+            # 完全跳过 gate，「问现在几点」也会做完整多通路检索（2026-11-28 审计）。
+            from internal.service.memory.recall_gate import MemoryRecallGate
+            from internal.service.memory.user_memory_recall import (
+                _profile_only_outcome,
+            )
+
+            need = MemoryRecallGate().judge(query, cache_scope=owner_key)
+            if getattr(need, "skip", False):
+                logger.info(
+                    "admin 召回需求判定 none，跳过注入 reason=%s", need.reason
+                )
+                result_box["outcome"] = MemoryRecallOutcome()
+                return
+            if str(getattr(need, "need", "")) == "profile":
+                logger.info(
+                    "admin 召回需求判定 profile，只注入画像 reason=%s", need.reason
+                )
+                result_box["outcome"] = _profile_only_outcome(
+                    owner_key=owner_key, max_chars=char_budget
+                )
+                return
             result_box["outcome"] = _retrieve_memory(
                 owner_key=owner_key, query=query, max_chars=char_budget
             )

@@ -49,6 +49,7 @@ def test_owner_key_is_admin_scoped(monkeypatch):
         return MemoryRecallOutcome(text="召回文本")
 
     monkeypatch.setattr(admin_memory_recall, "_retrieve_memory", _fake_text)
+    _fake_full_gate(monkeypatch)
 
     outcome = admin_memory_recall.recall_admin_agent_memory_for_chat(
         admin_user_id=admin_id, agent_id=agent_id, query="我的偏好"
@@ -59,6 +60,23 @@ def test_owner_key_is_admin_scoped(monkeypatch):
         admin_id, agent_id=agent_id
     ).to_key()
     assert captured["owner_key"].startswith("admin:")
+
+
+
+def _fake_full_gate(monkeypatch):
+    """admin 召回已接入三档判定门：测试固定判 full，避免依赖真实 LLM。"""
+    from internal.service.memory import recall_gate
+
+    class _Need:
+        need = "full"
+        reason = "test-full"
+        skip = False
+
+    monkeypatch.setattr(
+        recall_gate.MemoryRecallGate,
+        "judge",
+        lambda self, query, **kwargs: _Need(),
+    )
 
 
 def test_admin_level_key_has_no_agent_segment(monkeypatch):
@@ -74,6 +92,7 @@ def test_admin_level_key_has_no_agent_segment(monkeypatch):
         lambda *, owner_key, query, max_chars: captured.setdefault("owner_key", owner_key)
         or MemoryRecallOutcome(),
     )
+    _fake_full_gate(monkeypatch)
 
     admin_memory_recall.recall_admin_agent_memory_for_chat(
         admin_user_id=admin_id, query="hi"
