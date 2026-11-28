@@ -146,6 +146,7 @@ class MemoryWriteService:
         image_urls: list[str] | None = None,
         audio_urls: list[str] | None = None,
         video_urls: list[str] | None = None,
+        message_id: str = "",
     ) -> Optional[dict[str, Any]]:
         """从对话内容构建 MemoryEvent 并写入。
 
@@ -198,6 +199,30 @@ class MemoryWriteService:
 
         if not query or not ai_response:
             return None
+
+        # 幂等：同一助手消息只写一条记忆。Celery acks_late 在「已写未 ack」时
+        # 重投会重复写入（2026-11-28 审计）；message_id 是跨重试稳定的键。
+        if message_id:
+            try:
+                from sqlalchemy import text as _text
+
+                from internal.extension.database_extension import db as _db
+
+                duplicate = _db.session.execute(
+                    _text(
+                        "SELECT 1 FROM user_memory WHERE owner_account_id = :account "
+                        "AND status = 'active' AND metadata->>'message_id' = :message "
+                        "LIMIT 1"
+                    ),
+                    {"account": str(account.id), "message": str(message_id)},
+                ).first()
+                if duplicate is not None:
+                    logger.info(
+                        "记忆已写入（message_id 幂等命中），跳过重复写入：%s", message_id
+                    )
+                    return {"status": "skipped", "reason": "duplicate_message"}
+            except Exception:
+                logger.debug("记忆幂等查重失败（继续写入）", exc_info=True)
 
         # 多模态记忆：媒体资产（原文保真）与记忆正文（摘要）分离。
         from internal.service.memory.media_caption_service import (
@@ -296,6 +321,7 @@ class MemoryWriteService:
                 "video_urls": list(video_urls or []),
                 "video_descriptions": list(videos),
                 "media_asset_ids": [asset["id"] for asset in media_assets],
+                "message_id": str(message_id or ""),
                 "valid_from": datetime.now(UTC).isoformat(),
             },
             session_id=str(conversation_id),

@@ -388,7 +388,11 @@ def _profile_only_outcome(*, owner_key: str, max_chars: int) -> MemoryRecallOutc
         digest = a._get_service(DigestManager).get_digest(
             owner_key, allow_rebuild=False
         ) or ""
-        if not digest:
+        # 占位摘要（「用户画像：暂无 …」）不是实质内容：注入后会诱导模型回答
+        # 「我没有你的记录」（2026-11-28 审计；与 digest_partial_outcome 同源闸门）。
+        from internal.service.memory.retriever import digest_has_substance
+
+        if not digest or not digest_has_substance(str(digest)):
             return MemoryRecallOutcome()
         return MemoryRecallOutcome(text=str(digest)[:max_chars])
     except Exception:

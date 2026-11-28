@@ -38,3 +38,10 @@ def test_memory_remove_candidates_never_echo_secret_plaintext():
     for _id, preview in candidates:
         assert "hunter2" not in preview
         assert "机密" in preview
+
+
+def test_projection_metadata_passes_message_id_for_idempotency():
+    """幂等键依赖投影 metadata 透传 message_id（否则重投查不到已写行）。"""
+    from internal.service.memory.ledger_writer import _MEDIA_METADATA_KEYS
+
+    assert "message_id" in _MEDIA_METADATA_KEYS

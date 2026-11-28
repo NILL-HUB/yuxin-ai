@@ -71,6 +71,7 @@ _MEDIA_METADATA_KEYS = (
     "video_urls",
     "video_descriptions",
     "media_asset_ids",
+    "message_id",
     "valid_from",
 )
 

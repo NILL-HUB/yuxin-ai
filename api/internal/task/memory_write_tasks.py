@@ -48,6 +48,7 @@ def _invoke_write(**kwargs) -> dict:
             image_urls=list(kwargs.get("image_urls") or []),
             audio_urls=list(kwargs.get("audio_urls") or []),
             video_urls=list(kwargs.get("video_urls") or []),
+            message_id=str(kwargs.get("message_id") or ""),
         )
     return service.write_admin_conversation(
         admin_user_id=kwargs["admin_user_id"],
@@ -122,6 +123,7 @@ def _write_memory_impl(
             image_urls=list(image_urls or []),
             audio_urls=list(audio_urls or []),
             video_urls=list(video_urls or []),
+            message_id=str(message_id or ""),
         )
         _maybe_trigger_emergence(
             user_id=str(account_id),
