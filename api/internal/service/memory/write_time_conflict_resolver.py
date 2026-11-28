@@ -228,7 +228,9 @@ class WriteTimeConflictResolver:
             MetricsCollector.record_conflict_resolved("supersede")
         elif conflict_type == ConflictType.CONTRADICTION:
             # 旧节点标记废弃
-            self._mark_deprecated(driver, cand_id, now, "写时冲突：矛盾")
+            self._mark_deprecated(
+                driver, cand_id, now, "写时冲突：矛盾", owner_key=str(event.user_id)
+            )
             result.superseded_ids.append(cand_id)
             resolved = True
             MetricsCollector.record_conflict_resolved("contradiction")
@@ -457,45 +459,14 @@ class WriteTimeConflictResolver:
                 },
             ).consume()
 
-        # 3. 键值互补联动：PG 投影行同步置为 non-active（向量召回不再命中）
-        self._deactivate_projection_row(old_node_id, status="superseded")
+        # 3. 键值互补联动：图 + PG 走单一失效入口（向量召回不再命中）
+        from internal.service.memory.memory_invalidation import invalidate_memory_nodes
 
-    def _deactivate_projection_row(self, node_id: str, status: str = "deprecated") -> None:
-        """将图节点对应的 PG 投影行状态置为非 active。
-
-        键值互补不变式：图节点被标记失效（superseded/deprecated/t_invalidated）
-        时，其 user_memory 投影行必须同步置为非 active，否则 _vector_recall
-        （WHERE um.status='active'）仍会召回已被取代/废弃的记忆。
-
-        Args:
-            node_id: 图节点 id（= user_memory.embedding_node_id）
-        """
-        try:
-            # 2026-11-28 审计 P0：运行时 extensions 只注册了 `sqlalchemy`，
-            # `extensions["database"]` 恒为 None → PG 联动从未执行，被取代的
-            # 旧记忆仍被向量召回。这里直接用 extension 里的 db（单一来源）。
-            from internal.extension.database_extension import db
-            from sqlalchemy import text as _text
-
-            db.session.execute(
-                _text(
-                    "UPDATE user_memory SET status = :status, "
-                    "metadata = jsonb_set(coalesce(metadata, '{}'::jsonb), "
-                    "'{valid_to}', to_jsonb(CAST(:valid_to AS text))), "
-                    "updated_at = CURRENT_TIMESTAMP(0) "
-                    "WHERE embedding_node_id = :node_id AND status = 'active'"
-                ),
-                {
-                    "node_id": node_id,
-                    "status": str(status or "deprecated"),
-                    "valid_to": datetime.now(UTC).isoformat(),
-                },
-            )
-            db.session.commit()
-        except Exception:
-            logger.warning(
-                "_deactivate_projection_row: 更新投影行失败 node=%s", node_id, exc_info=True
-            )
+        invalidate_memory_nodes(
+            owner_key=str(event.user_id),
+            node_ids=[old_node_id],
+            status="superseded",
+        )
 
     def _mark_deprecated(
         self,
@@ -503,28 +474,20 @@ class WriteTimeConflictResolver:
         node_id: str,
         now: datetime,
         reason: str,
+        owner_key: str = "",
     ) -> None:
-        """标记节点为废弃（CONTRADICTION 解决，复用 ConflictDetector 模式）。"""
-        cypher = """
-        MATCH (n {node_id: $node_id})
-        SET n.status = 'deprecated',
-            n.deprecated_reason = $reason,
-            n.deprecated_at = $now,
-            n.t_invalidated_at = $now,
-            n.is_active = false
-        """
-        with driver.session() as session:
-            session.run(
-                cypher,
-                {
-                    "node_id": node_id,
-                    "reason": reason[:500],
-                    "now": now.isoformat(),
-                },
-            ).consume()
+        """标记节点为废弃（CONTRADICTION 解决）——图 + PG 走单一失效入口。"""
+        from internal.service.memory.memory_invalidation import invalidate_memory_nodes
 
-        # 键值互补联动：PG 投影行同步置为非 active
-        self._deactivate_projection_row(node_id, status="deprecated")
+        invalidate_memory_nodes(
+            owner_key=owner_key,
+            node_ids=[node_id],
+            status="deprecated",
+            extra_props={
+                "deprecated_reason": reason[:500],
+                "deprecated_at": now.isoformat(),
+            },
+        )
 
     # ----------------------------------------------------------
     # 降级检查

@@ -112,6 +112,20 @@ class LexicalRecallService:
         ]
 
     # ------------------------------------------------------------------
+    def invalidate(self, owner_key: str) -> None:
+        """失效词面索引缓存。
+
+        写入/归档/删除/合并后必须调用：索引 TTL 默认 600s，期间旧内容会被
+        词面通道继续召回（2026-11-28 审计）。
+        """
+        redis_client = self._redis()
+        if redis_client is None or not owner_key:
+            return
+        try:
+            redis_client.delete(_INDEX_KEY.format(owner=owner_key))
+        except Exception:
+            logger.warning("lexical_recall: 失效索引缓存失败", exc_info=True)
+
     def _load_index(self, owner_key: str) -> Optional[dict]:
         cfg = getattr(settings, "lexical", None)
         ttl = int(getattr(cfg, "index_ttl_seconds", 600) or 600)

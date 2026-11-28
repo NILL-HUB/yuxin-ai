@@ -337,30 +337,6 @@ class ConflictDetector:
             )
             return [dict(record) for record in result]
 
-    def _sync_projection_status(self, node_id: str, status: str) -> None:
-        """图节点失效时同步 PG 投影（否则向量通道仍召回旧事实）。
-
-        2026-11-28 审计：本检测器此前只改 Neo4j，PG 投影仍 active，
-        导致同一事实新旧两条都被向量召回。
-        """
-        try:
-            from internal.extension.database_extension import db
-            from sqlalchemy import text as _text
-
-            db.session.execute(
-                _text(
-                    "UPDATE user_memory SET status = :status, "
-                    "updated_at = CURRENT_TIMESTAMP(0) "
-                    "WHERE embedding_node_id = :node_id AND status = 'active'"
-                ),
-                {"status": status, "node_id": node_id},
-            )
-            db.session.commit()
-        except Exception:
-            logger.warning(
-                "conflict_detector: PG 投影失效同步失败 node=%s", node_id, exc_info=True
-            )
-
     def _mark_deprecated(
         self,
         driver,
@@ -369,24 +345,16 @@ class ConflictDetector:
         reason: str,
     ) -> None:
         """标记节点为废弃（CONTRADICTION 解决）。"""
-        cypher = """
-        MATCH (n {node_id: $node_id})
-        SET n.status = 'deprecated',
-            n.deprecated_reason = $reason,
-            n.deprecated_at = $now,
-            n.t_invalidated_at = $now,
-            n.is_active = false
-        """
-        with driver.session() as session:
-            session.run(
-                cypher,
-                {
-                    "node_id": node_id,
-                    "reason": reason[:500],
-                    "now": now.isoformat(),
-                },
-            ).consume()
-        self._sync_projection_status(node_id, "deprecated")
+        from internal.service.memory.memory_invalidation import invalidate_memory_nodes
+
+        invalidate_memory_nodes(
+            node_ids=[node_id],
+            status="deprecated",
+            extra_props={
+                "deprecated_reason": reason[:500],
+                "deprecated_at": now.isoformat(),
+            },
+        )
 
     def _mark_superseded(
         self,
@@ -397,22 +365,13 @@ class ConflictDetector:
     ) -> None:
         """标记旧节点为被取代 + 创建 SUPERSEDED_BY 边（UPDATE 解决）。"""
         # 1. 旧节点标记
-        cypher_mark = """
-        MATCH (n {node_id: $node_id})
-        SET n.status = 'superseded',
-            n.superseded_by = $newer_id,
-            n.t_invalidated_at = $now,
-            n.is_active = false
-        """
-        with driver.session() as session:
-            session.run(
-                cypher_mark,
-                {
-                    "node_id": older_id,
-                    "newer_id": newer_id,
-                    "now": now.isoformat(),
-                },
-            ).consume()
+        from internal.service.memory.memory_invalidation import invalidate_memory_nodes
+
+        invalidate_memory_nodes(
+            node_ids=[older_id],
+            status="superseded",
+            extra_props={"superseded_by": newer_id},
+        )
 
         # 2. 创建 SUPERSEDED_BY 边
         cypher_edge = """
@@ -433,7 +392,6 @@ class ConflictDetector:
                     "now": now.isoformat(),
                 },
             ).consume()
-        self._sync_projection_status(older_id, "superseded")
 
     def _create_complementary_edge(
         self,

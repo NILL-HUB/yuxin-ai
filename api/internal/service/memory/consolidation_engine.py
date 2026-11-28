@@ -202,8 +202,19 @@ class ConsolidationEngine:
             groups.setdefault(day, []).append(entry)
 
         written = 0
+        failed_days = 0
         for day, day_entries in sorted(groups.items()):
-            digest = self._distill_diary(day_entries)
+            try:
+                digest = self._distill_diary(day_entries)
+            except Exception:
+                # LLM 429/超时：**不标记** processed，保留给下一轮巩固重试。
+                # 此前失败也 mark，导致该天永远进不了周/月摘要，30 天后 raw 被
+                # purge，内容彻底消失（2026-11-28 审计 P1）。
+                failed_days += 1
+                logger.warning(
+                    "日记提炼失败，保留未处理以便下轮重试 day=%s", day, exc_info=True
+                )
+                continue
             if digest:
                 digest_node_id = self._write_diary_digest(
                     owner_key,
@@ -214,9 +225,13 @@ class ConsolidationEngine:
                     period_end=day,
                     salience_score=self._max_salience(day_entries),
                 )
-                if digest_node_id:
-                    written += 1
-            # 无论是否产出摘要，都标记 raw 已处理：寒暄/失败流水不重复消耗 LLM
+                if not digest_node_id:
+                    failed_days += 1
+                    logger.warning("日记摘要写入失败，保留未处理 day=%s", day)
+                    continue
+                written += 1
+            # 只有「产出摘要」或「模型明确判定无内容（空串）」才标记已处理；
+            # 寒暄/失败流水不重复消耗 LLM 的前提是**确定**无内容。
             self._mark_diary_processed(
                 driver,
                 owner_key,
@@ -228,6 +243,7 @@ class ConsolidationEngine:
             "diary_scanned": len(entries),
             "digests_written": written,
             "days": len(groups),
+            "failed_days": failed_days,
         }
 
     @staticmethod
@@ -489,7 +505,8 @@ class ConsolidationEngine:
                 prefix = f"[显著性={float(score):.2f}] " if score is not None else ""
                 lines.append(f"- {prefix}{content[:300]}")
         if not lines:
-            return None
+            # 确定没有可提炼内容：返回空串，调用方标记已处理（不重复消耗 LLM）
+            return ""
 
         from internal.service.memory.llm_activity_probe import (
             LLMActivityProbe,
@@ -511,11 +528,11 @@ class ConsolidationEngine:
                 content = str(result)
             content = content.strip()
         except LLMActivityTimeoutError as exc:
-            logger.warning("_distill_diary: LLM 探针检测到死机，跳过本次提炼: %s", exc)
-            return None
-        except Exception:
+            logger.warning("_distill_diary: LLM 探针检测到死机，保留原始日记重试: %s", exc)
+            raise RuntimeError("日记提炼 LLM 超时") from exc
+        except Exception as exc:
             logger.warning("_distill_diary: LLM 提炼失败", exc_info=True)
-            return None
+            raise RuntimeError("日记提炼 LLM 失败") from exc
 
         import json
 
@@ -524,11 +541,12 @@ class ConsolidationEngine:
             points = payload.get("points") if isinstance(payload, dict) else None
             if isinstance(points, list):
                 cleaned = [str(p).strip() for p in points if str(p).strip()]
-                return "\n".join(f"- {p}" for p in cleaned[:5]) or None
+                return "\n".join(f"- {p}" for p in cleaned[:5])
         except (json.JSONDecodeError, TypeError):
             pass
-        # 模型未按 JSON 输出但给了有效文本时兜底采用（避免整次提炼丢弃）
-        return content if len(content) > 5 else None
+        # 模型未按 JSON 输出但给了有效文本时兜底采用（避免整次提炼丢弃）；
+        # 无有效文本视为「确定无内容」→ 空串（标记已处理）。
+        return content if len(content) > 5 else ""
 
     def _write_diary_digest(
         self,
@@ -1027,6 +1045,11 @@ class ConsolidationEngine:
         for item, content in zip(candidates, contents):
             if not content:
                 continue
+            # 同一批成员两轮巩固会生成相同摘要：已有 active 同内容 semantic 时
+            # 跳过，避免重复摘要参与召回、密度虚高（2026-11-28 审计）。
+            if self._aggregate_content_exists(owner_key, content):
+                logger.info("主题摘要已存在（同内容），跳过重复持久化")
+                continue
             members = item["members"]
             metadata = build_aggregate_metadata(
                 member_ids=[m["id"] for m in members],
@@ -1213,6 +1236,28 @@ class ConsolidationEngine:
             logger.warning("_phase_topic_aggregate: 持久化聚合体失败", exc_info=True)
             return None
 
+    def _aggregate_content_exists(self, owner_key: str, content: str) -> bool:
+        """相同内容的 active semantic 是否已存在（聚合幂等守卫）。"""
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.extension.database_extension import db
+            from sqlalchemy import text
+
+            owner = MemoryOwnerKey.parse(owner_key)
+            where, binds = owner.pg_sql_predicate("um")
+            row = db.session.execute(
+                text(
+                    f"SELECT 1 FROM user_memory um WHERE {where} "
+                    f"AND um.status = 'active' AND um.memory_type = 'semantic' "
+                    f"AND md5(um.content) = md5(:content) LIMIT 1"
+                ),
+                {**binds, "content": str(content)},
+            ).first()
+            return row is not None
+        except Exception:
+            logger.debug("主题摘要去重查询失败（继续持久化）", exc_info=True)
+            return False
+
     def _archive_aggregate_members(
         self,
         owner_key: str,
@@ -1221,64 +1266,27 @@ class ConsolidationEngine:
     ) -> int:
         """把原条目置为 `aggregated`（常规召回排除，证据保留）。
 
-        **PG 与图两侧都要改**：BM25 / 图扩展 / Community 展开读的是 Neo4j 节点
-        属性，只改 PG 会让图通道继续召回已归档流水（同一记忆不同通道可见性
-        分裂）。2026-11-28 审计确认此前只改 PG，注释声称的「图侧已设置」不存在。
+        图 + PG 统一走 `invalidate_memory_nodes`（单一失效入口）：
+        PG 按 `user_memory.id` 归档、图按 `embedding_node_id` 归档——两套 id
+        不同，此前统一传行 id 导致图侧命中 0（2026-11-28 审计）。
         """
-        if not member_ids:
+        if not member_ids and not node_ids:
             return 0
         try:
-            from internal.entity.memory_owner_entity import MemoryOwnerKey
-            from internal.extension.database_extension import db
-            from sqlalchemy import text
+            from internal.service.memory.memory_invalidation import (
+                invalidate_memory_nodes,
+            )
 
-            owner = MemoryOwnerKey.parse(owner_key)
-            where, binds = owner.pg_sql_predicate("um")
-            n = db.session.execute(
-                text(
-                    f"UPDATE user_memory um SET status = 'aggregated' "
-                    f"WHERE {where} AND um.id::text = ANY(:ids)"
-                ),
-                {**binds, "ids": member_ids},
-            ).rowcount
-            db.session.commit()
-
-            # 图侧同步：否则 BM25/图扩展/Community 仍能召回已归档流水。
-            # 注意 PG 用 user_memory.id、图用 embedding_node_id（两套 id 不同，
-            # 2026-11-28 审计：此前统一传 m["id"] 导致图侧命中 0）。
-            graph_ids = [item for item in (node_ids or []) if item]
-            driver = self._driver or self._get_driver()
-            if driver is not None and graph_ids:
-                node_where = owner.neo4j_filter_condition("n")
-                try:
-                    with driver.session() as session:
-                        session.run(
-                            f"""
-                            MATCH (n)
-                            WHERE n.node_id IN $ids AND {node_where}
-                            SET n.status = 'aggregated',
-                                n.is_active = false,
-                                n.aggregated_at = $now
-                            """,
-                            {
-                                "ids": graph_ids,
-                                "now": datetime.now(UTC).isoformat(),
-                            },
-                        )
-                except Exception:
-                    logger.warning(
-                        "_phase_topic_aggregate: 图侧归档标记失败（PG 已归档）",
-                        exc_info=True,
-                    )
-            return int(n or 0)
+            result = invalidate_memory_nodes(
+                owner_key=owner_key,
+                node_ids=node_ids or [],
+                projection_ids=member_ids,
+                status="aggregated",
+                extra_props={"aggregated_at": datetime.now(UTC).isoformat()},
+            )
+            return int(result.get("projection_updated") or 0)
         except Exception:
             logger.warning("_phase_topic_aggregate: 归档原条目失败", exc_info=True)
-            try:
-                from internal.extension.database_extension import db as _db
-
-                _db.session.rollback()
-            except Exception:
-                pass
             return 0
 
     # =========================================================
@@ -1719,7 +1727,9 @@ class ConsolidationEngine:
                     continue
 
                 try:
-                    self._merge_nodes(driver, similar_id, primary_id)
+                    self._merge_nodes(
+                        driver, similar_id, primary_id, owner_key=owner_key
+                    )
                     processed.add(similar_id)
                     merged += 1
                 except Exception:
@@ -2216,23 +2226,24 @@ class ConsolidationEngine:
             logger.warning("_find_similar_nodes_pgvector: 失败", exc_info=True)
             return []
 
-    def _merge_nodes(self, driver, source_id: str, target_id: str) -> None:
-        """合并节点：source 标记为 merged + 创建 MERGED_INTO 边。"""
+    def _merge_nodes(
+        self, driver, source_id: str, target_id: str, owner_key: str = ""
+    ) -> None:
+        """合并节点：source 标记为 merged + 创建 MERGED_INTO 边。
+
+        图 + PG 走 `invalidate_memory_nodes`：此前只改图，PG 投影仍 active，
+        被合并的重复记忆继续从向量通道召回（2026-11-28 审计）。
+        """
         now = datetime.now(UTC).isoformat()
 
-        # 标记 source 为 merged
-        cypher_mark = """
-        MATCH (n {node_id: $source_id})
-        SET n.status = 'merged',
-            n.merged_to = $target_id,
-            n.is_active = false,
-            n.merged_at = $now
-        """
-        with driver.session() as session:
-            session.run(
-                cypher_mark,
-                {"source_id": source_id, "target_id": target_id, "now": now},
-            ).consume()
+        from internal.service.memory.memory_invalidation import invalidate_memory_nodes
+
+        invalidate_memory_nodes(
+            owner_key=owner_key,
+            node_ids=[source_id],
+            status="merged",
+            extra_props={"merged_to": target_id, "merged_at": now},
+        )
 
         # 创建 MERGED_INTO 边
         cypher_edge = """
