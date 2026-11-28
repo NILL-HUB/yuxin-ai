@@ -49,7 +49,7 @@ const handleEditorBlur = async () => {
       <div class="text-gray-700 font-bold">{{ t('appStudio.presetPrompt.title') }}</div>
       <a-space :size="8">
         <router-link
-          :to="{ name: 'space-apps-prompt-compare', params: { app_id: props.app_id } }"
+          :to="{ name: 'admin-app-prompt-compare', params: { app_id: props.app_id } }"
         >
           <a-button size="mini" class="rounded-lg px-2">
             <template #icon>

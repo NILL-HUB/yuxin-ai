@@ -45,6 +45,16 @@ const form = reactive({
     provider: '',
     model: '',
   },
+  // 站点备案（用户端页脚）：默认值与后端 DEFAULT_CONFIGS 一致，admin 保存后以后端为准
+  site_filing: {
+    icp_label: '赣ICP备',
+    icp_number: '2024039481',
+    icp_url: 'https://beian.miit.gov.cn',
+    public_security_label: '桂公网安备',
+    public_security_number: '45010202000868',
+    public_security_url:
+      'http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=45010202000868',
+  },
   model_key_pool: {
     failure_threshold: 3,
     cooldown_seconds: 300,
@@ -189,6 +199,17 @@ const loadConfig = async () => {
       configs.image_request_policy?.policy === 'auto_upgrade' ? 'auto_upgrade' : 'strict'
     form.vision_fallback.provider = configs.vision_fallback?.provider || ''
     form.vision_fallback.model = configs.vision_fallback?.model || ''
+    if (configs.site_filing) {
+      form.site_filing.icp_label = configs.site_filing.icp_label || ''
+      form.site_filing.icp_number = configs.site_filing.icp_number || ''
+      form.site_filing.icp_url = configs.site_filing.icp_url || ''
+      form.site_filing.public_security_label =
+        configs.site_filing.public_security_label || ''
+      form.site_filing.public_security_number =
+        configs.site_filing.public_security_number || ''
+      form.site_filing.public_security_url =
+        configs.site_filing.public_security_url || ''
+    }
     form.model_key_pool.failure_threshold = configs.model_key_pool?.failure_threshold ?? 3
     form.model_key_pool.cooldown_seconds = configs.model_key_pool?.cooldown_seconds ?? 300
     form.routing_confidence.task_classification_min_confidence =
@@ -593,6 +614,14 @@ const handleSave = async () => {
         ...form.tool_catalog,
         sync_page_limit: Math.round(form.tool_catalog.sync_page_limit),
       }),
+      saveGlobalControlSection('site_filing', {
+        icp_label: form.site_filing.icp_label.trim(),
+        icp_number: form.site_filing.icp_number.trim(),
+        icp_url: form.site_filing.icp_url.trim(),
+        public_security_label: form.site_filing.public_security_label.trim(),
+        public_security_number: form.site_filing.public_security_number.trim(),
+        public_security_url: form.site_filing.public_security_url.trim(),
+      }),
       saveDesktopClientConfig({
         api_origin: apiOrigin.value.trim(),
         update_feed_url: updateFeedUrl.value.trim(),
@@ -717,6 +746,7 @@ type GcfgSectionKey =
   | 'toolCatalog'
   | 'recycleBin'
   | 'desktopClient'
+  | 'siteFiling'
 
 type GcfgGroup = {
   key: string
@@ -756,7 +786,7 @@ const GCFG_GROUPS: GcfgGroup[] = [
   {
     key: 'system',
     labelKey: 'admin.globalControlConfig.nav.groups.system',
-    sections: ['recycleBin', 'desktopClient'],
+    sections: ['recycleBin', 'desktopClient', 'siteFiling'],
   },
 ]
 
@@ -783,6 +813,7 @@ const GCFG_SECTION_KEYWORDS: Record<GcfgSectionKey, string[]> = {
   toolCatalog: ['工具目录', '能力目录', 'catalog'],
   recycleBin: ['回收站', '留存', 'recycle'],
   desktopClient: ['桌面客户端', '更新', '客户端', 'desktop', 'client', 'update'],
+  siteFiling: ['备案', 'ICP', '公网安备', '页脚', 'filing', 'beian'],
 }
 
 const GCFG_GROUP_STORAGE_KEY = 'admin-gcfg-group'
@@ -905,7 +936,7 @@ onMounted(() => {
           </a-descriptions-item>
         </a-descriptions>
         <div
-          v-if="proactiveStats && Object.keys(proactiveStats.by_decision).length"
+          v-if="proactiveStats?.by_decision && Object.keys(proactiveStats.by_decision).length"
           class="flex flex-wrap gap-3 pt-2 text-xs text-muted"
         >
           <span v-for="(count, decision) in proactiveStats.by_decision" :key="decision">
@@ -1893,6 +1924,7 @@ onMounted(() => {
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.voiceHint') }}</p>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.voicePersonaHint') }}</p>
           <div class="mt-2 flex items-center gap-2">
             <a-button type="primary" size="small" :loading="savingVoice" @click="saveRealtimeVoice">
               {{ t('admin.globalControlConfig.fields.voiceSave') }}
@@ -1901,6 +1933,68 @@ onMounted(() => {
               {{ t('admin.globalControlConfig.fields.voicePreview') }}
             </a-button>
           </div>
+        </section>
+
+        <!-- 站点备案：用户端页脚（ICP 备案 / 公网安备） -->
+        <section v-show="isSectionVisible('siteFiling')" class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.siteFiling.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.siteFiling.description') }}</p>
+          </div>
+          <a-form :model="form.site_filing" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.icpLabel')" field="icp_label">
+              <a-input
+                v-model="form.site_filing.icp_label"
+                :placeholder="t('admin.globalControlConfig.fields.icpLabelPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.icpNumber')" field="icp_number">
+              <a-input
+                v-model="form.site_filing.icp_number"
+                :placeholder="t('admin.globalControlConfig.fields.icpNumberPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.icpUrl')" field="icp_url">
+              <a-input
+                v-model="form.site_filing.icp_url"
+                :placeholder="t('admin.globalControlConfig.fields.icpUrlPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.publicSecurityLabel')"
+              field="public_security_label"
+            >
+              <a-input
+                v-model="form.site_filing.public_security_label"
+                :placeholder="t('admin.globalControlConfig.fields.publicSecurityLabelPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.publicSecurityNumber')"
+              field="public_security_number"
+            >
+              <a-input
+                v-model="form.site_filing.public_security_number"
+                :placeholder="t('admin.globalControlConfig.fields.publicSecurityNumberPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.publicSecurityUrl')"
+              field="public_security_url"
+            >
+              <a-input
+                v-model="form.site_filing.public_security_url"
+                :placeholder="t('admin.globalControlConfig.fields.publicSecurityUrlPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.siteFilingHint') }}</p>
         </section>
 
         <!-- 桌面客户端：连接地址 + 更新推送 -->

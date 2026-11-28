@@ -66,6 +66,8 @@ import {
   cancelMemoryConfirmation,
 } from '@/user/services/memory-confirmation'
 import { getPrivacyStatus, verifyPrivacyPin } from '@/shared/services/privacy'
+import { getSiteFiling, type SiteFilingConfig } from '@/shared/services/site-filing'
+import { getErrorMessage } from '@/shared/utils/error'
 import { setPrivacyEnabled, setPrivacyUnlock } from '@/shared/stores/privacy'
 import { refreshThemeFromServer } from '@/shared/theme'
 import type { MemoryConfirmationPrompt } from '@/shared/models/memory-confirmation'
@@ -2424,6 +2426,36 @@ watch(voiceMode, (active) => {
   }
 })
 
+// 站点备案信息：admin「全局控制配置 → 站点备案」为唯一配置源；
+// 接口不可用（旧后端/离线）时回退内置默认，保证页脚不漏备案号。
+const siteFiling = ref<Partial<SiteFilingConfig> | null>(null)
+const loadSiteFiling = async () => {
+  try {
+    const resp = await getSiteFiling()
+    siteFiling.value = resp.data || null
+  } catch {
+    siteFiling.value = null
+  }
+}
+const filingIcp = computed(() => ({
+  label: siteFiling.value?.icp_label || t('home.footer.icpLabel'),
+  number: siteFiling.value?.icp_number || '2024039481',
+  url: siteFiling.value?.icp_url || 'https://beian.miit.gov.cn',
+}))
+const filingPublicSecurity = computed(() => {
+  const number = siteFiling.value?.public_security_number || '45010202000868'
+  return {
+    label: siteFiling.value?.public_security_label || t('home.footer.publicSecurityLabel'),
+    number,
+    url:
+      siteFiling.value?.public_security_url ||
+      `http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=${number}`,
+  }
+})
+onMounted(() => {
+  void loadSiteFiling()
+})
+
 // 12.页面DOM加载完毕时初始化数据（仅首次挂载）
 onMounted(async () => {
   restoreHomeQueryDraft()
@@ -2862,25 +2894,25 @@ onUnmounted(() => {
             <span class="whitespace-nowrap">{{ t('home.messages.disclaimer') }}</span>
             <span class="whitespace-nowrap">© 2026 钰见我</span>
             <a
-              href="https://beian.miit.gov.cn"
+              :href="filingIcp.url"
               target="_blank"
               rel="noopener noreferrer"
               class="inline-flex items-center leading-none hover:opacity-80 transition-opacity whitespace-nowrap"
             >
-              {{ t('home.footer.icpLabel') }}2026003219号
+              {{ filingIcp.label }}{{ filingIcp.number }}号
             </a>
             <a
-              href="http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=45010202000868"
+              :href="filingPublicSecurity.url"
               target="_blank"
               rel="noopener noreferrer"
               class="inline-flex items-center leading-none hover:opacity-80 transition-opacity whitespace-nowrap"
             >
               <img
                 :src="FilingIcon"
-                :alt="t('home.footer.publicSecurityLabel')"
+                :alt="filingPublicSecurity.label"
                 class="w-2.5 h-2.5 mr-0.5 block shrink-0"
               />
-              <span>{{ t('home.footer.publicSecurityLabel') }}45010202000868号</span>
+              <span>{{ filingPublicSecurity.label }}{{ filingPublicSecurity.number }}号</span>
             </a>
           </div>
         </div>

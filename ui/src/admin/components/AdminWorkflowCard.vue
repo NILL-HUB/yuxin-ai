@@ -53,6 +53,11 @@ const { t } = useI18n()
       </div>
     </div>
 
+    <!-- 调用方补充的摘要信息（如组件调用统计） -->
+    <div v-if="$slots.meta" class="mt-3 border-t border-slate-100 pt-3">
+      <slot name="meta" />
+    </div>
+
     <div class="mt-4 flex flex-wrap gap-2">
       <a-button
         v-if="canEdit"

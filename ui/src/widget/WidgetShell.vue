@@ -155,6 +155,22 @@
           </svg>
           <span v-if="pendingCount > 0" class="wv-badge">{{ pendingCount > 99 ? '99+' : pendingCount }}</span>
         </button>
+        <!-- 置顶铆钉（收起态并入头部操作区；展开态在窗口右下角） -->
+        <button
+          v-if="!expanded"
+          type="button"
+          class="wv-icon wv-pin-mini"
+          :class="{ 'is-on': pinned }"
+          :title="pinned ? t('widget.pinOn') : t('widget.pinOff')"
+          :aria-label="pinned ? t('widget.pinOn') : t('widget.pinOff')"
+          :aria-pressed="pinned"
+          @click="togglePinned"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 17v5" />
+            <path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+          </svg>
+        </button>
         <button
           type="button"
           class="wv-icon wv-collapse"
@@ -187,6 +203,24 @@
         </div>
       </Transition>
     </div>
+
+    <!-- 置顶铆钉（展开态窗口右下角）：默认选中 = 始终显示在其他窗口上方；
+         取消后允许被其他窗口覆盖。任何页签都可切换，状态由主进程持久化。 -->
+    <button
+      v-if="expanded"
+      type="button"
+      class="wv-pin"
+      :class="{ 'is-on': pinned }"
+      :title="pinned ? t('widget.pinOn') : t('widget.pinOff')"
+      :aria-label="pinned ? t('widget.pinOn') : t('widget.pinOff')"
+      :aria-pressed="pinned"
+      @click="togglePinned"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 17v5" />
+        <path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+      </svg>
+    </button>
 
     <!-- 实时语音：v-if 控制连接生命周期（结束即销毁断开），v-show 让收起态保持采集；
          胶囊在收起态显示「实时对话中」，点胶囊可展开结束。 -->
@@ -369,6 +403,8 @@ const { t } = useI18n()
 const bridge = getDesktopAppModeBridge()
 
 const expanded = ref(false)
+// 置顶铆钉：默认选中（与主进程 app-mode.json 的缺省一致）；主进程是唯一权威
+const pinned = ref(true)
 const loggedIn = ref(Boolean(getStoredCredential()))
 const activeTab = ref<TabKey>('chat')
 const mineView = ref<'root' | 'devices'>('root')
@@ -499,6 +535,24 @@ const openMine = () => {
 const openApprovals = () => {
   if (!expanded.value) toggleExpanded(true)
   switchTab('approvals')
+}
+
+/**
+ * 置顶铆钉：默认选中 = 始终显示在最上层；取消后允许被其他窗口覆盖。
+ * 主进程落定后回写（窗口层级只有主进程能改）；桥接缺失时不做无效状态变更。
+ */
+const togglePinned = () => {
+  const setPinned = bridge?.setWidgetPinned
+  if (!setPinned) return
+  const next = !pinned.value
+  pinned.value = next
+  void Promise.resolve(setPinned(next))
+    .then((result) => {
+      if (typeof result === 'boolean') pinned.value = result
+    })
+    .catch(() => {
+      pinned.value = !next
+    })
 }
 
 const statusLabelOf = (status: string) => {
@@ -900,6 +954,8 @@ const bootstrap = async () => {
   if (!isDesktopAppModeAvailable()) return
   const state = await bridge?.getAppMode?.()
   if (!state) return
+  // 置顶状态以主进程为准（缺省视为选中，与「默认置顶」一致）
+  pinned.value = state.pinned !== false
   if (!state.chosen) {
     choosing.value = true
     return
@@ -946,6 +1002,8 @@ onMounted(() => {
   restartTaskPolling()
   void loadProfile()
   offMode = bridge?.onAppModeChanged?.((payload) => {
+    // 置顶状态与形态无关：主进程落定后同步铆钉（托盘/其它窗口改也一致）
+    pinned.value = payload.pinned !== false
     if (payload.mode === 'widget') {
       void refreshPending()
       // 展开态以主进程为唯一权威（切回组件默认收起；手动展开/收起也会广播）
@@ -1272,6 +1330,49 @@ onUnmounted(() => {
 .wv-icon.is-on {
   background: var(--aicss-accent-soft);
   color: var(--aicss-accent-text);
+}
+
+/* 置顶铆钉（展开态窗口右下角）：选中 = 始终显示在最上层；取消后回归普通层级。
+   收起态窗口只有 54px 高，同一功能并入头部操作区（.wv-pin-mini）。 */
+.wv-pin {
+  position: absolute;
+  /* 展开态 32px 圆角：贴角 8px 会被 overflow:hidden 裁掉弧外部分（12px 起安全） */
+  right: 12px;
+  bottom: 12px;
+  z-index: 9;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 60%, transparent);
+  background: color-mix(in srgb, var(--aicss-surface) 82%, transparent);
+  color: var(--aicss-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0.72;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition:
+    opacity 0.15s ease,
+    color 0.15s ease,
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+.wv-pin svg {
+  width: 14px;
+  height: 14px;
+}
+.wv-pin:hover {
+  opacity: 1;
+  color: var(--aicss-text);
+  background: color-mix(in srgb, var(--aicss-accent) 10%, var(--aicss-surface));
+}
+.wv-pin.is-on {
+  opacity: 1;
+  color: var(--aicss-accent-text);
+  border-color: color-mix(in srgb, var(--aicss-accent) 46%, transparent);
+  background: var(--aicss-accent-soft);
 }
 .wv-status-dot.is-live {
   background: var(--aicss-danger);

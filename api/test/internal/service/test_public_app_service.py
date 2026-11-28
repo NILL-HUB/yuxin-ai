@@ -271,6 +271,7 @@ class TestPublicAppService:
         session = _QueueSession(
             [
                 _Query(all_result=[(app, creator.name, creator.avatar)]),
+                _Query(all_result=[]),
                 _Query(all_result=[(app.id,)]),
             ]
         )
@@ -302,6 +303,10 @@ class TestPublicAppService:
             "published_at": int(app.published_at.timestamp()),
             "created_at": int(app.created_at.timestamp()),
             "is_forked": True,
+            "is_persona": False,
+            "persona_id": "",
+            "price_credits": 0,
+            "quality_score": 0,
         }
         assert paginator.total_record == 1
         assert paginator.total_page == 1
@@ -792,6 +797,7 @@ class TestPublicAppService:
             [
                 _Query(one_or_none_result=app),
                 _Query(one_or_none_result=creator),
+                _Query(one_or_none_result=None),
                 _Query(one_or_none_result=SimpleNamespace(id=uuid4())),
             ]
         )

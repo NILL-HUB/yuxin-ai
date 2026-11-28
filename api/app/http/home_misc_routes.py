@@ -321,6 +321,25 @@ def register_routes(quart_app):
             )
         )
 
+    @quart_app.get("/site/filing")
+    async def async_site_filing() -> Response:
+        """公开站点备案信息（用户端页脚展示；管理员在全局控制配置维护）。
+
+        无需认证：只返回 ICP 备案 / 公网安备的标签、编号与链接，不含任何账号数据；
+        配置不可读时返回空对象，由前端回退到内置默认文案。
+        """
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        try:
+            data = await _to_thread(
+                _get_service(GlobalControlConfigService).get_config, "site_filing"
+            )
+        except Exception:  # noqa: BLE001 - 备案信息失败不应影响首页可用
+            data = {}
+        return _ok(data)
+
     @quart_app.get("/health")
     async def async_health() -> Response:
         """async 健康检查接口（无需认证，探测数据库/缓存等依赖）。"""

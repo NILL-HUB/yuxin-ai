@@ -4,6 +4,13 @@ from .api_key import ApiKey
 from .api_tool import ApiTool, ApiToolProvider
 from .builtin_tool import BuiltinTool, BuiltinToolProvider
 from .app import App, AppConfig, AppConfigVersion
+from .persona import (
+    PersonaCall,
+    PersonaCapability,
+    PersonaListing,
+    PersonaReview,
+    PersonaVersion,
+)
 from .conversation import (
     ContextArtifact,
     Conversation,

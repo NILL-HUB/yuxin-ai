@@ -1,6 +1,17 @@
 export default  {
-      title: '工作流管理',
-      description: '查看、筛选并管理后台工作流资源',
+      heroKicker: '资源编排',
+      heroTitle: '工作流',
+      heroDescription:
+        '编排画布与可被 App / 小钰调用的工作流组件统一管理：创建、导入导出、批量上下架，以及组件契约、版本审批与调用统计。',
+      tabs: {
+        orchestration: '编排',
+        components: '组件库',
+      },
+      stats: {
+        workflows: '工作流',
+        published: '已发布',
+        calls: '近 30 天组件调用',
+      },
       searchPlaceholder: '搜索工作流名称',
       emptyTitle: '暂无工作流',
       empty: '暂无工作流资源',

@@ -18,6 +18,7 @@ export default  {
         skills: 'Skills Management',
         resourceOps: 'Resource Operations',
         appStore: 'App Store',
+        personaManage: 'Persona management',
         toolStore: 'Tool Store',
         skillStore: 'Skill Store',
         mcpStore: 'MCP Store',

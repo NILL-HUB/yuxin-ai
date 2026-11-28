@@ -36,11 +36,11 @@ import {
 import {
   matchesEvolutionFilter,
   matchesEvolutionQuery,
-  relativeTimeParts,
   resolveRateOf,
   summarizeEvolution,
   type EvolutionFilter,
 } from '@/admin/utils/agent-evolution-format'
+import { relativeTimeLabel } from '@/admin/utils/relative-time'
 import { formatCompactNumber, formatNumber, formatPercent } from '@/admin/utils/number-format'
 
 const { t, locale } = useI18n()
@@ -80,15 +80,7 @@ watch([filter, query], () => {
 })
 
 /** naive UTC ISO → 相对时间文案；超过 30 天回落为日期。 */
-const timeLabel = (iso: string | null | undefined): string => {
-  const parts = relativeTimeParts(iso)
-  if (!parts) return ''
-  if (parts.unit === 'now') return t('admin.agentEvolution.timeJustNow')
-  if (parts.unit === 'minute') return t('admin.agentEvolution.timeMinutes', { n: parts.value })
-  if (parts.unit === 'hour') return t('admin.agentEvolution.timeHours', { n: parts.value })
-  if (parts.unit === 'day') return t('admin.agentEvolution.timeDays', { n: parts.value })
-  return formatNaiveUtcIso(iso).slice(5, 16)
-}
+const timeLabel = (iso: string | null | undefined): string => relativeTimeLabel(iso, t)
 
 const fullTimeLabel = (iso: string | null | undefined): string =>
   formatNaiveUtcIso(iso) || '—'

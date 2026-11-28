@@ -1,12 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Message, Modal } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import AdminPageHero from '@/admin/components/AdminPageHero.vue'
 import AdminWorkflowCard from '@/admin/components/AdminWorkflowCard.vue'
+import AdminWorkflowComponentsPanel from '@/admin/components/AdminWorkflowComponentsPanel.vue'
 import AdminWorkflowToolbar from '@/admin/components/AdminWorkflowToolbar.vue'
 import RecycleBinDeleteModal from '@/admin/components/RecycleBinDeleteModal.vue'
 import ImportWorkflowModal from '@/admin/views/workflows/ImportWorkflowModal.vue'
+import {
+  approveWorkflowVersion,
+  listWorkflowComponents,
+  rejectWorkflowVersion,
+  type WorkflowComponentCatalog,
+  type WorkflowComponentItem,
+} from '@/shared/services/admin-workflow-components'
 import type { AdminWorkflowRecord, GetAdminWorkflowsRequest } from '@/shared/models/admin-workflow'
 import {
   batchOfflineAdminWorkflows,
@@ -18,6 +27,8 @@ import {
   offlineAdminWorkflow,
 } from '@/shared/services/admin-workflows'
 import { getErrorMessage } from '@/shared/utils/error'
+import { formatNaiveUtcIso } from '@/shared/utils/time-formatter'
+import { relativeTimeLabel } from '@/admin/utils/relative-time'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 
@@ -39,6 +50,7 @@ type CreateWorkflowForm = {
  * 后台工作流管理页，负责列表查询、创建、删除与跳转编辑器。
  */
 const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 
 const loading = ref(false)
@@ -86,6 +98,7 @@ const loadWorkflows = async () => {
     const result = await listAdminWorkflows({ ...filters.value })
     workflows.value = result.list
     paginator.value = result.paginator
+    void loadPublishedTotal()
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.workflowsAdmin.loadFailed')))
   } finally {
@@ -390,19 +403,119 @@ const handleBatchOffline = () => {
   })
 }
 
+// ── 视图切换：「编排」与「组件库」同属工作流板块（2026-11-27 合并） ──
+type WorkflowView = 'orchestration' | 'components'
+
+const view = ref<WorkflowView>(
+  route.query.view === 'components' ? 'components' : 'orchestration',
+)
+watch(
+  () => route.query.view,
+  (value) => {
+    view.value = value === 'components' ? 'components' : 'orchestration'
+  },
+)
+
+const catalog = ref<WorkflowComponentCatalog | null>(null)
+const catalogLoading = ref(false)
+const actingVersion = ref('')
+const publishedTotal = ref(0)
+
+/** 组件目录按 workflow id 索引：编排列表用它展示「调用/待审」角标。 */
+const componentById = computed(() => {
+  const map = new Map<string, WorkflowComponentItem>()
+  for (const item of catalog.value?.items || []) map.set(item.id, item)
+  return map
+})
+
+const componentOf = (workflowId: string): WorkflowComponentItem | null =>
+  componentById.value.get(workflowId) || null
+
+/** 卡片内组件指标：最近一次调用（相对时间，悬停显示绝对时间）。 */
+const lastCalledLabel = (item: WorkflowComponentItem | null): string => {
+  if (!item) return ''
+  return item.last_called_at
+    ? t('admin.workflowComponents.lastCalled', {
+        time: relativeTimeLabel(item.last_called_at, t),
+      })
+    : t('admin.workflowComponents.neverCalled')
+}
+
+const lastCalledTitle = (item: WorkflowComponentItem | null): string | undefined =>
+  item?.last_called_at ? formatNaiveUtcIso(item.last_called_at) : undefined
+
+const loadCatalog = async () => {
+  catalogLoading.value = true
+  try {
+    const resp = await listWorkflowComponents(30)
+    catalog.value = resp.data
+  } catch {
+    catalog.value = null
+  } finally {
+    catalogLoading.value = false
+  }
+}
+
+const loadPublishedTotal = async () => {
+  try {
+    const result = await listAdminWorkflows({
+      search: '',
+      status: 'published',
+      current_page: 1,
+      page_size: 1,
+    })
+    publishedTotal.value = result.paginator.total_record
+  } catch {
+    publishedTotal.value = 0
+  }
+}
+
+const switchView = (next: WorkflowView) => {
+  if (view.value === next) return
+  view.value = next
+  const query = { ...route.query }
+  if (next === 'components') query.view = 'components'
+  else delete query.view
+  void router.replace({ query })
+  if (next === 'components' && !catalog.value) void loadCatalog()
+}
+
+const reviewVersion = async (
+  workflowId: string,
+  versionId: string,
+  action: 'approve' | 'reject',
+) => {
+  actingVersion.value = `${action}:${versionId}`
+  try {
+    if (action === 'approve') {
+      await approveWorkflowVersion(workflowId, versionId)
+      Message.success(t('admin.workflowComponents.approved'))
+    } else {
+      await rejectWorkflowVersion(workflowId, versionId)
+      Message.success(t('admin.workflowComponents.rejected'))
+    }
+    await Promise.all([loadCatalog(), loadWorkflows()])
+  } catch {
+    Message.error(t('admin.workflowComponents.actionFailed'))
+  } finally {
+    actingVersion.value = ''
+  }
+}
+
 onMounted(() => {
   void loadWorkflows()
+  void loadCatalog()
 })
 </script>
 
 <template>
-  <section class="space-y-6">
-    <header class="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h1 class="text-2xl font-semibold text-slate-900">{{ t('admin.workflowsAdmin.title') }}</h1>
-        <p class="mt-1 text-sm text-slate-500">{{ t('admin.workflowsAdmin.description') }}</p>
-      </div>
-      <div class="flex items-center gap-2">
+  <section class="wf-page">
+    <AdminPageHero
+      :kicker="t('admin.workflowsAdmin.heroKicker')"
+      :title="t('admin.workflowsAdmin.heroTitle')"
+      :description="t('admin.workflowsAdmin.heroDescription')"
+    >
+      <template #actions>
         <a-button @click="openImportModal">
           <template #icon>
             <icon-upload />
@@ -415,9 +528,43 @@ onMounted(() => {
           </template>
           {{ t('admin.workflowsAdmin.createButton') }}
         </a-button>
-      </div>
-    </header>
+      </template>
+    </AdminPageHero>
 
+    <div class="wf-tabs">
+      <button
+        type="button"
+        :class="{ 'is-on': view === 'orchestration' }"
+        @click="switchView('orchestration')"
+      >
+        {{ t('admin.workflowsAdmin.tabs.orchestration') }}
+      </button>
+      <button
+        type="button"
+        :class="{ 'is-on': view === 'components' }"
+        @click="switchView('components')"
+      >
+        {{ t('admin.workflowsAdmin.tabs.components') }}
+      </button>
+    </div>
+
+    <div class="wf-stats">
+      <span class="wf-stat">
+        <strong>{{ paginator.total_record }}</strong>
+        {{ t('admin.workflowsAdmin.stats.workflows') }}
+      </span>
+      <span class="wf-stat">
+        <strong>{{ publishedTotal }}</strong>
+        {{ t('admin.workflowsAdmin.stats.published') }}
+      </span>
+      <span class="wf-stat">
+        <strong>{{ catalog?.totals.calls ?? 0 }}</strong>
+        {{ t('admin.workflowsAdmin.stats.calls') }}
+      </span>
+    </div>
+
+    <!-- 编排视图：列表 / 批量 / 分页（原「工作流编排」板块） -->
+    <div v-show="view === 'orchestration'" class="wf-view">
     <a-alert type="info" :show-icon="true">
       {{ t('admin.storeOps.storeHint') }}
     </a-alert>
@@ -473,33 +620,59 @@ onMounted(() => {
     </div>
 
     <section v-if="workflows.length" class="grid gap-4 xl:grid-cols-2">
-      <div
-        v-for="workflow in workflows"
-        :key="workflow.id"
-        class="flex items-start gap-3"
-        :class="{
-          'rounded-xl ring-2 ring-blue-400': selectedIds.has(workflow.id),
-        }"
-      >
-        <a-checkbox
-          :model-value="selectedIds.has(workflow.id)"
-          :disabled="workflow.is_system"
-          :title="workflow.is_system ? t('admin.workflowsAdmin.systemLockHint') : undefined"
-          class="mt-5 shrink-0"
-          @change="toggleSelect(workflow.id)"
-        />
-        <AdminWorkflowCard
-          class="flex-1"
-          :workflow="workflow"
-          :can-update="true"
-          :can-delete="true"
-          :show-visibility-toggle="false"
-          @edit="handleEdit"
-          @preview="handlePreview"
-          @delete="handleDelete"
-          @offline="handleOffline"
-          @export="handleExport"
-        />
+      <div v-for="workflow in workflows" :key="workflow.id" class="wf-item">
+        <div
+          class="flex items-start gap-3"
+          :class="{
+            'rounded-xl ring-2 ring-blue-400': selectedIds.has(workflow.id),
+          }"
+        >
+          <a-checkbox
+            :model-value="selectedIds.has(workflow.id)"
+            :disabled="workflow.is_system"
+            :title="workflow.is_system ? t('admin.workflowsAdmin.systemLockHint') : undefined"
+            class="mt-5 shrink-0"
+            @change="toggleSelect(workflow.id)"
+          />
+          <AdminWorkflowCard
+            class="flex-1"
+            :workflow="workflow"
+            :can-update="true"
+            :can-delete="true"
+            @edit="handleEdit"
+            @preview="handlePreview"
+            @delete="handleDelete"
+            @offline="handleOffline"
+            @export="handleExport"
+          >
+            <!-- 卡片内组件指标：调用 / 成功率 / 最近调用 / 待审版本 -->
+            <template v-if="componentOf(workflow.id)" #meta>
+              <div class="wf-component-badge">
+                <span>
+                  {{ t('admin.workflowComponents.calls', { count: componentOf(workflow.id)?.calls ?? 0 }) }}
+                </span>
+                <span>·</span>
+                <span>
+                  {{ t('admin.workflowComponents.successRate', {
+                    rate: Math.round((componentOf(workflow.id)?.success_rate ?? 0) * 100),
+                  }) }}
+                </span>
+                <span>·</span>
+                <span :title="lastCalledTitle(componentOf(workflow.id))">
+                  {{ lastCalledLabel(componentOf(workflow.id)) }}
+                </span>
+                <template v-if="(componentOf(workflow.id)?.pending_versions.length ?? 0) > 0">
+                  <span>·</span>
+                  <span class="is-warn">
+                    {{ t('admin.workflowComponents.pendingVersions', {
+                      count: componentOf(workflow.id)?.pending_versions.length ?? 0,
+                    }) }}
+                  </span>
+                </template>
+              </div>
+            </template>
+          </AdminWorkflowCard>
+        </div>
       </div>
     </section>
 
@@ -524,6 +697,17 @@ onMounted(() => {
         @page-size-change="onPageSizeChange"
       />
     </div>
+    </div>
+
+    <!-- 组件库视图：契约 / 待审版本 / 调用统计（原「工作流组件」板块） -->
+    <AdminWorkflowComponentsPanel
+      v-if="view === 'components'"
+      :catalog="catalog"
+      :loading="catalogLoading"
+      :acting="actingVersion"
+      @review="reviewVersion"
+      @refresh="loadCatalog"
+    />
 
     <!-- 创建工作流弹窗 -->
     <a-modal
@@ -581,3 +765,84 @@ onMounted(() => {
     </RecycleBinDeleteModal>
   </section>
 </template>
+
+<style scoped>
+.wf-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+/* 视图切换：与成本面板 / 工具目录保持同一胶囊样式 */
+.wf-tabs {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface-2);
+}
+.wf-tabs button {
+  height: 30px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--aicss-muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.wf-tabs button:hover {
+  color: var(--aicss-text);
+}
+.wf-tabs button.is-on {
+  background: var(--aicss-surface);
+  color: var(--aicss-accent-text);
+}
+.wf-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.wf-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+  font-size: 12px;
+  color: var(--aicss-muted);
+}
+.wf-stat strong {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--aicss-text);
+  font-variant-numeric: tabular-nums;
+}
+.wf-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.wf-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wf-component-badge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--aicss-subtle);
+}
+.wf-component-badge .is-warn {
+  color: var(--aicss-warning);
+}
+</style>

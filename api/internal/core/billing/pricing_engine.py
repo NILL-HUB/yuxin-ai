@@ -126,6 +126,30 @@ class PricingEngine:
                     return "peak"
         return "valley"
 
+    @staticmethod
+    def plan_fixed_credits(
+        *,
+        sell_credits: int,
+        quantity: int = 1,
+        unit: str = "call",
+        cost_credits: int = 0,
+    ) -> BillingPlan:
+        """固定算力计价（分身按次等无法挂在模型池上的资源）。
+
+        仅作为「计价计划」构造器，扣费仍统一走 `charge_resource`；
+        调用方必须在资源层保证价格区间与成本底线，不在业务代码里直接扣账。
+        """
+        sell = max(int(sell_credits or 0), 0)
+        cost = max(int(cost_credits or 0), 0)
+        return BillingPlan(
+            sell_credits=sell,
+            cost_credits=cost,
+            margin_credits=max(sell - cost, 0),
+            billing_basis="per_call",
+            quantity=max(int(quantity or 1), 1),
+            unit=str(unit or "call"),
+        )
+
     def plan_usage(self, model_id: str, *, input_tokens: int, output_tokens: int,
                    cached_input_tokens: int = 0, moment=None, quantity: int = 1,
                    unit: str = "") -> BillingPlan:

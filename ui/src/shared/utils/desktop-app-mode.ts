@@ -12,6 +12,8 @@ export type DesktopAppModeState = {
   tutorialDone: boolean
   /** 组件窗口是否展开（主进程唯一权威；切回组件时默认收起） */
   expanded?: boolean
+  /** 组件窗口是否置顶（右下角铆钉；默认 true，主进程唯一权威） */
+  pinned?: boolean
 }
 
 export type DesktopNavigateTarget = {
@@ -27,6 +29,8 @@ export interface DesktopAppModeBridge {
     tutorialDone?: boolean
   }) => Promise<DesktopAppModeState>
   setWidgetExpanded?: (expanded: boolean) => Promise<boolean>
+  /** 组件窗口置顶开关（右下角铆钉）；返回主进程落定后的状态。 */
+  setWidgetPinned?: (pinned: boolean) => Promise<boolean>
   /** 收起态状态栏悬停：临时加高窗口（0=恢复胶囊高度）。 */
   setWidgetStatusPeek?: (height: number) => Promise<number>
   openInFullPanel?: (target: DesktopNavigateTarget | string) => Promise<boolean>

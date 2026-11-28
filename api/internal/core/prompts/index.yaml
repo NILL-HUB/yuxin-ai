@@ -45,3 +45,7 @@
 - key: memory_anchor
   category: memory
   file: memory/memory_anchor.yaml
+
+- key: persona_creation_draft
+  category: persona
+  file: persona/creation_draft.yaml

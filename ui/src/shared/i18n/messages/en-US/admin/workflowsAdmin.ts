@@ -1,6 +1,17 @@
 export default  {
-      title: 'Workflow management',
-      description: 'Review, filter, and manage workflow resources',
+      heroKicker: 'Resource orchestration',
+      heroTitle: 'Workflows',
+      heroDescription:
+        'Orchestration canvases and workflow components callable by apps and Xiaoyu in one place: create, import/export, batch publish/offline, plus component contracts, version approval and call stats.',
+      tabs: {
+        orchestration: 'Orchestration',
+        components: 'Components',
+      },
+      stats: {
+        workflows: 'Workflows',
+        published: 'Published',
+        calls: 'Component calls (30d)',
+      },
       searchPlaceholder: 'Search workflow name',
       emptyTitle: 'No workflows',
       empty: 'No workflow resources yet',

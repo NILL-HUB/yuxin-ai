@@ -326,6 +326,24 @@
 - **新增 Arco 图标需注册**：按需注册在 `ui/src/shared/plugins/arco.ts` 的 `arcoIcons` 映射表中登记（历史缺陷：页面用了 `icon-folder` 但未注册，图标静默不渲染）。
 - **既有散落样式的迁移方向**：把页面内的裸样式收进组件（通用基座或板块样式组件均可），按页渐进迁移，迁移时不得新增硬编码颜色。
 
+## 首屏分包与按需加载（强制规则）
+
+前端大库（monaco 编辑器、@vue-office 文档预览、mermaid、elk/dagre、cytoscape 等）一旦进入首屏会直接拖慢所有页面；本仓库已两次踩坑（monaco 被命名 chunk 提升进首屏 1.05MB(gzip)；@vue-office 兜底进 vendor 把首屏撑到 3.7MB）。规则：
+
+- **懒加载大库不得命名 manualChunks**：`manualChunks` 返回命名 chunk 会被 Rollup 当共享块，把公共符号提升进去，首屏 chunk 会静态 import 它 → 必须 `return undefined` 交给默认分包（参见 `ui/vite.config.ts` 中 monaco/mermaid 的注释）。
+- **只被懒加载页面/交互使用的重库不得落入兜底 `vendor`**：兜底 vendor 含首屏必需库，被打进 vendor 的懒加载库会随首屏一起下载 → 在 `manualChunks` 里显式 `return undefined`。
+- **交互触发的重组件必须异步**：文件预览、代码编辑器、流程图布局、mermaid 等用 `defineAsyncComponent` / `await import()` 延后加载；文档预览的 docx/xlsx/pdf/pptx 必须按扩展名分别异步，不得一次性全量。
+- **守门是强制流程**：`ui/scripts/check-first-screen-bundles.mjs` 在 `npm run build`（`postbuild`）与 `npm run build:desktop`（`postbuild:desktop`）自动执行；首屏静态闭包含重库、首屏 JS 超 1200KB(gzip)、或任一懒加载页面静态拖入只应按需的重库 → **构建失败**。失败时必须修复加载方式，**禁止调高阈值、放宽规则或加白名单绕过**（monaco 编辑器页白名单集中在脚本内维护，新增编辑器页才允许扩展）。
+- 细节与实测数据见 [docs/prd/frontend-source-layout.md](docs/prd/frontend-source-layout.md) 第十节；改构建配置或新增重依赖后必须跑一次构建确认守门通过。
+
+## 路由名与跨端跳转（强制规则）
+
+`<router-link :to="{ name: 'xxx' }">` 与 `router.push/replace/resolve({ name })` 的 `name` **必须已在 `src/router/index.ts` 定义**。指向不存在的路由名会在**渲染期**抛 `No match for ...`，直接中断组件树——现象是「内容区白屏，左侧菜单还在」，且普通单测/类型检查都发现不了（2026-11-27 应用详情页事故：管理端 `PresetPromptTextarea` 写死从未定义的 `space-apps-prompt-compare`，点开应用即白屏）。
+
+- **管理端组件禁止引用 `space-*`（用户端）路由**；`shared/` 组件确需跨端跳转时，必须按 `isAdminRoute(route.path, route.meta)` 分支到对应 realm 的路由名，不能写死一端。
+- **共享编辑器/面板的路由跳转按「当前唯一可用端」收敛**：工作流编辑器只在管理端可用，其「创建工具」统一指向 `admin-tools`；不要再保留指向已删除用户端路由的死分支。
+- **守卫**：`ui/src/router/__tests__/route-names.spec.ts` 静态扫描全仓引用，未定义 name 或管理端引用 `space-*` 即失败（非路由的 kebab 值集中在该测试 `NON_ROUTE_NAMES` 白名单维护）。新增/重命名路由、改动跨端组件跳转后必须跑该测试；**禁止**把失败项加白名单绕过（除非值确实不是路由名，并在白名单注释原因）。
+
 ## 系统配置统一走 admin 管理（强制规则）
 
 ### 总则（面向整个 admin 后端）

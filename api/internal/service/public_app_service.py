@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 
 from internal.core.tools.builtin_tools.providers import BuiltinProviderManager
 from internal.entity.app_entity import AppStatus, AppType
@@ -28,6 +28,7 @@ from internal.model import (
     ApiToolProvider,
     ApiTool,
     Workflow,
+    PersonaListing,
 )
 from internal.schema.public_app_schema import GetPublicAppsWithPageReq
 from pkg.paginator import Paginator
@@ -395,6 +396,14 @@ class PublicAppService(BaseService):
 
         # 先构建所有应用的ID集合（用于批量查询）
         all_app_ids = [app.id for app, _creator_name, _creator_avatar in user_rows]
+        persona_map: dict[str, PersonaListing] = {}
+        if all_app_ids:
+            persona_map = {
+                str(row.app_id): row
+                for row in self.db.session.query(PersonaListing)
+                .filter(PersonaListing.app_id.in_(all_app_ids))
+                .all()
+            }
 
         if account and all_app_ids:
             # 查询用户是否fork过这些应用（包括草稿状态）
@@ -424,7 +433,21 @@ class PublicAppService(BaseService):
                 "published_at": int(app.published_at.timestamp()) if app.published_at else 0,
                 "created_at": int(app.created_at.timestamp()),
                 "is_forked": False,  # 是否已fork
+                "is_persona": False,
+                "persona_id": "",
+                "price_credits": 0,
+                "quality_score": 0,
             }
+            persona = persona_map.get(str(app.id))
+            if persona is not None:
+                app_dict.update(
+                    {
+                        "is_persona": True,
+                        "persona_id": str(persona.id),
+                        "price_credits": int(persona.price_credits or 0),
+                        "quality_score": round(float(persona.quality_score or 0), 1),
+                    }
+                )
 
             # 如果用户已登录，使用批量查询结果设置点赞/收藏/fork状态。
             if account:
@@ -467,6 +490,15 @@ class PublicAppService(BaseService):
 
         if not public_app:
             raise NotFoundException("公共应用不存在或未公开")
+
+        # 分身仅供调用，不允许 fork 成个人副本（保护创作者资产与计费语义）。
+        persona_listing = (
+            self.db.session.query(PersonaListing)
+            .filter(PersonaListing.app_id == public_app.id)
+            .one_or_none()
+        )
+        if persona_listing is not None:
+            raise FailException("分身仅供调用，不能添加到个人空间")
 
         # 应用类型是 App 级属性（不在 AppConfigVersion 里）：fork 必须一并复制，
         # 否则 agent 型副本会退化成 chatbot（工具/子代理虽然复制了却不生效），
@@ -610,7 +642,25 @@ class PublicAppService(BaseService):
             "published_at": int(app.published_at.timestamp()) if app.published_at else 0,
             "created_at": int(app.created_at.timestamp()),
             "is_forked": False,  # 是否已fork
+            "is_persona": False,
+            "persona_id": "",
+            "price_credits": 0,
+            "quality_score": 0,
         }
+        persona = (
+            self.db.session.query(PersonaListing)
+            .filter(PersonaListing.app_id == app.id)
+            .one_or_none()
+        )
+        if persona is not None:
+            app_detail.update(
+                {
+                    "is_persona": True,
+                    "persona_id": str(persona.id),
+                    "price_credits": int(persona.price_credits or 0),
+                    "quality_score": round(float(persona.quality_score or 0), 1),
+                }
+            )
 
         # 5.如果用户已登录，查询用户的 fork 状态
         if account:

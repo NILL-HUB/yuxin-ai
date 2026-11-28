@@ -1,23 +1,33 @@
 # 合伙人分身与内容板块（线上生态赋能）
 
-> **状态：愿景设计（部分未实现）** — 2026-09-11 按产品演讲稿重新定位
+> **状态：内部 v1 已落地（2026-11-28）** — 2026-09-11 按产品演讲稿重新定位
 >
 > 本模块对应「钰见我」线上生态赋能系统中**面向合伙人的能力变现与内容生态**两大板块：
 > 1. **合伙人分身**：合伙人把自身特长/能力/经验打包成「分身」上架，供他人调用并按使用付费；
 > 2. **内容板块**：合伙人发布图文、上新品、展示内容（类小红书），承载生态内容流转。
 >
-> **当前实现状态（对照代码，2026-09-11；2026-10-12 修订 fork 语义）**：
+> **当前实现状态（对照代码，2026-11-28 复核）**：
 > | 能力 | 状态 | 证据 |
 > |---|---|---|
-> | 应用商店（浏览/上架/预览） | 已实现 | `ui/src/user/views/store/public-apps/`、`api/internal/service/public_app_service.py` |
-> | 用户上传/共享到广场 | 已实现 | `share_app_to_square`（仅校验 published，无审核环节） |
-> | 商店添加（fork）→ 个人副本可用 | 已实现 | `POST /public/apps/<id>/fork`；`fork_public_app` **复制后立即私有发布**（`publish_draft_app_config(share_to_square=False)` → status=published + 生成运行时 `app_config`），副本立刻出现在「我的应用」并可对话。历史缺陷：只建草稿，而唯一发布入口 `POST /apps/<id>/publish` 对用户 JWT 被 `_USER_API_BLOCKED_WRITE_PREFIXES` 封禁、对管理员 JWT 被 `_resolve_account` 拒绝 ⇒ 商店「添加成功」后副本永远进不了列表、无法使用 |
-> | 他人应用被自动检索调用（A2A） | 已实现 | `public_agent_registry_service.py`、`public_agent_a2a_service.py` |
-> | **上架审核流程** | **未实现** | `AppStatus` 仅 DRAFT/PUBLISHED，无 pending_review |
-> | **分身自定价 / 按使用付费** | **未实现** | `App` 无 price 字段；现有付费仅会员套餐 |
-> | **分身版本更新（面向购买者）** | **未实现** | `AppConfigVersion` 是配置版本，非商店版本分发 |
-> | **内容板块（图文/上新/展示）** | **未实现** | 前端 `/studio` 为占位页 |
-> | 社交互动（关注/点赞/评论） | 未实现 | 无相关数据模型 |
+> | 应用商店（浏览/上架/预览/分身） | 已实现 | `ui/src/user/views/store/public-apps/`、`api/internal/service/public_app_service.py`；已发布分身显示「分身」标签、价格与「使用」按钮（跳转 `/personas/market?persona_id=...`），不允许 fork；「上架/下架」仍由管理端 `StoreAppsView` + `/admin/apps/<id>/share-to-square` 完成 |
+> | 用户上传/共享到广场 | **部分实现（后端与管理端可用，用户端无入口）** | `share_app_to_square` 仅校验 `published`、无审核环节；用户端路由 `POST /apps/<id>/share-to-square` 存在，但 `ui/src/shared/services/public-app.ts` 的 `shareAppToSquare` 无任何组件调用——商店对用户是**只使用**（`3bd870c7`），用户端目前没有分享按钮 |
+> | 商店添加（fork）→ 个人副本可用 | 已实现 | `POST /public/apps/<id>/fork`；`fork_public_app` **复制后立即私有发布**。分身应用已从商店列表与 fork 入口排除（分身只可调用，不可复制） |
+> | 分身数据模型 | **已实现（独立市场表，不污染 App）** | `persona_listing`（1:1 App：status/visibility/price/quality/calls/revenue）、`persona_version`（名称/简介/图标/方法论/能力快照/Skills/工作流/知识库/开场白/价格/发布状态）、`persona_capability`（能力包目录）、`persona_call`（调用/计费/评分）、`persona_review`（审核记录）；见 `api/internal/model/persona.py` |
+> | 创作入口（L0–L3） | **已实现** | L0：`/personas/new` 表单；L1：`/personas/guide` 四问引导 + 创作导师生成草稿；L2：编辑页「可视化编排（L2）」步骤+能力链，并支持绑定平台已发布工作流（随分身执行）；L3：编辑页「高级配置（L3）」JSON 编辑（methodology/flow/prompt_append/capabilities/skills/KB/workflows/price）；`/studio` 占位页已删除；小钰 `create_app` 也会登记分身草稿 |
+> | 从涌现技能创建 / Skills 同源 | **已实现** | 涌现 `Skill` 会同步为个人 `SkillPackage`（`owner_account_id`）；只有本人能在 `/personas/skill-packages` 看到并绑定，绑定后随已发布分身被他人间接调用；也可从 Neo4j `Skill` 一键生成草稿 |
+> | 能力包（工具组合） | **已实现** | `PersonaCapabilityService` 内置 10 个面向结果的能力包（联网搜索/网页提取/论文/天气/文档读写/文件中心/图片/音频转写），管理员可在 `/admin/personas` 维护；用户只选能力，不接触原始工具 |
+> | 上架审核 | **已实现（自动 + 人工风险路由）** | `PersonaService.submit/review`：安全能力自动通过并发布；中/高风险能力进入 `pending_review`，管理员在 `/admin/personas` 通过/驳回；每次审核写 `persona_review` |
+> | 冷启动 / 质量分 | **已实现基础版** | 发布默认 `visibility=cold`；`PersonaRuntimeService._refresh_quality` 按完成率/好评率计算（贝叶斯平滑），达到 `cold_start_calls` 后转 `normal`；阈值在全局控制配置 `persona` section |
+> | 自定价 / 按次计费 / 创作者分成 | **已实现（走现有算力体系）** | 分身价格存 `persona_listing.price_credits`；调用经 `charge_resource(fixed_sell_credits=...)` 扣调用方算力，`feature_key=persona_call`；创作者按 `platform_fee_percent`（默认 20%）分成，通过 `CreditService.adjust_credits` 入现有算力账户，无独立提现系统 |
+> | 分身运行时 | **已实现（继承创作者资产）** | `PersonaRuntimeService`：按已发布版本构建 Agent；**注入创作者长期记忆**（`MemoryRetriever.retrieve_for_chat`）、继承创作者绑定的知识库与 Skills；调用记录/质量/计费统一在此入口 |
+> | 他人应用被自动检索调用（A2A） | **已实现，分身统一走计费运行时** | 助手侧 `search_public_agents` / `route_public_agents` 仍可检索分身；命中分身时改由 `PersonaRuntimeService.invoke` 执行（按次计费 + 创作者记忆），公共 A2A 直连分身被 `_get_public_app` fail-closed 拒绝；系统不对外、不出站 |
+> | 版本管理与回滚 | **已实现（完整状态回滚）** | 编辑已发布分身生成新 `persona_version`，审核通过后原子切换；编辑已发布分身时名称/简介/图标只写入待发布版本，**发布前市场卡片不变**（防止绕过审核改对外信息）；发布时自动生成版本说明（名称/方法论/能力包/Skills/工作流/知识库/开场白/价格变化）；编辑页「版本管理」列出全部版本，支持**一键回滚**到历史发布版本（`POST /personas/<id>/rollback`）：运行时配置、名称/简介/图标、知识库/开场白/草稿基线一起恢复；面向购买者的上游版本分发/升级通知未实现（无购买关系） |
+> | L1/L2/L3 形态说明 | **已落地（范围声明）** | L1 是脚本化四问 + AI 生成草稿；L2 是分身内的步骤+能力可视化编排，并支持绑定平台已发布工作流（不是用户自建通用工作流画布）；L3 是 JSON 高级配置（不是 MCP/API 工具开发）。完整工作流画布与用户自建 MCP 工具仍属后续 |
+> | 准入门槛 / 邀请码 / 创作者等级 / user_persona 子池 | **未实现** | 当前所有登录用户可创建；无邀请码、信用分、等级抽成；分身通过公开 Agent 索引路由，未单独建 `user_persona` 子池 |
+> | 内容板块（图文/上新/展示） | **未实现** | 无社区/图文/关注/点赞/评论数据模型与页面；`/studio` 占位页已删除，内容板块属后续路线 |
+> | 社交互动（关注/点赞/评论） | 未实现 | 无相关数据模型；分身仅有调用后的赞/踩质量反馈 |
+>
+> 结论：**内部 v1 的分身闭环已打通**——创作（L0/技能/小钰）→ 审核（自动/人工）→ 发布（冷启动）→ 调用（按次计费 + 创作者记忆/知识库/Skills）→ 收益（现有算力账户）→ 下架/版本迭代；管理端在 `/admin/personas` 审核、维护能力包与分身设置（开关/抽成/价格区间/冷启动/每日上限）。**内容板块、通用工作流画布、用户自建 MCP 工具、创作者等级/邀请码、面向购买者的版本分发、对外 A2A 仍未实现。**
 >
 > 下文 §18/§19 为原始设计稿（社交社区 + 创作者经济），保留作为设计参考；落地以本表状态为准。
 >

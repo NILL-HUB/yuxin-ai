@@ -100,7 +100,7 @@ export default  {
       voiceDockYouSaid: 'You said',
     },
     footer: {
-      icpLabel: 'Guangxi ICP',
+      icpLabel: 'Jiangxi ICP',
       publicSecurityLabel: 'Guangxi Public Security',
     },
     theme: {

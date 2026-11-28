@@ -1200,6 +1200,58 @@ class AppService(BaseService):
         logging.info(f"应用已发布: app_id={app_id}, share_to_square={share_to_square}")
         return app
 
+    def activate_published_version(
+        self, app_id: UUID, version_id: UUID, account: Account
+    ) -> App:
+        """把历史发布版本重新激活为运行时配置（分身一键回滚唯一入口）。
+
+        不新建 AppConfigVersion：历史版本本身就是审计记录；这里只按它克隆一个
+        新的运行时 AppConfig，并把 app.app_config_id 指过去，随后同步公共索引。
+        """
+        app = self.get_app(app_id, account)
+        version = (
+            self.db.session.query(AppConfigVersion)
+            .filter(
+                AppConfigVersion.id == version_id,
+                AppConfigVersion.app_id == app.id,
+                AppConfigVersion.config_type == AppConfigType.PUBLISHED.value,
+            )
+            .one_or_none()
+        )
+        if version is None:
+            raise NotFoundException("发布版本不存在")
+        app_config = self.create(
+            AppConfig,
+            app_id=app.id,
+            model_config=version.model_config,
+            dialog_round=version.dialog_round,
+            preset_prompt=version.preset_prompt,
+            tools=version.tools,
+            mcp_bindings=version.mcp_bindings,
+            mcp_tool_snapshots=version.mcp_tool_snapshots,
+            skills=version.skills,
+            agent_bindings=version.agent_bindings,
+            workflows=version.workflows,
+            knowledge_base_ids=version.knowledge_base_ids,
+            embedding_model_id=version.embedding_model_id,
+            retrieval_config=version.retrieval_config,
+            long_term_memory=version.long_term_memory,
+            opening_statement=version.opening_statement,
+            opening_questions=version.opening_questions,
+            speech_to_text=version.speech_to_text,
+            text_to_speech=version.text_to_speech,
+            suggested_after_answer=version.suggested_after_answer,
+            review_config=version.review_config,
+            workflow_id=getattr(version, "workflow_id", None),
+        )
+        self.update(
+            app,
+            app_config_id=app_config.id,
+            status=AppStatus.PUBLISHED.value,
+        )
+        self._enqueue_public_app_registry_sync(app.id)
+        return app
+
     def cancel_publish_app_config(self, app_id: UUID, account: Account) -> App:
         """根据传递的应用id+账号，取消发布指定的应用配置，并从应用广场移除"""
         # 1.获取应用信息并校验权限

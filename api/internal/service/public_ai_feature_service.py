@@ -452,6 +452,27 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "fallback_tier": "1",
         "billable": True,
     },
+    {
+        # L1 对话式创作导师：把用户口语化经验整理成分身草稿（不计费）。
+        "feature_key": "persona_guide",
+        "feature_name": "分身创作导师",
+        "feature_category": "conversation",
+        "feature_description": "L1 对话式创作的导师模型：根据问答生成结构化分身草稿（不计费）",
+        "model_type": "chat",
+        "fallback_tier": "1",
+        "billable": False,
+    },
+    {
+        # 分身调用按次计费：价格在 persona_listing，由 charge_resource 固定算力通道扣费；
+        # billable=False 时平台承担（内部试用期可关闭）。
+        "feature_key": "persona_call",
+        "feature_name": "合伙人分身调用",
+        "feature_category": "conversation",
+        "feature_description": "调用分身时按分身单价扣算力；关闭 billable 则平台承担",
+        "model_type": "persona",
+        "fallback_tier": "1",
+        "billable": True,
+    },
 ]
 
 

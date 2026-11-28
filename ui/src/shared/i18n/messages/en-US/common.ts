@@ -123,6 +123,12 @@ export default  {
       uploadFormatError: 'Upload failed: invalid response format',
       networkRequestError: 'Network error',
     },
+    relativeTime: {
+      justNow: 'just now',
+      minutesAgo: '{n} min ago',
+      hoursAgo: '{n} h ago',
+      daysAgo: '{n} d ago',
+    },
     validation: {
       mainFunctionRequired: 'Code must contain a main(params) function definition',
       mainMustReturnDict: 'The main function should return a dictionary object',

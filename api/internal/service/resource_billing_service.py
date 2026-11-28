@@ -98,12 +98,16 @@ def charge_resource(
     tool_name: str = "",
     provider: str = "",
     moment=None,
+    fixed_sell_credits: int = 0,
 ) -> dict:
     """统一扣费 + 记账入口。
 
     返回结构（兼容原 charge_search / charge_api_tool 调用方）：
     `{skipped, reason, billing_basis, quantity, unit, cost_credits, margin_credits,
       actual_compute_units, charged_credits, ...}`。
+
+    `fixed_sell_credits > 0` 时按固定算力/次计价（分身等无法挂模型池的资源），
+    仍由本函数完成余额扣减与用量事件落库，不引入第二套扣费实现。
     """
     if not str(resource_id or "").strip():
         return {"skipped": True, "reason": "no_resource_pricing"}
@@ -114,14 +118,21 @@ def charge_resource(
     session = _session()
 
     engine = PricingEngine()
-    plan = engine.plan_usage(
-        str(resource_id),
-        input_tokens=0,
-        output_tokens=0,
-        quantity=max(int(quantity or 1), 1),
-        unit=unit,
-        moment=moment,
-    )
+    if int(fixed_sell_credits or 0) > 0:
+        plan = engine.plan_fixed_credits(
+            sell_credits=int(fixed_sell_credits),
+            quantity=max(int(quantity or 1), 1),
+            unit=unit or "call",
+        )
+    else:
+        plan = engine.plan_usage(
+            str(resource_id),
+            input_tokens=0,
+            output_tokens=0,
+            quantity=max(int(quantity or 1), 1),
+            unit=unit,
+            moment=moment,
+        )
     if plan.sell_credits <= 0 and plan.cost_credits <= 0:
         return {
             "skipped": True,

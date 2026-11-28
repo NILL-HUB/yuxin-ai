@@ -613,6 +613,8 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   margin-top: 8px;
+  /* 窗口右下角是置顶铆钉（WidgetShell .wv-pin），右侧留出点击区不挡提示文案 */
+  padding-right: 32px;
 }
 .wc-chip {
   font-size: 10px;

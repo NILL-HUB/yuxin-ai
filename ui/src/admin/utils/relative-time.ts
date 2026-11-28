@@ -3,8 +3,10 @@
  *
  * 支持三种输入：epoch 毫秒、epoch 秒（工具目录/提案/审计记录）与 naive UTC ISO
  * （自进化状态等后端字段无时区后缀，直接 new Date 会被当成本地时间，偏 8 小时）。
- * 文案由调用方用 i18n 渲染，这里只产出「单位 + 数值」。
+ * `relativeTimeLabel` 直接产出 i18n 文案（common.relativeTime.*），供各 admin 页面复用。
  */
+
+import { formatNaiveUtcIso } from '@/shared/utils/time-formatter'
 
 export type RelativeTimeParts =
   | { unit: 'now' }
@@ -50,4 +52,22 @@ export const relativePartsFromIso = (
 ): RelativeTimeParts | null => {
   const ms = parseNaiveUtcMs(iso)
   return ms === null ? null : relativePartsFromMs(ms, now)
+}
+
+/**
+ * naive UTC ISO → 相对时间文案（i18n `common.relativeTime.*`）；
+ * 超过 30 天回落为「月-日 时:分」，空值返回 fallback。
+ */
+export const relativeTimeLabel = (
+  iso: string | null | undefined,
+  t: (key: string, named?: Record<string, unknown>) => string,
+  fallback = '',
+): string => {
+  const parts = relativePartsFromIso(iso)
+  if (!parts) return fallback
+  if (parts.unit === 'now') return t('common.relativeTime.justNow')
+  if (parts.unit === 'minute') return t('common.relativeTime.minutesAgo', { n: parts.value })
+  if (parts.unit === 'hour') return t('common.relativeTime.hoursAgo', { n: parts.value })
+  if (parts.unit === 'day') return t('common.relativeTime.daysAgo', { n: parts.value })
+  return formatNaiveUtcIso(iso).slice(5, 16)
 }

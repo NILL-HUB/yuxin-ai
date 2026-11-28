@@ -9,9 +9,9 @@
 
 ## 总览
 
-- 路由总数：795
-- 唯一路径：682
-- 鉴权分布：admin(rbac) 340、user 324、public 75、admin(system_config:manage) 17、admin(agent_pool:read) 10、admin(agent_pool:manage) 8、admin(admin_workspace:read) 6、admin(order:view) 2、admin(payment_config:manage) 2、a2a 1、admin(tool_governance:read) 1、admin(openapi:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1
+- 路由总数：825
+- 唯一路径：707
+- 鉴权分布：admin(rbac) 351、user 343、public 75、admin(system_config:manage) 17、admin(agent_pool:read) 10、admin(agent_pool:manage) 8、admin(admin_workspace:read) 6、admin(order:view) 2、admin(payment_config:manage) 2、a2a 1、admin(tool_governance:read) 1、admin(openapi:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1
 - SSE 路由：24
 - 参数不完整（动态读取）：8
 - 响应未知：29
@@ -23,7 +23,7 @@
 | [a2a_routes](routes/a2a_routes.md) | 2 | public 1、a2a 1 |
 | [account_auth_routes](routes/account_auth_routes.md) | 45 | user 29、public 16 |
 | [admin_commerce_routes](routes/admin_commerce_routes.md) | 10 | admin(order:view) 2、admin(payment_config:manage) 2、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1 |
-| [admin_routes_1](routes/admin_routes_1.md) | 50 | admin(rbac) 50 |
+| [admin_routes_1](routes/admin_routes_1.md) | 51 | admin(rbac) 51 |
 | [admin_routes_2](routes/admin_routes_2.md) | 33 | admin(rbac) 33 |
 | [admin_routes_3](routes/admin_routes_3.md) | 29 | admin(rbac) 29 |
 | [admin_routes_4](routes/admin_routes_4.md) | 36 | admin(rbac) 36 |
@@ -46,6 +46,7 @@
 | [im_voice_routes](routes/im_voice_routes.md) | 5 | public 5 |
 | [knowledge_mcp_routes](routes/knowledge_mcp_routes.md) | 45 | user 39、public 6 |
 | [openapi_routes](routes/openapi_routes.md) | 3 | public 2、admin(openapi:read) 1 |
+| [persona_routes](routes/persona_routes.md) | 29 | user 19、admin(rbac) 10 |
 | [platform_session_routes](routes/platform_session_routes.md) | 6 | user 6 |
 | [push_routes](routes/push_routes.md) | 2 | user 2 |
 | [schedule_assistant_routes](routes/schedule_assistant_routes.md) | 44 | user 44 |

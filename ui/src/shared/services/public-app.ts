@@ -19,6 +19,10 @@ export interface PublicApp {
   status?: string
   is_public?: boolean
   draft_app_config?: Record<string, unknown>  // 应用配置信息
+  is_persona?: boolean
+  persona_id?: string
+  price_credits?: number
+  quality_score?: number
 }
 
 export interface AppTag {

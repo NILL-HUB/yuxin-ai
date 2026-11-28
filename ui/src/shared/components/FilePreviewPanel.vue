@@ -20,15 +20,17 @@
  *
  * 复用面：admin 存储页、用户端右侧「工作台」文件面板（产物预览/编辑）共用本组件。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import VueOfficeDocx from '@vue-office/docx'
-import VueOfficeExcel from '@vue-office/excel'
-import VueOfficePdf from '@vue-office/pdf'
-import VueOfficePptx from '@vue-office/pptx'
 import '@vue-office/docx/lib/index.css'
 import '@vue-office/excel/lib/index.css'
 import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
+
+// 四种文档渲染库各自数 MB：按扩展名惰性加载——预览 docx 不再连带下载 pdf/xlsx/pptx。
+const VueOfficeDocx = defineAsyncComponent(() => import('@vue-office/docx'))
+const VueOfficeExcel = defineAsyncComponent(() => import('@vue-office/excel'))
+const VueOfficePdf = defineAsyncComponent(() => import('@vue-office/pdf'))
+const VueOfficePptx = defineAsyncComponent(() => import('@vue-office/pptx'))
 
 const props = withDefaults(
   defineProps<{

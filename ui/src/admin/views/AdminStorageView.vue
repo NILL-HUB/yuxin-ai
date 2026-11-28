@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { apiPrefix } from '@/shared/config'
-import FilePreviewPanel from '@/shared/components/FilePreviewPanel.vue'
+
+// 文件预览面板含 docx/xlsx/pdf/pptx 渲染库，点「预览」时才加载
+const FilePreviewPanel = defineAsyncComponent(
+  () => import('@/shared/components/FilePreviewPanel.vue'),
+)
 import RecycleBinDeleteModal from '@/admin/components/RecycleBinDeleteModal.vue'
 import {
   activateStorageBackend,

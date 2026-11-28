@@ -1,3 +1,9 @@
+/** 成本统计的时间参数：Unix 秒（后端按 naive UTC 过滤，前端传本地日边界换算值）。 */
+export type CostStatsTimeRange = {
+  start_at: number | string
+  end_at: number | string
+}
+
 export type CostStatsOverview = {
   total_credits: number
   total_requests: number
@@ -31,20 +37,15 @@ export type CostStatsTimeseries = {
   points: CostStatsTimeseriesPoint[]
 }
 
-export type CostStatsFilters = {
-  start_at: string
-  end_at: string
-}
+export type CostStatsFilters = CostStatsTimeRange
 
-export type CostStatsDimensionFilters = {
+export type CostStatsDimensionFilters = CostStatsTimeRange & {
   dimension: string
-  start_at: string
-  end_at: string
   limit: number
 }
 
-export type CostStatsTimeseriesFilters = {
+export type CostStatsTimeseriesFilters = CostStatsTimeRange & {
   granularity: string
-  start_at: string
-  end_at: string
+  /** 时区偏移（分钟，UTC 东为正）：日/小时分桶按本地自然日对齐。 */
+  tz_offset_minutes: number
 }

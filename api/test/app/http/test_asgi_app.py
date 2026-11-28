@@ -1797,11 +1797,11 @@ class _FakeSkillService:
     def __init__(self):
         self.calls = []
 
-    def get_skill_categories(self):
+    def get_skill_categories(self, owner_account_id=None):
         return {"total": 1, "categories": [{"category": "通用", "count": 1}]}
 
-    def get_skill_packages_with_page(self, req):
-        self.calls.append(("list", req))
+    def get_skill_packages_with_page(self, req, owner_account_id=None):
+        self.calls.append(("list", req, owner_account_id))
         return [], _Paginator()
 
     def get_skill_package(self, skill_id):

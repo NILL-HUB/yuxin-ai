@@ -112,9 +112,29 @@ export default {
       description:
         'Sets the desktop client API server address and update pushing (package address, whether to push).',
     },
+    siteFiling: {
+      title: 'Site Filing',
+      description:
+        'ICP filing and public security filing shown in the user-facing footer. Prefix and number are separate; clear the number to hide that filing.',
+    },
   },
   fields: {
     enabled: 'Enabled',
+    icpLabel: 'ICP filing prefix',
+    icpLabelPlaceholder: 'e.g. 赣ICP备',
+    icpNumber: 'ICP filing number',
+    icpNumberPlaceholder: 'e.g. 2024039481 (number only, without the trailing 号)',
+    icpUrl: 'ICP filing lookup URL',
+    icpUrlPlaceholder: 'e.g. https://beian.miit.gov.cn',
+    publicSecurityLabel: 'Public security filing prefix',
+    publicSecurityLabelPlaceholder: 'e.g. 桂公网安备',
+    publicSecurityNumber: 'Public security filing number',
+    publicSecurityNumberPlaceholder: 'e.g. 45010202000868 (number only)',
+    publicSecurityUrl: 'Public security filing lookup URL',
+    publicSecurityUrlPlaceholder:
+      'e.g. http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=…',
+    siteFilingHint:
+      'Takes effect in the user-facing footer on the next load. The number allows 4–32 digits/letters/hyphens; URLs must start with http(s)://.',
     approvalSuspendResumeHint:
       'Recommended together with Conversation Checkpoint (resume without replaying completed tools). A turn suspends after at most 30 seconds of waiting for confirmation.',
     retryAttempts: 'Retry attempts',
@@ -271,6 +291,8 @@ export default {
     voiceStrictAudit: 'Strict content moderation',
     voiceHint:
       'Speaker examples: saturn_zh_female_keainvseng_tob (young girl), ICL_zh_female_wenrouwenya_tob (gentle and refined). Audio is 16 kHz uplink and 24 kHz PCM downlink played in the browser; a dropped connection reconnects on the next audio frame.',
+    voicePersonaHint:
+      'System role and speaking style only affect casual chat on the Doubao end-to-end voice path; they do not read the system prompt library or system knowledge base. Task requests are handed off to the Agent (with the full system prompt and knowledge base). Keep this persona in sync with the one in the system knowledge base if you want voice and text to feel like the same person.',
     voicePreview: 'Preview voice',
     voicePreviewFailed: 'Voice preview failed',
     voiceSave: 'Save voice settings',

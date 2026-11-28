@@ -1,5 +1,6 @@
 import { get, post, put } from '@/shared/utils/request'
 import type { BaseResponse } from '@/shared/models/base'
+import type { SiteFilingConfig } from '@/shared/services/site-filing'
 
 /** 模型运行时降级配置 */
 export interface RuntimeFallbackConfig {
@@ -213,6 +214,7 @@ export interface GlobalControlConfigs {
   tool_lifecycle: ToolLifecycleConfig
   tool_catalog: ToolCatalogConfig
   realtime_voice: RealtimeVoiceConfig
+  site_filing: SiteFilingConfig
 }
 
 export const getGlobalControlConfigs = async (): Promise<GlobalControlConfigs> => {

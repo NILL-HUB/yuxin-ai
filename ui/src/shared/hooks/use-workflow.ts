@@ -1,6 +1,5 @@
 import { ref } from 'vue'
 import type {
-  CreateWorkflowRequest,
   GetWorkflowResponse,
   GetWorkflowsWithPageResponse,
   UpdateDraftGraphRequest,
@@ -8,7 +7,6 @@ import type {
 } from '@/shared/models/workflow'
 import {
   cancelPublishWorkflow,
-  createWorkflow,
   debugWorkflow,
   deleteWorkflow,
   generateIconPreview,
@@ -20,7 +18,6 @@ import {
   updateDraftGraph,
   updateWorkflow,
 } from '@/shared/services/workflow'
-import { useRouter } from 'vue-router'
 import { Message, Modal } from '@arco-design/web-vue'
 import { getErrorMessage } from '@/shared/utils/error'
 import { isValidWorkflowToolCallName } from '@/shared/utils/workflow'
@@ -81,38 +78,6 @@ export const useGetWorkflowsWithPage = () => {
   }
 
   return { loading, workflows, paginator, loadWorkflows }
-}
-
-export const useCreateWorkflow = () => {
-  // 1.定义hooks所需数据
-  const loading = ref(false)
-  const router = useRouter()
-
-  // 2.定义创建工作流处理器
-  const handleCreateWorkflow = async (req: CreateWorkflowRequest) => {
-    if (!isValidWorkflowToolCallName(req.tool_call_name)) {
-      throw new Error('英文名称仅支持字母、数字和下划线，且以字母/下划线为开头')
-    }
-
-    try {
-      // 3.调用API接口创建工作流
-      loading.value = true
-      const resp = await createWorkflow(req)
-
-      // 4.创建成功提示并跳转页面
-      Message.success('创建工作流成功')
-      await router.push({
-        name: 'space-workflows-detail',
-        params: {
-          workflow_id: resp.data.id,
-        },
-      })
-    } finally {
-      loading.value = false
-    }
-  }
-
-  return { loading, handleCreateWorkflow }
 }
 
 export const useUpdateWorkflow = () => {

@@ -1340,6 +1340,8 @@ def register_routes(quart_app):
                 granularity=request.args.get("granularity") or "day",
                 start_at=_int_arg("start_at", 0) or None,
                 end_at=_int_arg("end_at", 0) or None,
+                # 前端传所在时区偏移（分钟，UTC 东为正），日/小时分桶按本地自然日对齐
+                tz_offset_minutes=_int_arg("tz_offset_minutes", 0) or 0,
             )
         except ValueError as exc:
             return a._json_resp(code="validate_error", message=str(exc), status=400)

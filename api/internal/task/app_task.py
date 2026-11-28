@@ -54,8 +54,19 @@ def auto_create_app(
             account_id,
             name,
         )
-        # 创建应用
+        # 创建应用（既有 AI 生成链路：提示词/图标/开场白）
         app = app_service.auto_create_app(name, description, account_id)
+
+        # 登记为分身草稿：用户端「我的分身」可见、可编辑/试跑/提交审核。
+        # 不再让创建结果停留在「无入口的 draft」。
+        from internal.model import Account
+        from internal.service.persona_service import PersonaService
+
+        # auto_create_app 的 auto_commit 会 remove scoped session，app 已游离；
+        # 不能懒加载 app.account，按 id 重新取账号。
+        account = app_service.db.session.query(Account).get(account_id)
+        if account is not None:
+            injector.get(PersonaService).create_listing_for_app(app, account)
 
         # 创建Agent通知
         notification = notification_service.create_agent_notification(

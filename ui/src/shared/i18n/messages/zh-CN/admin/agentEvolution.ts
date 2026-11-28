@@ -45,10 +45,6 @@ export default {
   appMissing: '尚未关联 App（提案未通过或 App 已删除）',
   neverEvolved: '尚未进化',
   categoryFallback: '未分类',
-  timeJustNow: '刚刚',
-  timeMinutes: '{n} 分钟前',
-  timeHours: '{n} 小时前',
-  timeDays: '{n} 天前',
   tabs: {
     app: 'App 进化档案',
     tool: '工具进化档案',

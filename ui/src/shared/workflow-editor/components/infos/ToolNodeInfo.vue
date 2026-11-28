@@ -231,12 +231,12 @@ const computedBuiltinTools = computed(() => {
   return builtin_tools.value.filter((item: { category: string }) => item.category === toolsActivateCategory.value)
 })
 
-// 创建自定义工具的路由：admin 上下文下指向 admin-tools，否则指向 space-tools-list
-const createToolRoute = computed(() =>
-  isAdminContext.value
-    ? { name: 'admin-tools', query: { create_type: 'tool' } }
-    : { name: 'space-tools-list', query: { create_type: 'tool' } },
-)
+// 创建自定义工具的路由：工作流编辑器只在管理端可用（用户端已无 space-tools-list 路由）。
+// 统一指向 admin-tools——指向不存在的路由名会让 router-link 解析抛错、整页渲染中断。
+const createToolRoute = computed(() => ({
+  name: 'admin-tools',
+  query: { create_type: 'tool' },
+}))
 
 // MCP/Skill/Workflow 下拉选项状态
 type DropdownOption = { label: string; value: string }

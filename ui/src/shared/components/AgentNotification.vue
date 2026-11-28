@@ -88,9 +88,10 @@ const handleNotificationClick = (notification: AgentNotification) => {
     autoHideTimers.value.delete(notification.id)
   }
 
-  // 导航到应用商店预览页（用户端应用详情已收编 admin）
+  // 导航到「我的分身」：小钰创建的应用会登记为分身草稿（可试跑/发布）
   router.push({
-    path: `/store/public-apps/${notification.app_id}/preview`,
+    path: '/personas',
+    query: { open_app_id: notification.app_id },
   })
 
   // 设置 2 秒后消失

@@ -37,12 +37,6 @@ const router = createRouter({
           component: () => import('@/user/views/pages/HomeView.vue'),
         },
         {
-          path: 'studio',
-          name: 'user-studio',
-          component: () => import('@/user/views/studio/StudioPlaceholderView.vue'),
-          meta: { requiresAuth: true },
-        },
-        {
           path: 'schedules',
           name: 'user-schedules',
           component: () => import('@/user/views/space/schedules/ListView.vue'),
@@ -120,6 +114,36 @@ const router = createRouter({
           path: 'my-apps',
           name: 'my-apps',
           component: () => import('@/user/views/space/my-apps/ListView.vue'),
+          meta: { requiresAuth: true },
+        },
+        {
+          path: 'personas',
+          name: 'personas',
+          component: () => import('@/user/views/personas/PersonaListView.vue'),
+          meta: { requiresAuth: true },
+        },
+        {
+          path: 'personas/guide',
+          name: 'persona-guide',
+          component: () => import('@/user/views/personas/PersonaGuideView.vue'),
+          meta: { requiresAuth: true },
+        },
+        {
+          path: 'personas/new',
+          name: 'persona-create',
+          component: () => import('@/user/views/personas/PersonaEditView.vue'),
+          meta: { requiresAuth: true },
+        },
+        {
+          path: 'personas/market',
+          name: 'persona-market',
+          component: () => import('@/user/views/personas/PersonaMarketView.vue'),
+          meta: { requiresAuth: true },
+        },
+        {
+          path: 'personas/:persona_id',
+          name: 'persona-detail',
+          component: () => import('@/user/views/personas/PersonaEditView.vue'),
           meta: { requiresAuth: true },
         },
         {
@@ -583,6 +607,12 @@ const router = createRouter({
               path: 'store/public-apps',
               name: 'admin-store-apps',
               component: () => import('@/admin/views/StoreAppsView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
+            },
+            {
+              path: 'personas',
+              name: 'admin-personas',
+              component: () => import('@/admin/views/AdminPersonasView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
             },
             {

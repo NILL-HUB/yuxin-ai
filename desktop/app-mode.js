@@ -9,6 +9,8 @@ const path = require('node:path')
  */
 const MODES = ['widget', 'full']
 const DEFAULT_MODE = 'widget'
+/** 组件窗口默认置顶：缺省（未写过该字段）视为置顶。 */
+const DEFAULT_WIDGET_PINNED = true
 
 /** 组件窗口尺寸：收起为胶囊条，展开为面板（可拉宽拉高，界限如下）。 */
 const WIDGET = {
@@ -94,6 +96,8 @@ function loadAppMode(filePath) {
     mode: normalizeMode(state.mode),
     chosen: state.chosen === true,
     tutorialDone: state.tutorialDone === true,
+    // 只有显式关闭才算取消置顶：老配置没有该字段时保持默认置顶。
+    widgetPinned: state.widgetPinned !== false,
     widgetPosition:
       position && linear(position.x) && linear(position.y)
         ? { x: Math.round(position.x), y: Math.round(position.y) }
@@ -116,6 +120,7 @@ module.exports = {
   WIDGET_STATUS_PEEK_MAX,
   sanitizeStatusPeek,
   DEFAULT_MODE,
+  DEFAULT_WIDGET_PINNED,
   MIN_VISIBLE,
   MODES,
   WIDGET,

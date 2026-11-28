@@ -8,13 +8,6 @@
 
 import type { AgentEvolutionItem } from '@/shared/services/admin-agent-evolution'
 
-// 相对时间与 naive UTC 解析已抽到 admin/utils/relative-time（工具目录等页面共用）
-export {
-  parseNaiveUtcMs,
-  relativePartsFromIso as relativeTimeParts,
-  type RelativeTimeParts,
-} from './relative-time'
-
 export type EvolutionFilter = 'all' | 'published' | 'draft' | 'error'
 
 export type EvolutionSummary = {

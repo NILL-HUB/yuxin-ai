@@ -38,9 +38,18 @@ test('组件窗口参数：无边框 / 透明 / 置顶 / 不占任务栏 / 展�
   const start = mainSrc.indexOf('function createWidgetWindow(')
   assert.ok(start !== -1, 'main.js 缺少 createWidgetWindow')
   const body = mainSrc.slice(start, start + 3200)
-  for (const token of ['frame: false', 'transparent: true', 'alwaysOnTop: true', 'skipTaskbar: true']) {
+  for (const token of [
+    'frame: false',
+    'transparent: true',
+    'alwaysOnTop: appModeState.widgetPinned',
+    'skipTaskbar: true',
+  ]) {
     assert.ok(body.includes(token), `组件窗口缺少 ${token}`)
   }
+  assert.ok(
+    body.includes('widgetWindow.setAlwaysOnTop(appModeState.widgetPinned'),
+    '组件窗口创建时必须按持久化的置顶状态设置 floating 层级',
+  )
   // 尺寸可调：展开态允许拉宽/拉高并记忆；收起态锁定为胶囊
   assert.ok(body.includes('resizable: widgetExpanded'), '组件窗口应仅在展开态允许调整尺寸')
   assert.ok(mainSrc.includes('widgetWindow.setResizable(widgetExpanded)'), '展开/收起必须切换可调状态')
@@ -111,4 +120,37 @@ test('收起态状态栏悬停：IPC + preload + 主进程加高接线完整', (
   )
   assert.ok(widgetSrc.includes('setWidgetStatusPeek'), 'WidgetShell 必须调用 setWidgetStatusPeek')
   assert.ok(widgetSrc.includes('openStatusPeek'), 'WidgetShell 必须绑定状态栏悬停展开')
+})
+
+test('组件置顶铆钉：默认选中 + IPC/preload/持久化接线完整', () => {
+  const appModeSrc = fs.readFileSync(path.join(desktopRoot, 'app-mode.js'), 'utf-8')
+  // 默认置顶（缺省字段视为选中），显式关闭才取消
+  assert.ok(
+    appModeSrc.includes('widgetPinned: state.widgetPinned !== false'),
+    'app-mode.js 必须默认置顶（缺省字段 = true）',
+  )
+  assert.ok(
+    preloadSrc.includes("setWidgetPinned: (pinned) => ipcRenderer.invoke('widget:set-pinned', pinned)"),
+    'preload 必须暴露 setWidgetPinned',
+  )
+  assert.ok(
+    mainSrc.includes("ipcMain.handle('widget:set-pinned'"),
+    'main.js 必须注册 widget:set-pinned',
+  )
+  const start = mainSrc.indexOf('function setWidgetPinned(')
+  assert.ok(start !== -1, 'main.js 缺少 setWidgetPinned')
+  const body = mainSrc.slice(start, start + 1200)
+  assert.ok(
+    body.includes('widgetWindow.setAlwaysOnTop(appModeState.widgetPinned'),
+    '切换置顶必须同步窗口层级（floating / 普通）',
+  )
+  assert.ok(body.includes('persistAppMode()'), '置顶切换必须持久化（重启后保持）')
+  assert.ok(body.includes('broadcastAppMode()'), '置顶切换必须广播给渲染层同步铆钉状态')
+  assert.ok(
+    mainSrc.includes('pinned: appModeState.widgetPinned'),
+    'app:mode-changed 载荷必须携带 pinned，渲染层才能同步',
+  )
+  assert.ok(widgetSrc.includes('togglePinned'), 'WidgetShell 必须提供铆钉切换入口')
+  assert.ok(widgetSrc.includes('setWidgetPinned'), 'WidgetShell 必须调用 setWidgetPinned')
+  assert.ok(widgetSrc.includes('wv-pin'), 'WidgetShell 必须渲染置顶铆钉按钮')
 })

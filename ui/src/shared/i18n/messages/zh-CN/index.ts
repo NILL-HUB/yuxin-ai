@@ -1,4 +1,5 @@
 import common from './common'
+import persona from './persona'
 import billing from './billing'
 import membership from './membership'
 import admin from './admin'
@@ -12,7 +13,6 @@ import devices from './devices'
 import approvals from './approvals'
 import myApps from './myApps'
 import home from './home'
-import studio from './studio'
 import conversationSearch from './conversationSearch'
 import workflowEditor from './workflowEditor'
 import openapi from './openapi'
@@ -38,6 +38,7 @@ import workbench from './workbench'
 
 export default {
   common,
+  persona,
   billing,
   membership,
   admin,
@@ -51,7 +52,6 @@ export default {
   approvals,
   myApps,
   home,
-  studio,
   conversationSearch,
   workflowEditor,
   openapi,

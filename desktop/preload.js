@@ -64,6 +64,8 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
   switchAppMode: (mode) => ipcRenderer.invoke('app:switch-mode', mode),
   completeAppOnboarding: (payload) => ipcRenderer.invoke('app:complete-onboarding', payload),
   setWidgetExpanded: (expanded) => ipcRenderer.invoke('widget:set-expanded', expanded),
+  /** 组件窗口置顶开关（右下角铆钉）；返回主进程落定后的状态。 */
+  setWidgetPinned: (pinned) => ipcRenderer.invoke('widget:set-pinned', pinned),
   /** 收起态状态栏悬停时临时加高窗口（0=恢复胶囊高度）。 */
   setWidgetStatusPeek: (height) => ipcRenderer.invoke('widget:set-status-peek', height),
   openInFullPanel: (target) => ipcRenderer.invoke('widget:open-in-full', target),

@@ -1,66 +1,117 @@
 <template>
   <div class="wlg">
     <div class="wlg-card">
-      <div class="wlg-title">{{ t('widget.login.title') }}</div>
-      <div class="wlg-desc">{{ t('widget.login.desc') }}</div>
+      <div class="wlg-title">
+        {{ mode === 'login' ? t('widget.login.title') : t('widget.login.registerTitle') }}
+      </div>
+      <div class="wlg-desc">
+        {{ mode === 'login' ? t('widget.login.desc') : t('widget.login.registerDesc') }}
+      </div>
 
-      <template v-if="!challenge">
+      <!-- 登录 -->
+      <template v-if="mode === 'login'">
+        <template v-if="!challenge">
+          <label class="wlg-field">
+            <span class="wlg-label">{{ t('widget.login.identifier') }}</span>
+            <input
+              v-model="identifier"
+              class="wlg-input"
+              autocomplete="username"
+              :placeholder="t('widget.login.identifierPlaceholder')"
+              @keyup.enter="submit"
+            />
+          </label>
+          <label class="wlg-field">
+            <span class="wlg-label">{{ t('widget.login.password') }}</span>
+            <input
+              v-model="password"
+              type="password"
+              class="wlg-input"
+              autocomplete="current-password"
+              :placeholder="t('widget.login.passwordPlaceholder')"
+              @keyup.enter="submit"
+            />
+          </label>
+          <label class="wlg-remember">
+            <input v-model="remember" type="checkbox" />
+            <span>{{ t('widget.login.remember') }}</span>
+          </label>
+          <button type="button" class="wlg-btn" :disabled="passwordLoading" @click="submit">
+            {{ passwordLoading ? t('widget.login.submitting') : t('widget.login.action') }}
+          </button>
+        </template>
+
+        <template v-else>
+          <div class="wlg-challenge">
+            {{ t('widget.login.challengeDesc', { email: challenge.email || '—' }) }}
+          </div>
+          <label class="wlg-field">
+            <span class="wlg-label">{{ t('widget.login.code') }}</span>
+            <input
+              v-model="code"
+              class="wlg-input"
+              inputmode="numeric"
+              :placeholder="t('widget.login.codePlaceholder')"
+              @keyup.enter="verify"
+            />
+          </label>
+          <div class="wlg-actions">
+            <button type="button" class="wlg-btn ghost" :disabled="countdown > 0 || sendingCode" @click="sendChallengeCode">
+              {{ countdown > 0 ? t('widget.login.resendIn', { n: countdown }) : t('widget.login.sendCode') }}
+            </button>
+            <button type="button" class="wlg-btn" :disabled="verifyLoading" @click="verify">
+              {{ verifyLoading ? t('widget.login.submitting') : t('widget.login.verify') }}
+            </button>
+          </div>
+        </template>
+      </template>
+
+      <!-- 注册：注册成功即登录，留在组件态（复用同一套凭证落库与账号拉取） -->
+      <template v-else>
         <label class="wlg-field">
-          <span class="wlg-label">{{ t('widget.login.identifier') }}</span>
+          <span class="wlg-label">{{ t('widget.login.username') }}</span>
           <input
-            v-model="identifier"
+            v-model="registerForm.username"
             class="wlg-input"
             autocomplete="username"
-            :placeholder="t('widget.login.identifierPlaceholder')"
-            @keyup.enter="submit"
+            :placeholder="t('widget.login.usernamePlaceholder')"
+            @keyup.enter="submitRegister"
           />
         </label>
         <label class="wlg-field">
           <span class="wlg-label">{{ t('widget.login.password') }}</span>
           <input
-            v-model="password"
+            v-model="registerForm.password"
             type="password"
             class="wlg-input"
-            autocomplete="current-password"
-            :placeholder="t('widget.login.passwordPlaceholder')"
-            @keyup.enter="submit"
+            autocomplete="new-password"
+            :placeholder="t('widget.login.passwordRulePlaceholder')"
+            @keyup.enter="submitRegister"
+          />
+        </label>
+        <label class="wlg-field">
+          <span class="wlg-label">{{ t('widget.login.inviteCode') }}</span>
+          <input
+            v-model="registerForm.inviteCode"
+            class="wlg-input"
+            :placeholder="t('widget.login.inviteCodePlaceholder')"
+            @keyup.enter="submitRegister"
           />
         </label>
         <label class="wlg-remember">
           <input v-model="remember" type="checkbox" />
           <span>{{ t('widget.login.remember') }}</span>
         </label>
-        <button type="button" class="wlg-btn" :disabled="passwordLoading" @click="submit">
-          {{ passwordLoading ? t('widget.login.submitting') : t('widget.login.action') }}
+        <button type="button" class="wlg-btn" :disabled="registerLoading" @click="submitRegister">
+          {{ registerLoading ? t('widget.login.registerSubmitting') : t('widget.login.registerAction') }}
         </button>
-      </template>
-
-      <template v-else>
-        <div class="wlg-challenge">
-          {{ t('widget.login.challengeDesc', { email: challenge.email || '—' }) }}
-        </div>
-        <label class="wlg-field">
-          <span class="wlg-label">{{ t('widget.login.code') }}</span>
-          <input
-            v-model="code"
-            class="wlg-input"
-            inputmode="numeric"
-            :placeholder="t('widget.login.codePlaceholder')"
-            @keyup.enter="verify"
-          />
-        </label>
-        <div class="wlg-actions">
-          <button type="button" class="wlg-btn ghost" :disabled="countdown > 0 || sendingCode" @click="sendChallengeCode">
-            {{ countdown > 0 ? t('widget.login.resendIn', { n: countdown }) : t('widget.login.sendCode') }}
-          </button>
-          <button type="button" class="wlg-btn" :disabled="verifyLoading" @click="verify">
-            {{ verifyLoading ? t('widget.login.submitting') : t('widget.login.verify') }}
-          </button>
-        </div>
       </template>
 
       <p v-if="error" class="wlg-error">{{ error }}</p>
 
+      <button type="button" class="wlg-link" @click="toggleMode">
+        {{ mode === 'login' ? t('widget.login.toRegister') : t('widget.login.toLogin') }}
+      </button>
       <button type="button" class="wlg-link" @click="emit('fullLogin')">
         {{ t('widget.login.fullPanel') }}
       </button>
@@ -70,8 +121,9 @@
 
 <script setup lang="ts">
 /**
- * 组件内登录：账号密码 + 新环境邮箱验证码，成功后留在组件态（不跳完整面板）。
- * 复用 usePasswordLogin / useVerifyLoginChallenge / sendCode，凭证写入同一 CredentialStore。
+ * 组件内登录 / 注册：账号密码 + 新环境邮箱验证码；注册走「直注」（注册成功即登录）。
+ * 注册成功与登录成功复用同一 `finalize`（凭证落库 + 拉账号 + emit loggedIn），
+ * 全程留在组件态、不跳完整面板。用户名/密码校验收敛在 auth-validation / password-policy。
  */
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -79,6 +131,7 @@ import { useI18n } from 'vue-i18n'
 import { sendCode } from '@/shared/services/auth'
 import { getCurrentUser } from '@/shared/services/account'
 import {
+  useDirectRegister,
   usePasswordLogin,
   useVerifyLoginChallenge,
 } from '@/shared/hooks/use-auth'
@@ -86,6 +139,8 @@ import { useCredentialStore } from '@/shared/stores/credential'
 import { useAccountStore } from '@/shared/stores/account'
 import type { LoginAuthorizationData } from '@/shared/models/auth'
 import { getErrorMessage } from '@/shared/utils/error'
+import { isPasswordValid } from '@/shared/utils/password-policy'
+import { isUsernameValid } from '@/shared/utils/auth-validation'
 
 const emit = defineEmits<{ (event: 'loggedIn'): void; (event: 'fullLogin'): void }>()
 
@@ -99,9 +154,17 @@ const {
   authorization: verifyAuthorization,
   handleVerifyLoginChallenge,
 } = useVerifyLoginChallenge()
+const {
+  loading: registerLoading,
+  authorization: registerAuthorization,
+  handleDirectRegister,
+} = useDirectRegister()
 
 const REMEMBER_KEY = 'login_credentials'
 
+type LoginMode = 'login' | 'register'
+
+const mode = ref<LoginMode>('login')
 const identifier = ref('')
 const password = ref('')
 const remember = ref(true)
@@ -110,6 +173,7 @@ const code = ref('')
 const sendingCode = ref(false)
 const countdown = ref(0)
 const challenge = ref<{ id: string; email: string } | null>(null)
+const registerForm = ref({ username: '', password: '', inviteCode: '' })
 
 let timer: number | null = null
 
@@ -125,16 +189,24 @@ const startCountdown = () => {
   }, 1000)
 }
 
-const finalize = async (result: LoginAuthorizationData) => {
+/**
+ * 登录/注册共用的成功后处理：写凭证 → 记住账号（注册传入注册时的账号密码）→
+ * 拉一次账号资料 → 通知组件壳进入已登录态。
+ */
+const finalize = async (
+  result: LoginAuthorizationData,
+  credentials?: { identifier: string; password: string },
+) => {
   credentialStore.update({
     access_token: String(result.access_token || ''),
     expire_at: Number(result.expire_at || 0),
   })
+  const remembered = credentials || {
+    identifier: identifier.value.trim(),
+    password: password.value,
+  }
   if (remember.value) {
-    localStorage.setItem(
-      REMEMBER_KEY,
-      JSON.stringify({ identifier: identifier.value.trim(), password: password.value }),
-    )
+    localStorage.setItem(REMEMBER_KEY, JSON.stringify(remembered))
   } else {
     localStorage.removeItem(REMEMBER_KEY)
   }
@@ -145,6 +217,11 @@ const finalize = async (result: LoginAuthorizationData) => {
     /* 资料拉取失败不阻断登录 */
   }
   emit('loggedIn')
+}
+
+const toggleMode = () => {
+  error.value = ''
+  mode.value = mode.value === 'login' ? 'register' : 'login'
 }
 
 const submit = async () => {
@@ -167,6 +244,26 @@ const submit = async () => {
     await finalize(result)
   } catch (err) {
     error.value = getErrorMessage(err, t('widget.login.failed'))
+  }
+}
+
+const submitRegister = async () => {
+  error.value = ''
+  const username = registerForm.value.username.trim()
+  const passwordValue = registerForm.value.password
+  if (!isUsernameValid(username)) {
+    error.value = t('widget.login.usernameInvalid')
+    return
+  }
+  if (!isPasswordValid(passwordValue)) {
+    error.value = t('widget.login.passwordInvalid')
+    return
+  }
+  try {
+    await handleDirectRegister(username, passwordValue, registerForm.value.inviteCode.trim())
+    await finalize(registerAuthorization.value, { identifier: username, password: passwordValue })
+  } catch (err) {
+    error.value = getErrorMessage(err, t('widget.login.registerFailed'))
   }
 }
 

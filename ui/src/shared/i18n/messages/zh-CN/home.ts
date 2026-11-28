@@ -99,7 +99,7 @@ export default  {
       voiceDockYouSaid: '你说',
     },
     footer: {
-      icpLabel: '桂ICP备',
+      icpLabel: '赣ICP备',
       publicSecurityLabel: '桂公网安备',
     },
     theme: {

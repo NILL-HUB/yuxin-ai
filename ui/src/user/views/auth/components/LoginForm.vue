@@ -26,6 +26,8 @@ import {
 } from '@/shared/services/auth'
 import { useCredentialStore } from '@/shared/stores/credential'
 import { getErrorMessage, getErrorReasonCode, getErrorResponseData } from '@/shared/utils/error'
+import { isPasswordValid } from '@/shared/utils/password-policy'
+import { isUsernameValid } from '@/shared/utils/auth-validation'
 import { resolveLoginRedirect } from '@/shared/utils/login-redirect'
 import { type ValidatedError, Message } from '@arco-design/web-vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -81,8 +83,6 @@ const BACKEND_LEGACY_ACCOUNT_NOT_FOUND_MESSAGE = '账号不存在'
 const BACKEND_PASSWORD_ERROR_MESSAGE = '密码错误'
 const REASON_INVALID_CREDENTIALS = 'INVALID_CREDENTIALS'
 const REASON_OAUTH_ONLY_ACCOUNT = 'OAUTH_ONLY_ACCOUNT'
-const STRONG_PASSWORD_REGEX = /^(?=.*[a-zA-Z])(?=.*\d)[A-Za-z\d._@#$%*!?-]{6,32}$/
-const USERNAME_REGEX = /^[A-Za-z0-9]{3,32}$/
 const SHOW_THIRD_PARTY_LOGIN = false
 const OAUTH_PROVIDER_LABELS: Record<SupportedOauthProvider, string> = {
   github: 'GitHub',
@@ -987,12 +987,12 @@ const handlePhoneRegisterVerify = async () => {
     return
   }
 
-  if (username && !USERNAME_REGEX.test(username)) {
+  if (username && !isUsernameValid(username)) {
     Message.error(t('login.usernameRule'))
     return
   }
 
-  if (password && !STRONG_PASSWORD_REGEX.test(password)) {
+  if (password && !isPasswordValid(password)) {
     Message.error(t('login.strongPasswordRule'))
     return
   }
@@ -1038,7 +1038,7 @@ const handleStartEmailRegister = async () => {
     return
   }
 
-  if (!STRONG_PASSWORD_REGEX.test(password)) {
+  if (!isPasswordValid(password)) {
     Message.error(t('login.strongPasswordRule'))
     return
   }
@@ -1083,7 +1083,7 @@ const handleVerifyEmailRegister = async () => {
     return
   }
 
-  if (!STRONG_PASSWORD_REGEX.test(password)) {
+  if (!isPasswordValid(password)) {
     Message.error(t('login.strongPasswordRule'))
     return
   }
@@ -1112,7 +1112,7 @@ const handleStartRegister = async () => {
   const username = registerForm.value.username.trim()
   const password = registerForm.value.password
 
-  if (username && !USERNAME_REGEX.test(username)) {
+  if (username && !isUsernameValid(username)) {
     Message.error(t('login.usernameRule'))
     return
   }
@@ -1122,7 +1122,7 @@ const handleStartRegister = async () => {
     return
   }
 
-  if (!STRONG_PASSWORD_REGEX.test(password)) {
+  if (!isPasswordValid(password)) {
     Message.error(t('login.strongPasswordRule'))
     return
   }
@@ -1167,7 +1167,7 @@ const handleResetPassword = async () => {
     return
   }
 
-  if (!STRONG_PASSWORD_REGEX.test(forgotForm.value.new_password)) {
+  if (!isPasswordValid(forgotForm.value.new_password)) {
     Message.error(t('login.strongPasswordRule'))
     return
   }

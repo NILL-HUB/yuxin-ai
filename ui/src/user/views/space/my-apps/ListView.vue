@@ -96,6 +96,11 @@ onMounted(loadApps)
           <p class="my-apps-kicker text-xs font-medium uppercase tracking-widest text-brand">Workspace</p>
           <h1 class="my-apps-title mt-2 text-3xl font-semibold sm:text-4xl">{{ t('myApps.title') }}</h1>
           <p class="mt-3 max-w-xl text-[15px] leading-relaxed text-muted">{{ t('myApps.description') }}</p>
+          <div class="mt-4">
+            <AppButton variant="outline" size="small" @click="router.push('/personas')">
+              {{ t('persona.title') }}
+            </AppButton>
+          </div>
         </div>
         <!-- 搜索 -->
         <div class="relative w-full shrink-0 sm:w-72">

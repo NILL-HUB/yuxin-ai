@@ -1,296 +1,94 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+/**
+ * 工具目录板块（/admin/tool-catalog）：外部 MCP 目录 → 获取提案 → 生命周期淘汰。
+ *
+ * 设计目标（2026-11-27 重做）：一个页面讲清「工具从哪来、怎么装、怎么退」——
+ * - 页头先讲流程，三个页签对应三个阶段，切换只换面板、不换信息结构；
+ * - 每个页签统一「指标卡 → 操作/筛选 → 记录」三层，颜色全部走 --aicss-* token；
+ * - 目录/提案/淘汰记录各自的子面板组件化，壳只负责页头与页签。
+ */
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Message } from '@arco-design/web-vue'
-import AppButton from '@/shared/components/AppButton.vue'
-import AppCard from '@/shared/components/AppCard.vue'
-import AppEmpty from '@/shared/components/AppEmpty.vue'
-import AppPageScroll from '@/shared/components/AppPageScroll.vue'
-import AppPagination from '@/shared/components/AppPagination.vue'
-import AppTag from '@/shared/components/AppTag.vue'
+
+import AdminPageHero from '@/admin/components/AdminPageHero.vue'
+import ToolCatalogPanel from '@/admin/components/ToolCatalogPanel.vue'
 import ToolLifecyclePanel from '@/admin/components/ToolLifecyclePanel.vue'
 import ToolProposalHistoryPanel from '@/admin/components/ToolProposalHistoryPanel.vue'
-import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
-import {
-  getToolCatalogStats,
-  listToolCatalog,
-  setToolCatalogStatus,
-  syncToolCatalog,
-} from '@/admin/services/admin-tool-market'
 
-interface CatalogItem {
-  id: string
-  source: string
-  external_id: string
-  name: string
-  title: string
-  description: string
-  transport_kind: string
-  version: string
-  status: string
-  risk_hints: Record<string, unknown>
-  repository_url: string
-  publisher_name: string
-}
+type TabKey = 'catalog' | 'proposals' | 'lifecycle'
 
 const { t } = useI18n()
-const activeTab = ref<'catalog' | 'proposals' | 'lifecycle'>('catalog')
-const loading = ref(false)
-const syncing = ref(false)
-const acting = ref('')
-const items = ref<CatalogItem[]>([])
-const stats = ref<{
-  total: number
-  status_distribution: Record<string, number>
-  last_sync: { last_synced_at: number | null; last_error: string; item_count: number }
-} | null>(null)
+const activeTab = ref<TabKey>('catalog')
 
-const filters = reactive({ keyword: '', status: '', transport_kind: '' })
-const paginator = ref({ current_page: 1, page_size: 20, total_record: 0 })
-const { page, pageSize } = paginationFromState(paginator)
-
-const statusOptions = computed(() => [
-  { value: 'discovered', label: t('admin.toolMarket.status.discovered') },
-  { value: 'approved', label: t('admin.toolMarket.status.approved') },
-  { value: 'installed', label: t('admin.toolMarket.status.installed') },
-  { value: 'rejected', label: t('admin.toolMarket.status.rejected') },
-  { value: 'stale', label: t('admin.toolMarket.status.stale') },
+const tabs = computed<Array<{ key: TabKey; label: string }>>(() => [
+  { key: 'catalog', label: t('admin.toolMarket.tabs.catalog') },
+  { key: 'proposals', label: t('admin.toolMarket.tabs.proposals') },
+  { key: 'lifecycle', label: t('admin.toolMarket.tabs.lifecycle') },
 ])
-
-const transportOptions = computed(() => [
-  { value: 'remote', label: t('admin.toolMarket.transport.remote') },
-  { value: 'package', label: t('admin.toolMarket.transport.package') },
-])
-
-const load = async () => {
-  loading.value = true
-  try {
-    const resp = await listToolCatalog({
-      current_page: paginator.value.current_page,
-      page_size: paginator.value.page_size,
-      keyword: filters.keyword,
-      status: filters.status,
-      transport_kind: filters.transport_kind,
-    })
-    items.value = (resp.data?.list || []) as CatalogItem[]
-    paginator.value.total_record = resp.data?.paginator?.total_record || 0
-    stats.value = (await getToolCatalogStats()).data
-  } catch {
-    Message.error(t('admin.toolMarket.loadFailed'))
-    items.value = []
-  } finally {
-    loading.value = false
-  }
-}
-
-const { onPageChange, onPageSizeChange } = usePagination({
-  page,
-  pageSize,
-  total: computed(() => paginator.value.total_record),
-  reload: load,
-})
-
-const runSync = async () => {
-  syncing.value = true
-  try {
-    const resp = await syncToolCatalog()
-    const count = Number(resp.data?.upserted || 0)
-    Message.success(t('admin.toolMarket.syncSuccess', { count }))
-    await load()
-  } catch {
-    Message.error(t('admin.toolMarket.loadFailed'))
-  } finally {
-    syncing.value = false
-  }
-}
-
-const setStatus = async (item: CatalogItem, status: 'approved' | 'rejected') => {
-  acting.value = `${status}:${item.id}`
-  try {
-    await setToolCatalogStatus(item.id, status)
-    Message.success(t('admin.toolMarket.statusUpdated'))
-    await load()
-  } catch {
-    Message.error(t('admin.toolMarket.statusUpdated'))
-  } finally {
-    acting.value = ''
-  }
-}
-
-const statusVariant = (status: string) => {
-  if (status === 'approved' || status === 'installed') return 'success'
-  if (status === 'rejected') return 'danger'
-  if (status === 'stale') return 'warning'
-  return 'neutral'
-}
-
-const riskLabels = (hints: Record<string, unknown>) => {
-  const labels: string[] = []
-  if (hints?.requires_credentials) labels.push(t('admin.toolMarket.risk.credentials'))
-  if (hints?.local_execution) labels.push(t('admin.toolMarket.risk.localExecution'))
-  return labels
-}
-
-const lastSyncText = computed(() => {
-  const ts = stats.value?.last_sync?.last_synced_at
-  return ts ? new Date(ts * 1000).toLocaleString() : '—'
-})
-
-onMounted(load)
 </script>
 
 <template>
-  <AppPageScroll>
-    <div class="flex flex-col gap-4 p-4">
-      <header class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 class="text-lg font-semibold text-text">{{ t('admin.toolMarket.title') }}</h1>
-          <p class="mt-1 text-sm text-muted">{{ t('admin.toolMarket.subtitle') }}</p>
-        </div>
-        <div class="flex items-center gap-2">
-          <AppButton variant="secondary" :loading="loading" @click="load">
-            {{ t('admin.toolMarket.actions.refresh') }}
-          </AppButton>
-          <AppButton variant="primary" :loading="syncing" @click="runSync">
-            {{ t('admin.toolMarket.actions.sync') }}
-          </AppButton>
-        </div>
-      </header>
+  <section class="tc-page">
+    <AdminPageHero
+      :kicker="t('admin.toolMarket.kicker')"
+      :title="t('admin.toolMarket.title')"
+      :description="t('admin.toolMarket.pageDescription')"
+    />
 
-      <a-tabs v-model:active-key="activeTab" type="rounded">
-        <a-tab-pane key="catalog" :title="t('admin.toolMarket.tabs.catalog')">
-          <div class="flex flex-col gap-4">
-      <div class="grid gap-3 sm:grid-cols-3">
-        <AppCard variant="outline" padding="medium">
-          <div class="text-xs text-subtle">{{ t('admin.toolMarket.stats.total') }}</div>
-          <div class="mt-1 text-xl font-semibold text-text">{{ stats?.total ?? 0 }}</div>
-        </AppCard>
-        <AppCard variant="outline" padding="medium">
-          <div class="text-xs text-subtle">{{ t('admin.toolMarket.stats.lastSync') }}</div>
-          <div class="mt-1 text-sm font-medium text-text">{{ lastSyncText }}</div>
-        </AppCard>
-        <AppCard variant="outline" padding="medium">
-          <div class="text-xs text-subtle">{{ t('admin.toolMarket.stats.lastError') }}</div>
-          <div class="mt-1 truncate text-sm text-text" :title="stats?.last_sync?.last_error">
-            {{ stats?.last_sync?.last_error || '—' }}
-          </div>
-        </AppCard>
-      </div>
+    <nav class="tc-tabs">
+      <button
+        v-for="tab in tabs"
+        :key="tab.key"
+        type="button"
+        :class="{ 'is-on': activeTab === tab.key }"
+        @click="activeTab = tab.key"
+      >
+        {{ tab.label }}
+      </button>
+    </nav>
 
-      <div class="flex flex-wrap items-center gap-2">
-        <a-input
-          v-model="filters.keyword"
-          allow-clear
-          :placeholder="t('admin.toolMarket.filters.keyword')"
-          class="w-64"
-          @press-enter="load"
-        />
-        <a-select
-          v-model="filters.status"
-          :placeholder="t('admin.toolMarket.filters.statusAll')"
-          allow-clear
-          class="w-40"
-          @change="load"
-        >
-          <a-option v-for="opt in statusOptions" :key="opt.value" :value="opt.value">
-            {{ opt.label }}
-          </a-option>
-        </a-select>
-        <a-select
-          v-model="filters.transport_kind"
-          :placeholder="t('admin.toolMarket.filters.transportAll')"
-          allow-clear
-          class="w-40"
-          @change="load"
-        >
-          <a-option v-for="opt in transportOptions" :key="opt.value" :value="opt.value">
-            {{ opt.label }}
-          </a-option>
-        </a-select>
-        <AppButton variant="outline" @click="load">
-          {{ t('admin.toolMarket.filters.keyword') }}
-        </AppButton>
-      </div>
-
-      <a-spin :loading="loading" class="block">
-        <AppEmpty v-if="!loading && !items.length" :title="t('admin.toolMarket.empty')" />
-        <div v-else class="flex flex-col gap-3">
-          <AppCard v-for="item in items" :key="item.id" variant="outline" padding="medium">
-            <template #title>
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="font-medium text-text">{{ item.title || item.name }}</span>
-                <AppTag :variant="statusVariant(item.status)">
-                  {{ t(`admin.toolMarket.status.${item.status}`) }}
-                </AppTag>
-                <AppTag v-if="item.transport_kind" variant="info">
-                  {{ t(`admin.toolMarket.transport.${item.transport_kind}`) }}
-                </AppTag>
-                <AppTag v-if="item.version" variant="neutral">v{{ item.version }}</AppTag>
-              </div>
-            </template>
-
-            <p v-if="item.description" class="text-sm text-muted">{{ item.description }}</p>
-            <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-subtle">
-              <code class="rounded bg-surface-2 px-1.5 py-0.5">{{ item.external_id }}</code>
-              <span v-if="item.publisher_name">{{ item.publisher_name }}</span>
-              <AppTag
-                v-for="label in riskLabels(item.risk_hints)"
-                :key="label"
-                variant="warning"
-              >
-                {{ label }}
-              </AppTag>
-            </div>
-
-            <div class="mt-3 flex flex-wrap gap-2">
-              <AppButton
-                v-if="item.status === 'discovered'"
-                variant="primary"
-                size="small"
-                :loading="acting === `approved:${item.id}`"
-                @click="setStatus(item, 'approved')"
-              >
-                {{ t('admin.toolMarket.actions.approve') }}
-              </AppButton>
-              <AppButton
-                v-if="item.status === 'discovered' || item.status === 'approved'"
-                variant="danger"
-                size="small"
-                :loading="acting === `rejected:${item.id}`"
-                @click="setStatus(item, 'rejected')"
-              >
-                {{ t('admin.toolMarket.actions.reject') }}
-              </AppButton>
-              <a
-                v-if="item.repository_url"
-                :href="item.repository_url"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="text-xs text-primary underline"
-              >
-                {{ item.repository_url }}
-              </a>
-            </div>
-          </AppCard>
-        </div>
-      </a-spin>
-
-      <AppPagination
-        :total="paginator.total_record"
-        :current="paginator.current_page"
-        :page-size="paginator.page_size"
-        @change="onPageChange"
-        @page-size-change="onPageSizeChange"
-      />
-          </div>
-        </a-tab-pane>
-        <a-tab-pane key="proposals" :title="t('admin.toolMarket.tabs.proposals')">
-          <ToolProposalHistoryPanel />
-        </a-tab-pane>
-        <a-tab-pane key="lifecycle" :title="t('admin.toolMarket.tabs.lifecycle')">
-          <ToolLifecyclePanel />
-        </a-tab-pane>
-      </a-tabs>
-    </div>
-  </AppPageScroll>
+    <ToolCatalogPanel v-if="activeTab === 'catalog'" />
+    <ToolProposalHistoryPanel v-else-if="activeTab === 'proposals'" />
+    <ToolLifecyclePanel v-else />
+  </section>
 </template>
+
+<style scoped>
+.tc-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--aicss-text);
+}
+.tc-tabs {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface-2);
+}
+.tc-tabs button {
+  height: 32px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--aicss-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    background 0.15s ease;
+}
+.tc-tabs button:hover {
+  color: var(--aicss-text);
+}
+.tc-tabs button.is-on {
+  background: var(--aicss-surface);
+  color: var(--aicss-accent-text);
+}
+</style>

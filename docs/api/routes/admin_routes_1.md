@@ -8,12 +8,13 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/admin_routes_1.py`
-- 路由数：50
-- 鉴权分布：admin(rbac) 50
+- 路由数：51
+- 鉴权分布：admin(rbac) 51
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
 | GET | `/admin/agent-evolution` | admin(rbac) | query(limit:int) | unknown | 自进化概览：任务签名 → 已沉淀 App、样本量、进化次数与质量指标 |
+| POST | `/admin/agent-evolution/run` | admin(rbac) | body(account_id:?) | unknown | 手动触发单账号的「重复任务 → App 提案/进化」扫描（每日巩固之外的补跑） |
 | GET | `/admin/agent-proposals` | admin(rbac) | query(status:str, current_page:int, page_size:int) | unknown | — |
 | POST | `/admin/agent-proposals` | admin(rbac) | body(requirement:?, draft_config:?, proposer_agent:?, capability_fingerprint:?, similar_agents:?) | {id, status} | — |
 | POST | `/admin/agent-proposals/{proposal_id}/approve` | admin(rbac) | path(proposal_id:str!); body(comment:?) | unknown | — |

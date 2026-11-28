@@ -111,9 +111,28 @@ export default {
       title: '桌面客户端',
       description: '配置桌面客户端的 API 服务器地址与更新推送（更新包地址、是否推送）。',
     },
+    siteFiling: {
+      title: '站点备案',
+      description:
+        '用户端页脚展示的 ICP 备案与公网安备信息。前缀与编号分开填，编号留空则不显示对应备案入口。',
+    },
   },
   fields: {
     enabled: '启用',
+    icpLabel: 'ICP 备案前缀',
+    icpLabelPlaceholder: '如 赣ICP备',
+    icpNumber: 'ICP 备案编号',
+    icpNumberPlaceholder: '如 2024039481（只填编号，不需要「号」）',
+    icpUrl: 'ICP 备案查询链接',
+    icpUrlPlaceholder: '如 https://beian.miit.gov.cn',
+    publicSecurityLabel: '公网安备前缀',
+    publicSecurityLabelPlaceholder: '如 桂公网安备',
+    publicSecurityNumber: '公网安备编号',
+    publicSecurityNumberPlaceholder: '如 45010202000868（只填编号）',
+    publicSecurityUrl: '公网安备查询链接',
+    publicSecurityUrlPlaceholder: '如 http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=…',
+    siteFilingHint:
+      '保存后用户端页脚在下次加载时生效。编号只允许 4–32 位数字/字母/短横线，链接必须以 http(s):// 开头。',
     approvalSuspendResumeHint:
       '建议与会话 Checkpoint 一同开启（续跑不重放已完成的工具）；开启后单轮等待确认最长 30 秒即挂起。',
     retryAttempts: '重连次数',
@@ -270,6 +289,8 @@ export default {
     voiceStrictAudit: '严格内容审核',
     voiceHint:
       '音色 ID 示例：saturn_zh_female_keainvsheng_tob（年轻少女）、ICL_zh_female_wenrouwenya_tob（温柔文雅）。音频全程 16kHz 上行、24kHz PCM 下行（浏览器内实时播放），断线会在下一帧自动重连。',
+    voicePersonaHint:
+      '「系统角色 / 说话风格」只作用于豆包端到端语音的闲聊，不读取系统提示词库与系统知识库；任务型请求会转交 Agent（按完整系统提示词与知识库执行）。若要语音与打字对话性格一致，请与系统知识库中的人设同步维护。',
     voicePreview: '试听音色',
     voicePreviewFailed: '试听失败',
     voiceSave: '保存语音配置',

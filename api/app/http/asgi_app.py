@@ -385,6 +385,7 @@ from app.http.account_auth_routes import register_routes as _register_account_au
 from app.http.commerce_routes import register_routes as _register_commerce_routes
 from app.http.admin_commerce_routes import register_routes as _register_admin_commerce_routes
 from app.http.apps_routes import register_routes as _register_apps_routes
+from app.http.persona_routes import register_routes as _register_persona_routes
 from app.http.chat_routes import register_routes as _register_chat_routes
 from app.http.conversation_routes import register_routes as _register_conversation_routes
 from app.http.task_lifecycle_routes import register_routes as _register_task_lifecycle_routes
@@ -429,6 +430,7 @@ _register_commerce_routes(quart_app)
 _register_admin_commerce_routes(quart_app)
 _register_home_misc_routes(quart_app)
 _register_apps_routes(quart_app)
+_register_persona_routes(quart_app)
 _register_skills_tools_routes(quart_app)
 _register_workflow_routes(quart_app)
 _register_knowledge_mcp_routes(quart_app)

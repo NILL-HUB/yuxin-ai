@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime, UTC
 
 from injector import inject
-from sqlalchemy import func, cast, Integer, literal_column, select
+from sqlalchemy import func, cast, Integer, literal_column, select, text
 from sqlalchemy.types import Text
 
 from internal.model import ModelPoolConfig
@@ -69,6 +69,12 @@ class CostStatsService(BaseService):
             return int(value)
         except (TypeError, ValueError):
             return default
+
+    @staticmethod
+    def _normalize_tz_offset(minutes) -> int:
+        """时区偏移（分钟，UTC 东为正）：夹在真实时区范围（−12h..+14h）。"""
+        value = CostStatsService._as_int(minutes, 0)
+        return max(-12 * 60, min(14 * 60, value))
 
     @staticmethod
     def _model_name_expr():
@@ -224,6 +230,7 @@ class CostStatsService(BaseService):
         granularity: str = "day",
         start_at: int | None = None,
         end_at: int | None = None,
+        tz_offset_minutes: int = 0,
     ) -> dict:
         normalized_granularity = str(granularity or "").strip().lower() or "day"
         if normalized_granularity not in SUPPORTED_GRANULARITIES:
@@ -233,7 +240,17 @@ class CostStatsService(BaseService):
             )
         trunc = normalized_granularity
         credits_col = self._credits_col()
-        ts_col = func.date_trunc(trunc, RoutingLog.created_at).label("ts")
+        # 分桶按调用方所在时区：routing_log.created_at 是 naive UTC，直接 date_trunc
+        # 会把东八区的自然日拆到两个 UTC 日桶（东八区 00:00–08:00 落到前一个 UTC 日）。
+        # 先加时区偏移再截断，返回时把桶时间还原成「本地桶起点对应的 UTC epoch」，
+        # 前端按本地时区格式化即是用户看到的日期/小时。
+        offset_seconds = self._normalize_tz_offset(tz_offset_minutes) * 60
+        ts_source = RoutingLog.created_at
+        if offset_seconds:
+            ts_source = ts_source + text(
+                "make_interval(secs => :tz_offset_seconds)"
+            ).bindparams(tz_offset_seconds=offset_seconds)
+        ts_col = func.date_trunc(trunc, ts_source).label("ts")
 
         query = self.db.session.query(
             ts_col,
@@ -251,7 +268,8 @@ class CostStatsService(BaseService):
             ts_val = r.ts
             if ts_val and ts_val.tzinfo is None:
                 ts_val = ts_val.replace(tzinfo=UTC)
-            ts = int(ts_val.timestamp()) if ts_val else 0
+            # 桶值是按「本地时区」截断的伪 UTC 时间，减回偏移才是真实 UTC epoch
+            ts = int(ts_val.timestamp()) - offset_seconds if ts_val else 0
             points.append({
                 "timestamp": ts,
                 "total_credits": int(r.total_credits or 0),

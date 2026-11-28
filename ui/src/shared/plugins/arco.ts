@@ -8,6 +8,7 @@ import Checkbox from '@arco-design/web-vue/es/checkbox'
 import Collapse from '@arco-design/web-vue/es/collapse'
 import ConfigProvider from '@arco-design/web-vue/es/config-provider'
 import DatePicker from '@arco-design/web-vue/es/date-picker'
+import RangePicker from '@arco-design/web-vue/es/date-picker/range-picker'
 import Divider from '@arco-design/web-vue/es/divider'
 import Drawer from '@arco-design/web-vue/es/drawer'
 import Dropdown from '@arco-design/web-vue/es/dropdown'
@@ -158,6 +159,7 @@ const arcoComponents = [
   Collapse,
   ConfigProvider,
   DatePicker,
+  RangePicker,
   Divider,
   Drawer,
   Dropdown,

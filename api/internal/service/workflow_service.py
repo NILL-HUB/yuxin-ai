@@ -184,11 +184,124 @@ class WorkflowService(BaseService):
             "error_codes": list(WorkflowService.COMPONENT_ERROR_CODES),
         }
 
+    @staticmethod
+    def _merge_component_call_stats(
+        *,
+        stats_rows: list,
+        success_rows: list,
+        last_rows: list,
+    ) -> tuple[dict[str, dict[str, int]], dict[str, Any]]:
+        """把三组 SQL 聚合行合并为调用统计与最近调用时间映射。
+
+        `stats_rows` 为 `(workflow_id, 调用数, 平均延迟)`，`success_rows` 为
+        `(workflow_id, 成功数)`，`last_rows` 为 `(workflow_id, 最近调用时间)`。
+        """
+        success_map = {str(row[0]): int(row[1] or 0) for row in success_rows}
+        stats = {
+            str(row[0]): {
+                "calls": int(row[1] or 0),
+                "success": success_map.get(str(row[0]), 0),
+                "avg_latency_ms": int(float(row[2] or 0)),
+            }
+            for row in stats_rows
+        }
+        last_map = {str(row[0]): row[1] for row in last_rows if row[1] is not None}
+        return stats, last_map
+
+    @staticmethod
+    def _contract_field_names(contract: dict[str, Any] | None, key: str) -> set[str]:
+        """从组件契约里取输入/输出字段名集合（容忍缺字段与脏数据）。"""
+        data = contract if isinstance(contract, dict) else {}
+        names: set[str] = set()
+        for field in data.get(key) or []:
+            if isinstance(field, dict) and str(field.get("name") or ""):
+                names.add(str(field["name"]))
+        return names
+
+    @classmethod
+    def diff_component_contract(
+        cls,
+        current: dict[str, Any] | None,
+        pending: dict[str, Any] | None,
+    ) -> dict[str, list[str]]:
+        """对比线上契约与待审版本契约：新增/删除的输入与输出字段名。"""
+        return {
+            "added_inputs": sorted(
+                cls._contract_field_names(pending, "inputs")
+                - cls._contract_field_names(current, "inputs")
+            ),
+            "removed_inputs": sorted(
+                cls._contract_field_names(current, "inputs")
+                - cls._contract_field_names(pending, "inputs")
+            ),
+            "added_outputs": sorted(
+                cls._contract_field_names(pending, "outputs")
+                - cls._contract_field_names(current, "outputs")
+            ),
+            "removed_outputs": sorted(
+                cls._contract_field_names(current, "outputs")
+                - cls._contract_field_names(pending, "outputs")
+            ),
+        }
+
+    @staticmethod
+    def build_daily_series(
+        *,
+        day_rows: list,
+        success_day_rows: list,
+        days: int,
+        end_date,
+    ) -> dict[str, list]:
+        """把 `(workflow_id, 日期)` 的聚合行补成按天连续序列，空日补 0。
+
+        行结构为 `(日期, 计数)`；日期允许 `date` / `datetime` / ISO 字符串
+        （SQLite 的 `func.date()` 返回字符串）。
+        """
+        from datetime import date as _date
+
+        def _as_date(value):
+            if isinstance(value, datetime):
+                return value.date()
+            if isinstance(value, _date):
+                return value
+            if isinstance(value, str):
+                try:
+                    return _date.fromisoformat(value[:10])
+                except ValueError:
+                    return None
+            return None
+
+        span = max(int(days), 1)
+        start = end_date - timedelta(days=span - 1)
+        dates = [start + timedelta(days=offset) for offset in range(span)]
+        calls_map = {
+            day: int(count or 0)
+            for raw_day, count in day_rows
+            if (day := _as_date(raw_day)) is not None
+        }
+        success_map = {
+            day: int(count or 0)
+            for raw_day, count in success_day_rows
+            if (day := _as_date(raw_day)) is not None
+        }
+        return {
+            "dates": [day.strftime("%m-%d") for day in dates],
+            "calls": [calls_map.get(day, 0) for day in dates],
+            "success": [success_map.get(day, 0) for day in dates],
+        }
+
     def component_catalog(self, *, days: int = 30) -> dict[str, Any]:
-        """组件目录：契约 + 近 N 天调用量/成功率/平均耗时（30 天去留决策依据）。"""
+        """组件目录：契约 + 近 N 天调用量/成功率/平均耗时 + 最近一次调用时间
+        + 每日趋势 / 版本使用分布 / 失败构成 / 版本历史与待审契约 diff。
+
+        组件库视图用它回答「对外是否稳定、新版本能不能放行」；最近调用时间与版本
+        历史取全历史，其余统计受 days 窗口限制。
+        """
         from internal.model.workflow_component_call import WorkflowComponentCall
 
-        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=max(int(days), 1))
+        window = max(int(days), 1)
+        now = datetime.now(UTC)
+        cutoff = now.replace(tzinfo=None) - timedelta(days=window)
         workflows = (
             self.db.session.query(Workflow)
             .order_by(Workflow.updated_at.desc())
@@ -218,21 +331,123 @@ class WorkflowService(BaseService):
             .group_by(WorkflowComponentCall.workflow_id)
             .all()
         )
-        success_map = {str(row[0]): int(row[1] or 0) for row in success_rows}
-        stats = {
-            str(row[0]): {
-                "calls": int(row[1] or 0),
-                "success": success_map.get(str(row[0]), 0),
-                "avg_latency_ms": int(float(row[2] or 0)),
-            }
-            for row in stats_rows
-        }
+        last_rows = (
+            self.db.session.query(
+                WorkflowComponentCall.workflow_id,
+                func.max(WorkflowComponentCall.created_at),
+            )
+            .group_by(WorkflowComponentCall.workflow_id)
+            .all()
+        )
+        stats, last_called_map = self._merge_component_call_stats(
+            stats_rows=stats_rows,
+            success_rows=success_rows,
+            last_rows=last_rows,
+        )
+
+        # 版本使用分布（近 N 天）：按 version + status 聚合，应用层合成成功率
+        version_rows = (
+            self.db.session.query(
+                WorkflowComponentCall.workflow_id,
+                WorkflowComponentCall.version,
+                WorkflowComponentCall.status,
+                func.count(),
+            )
+            .filter(
+                WorkflowComponentCall.created_at >= cutoff,
+                WorkflowComponentCall.version.isnot(None),
+            )
+            .group_by(
+                WorkflowComponentCall.workflow_id,
+                WorkflowComponentCall.version,
+                WorkflowComponentCall.status,
+            )
+            .all()
+        )
+        version_stats_map: dict[str, dict[int, dict[str, int]]] = {}
+        for row in version_rows:
+            bucket = version_stats_map.setdefault(str(row[0]), {}).setdefault(
+                int(row[1]), {"calls": 0, "success": 0}
+            )
+            bucket["calls"] += int(row[3] or 0)
+            if str(row[2] or "") == "succeeded":
+                bucket["success"] += int(row[3] or 0)
+
+        # 失败构成（近 N 天）：错误码 → 次数，仅取失败且带错误码的记录
+        error_rows = (
+            self.db.session.query(
+                WorkflowComponentCall.workflow_id,
+                WorkflowComponentCall.error_code,
+                func.count(),
+            )
+            .filter(
+                WorkflowComponentCall.created_at >= cutoff,
+                WorkflowComponentCall.status == "failed",
+                WorkflowComponentCall.error_code != "",
+            )
+            .group_by(
+                WorkflowComponentCall.workflow_id,
+                WorkflowComponentCall.error_code,
+            )
+            .all()
+        )
+        error_stats_map: dict[str, list[dict[str, Any]]] = {}
+        for row in error_rows:
+            error_stats_map.setdefault(str(row[0]), []).append(
+                {"error_code": str(row[1] or ""), "count": int(row[2] or 0)}
+            )
+
+        # 每日趋势（近 N 天）：按工作流 + 日期聚合，空日由 build_daily_series 补 0
+        day_rows = (
+            self.db.session.query(
+                WorkflowComponentCall.workflow_id,
+                func.date(WorkflowComponentCall.created_at),
+                func.count(),
+            )
+            .filter(WorkflowComponentCall.created_at >= cutoff)
+            .group_by(
+                WorkflowComponentCall.workflow_id,
+                func.date(WorkflowComponentCall.created_at),
+            )
+            .all()
+        )
+        success_day_rows = (
+            self.db.session.query(
+                WorkflowComponentCall.workflow_id,
+                func.date(WorkflowComponentCall.created_at),
+                func.count(),
+            )
+            .filter(
+                WorkflowComponentCall.created_at >= cutoff,
+                WorkflowComponentCall.status == "succeeded",
+            )
+            .group_by(
+                WorkflowComponentCall.workflow_id,
+                func.date(WorkflowComponentCall.created_at),
+            )
+            .all()
+        )
+        day_grouped: dict[str, list] = {}
+        for row in day_rows:
+            day_grouped.setdefault(str(row[0]), []).append((row[1], row[2]))
+        success_day_grouped: dict[str, list] = {}
+        for row in success_day_rows:
+            success_day_grouped.setdefault(str(row[0]), []).append((row[1], row[2]))
+        today = now.date()
+        trend_dates = self.build_daily_series(
+            day_rows=[],
+            success_day_rows=[],
+            days=window,
+            end_date=today,
+        )["dates"]
+
         from internal.model.workflow import WorkflowVersion as _WorkflowVersion
 
+        workflow_ids = [w.id for w in workflows]
         pending_rows = (
             self.db.session.query(_WorkflowVersion)
             .filter(
-                _WorkflowVersion.workflow_id.in_([w.id for w in workflows]),
+                _WorkflowVersion.workflow_id.in_(workflow_ids),
                 _WorkflowVersion.review_status == "pending",
             )
             .order_by(_WorkflowVersion.version.desc())
@@ -240,6 +455,7 @@ class WorkflowService(BaseService):
             if workflows
             else []
         )
+        current_graph_map = {str(w.id): w.graph for w in workflows}
         pending_map: dict[str, list[dict[str, Any]]] = {}
         for row in pending_rows:
             pending_map.setdefault(str(row.workflow_id), []).append(
@@ -248,15 +464,58 @@ class WorkflowService(BaseService):
                     "version": int(row.version or 0),
                     "summary": str(row.summary or ""),
                     "created_at": row.created_at.isoformat() if row.created_at else None,
+                    "contract_diff": self.diff_component_contract(
+                        self.extract_component_contract(
+                            current_graph_map.get(str(row.workflow_id))
+                        ),
+                        self.extract_component_contract(row.graph),
+                    ),
+                }
+            )
+
+        # 版本历史（全历史，每个工作流最近 8 个版本）
+        version_records = (
+            self.db.session.query(_WorkflowVersion)
+            .filter(_WorkflowVersion.workflow_id.in_(workflow_ids))
+            .order_by(
+                _WorkflowVersion.workflow_id,
+                _WorkflowVersion.version.desc(),
+            )
+            .all()
+            if workflows
+            else []
+        )
+        version_list_map: dict[str, list[dict[str, Any]]] = {}
+        for record in version_records:
+            bucket = version_list_map.setdefault(str(record.workflow_id), [])
+            if len(bucket) >= 8:
+                continue
+            bucket.append(
+                {
+                    "id": str(record.id),
+                    "version": int(record.version or 0),
+                    "summary": str(record.summary or ""),
+                    "review_status": str(record.review_status or ""),
+                    "is_current_published": bool(record.is_current_published),
+                    "created_at": (
+                        record.created_at.isoformat() if record.created_at else None
+                    ),
                 }
             )
 
         items = []
         for workflow in workflows:
+            workflow_key = str(workflow.id)
             contract = self.extract_component_contract(workflow.graph)
-            stat = stats.get(str(workflow.id), {"calls": 0, "success": 0, "avg_latency_ms": 0})
+            stat = stats.get(workflow_key, {"calls": 0, "success": 0, "avg_latency_ms": 0})
             success_rate = (
                 round(stat["success"] / stat["calls"], 3) if stat["calls"] else 0.0
+            )
+            series = self.build_daily_series(
+                day_rows=day_grouped.get(workflow_key, []),
+                success_day_rows=success_day_grouped.get(workflow_key, []),
+                days=window,
+                end_date=today,
             )
             items.append(
                 {
@@ -271,12 +530,40 @@ class WorkflowService(BaseService):
                     "success": stat["success"],
                     "success_rate": success_rate,
                     "avg_latency_ms": stat["avg_latency_ms"],
-                    "pending_versions": pending_map.get(str(workflow.id), []),
+                    "last_called_at": (
+                        last_called_map[workflow_key].isoformat()
+                        if last_called_map.get(workflow_key) is not None
+                        else None
+                    ),
+                    "daily_calls": series["calls"],
+                    "daily_success": series["success"],
+                    "version_stats": [
+                        {
+                            "version": version,
+                            "calls": bucket["calls"],
+                            "success_rate": (
+                                round(bucket["success"] / bucket["calls"], 3)
+                                if bucket["calls"]
+                                else 0.0
+                            ),
+                        }
+                        for version, bucket in sorted(
+                            version_stats_map.get(workflow_key, {}).items()
+                        )
+                    ],
+                    "error_stats": sorted(
+                        error_stats_map.get(workflow_key, []),
+                        key=lambda row: row["count"],
+                        reverse=True,
+                    )[:5],
+                    "versions": version_list_map.get(workflow_key, []),
+                    "pending_versions": pending_map.get(workflow_key, []),
                 }
             )
         total_calls = sum(item["calls"] for item in items)
         return {
-            "days": int(days),
+            "days": window,
+            "trend_dates": trend_dates,
             "items": items,
             "totals": {
                 "components": len(items),

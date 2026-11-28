@@ -19,7 +19,7 @@ from internal.entity.conversation_entity import InvokeFrom, MessageStatus
 from internal.exception import NotFoundException, ValidateErrorException
 from internal.lib.helper import build_input_parts, build_output_payload
 from internal.lib.runtime_context import session_scope
-from internal.model import App, Conversation, Message, MessageAgentThought
+from internal.model import Account, App, Conversation, Message, MessageAgentThought, PersonaListing
 from internal.service.assistant_agent_resolver import (
     try_resolve_assistant_agent_app_id,
 )
@@ -134,6 +134,14 @@ class PublicAgentA2AService(BaseService):
 
         delegated_results = []
         for match in selected_matches:
+            persona_result = self._invoke_persona_match(
+                match=match,
+                query=normalized_query,
+                caller_account_id=caller_account_id,
+            )
+            if persona_result is not None:
+                delegated_results.append(persona_result)
+                continue
             try:
                 response = self.send_message(
                     app_id=match["app_id"],
@@ -184,6 +192,57 @@ class PublicAgentA2AService(BaseService):
                 else "未找到足够相关的公共Agent"
             ),
         }
+
+    def _invoke_persona_match(
+        self,
+        *,
+        match: dict[str, Any],
+        query: str,
+        caller_account_id: UUID,
+    ) -> dict[str, Any] | None:
+        """分身统一走 PersonaRuntimeService（按次计费 + 创作者记忆 + 质量记录）。"""
+        app_id = str(match.get("app_id") or "").strip()
+        if not app_id:
+            return None
+        try:
+            listing = (
+                self.db.session.query(PersonaListing)
+                .filter(PersonaListing.app_id == UUID(app_id))
+                .one_or_none()
+            )
+        except Exception:
+            listing = None
+        if listing is None:
+            return None
+
+        base = {
+            "app_id": app_id,
+            "name": match.get("name", ""),
+            "description": match.get("description", ""),
+            "a2a_card_url": match.get("a2a_card_url", ""),
+            "a2a_message_url": match.get("a2a_message_url", ""),
+        }
+        if listing.status != "published":
+            return {**base, "answer": "", "status": "error", "error": "分身未发布"}
+        try:
+            caller = self.db.session.query(Account).get(caller_account_id)
+            if caller is None:
+                return {**base, "answer": "", "status": "error", "error": "调用账号不存在"}
+            from app.http.module import injector
+            from internal.service.persona_runtime_service import PersonaRuntimeService
+
+            result = injector.get(PersonaRuntimeService).invoke(listing.id, caller, query)
+            return {
+                **base,
+                "answer": result.get("answer", ""),
+                "status": result.get("status", "success"),
+                "error": "",
+                "credits_charged": result.get("credits_charged", 0),
+                "listing_id": str(listing.id),
+            }
+        except Exception as exc:
+            logger.warning("小钰委派分身失败 listing=%s", listing.id, exc_info=True)
+            return {**base, "answer": "", "status": "error", "error": str(exc)}
 
     def _select_relevant_matches(
         self,
@@ -1020,6 +1079,15 @@ class PublicAgentA2AService(BaseService):
         ).one_or_none()
         if not app:
             raise NotFoundException("公共Agent不存在或未公开")
+        # 分身必须走 PersonaRuntimeService（计费/创作者记忆/质量）；对公共 A2A
+        # 直连路径 fail-closed，避免绕过计费或把创作者私有上下文暴露给外部调用。
+        persona = (
+            self.db.session.query(PersonaListing)
+            .filter(PersonaListing.app_id == app.id)
+            .one_or_none()
+        )
+        if persona is not None:
+            raise ValidateErrorException("分身请通过分身入口调用")
         return app
 
     @classmethod

@@ -116,6 +116,17 @@ def run_startup_sync_initialization() -> None:
         except Exception:
             logging.exception("启动时补齐公共 AI 功能配置失败")
 
+    # 启动时补齐分身能力包目录（只补缺失 key，不覆盖管理员编辑）
+    if os.getenv("MODE", "api") != "celery":
+        try:
+            from internal.service.persona_capability_service import PersonaCapabilityService
+
+            inserted = injector.get(PersonaCapabilityService).ensure_builtin_capabilities()
+            if inserted > 0:
+                logging.info("启动时补齐分身能力包 %d 条", inserted)
+        except Exception:
+            logging.exception("启动时补齐分身能力包失败")
+
     # 启动时补齐并同步编排 Feature Flag 默认元数据
     if os.getenv("MODE", "api") != "celery":
         try:

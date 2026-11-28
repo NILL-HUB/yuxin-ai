@@ -112,6 +112,7 @@ const menuGroups = computed(() => ([
     icon: 'M3 9l1-5h16l1 5M5 9v11h14V9M9 14h6',
     items: [
       { to: '/admin/store/public-apps', label: t('admin.adminLayout.menu.appStore'), permission: 'app:read' },
+      { to: '/admin/personas', label: t('admin.adminLayout.menu.personaManage'), permission: 'app:read' },
       { to: '/admin/store/tools', label: t('admin.adminLayout.menu.toolStore'), permission: 'tool:read' },
       { to: '/admin/store/skills', label: t('admin.adminLayout.menu.skillStore'), permission: 'skill:read' },
       { to: '/admin/store/mcp', label: t('admin.adminLayout.menu.mcpStore'), permission: 'mcp:read' },

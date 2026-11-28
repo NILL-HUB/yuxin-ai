@@ -38,11 +38,16 @@ export type MobileArtifact = {
  * 的预览按钮会空转。本组件用同一套 `FilePreviewPanel`（docx/xlsx/pptx/pdf/
  * 图片/音视频/文本）在弹窗内完成预览，下载仍走原文件地址。
  */
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppModal from '@/shared/components/AppModal.vue'
 import AppButton from '@/shared/components/AppButton.vue'
-import FilePreviewPanel from '@/shared/components/FilePreviewPanel.vue'
+
+// 文件预览面板内含 docx/xlsx/pdf/pptx 渲染库（数 MB），只在用户点「预览」时加载；
+// 移动端聊天页与组件窗口首屏不应为它付下载成本。
+const FilePreviewPanel = defineAsyncComponent(
+  () => import('@/shared/components/FilePreviewPanel.vue'),
+)
 
 const props = withDefaults(
   defineProps<{

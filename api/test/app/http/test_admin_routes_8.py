@@ -435,8 +435,8 @@ class _FakeCostStatsService:
             "total_credits": 50,
         }
 
-    def timeseries(self, *, granularity="day", start_at=None, end_at=None):
-        self.calls.append(("timeseries", granularity, start_at, end_at))
+    def timeseries(self, *, granularity="day", start_at=None, end_at=None, tz_offset_minutes=0):
+        self.calls.append(("timeseries", granularity, start_at, end_at, tz_offset_minutes))
         return {
             "granularity": granularity,
             "points": [{"timestamp": 1710000000, "total_credits": 10, "request_count": 2}],
@@ -1581,11 +1581,14 @@ class TestAdminCostStats:
             async with asgi_app.quart_app.test_client() as client:
                 resp = await client.get(
                     f"/admin/cost-stats/timeseries?account_id={uuid4()}&granularity=hour"
+                    "&tz_offset_minutes=480"
                 )
                 return resp, await resp.json
 
         resp, payload = asyncio.run(_run())
         assert resp.status_code == 200
+        # 时区偏移必须透传到 service（日/小时分桶按本地自然日对齐）
+        assert svc.calls[0][4] == 480
         assert payload["data"]["granularity"] == "hour"
         assert svc.calls[0][1] == "hour"
 

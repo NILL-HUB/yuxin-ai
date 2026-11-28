@@ -55,6 +55,7 @@ test('loadAppMode：缺失/损坏文件按默认（widget、未选择、未完�
     mode: 'widget',
     chosen: false,
     tutorialDone: false,
+    widgetPinned: true,
     widgetPosition: null,
     widgetSize: { width: 560, height: 780 },
   })
@@ -80,9 +81,26 @@ test('saveAppMode / loadAppMode：往返一致且规范化坐标', () => {
     mode: 'full',
     chosen: true,
     tutorialDone: true,
+    widgetPinned: true,
     widgetPosition: { x: 13, y: -3 },
     widgetSize: { width: 560, height: 780 },
   })
+})
+
+test('widgetPinned：默认置顶，显式关闭才取消', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-mode-'))
+  const pinnedPath = path.join(dir, 'pinned.json')
+  saveAppMode(pinnedPath, { mode: 'widget', widgetPinned: true })
+  assert.equal(loadAppMode(pinnedPath).widgetPinned, true)
+
+  const unpinnedPath = path.join(dir, 'unpinned.json')
+  saveAppMode(unpinnedPath, { mode: 'widget', widgetPinned: false })
+  assert.equal(loadAppMode(unpinnedPath).widgetPinned, false)
+
+  // 非布尔值（脏数据）按默认置顶处理
+  const dirtyPath = path.join(dir, 'dirty.json')
+  saveAppMode(dirtyPath, { mode: 'widget', widgetPinned: 'nope' })
+  assert.equal(loadAppMode(dirtyPath).widgetPinned, true)
 })
 
 test('sanitizeWidgetSize：记忆尺寸并夹在允许范围内', () => {

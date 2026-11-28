@@ -47,6 +47,7 @@ tags:
 - name: im_voice_routes
 - name: knowledge_mcp_routes
 - name: openapi_routes
+- name: persona_routes
 - name: platform_session_routes
 - name: push_routes
 - name: schedule_assistant_routes
@@ -2357,6 +2358,46 @@ paths:
           type: integer
           x-inferred-type: true
         x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/agent-evolution/run:
+    post:
+      tags:
+      - admin_routes_1
+      operationId: admin_agent_evolution_run
+      summary: 手动触发单账号的「重复任务 → App 提案/进化」扫描（每日巩固之外的补跑）
+      x-auth: admin
+      x-handler: admin_agent_evolution_run
+      x-source: app/http/admin_routes_1.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: account_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                account_id:
+                  x-type: unknown
       responses:
         '200':
           description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
@@ -10865,6 +10906,328 @@ paths:
                   properties:
                     data:
                       $ref: '#/components/schemas/PermissionResp'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/persona-capabilities:
+    get:
+      tags:
+      - persona_routes
+      operationId: admin_persona_capabilities
+      summary: admin_persona_capabilities
+      x-auth: admin
+      x-handler: admin_persona_capabilities
+      x-source: app/http/persona_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        list: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    post:
+      tags:
+      - persona_routes
+      operationId: admin_persona_capability_create
+      summary: admin_persona_capability_create
+      x-auth: admin
+      x-handler: admin_persona_capability_create
+      x-source: app/http/persona_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/persona-capabilities/{key}:
+    patch:
+      tags:
+      - persona_routes
+      operationId: admin_persona_capability_update
+      summary: admin_persona_capability_update
+      x-auth: admin
+      x-handler: admin_persona_capability_update
+      x-source: app/http/persona_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: key
+        in: path
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    delete:
+      tags:
+      - persona_routes
+      operationId: admin_persona_capability_delete
+      summary: admin_persona_capability_delete
+      x-auth: admin
+      x-handler: admin_persona_capability_delete
+      x-source: app/http/persona_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: key
+        in: path
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        deleted: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/personas:
+    get:
+      tags:
+      - persona_routes
+      operationId: admin_persona_list
+      summary: admin_persona_list
+      x-auth: admin
+      x-handler: admin_persona_list
+      x-source: app/http/persona_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: search
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: status
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        list: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/personas/config:
+    get:
+      tags:
+      - persona_routes
+      operationId: admin_persona_config_get
+      summary: admin_persona_config_get
+      x-auth: admin
+      x-handler: admin_persona_config_get
+      x-source: app/http/persona_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    patch:
+      tags:
+      - persona_routes
+      operationId: admin_persona_config_update
+      summary: admin_persona_config_update
+      x-auth: admin
+      x-handler: admin_persona_config_update
+      x-source: app/http/persona_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/personas/{persona_id}:
+    get:
+      tags:
+      - persona_routes
+      operationId: admin_persona_detail
+      summary: admin_persona_detail
+      x-auth: admin
+      x-handler: admin_persona_detail
+      x-source: app/http/persona_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/personas/{persona_id}/offline:
+    post:
+      tags:
+      - persona_routes
+      operationId: admin_persona_offline
+      summary: admin_persona_offline
+      x-auth: admin
+      x-handler: admin_persona_offline
+      x-source: app/http/persona_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/personas/{persona_id}/review:
+    post:
+      tags:
+      - persona_routes
+      operationId: admin_persona_review
+      summary: admin_persona_review
+      x-auth: admin
+      x-handler: admin_persona_review
+      x-source: app/http/persona_routes.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
         default:
           description: 业务错误（HTTP 200，code != success）
           content:
@@ -31580,6 +31943,921 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /personas:
+    get:
+      tags:
+      - persona_routes
+      operationId: persona_list_mine
+      summary: persona_list_mine
+      x-auth: user
+      x-handler: persona_list_mine
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        list: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    post:
+      tags:
+      - persona_routes
+      operationId: persona_create
+      summary: persona_create
+      x-auth: user
+      x-handler: persona_create
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/capabilities:
+    get:
+      tags:
+      - persona_routes
+      operationId: persona_capabilities
+      summary: persona_capabilities
+      x-auth: user
+      x-handler: persona_capabilities
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        list: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/config:
+    get:
+      tags:
+      - persona_routes
+      operationId: persona_config
+      summary: persona_config
+      x-auth: user
+      x-handler: persona_config
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        auto_publish_safe: {}
+                        enabled: {}
+                        max_price_credits: {}
+                        min_price_credits: {}
+                        platform_fee_percent: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/guide:
+    post:
+      tags:
+      - persona_routes
+      operationId: persona_guide
+      summary: L1 对话式创作：把创作导师问答整理成分身草稿
+      x-auth: user
+      x-handler: persona_guide
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/market:
+    get:
+      tags:
+      - persona_routes
+      operationId: persona_market
+      summary: persona_market
+      x-auth: user
+      x-handler: persona_market
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: limit
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: search
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        list: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/skill-packages:
+    get:
+      tags:
+      - persona_routes
+      operationId: persona_skill_packages
+      summary: 创作者可绑定的 Skills（平台技能 + 自己的私有技能）
+      x-auth: user
+      x-handler: persona_skill_packages
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        list: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/skills:
+    get:
+      tags:
+      - persona_routes
+      operationId: persona_skills
+      summary: persona_skills
+      x-auth: user
+      x-handler: persona_skills
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        list: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/workflows:
+    get:
+      tags:
+      - persona_routes
+      operationId: persona_workflows
+      summary: persona_workflows
+      x-auth: user
+      x-handler: persona_workflows
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        list: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/{persona_id}:
+    get:
+      tags:
+      - persona_routes
+      operationId: persona_detail
+      summary: persona_detail
+      x-auth: user
+      x-handler: persona_detail
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    patch:
+      tags:
+      - persona_routes
+      operationId: persona_update
+      summary: persona_update
+      x-auth: user
+      x-handler: persona_update
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/{persona_id}/chat:
+    post:
+      tags:
+      - persona_routes
+      operationId: persona_chat
+      summary: persona_chat
+      x-auth: user
+      x-handler: persona_chat
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/{persona_id}/offline:
+    post:
+      tags:
+      - persona_routes
+      operationId: persona_offline
+      summary: persona_offline
+      x-auth: user
+      x-handler: persona_offline
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/{persona_id}/preview:
+    post:
+      tags:
+      - persona_routes
+      operationId: persona_preview
+      summary: persona_preview
+      x-auth: user
+      x-handler: persona_preview
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/{persona_id}/rating:
+    post:
+      tags:
+      - persona_routes
+      operationId: persona_rate
+      summary: persona_rate
+      x-auth: user
+      x-handler: persona_rate
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/{persona_id}/revenue:
+    get:
+      tags:
+      - persona_routes
+      operationId: persona_revenue
+      summary: persona_revenue
+      x-auth: user
+      x-handler: persona_revenue
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/{persona_id}/rollback:
+    post:
+      tags:
+      - persona_routes
+      operationId: persona_rollback
+      summary: persona_rollback
+      x-auth: user
+      x-handler: persona_rollback
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/{persona_id}/submit:
+    post:
+      tags:
+      - persona_routes
+      operationId: persona_submit
+      summary: persona_submit
+      x-auth: user
+      x-handler: persona_submit
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        persona: {}
+                        submit: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /personas/{persona_id}/versions:
+    get:
+      tags:
+      - persona_routes
+      operationId: persona_versions
+      summary: persona_versions
+      x-auth: user
+      x-handler: persona_versions
+      x-source: app/http/persona_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: persona_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        list: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /ping:
     get:
       tags:
@@ -47134,6 +48412,10 @@ components:
           type: object
         executor_type:
           type: string
+        owner_account_id:
+          type: string
+        is_personal:
+          type: boolean
         tool_count:
           type: integer
         tools:

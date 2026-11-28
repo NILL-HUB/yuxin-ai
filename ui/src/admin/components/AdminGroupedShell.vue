@@ -86,6 +86,7 @@ const onSearchInput = (event: Event) => {
             :key="result.key"
             type="button"
             class="ags-nav-item ags-nav-item--result"
+            @click="emit('select', result.key)"
           >
             <span>{{ result.label }}</span>
           </button>

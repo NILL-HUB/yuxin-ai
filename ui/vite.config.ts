@@ -135,6 +135,28 @@ export default defineConfig(({ mode }) => {
         return html.replace(/%APP_TITLE%/g, appTitle)
       },
     },
+    {
+      // 构建清单：每个 chunk 真实包含的 node_modules 模块列表。
+      // 首屏分包守门脚本（scripts/check-first-screen-bundles.mjs）据此判断
+      // 「首屏/某页面打开时是否加载了 monaco / 文档预览 / 图表等重库」——
+      // 不做内容字符串猜测（动态 import 的字符串会造成误报）。
+      name: 'emit-chunk-modules',
+      generateBundle(_options, bundle) {
+        const report = {}
+        for (const [fileName, chunk] of Object.entries(bundle)) {
+          if (chunk.type !== 'chunk') continue
+          const modules = Object.keys(chunk.modules || {}).filter((id) =>
+            id.includes('node_modules'),
+          )
+          if (modules.length) report[fileName] = modules
+        }
+        this.emitFile({
+          type: 'asset',
+          fileName: '.vite/chunk-modules.json',
+          source: JSON.stringify(report),
+        })
+      },
+    },
   ],
   resolve: {
     // 数组形式保证顺序：先匹配 @/admin（桌面裁剪），再落到通用的 @ → src
@@ -142,11 +164,9 @@ export default defineConfig(({ mode }) => {
   },
   build: {
     outDir: isDesktopBuild ? 'dist-desktop' : 'dist',
-    modulePreload: {
-      resolveDependencies(_filename, dependencies) {
-        return dependencies.filter((dependency) => !dependency.includes('vendor-monaco'))
-      },
-    },
+    // 输出构建清单：首屏分包守门脚本（scripts/check-first-screen-bundles.mjs）
+    // 依赖 manifest 的模块级静态/动态依赖边，避免用正则猜 chunk 内容导致误报。
+    manifest: true,
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -182,9 +202,20 @@ export default defineConfig(({ mode }) => {
             return 'vendor-vueflow'
           }
 
-          if (id.includes('monaco-editor') || id.includes('@guolao/vue-monaco-editor')) {
-            return 'vendor-monaco'
-          }
+          // Monaco 编辑器同 mermaid：**不要**命名 chunk。命名 chunk 会被 Rollup 当成共享块，
+          // 把 vue 符号提升进来，首屏 chunk（theme/router）随之静态 import 它。
+          // 2026-11-27 实测：命名 vendor-monaco 导致首页多下载 monaco JS 1.05MB(gzip)。
+          // 返回 undefined 交给默认分包：只有真正打开编辑器（懒加载）才请求。
+          if (id.includes('monaco-editor')) return undefined
+
+          // 文档预览重库（docx/xlsx/pdf/pptx，自带 docx-preview/SheetJS/pdf.js）：
+          // 只被 FilePreviewPanel（懒加载的工作台/移动端预览）引用。此前兜底进 vendor，
+          // 而 vendor 同时含首屏必需库 → 整个 vendor 被迫首屏加载（含数 MB 文档预览代码）。
+          // 返回 undefined 交给默认分包，随文件预览按需加载。
+          if (id.includes('@vue-office/')) return undefined
+
+          // 流程图布局引擎：只被工作流/应用编辑器（懒加载路由）使用。
+          if (id.includes('/node_modules/dagre/')) return undefined
 
           if (id.includes('echarts') || id.includes('vue-echarts')) {
             return 'vendor-echarts'

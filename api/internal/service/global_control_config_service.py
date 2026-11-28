@@ -11,6 +11,7 @@ admin「系统配置 → 全局控制配置」页面的数据源，承载系统�
 - ``routing_confidence``：路由决策置信度门控阈值（阈值 ≤ 0 表示不门控）
 - ``context_compression``：工具结果压缩（默认启用；长 JSON/日志结构化压缩 + 超长截断）
 - ``tool_selector``：工具选择器向量召回（开关 + top_k；embedding 不可用时自动回退全量候选）
+- ``site_filing``：站点备案信息（ICP 备案 / 公网安备的标签、编号与链接，用户端页脚展示）
 
 与 desktop_client_config（桌面客户端连接）同款单行模式；字段白名单校验，
 未在默认配置中登记的 key 不入库。
@@ -18,6 +19,7 @@ admin「系统配置 → 全局控制配置」页面的数据源，承载系统�
 from __future__ import annotations
 
 import logging
+import re
 
 from internal.extension.database_extension import db
 from internal.model.global_control_config import GlobalControlConfig
@@ -53,6 +55,18 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "strict_audit": True,
     },
     "vision_fallback": {"provider": "", "model": ""},
+    # 站点备案信息（用户端页脚展示）：label 与编号分开存，链接可改。
+    # 默认值为当前线上备案；管理员在「全局控制配置 → 站点备案」维护。
+    "site_filing": {
+        "icp_label": "赣ICP备",
+        "icp_number": "2024039481",
+        "icp_url": "https://beian.miit.gov.cn",
+        "public_security_label": "桂公网安备",
+        "public_security_number": "45010202000868",
+        "public_security_url": (
+            "http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=45010202000868"
+        ),
+    },
     "model_key_pool": {"failure_threshold": 3, "cooldown_seconds": 300},
     # 运行时限额与调度：Agent 事件监听 / 审批等待 / 纠偏时效 / 僵尸任务判定 / 调度时区。
     # 这些参数原为 env-only（AGENT_LISTEN_TIMEOUT_SECONDS / TOOL_CONFIRMATION_WAIT_SECONDS /
@@ -211,6 +225,16 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "agent_thought_prompt_days": 7,
         "agent_thought_days": 90,
     },
+    # 合伙人分身（内部市场）：开关、自动审核、平台抽成与价格指导区间。
+    "persona": {
+        "enabled": True,
+        "auto_publish_safe": True,
+        "platform_fee_percent": 20,
+        "min_price_credits": 1,
+        "max_price_credits": 50,
+        "cold_start_calls": 10,
+        "max_calls_per_day": 100,
+    },
 }
 
 # 各 section 字段类型约束（admin 更新时校验）
@@ -234,7 +258,24 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "strict_audit": bool,
     },
     "vision_fallback": {"provider": str, "model": str},
+    "site_filing": {
+        "icp_label": str,
+        "icp_number": str,
+        "icp_url": str,
+        "public_security_label": str,
+        "public_security_number": str,
+        "public_security_url": str,
+    },
     "model_key_pool": {"failure_threshold": int, "cooldown_seconds": int},
+    "persona": {
+        "enabled": bool,
+        "auto_publish_safe": bool,
+        "platform_fee_percent": int,
+        "min_price_credits": int,
+        "max_price_credits": int,
+        "cold_start_calls": int,
+        "max_calls_per_day": int,
+    },
     "runtime_limits": {
         "agent_listen_timeout_seconds": int,
         "agent_max_iterations": int,
@@ -356,6 +397,11 @@ _ZERO_ALLOWED_FIELDS: dict[str, set[str]] = {
         "segment_close_max_age_hours",
         "rotation_max_turns",
         "rotation_idle_hours",
+    },
+    "persona": {
+        "min_price_credits",
+        "cold_start_calls",
+        "max_calls_per_day",
     },
 }
 
@@ -658,6 +704,17 @@ class GlobalControlConfigService:
                 if not isinstance(value, str):
                     raise ValueError(f"{key} 必须是字符串")
                 cfg[key] = str(value).strip()
+
+        if section == "site_filing":
+            # 备案编号与链接会直接渲染成用户端页脚 <a href>：只允许安全字符与 http(s) 链接
+            for key in ("icp_number", "public_security_number"):
+                number = str(cfg.get(key) or "")
+                if number and not re.fullmatch(r"[0-9A-Za-z\-]{4,32}", number):
+                    raise ValueError(f"{key} 格式不正确（4-32 位数字/字母/短横线）")
+            for key in ("icp_url", "public_security_url"):
+                url = str(cfg.get(key) or "")
+                if url and not re.match(r"^https?://", url, re.I):
+                    raise ValueError(f"{key} 必须是 http(s) 链接")
 
         if section == "image_request_policy" and cfg["policy"] not in _POLICY_OPTIONS:
             raise ValueError(f"图像请求策略仅支持: {'/'.join(sorted(_POLICY_OPTIONS))}")

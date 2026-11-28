@@ -195,3 +195,25 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 验收要求：Markdown 能力不能只靠 jsdom 单测——浏览器构建存在 CJS/ESM interop 差异（历史 P0：`@vscode/markdown-it-katex` 在浏览器里拿到模块对象，`md.use` 抛错导致全站 Markdown 空白，而 Node 单测全绿）。新增/升级插件后必须用真实浏览器验证：任务列表 checkbox、脚注、定义列表、`$E=mc^2$`/`$$...$$`、Mermaid SVG、相对图片、代码块复制、暗色 `.hljs`。
 
 新增回显点时按此表选组件；新增 Markdown 能力必须收敛到 `useMarkdownRenderer` 单一入口并补能力测试与真实浏览器验收，不得在页面内各写一套。
+
+## 十、首屏分包与按需加载（强制）
+
+**规则**：
+
+1. **懒加载大库不得命名 manualChunks**：`manualChunks` 返回命名 chunk 会让 Rollup 把它当共享块，把公共符号（vue 等）提升进去，首屏 chunk 反而静态 import 它。monaco、mermaid 等必须 `return undefined` 交给默认分包（`ui/vite.config.ts` 内有注释与事故记录）。
+2. **只被懒加载页面/交互使用的重库不得进入兜底 `vendor`**：兜底 vendor 同时含首屏必需库，任何被打进 vendor 的懒加载库都会被首屏一并下载（2026-11-27 实测：`@vue-office/*` 把 vendor 撑到 1.9MB(gzip)）。重库列在 `manualChunks` 里显式 `return undefined`。
+3. **交互触发的重组件必须异步**：文件预览（docx/xlsx/pdf/pptx）、代码编辑器（monaco）、流程图布局（elk/dagre）、mermaid 等，页面通过 `defineAsyncComponent` / `await import()` 延后到真正使用时加载；四个文档渲染库还要按扩展名分别异步（预览 docx 不下载 pdf/xlsx/pptx）。
+4. **首屏预算**：首屏（entry + 静态 imports）JS ≤ **1200KB(gzip)**，且不得含上述重库。
+
+**守门（构建即拦截）**：`ui/scripts/check-first-screen-bundles.mjs`
+
+- 数据来源：`vite.config.ts` 的 `emit-chunk-modules` 插件输出每个 chunk 真实包含的 node_modules 模块 + Rollup manifest 的静态/动态依赖边（**不做内容字符串猜测**，避免动态 import 字符串误报）。
+- 检查项：首屏静态闭包无重库、首屏 gzip 体积、所有动态入口（页面/懒加载组件）的静态闭包不得含「只应按需」的重库；monaco 仅允许脚本内白名单的编辑器页面，echarts/cytoscape 作为图表/图谱页面预期项只提示不失败。
+- 接入：`npm run build` 的 `postbuild`、`npm run build:desktop` 的 `postbuild:desktop` 自动执行；也可手动 `npm run check:bundles`。失败时按输出修复，**不得调高阈值或删除规则来放行**。
+- 2026-11-27 修复后实测：Web 首屏 **851KB(gzip)** / 22 chunks（修复前 3.7MB）；桌面构建首屏 815KB(gzip)。
+
+## 十一、路由跳转引用（强制）
+
+- **`name` 必须已定义**：所有 `router-link :to`、`router.push/replace/resolve` 的 `name` 必须在 `src/router/index.ts` 定义。指向不存在的路由名会在**渲染期**抛 `No match for ...`，直接中断整棵组件树——表现为「内容区白屏、侧边菜单还在」。2026-11-27 事故：管理端应用详情页的 `PresetPromptTextarea` 写死 `space-apps-prompt-compare`（该路由名从未定义），点开应用详情即白屏。
+- **跨端组件用对 realm 的 name**：管理端组件禁止引用 `space-*`（用户端）路由；共享组件（`shared/`）如确需跨端跳转，必须按 `isAdminRoute(route.path, route.meta)` 分支到对应 realm 的路由名。工作流编辑器仅在管理端可用，其「创建工具」统一指向 `admin-tools`。
+- **守卫**：`src/router/__tests__/route-names.spec.ts` 静态扫描全仓 `name: 'kebab-case'` 引用，未定义或管理端引用 `space-*` 直接失败；非路由的 kebab 值（如技能 `source_key` 示例 `my-skill-v1`）集中在测试的 `NON_ROUTE_NAMES` 白名单维护。新增/重命名路由时必须同步跑该测试。

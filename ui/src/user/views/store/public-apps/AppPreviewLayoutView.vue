@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import { forkPublicApp, getPublicAppDetail, type PublicApp } from '@/shared/services/public-app'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -11,6 +11,7 @@ import { useCredentialStore } from '@/shared/stores/credential'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
 
 const route = useRoute()
+const router = useRouter()
 const credentialStore = useCredentialStore()
 const { t } = useI18n()
 const loading = ref(false)
@@ -84,13 +85,16 @@ const app = ref<PreviewApp>({
   created_at: 0,
   draft_updated_at: 0,
 })
-
-// 加载公共应用详情
+
+
+// 加载公共应用详情
+
 const loadApp = async () => {
   try {
     loading.value = true
     const res = await getPublicAppDetail(String(route.params?.app_id))
-    // 将 draft_app_config 数据合并到 app 对象中，这样 DetailView 可以直接使用
+    // 将 draft_app_config 数据合并到 app 对象中，这样 DetailView 可以直接使用
+
     app.value = {
       ...res.data,
       // 添加 draft_updated_at 字段，用于显示"已自动保存"时间
@@ -110,6 +114,11 @@ const loadApp = async () => {
   }
 }
 
+const usePersona = () => {
+  if (!app.value?.persona_id) return
+  router.push({ path: '/personas/market', query: { persona_id: app.value.persona_id } })
+}
+
 const handleFork = async () => {
   if (!isLoggedIn.value) {
     openLoginModal()
@@ -127,7 +136,8 @@ const handleFork = async () => {
     forking.value = false
   }
 }
-
+
+
 watch(
   () => app.value.icon,
   (icon) => {
@@ -147,7 +157,8 @@ watch(
   },
   { immediate: true },
 )
-
+
+
 onMounted(async () => await loadApp())
 
 watch(
@@ -164,23 +175,40 @@ watch(
 <template>
   <!-- 外层容器 -->
   <div class="flex flex-1 min-h-0 w-full flex-col overflow-hidden">
-    <!-- 顶部导航 -->
-    <div
-      class="h-[77px] shrink-0 bg-surface-2 p-4 flex items-center justify-between relative border-b border-border-c"
-    >
-      <!-- 左侧应用信息 -->
-      <div class="flex items-center gap-2">
-        <!-- 回退按钮 -->
-        <router-link :to="{ name: 'store-public-apps-list' }">
-          <a-button size="mini">
-            <template #icon>
-              <icon-left />
-            </template>
-          </a-button>
-        </router-link>
-        <!-- 应用容器 -->
-        <div class="flex items-center gap-3">
-          <!-- 应用图标 -->
+    <!-- 顶部导航 -->
+
+    <div
+
+      class="h-[77px] shrink-0 bg-surface-2 p-4 flex items-center justify-between relative border-b border-border-c"
+
+    >
+
+      <!-- 左侧应用信息 -->
+
+      <div class="flex items-center gap-2">
+
+        <!-- 回退按钮 -->
+
+        <router-link :to="{ name: 'store-public-apps-list' }">
+
+          <a-button size="mini">
+
+            <template #icon>
+
+              <icon-left />
+
+            </template>
+
+          </a-button>
+
+        </router-link>
+
+        <!-- 应用容器 -->
+
+        <div class="flex items-center gap-3">
+
+          <!-- 应用图标 -->
+
           <div class="h-10 w-10 overflow-hidden rounded-lg bg-surface-2 flex items-center justify-center">
               <img
                 v-if="appIconSrc"
@@ -191,19 +219,28 @@ watch(
               />
             <icon-apps v-else />
           </div>
-          <!-- 应用信息 -->
-          <div class="flex flex-col justify-between h-[40px]">
-            <a-skeleton-line v-if="loading" :widths="[100]" />
+          <!-- 应用信息 -->
+
+          <div class="flex flex-col justify-between h-[40px]">
+
+            <a-skeleton-line v-if="loading" :widths="[100]" />
+
             <div v-else class="flex items-center gap-2">
               <div class="text-text-2 font-bold">{{ app.name }}</div>
               <a-tag color="arcoblue" size="small">{{ t('publicApps.preview.usageOnly') }}</a-tag>
             </div>
-            <div v-if="loading" class="flex items-center gap-2">
-              <a-skeleton-line :widths="[60]" :line-height="18" />
-              <a-skeleton-line :widths="[60]" :line-height="18" />
-              <a-skeleton-line :widths="[60]" :line-height="18" />
-            </div>
-            <div v-else class="flex items-center gap-2">
+            <div v-if="loading" class="flex items-center gap-2">
+
+              <a-skeleton-line :widths="[60]" :line-height="18" />
+
+              <a-skeleton-line :widths="[60]" :line-height="18" />
+
+              <a-skeleton-line :widths="[60]" :line-height="18" />
+
+            </div>
+
+            <div v-else class="flex items-center gap-2">
+
               <div class="h-5 w-5 overflow-hidden rounded-full bg-surface-2 flex items-center justify-center">
                 <img
                   v-if="creatorAvatarSrc"
@@ -221,13 +258,23 @@ watch(
                 {{ t('publicApps.preview.publishedAt', { time: formatTimestampShort(app.published_at) }) }}
               </a-tag>
             </div>
-          </div>
-        </div>
+          </div>
+
+        </div>
+
       </div>
 
       <!-- 添加到我的应用 -->
       <a-button
-        v-if="isLoggedIn"
+        v-if="isLoggedIn && app.is_persona"
+        type="primary"
+        size="small"
+        @click="usePersona"
+      >
+        {{ t('publicApps.preview.usePersona') }}
+      </a-button>
+      <a-button
+        v-else-if="isLoggedIn"
         type="primary"
         size="small"
         :loading="forking"
@@ -243,5 +290,7 @@ watch(
     </div>
   </div>
 </template>
-
-<style scoped></style>
+
+
+<style scoped></style>
+

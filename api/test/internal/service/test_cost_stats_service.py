@@ -152,6 +152,35 @@ def test_timeseries_returns_points():
     assert result["points"][0]["request_count"] == 2
 
 
+def test_timeseries_offsets_buckets_to_local_timezone():
+    """日/小时分桶按时区偏移对齐：返回的桶时间要减回偏移（本地日 00:00 的 UTC epoch）。"""
+    service = _make_service()
+    rows = [
+        SimpleNamespace(
+            ts=datetime(2026, 7, 1, 0, 0, 0),
+            total_credits=100,
+            request_count=2,
+        ),
+    ]
+    service.db.session.query.return_value = _mock_query_result(rows)
+    service.db.session.query.return_value.filter.return_value = service.db.session.query.return_value
+    service.db.session.query.return_value.group_by.return_value = service.db.session.query.return_value
+    service.db.session.query.return_value.order_by.return_value = service.db.session.query.return_value
+
+    base = service.timeseries(granularity="day")["points"][0]["timestamp"]
+    shifted = service.timeseries(granularity="day", tz_offset_minutes=480)["points"][0]["timestamp"]
+
+    assert base - shifted == 480 * 60
+
+
+def test_normalize_tz_offset_clamps_to_real_timezones():
+    assert CostStatsService._normalize_tz_offset(480) == 480
+    assert CostStatsService._normalize_tz_offset(-300) == -300
+    assert CostStatsService._normalize_tz_offset(9999) == 14 * 60
+    assert CostStatsService._normalize_tz_offset(-9999) == -12 * 60
+    assert CostStatsService._normalize_tz_offset("bad") == 0
+
+
 def test_by_dimension_rejects_unknown_dimension():
     """未声明的维度必须 400（ValueError），禁止静默回退 account_id。"""
     import pytest

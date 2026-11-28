@@ -47,10 +47,6 @@ export default {
   appMissing: 'No app linked yet (proposal rejected or app deleted)',
   neverEvolved: 'Not evolved yet',
   categoryFallback: 'Uncategorized',
-  timeJustNow: 'just now',
-  timeMinutes: '{n} min ago',
-  timeHours: '{n} h ago',
-  timeDays: '{n} d ago',
   tabs: {
     app: 'App evolution',
     tool: 'Tool evolution',

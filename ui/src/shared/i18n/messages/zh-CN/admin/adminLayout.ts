@@ -18,6 +18,7 @@ export default  {
         skills: 'Skills管理',
         resourceOps: '资源运营',
         appStore: '应用商店',
+        personaManage: '分身管理',
         toolStore: '工具商店',
         skillStore: '技能商店',
         mcpStore: 'MCP商店',

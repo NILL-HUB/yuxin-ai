@@ -1092,7 +1092,8 @@ class TestAssistantAgentService:
         )
 
         assert calls == [("客服助手", "面向工单场景自动答疑", account_id)]
-        assert "应用名称: 客服助手" in result
+        assert "名称: 客服助手" in result
+        assert "我的分身" in result
 
     def test_build_assistant_runtime_tools_should_not_prebound_on_demand_tools(
         self, monkeypatch

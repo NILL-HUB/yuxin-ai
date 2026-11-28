@@ -3,11 +3,10 @@ import type { AgentEvolutionItem } from '@/shared/services/admin-agent-evolution
 import {
   matchesEvolutionFilter,
   matchesEvolutionQuery,
-  parseNaiveUtcMs,
-  relativeTimeParts,
   resolveRateOf,
   summarizeEvolution,
 } from '../agent-evolution-format'
+import { parseNaiveUtcMs, relativePartsFromIso as relativeTimeParts } from '../relative-time'
 
 const makeItem = (overrides: Partial<AgentEvolutionItem> = {}): AgentEvolutionItem => ({
   signature: '帮我剪一条 30 秒的短视频',

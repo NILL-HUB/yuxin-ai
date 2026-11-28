@@ -37,6 +37,10 @@ const openLoginModal = () => {
   redirectToLogin()
 }
 
+const usePersona = (app: PublicApp) => {
+  router.push({ path: '/personas/market', query: { persona_id: app.persona_id || '' } })
+}
+
 const handleFork = async (app: PublicApp, event: Event) => {
   event.stopPropagation()
   if (!isLoggedIn.value) {
@@ -203,12 +207,18 @@ onMounted(() => {
                       <a-tag v-if="getExtraTagCount(app.tags) > 0" size="small" class="cursor-help" :title="getExtraTagNames(app.tags).join(', ')">
                         +{{ getExtraTagCount(app.tags) }}
                       </a-tag>
+                      <a-tag v-if="app.is_persona" size="small" color="arcoblue">
+                        {{ t('publicApps.list.personaTag') }}
+                      </a-tag>
                     </div>
                   </div>
                 </div>
 
                 <!-- 应用描述 -->
                 <resource-card-description :text="app.description" />
+                <div v-if="app.is_persona" class="mt-2 text-[11px] font-medium text-brand-text">
+                  {{ app.price_credits ? t('persona.price', { price: app.price_credits }) : t('persona.free') }}
+                </div>
               </button>
 
               <!-- 发布者与操作 -->
@@ -218,6 +228,15 @@ onMounted(() => {
                   {{ app.creator_name }} · {{ t('publicApps.list.publishedAt', { time: formatTimestampShort(app.published_at) }) }}
                 </div>
                 <a-button
+                  v-if="app.is_persona"
+                  size="mini"
+                  type="primary"
+                  @click.stop="usePersona(app)"
+                >
+                  {{ t('publicApps.list.usePersona') }}
+                </a-button>
+                <a-button
+                  v-else
                   size="mini"
                   :loading="forkingAppId === app.id"
                   :disabled="Boolean(app.is_forked)"
