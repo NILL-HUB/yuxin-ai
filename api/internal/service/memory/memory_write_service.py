@@ -210,7 +210,11 @@ class MemoryWriteService:
         captions: list[str] = []
         if image_urls:
             try:
-                for url, detail in zip(image_urls, media.captions(image_urls)):
+                # 等长占位：失败图片返回空串，避免 zip 把后续描述错挂到前一张 URL
+                details = media.captions(image_urls, keep_placeholders=True)
+                for url, detail in zip(image_urls, details):
+                    if not detail:
+                        continue
                     media_assets.append(
                         {
                             "id": str(uuid4()),
@@ -300,25 +304,33 @@ class MemoryWriteService:
 
         result = self.write_from_event(event, allow_long_term=allow_long_term)
         # 媒体资产单独落库（原文保真层）：记忆正文只有摘要，细节按需读取。
+        # 只在记忆真的落了投影时保存：拒绝/跳过/图写入失败时存资产会产生
+        # 「没记住但还能被 media_memory_read 读出来」的孤儿（2026-11-28 审计）。
         if media_assets:
-            try:
-                from app.http.module import injector
-                from internal.service.memory.media_memory_service import (
-                    MediaMemoryService,
+            projection_id = ""
+            if isinstance(result, dict):
+                projection_id = str(
+                    result.get("vector_id") or result.get("projection_id") or ""
                 )
-
-                projection_id = ""
-                if isinstance(result, dict):
-                    projection_id = str(
-                        result.get("vector_id") or result.get("projection_id") or ""
+            if not projection_id:
+                logger.info(
+                    "记忆未落投影（status=%s），跳过媒体资产落库",
+                    (result or {}).get("status") if isinstance(result, dict) else "",
+                )
+            else:
+                try:
+                    from app.http.module import injector
+                    from internal.service.memory.media_memory_service import (
+                        MediaMemoryService,
                     )
-                injector.get(MediaMemoryService).save_assets(
-                    owner_key=MemoryOwnerKey.for_user(account.id),
-                    memory_id=projection_id or None,
-                    assets=media_assets,
-                )
-            except Exception:
-                logger.warning("媒体资产落库失败（记忆摘要仍已写入）", exc_info=True)
+
+                    injector.get(MediaMemoryService).save_assets(
+                        owner_key=MemoryOwnerKey.for_user(account.id),
+                        memory_id=projection_id,
+                        assets=media_assets,
+                    )
+                except Exception:
+                    logger.warning("媒体资产落库失败（记忆摘要仍已写入）", exc_info=True)
         return result
 
     def write_admin_conversation(

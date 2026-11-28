@@ -1412,6 +1412,19 @@ def purge_memory(snapshot: dict[str, Any]) -> None:
         if row is None and main_data.get("id") is not None:
             row = _memory_row(main_data["id"])
         if row is not None:
+            # 媒体资产（图片详细描述/音频全文/视频时间轴）随记忆一起销毁，
+            # 否则留存期到期后仍能被 media_memory_read 读出来。
+            try:
+                from sqlalchemy import text as _text
+
+                db.session.execute(
+                    _text("DELETE FROM memory_media_asset WHERE memory_id = :mid"),
+                    {"mid": str(row.id)},
+                )
+            except Exception:
+                logger.warning(
+                    "销毁记忆媒体资产失败 memory=%s", graph_id, exc_info=True
+                )
             db.session.delete(row)
     except Exception:
         logger.warning("销毁记忆 user_memory 行失败 memory=%s", graph_id, exc_info=True)

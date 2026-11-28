@@ -458,9 +458,9 @@ class WriteTimeConflictResolver:
             ).consume()
 
         # 3. 键值互补联动：PG 投影行同步置为 non-active（向量召回不再命中）
-        self._deactivate_projection_row(old_node_id)
+        self._deactivate_projection_row(old_node_id, status="superseded")
 
-    def _deactivate_projection_row(self, node_id: str) -> None:
+    def _deactivate_projection_row(self, node_id: str, status: str = "deprecated") -> None:
         """将图节点对应的 PG 投影行状态置为非 active。
 
         键值互补不变式：图节点被标记失效（superseded/deprecated/t_invalidated）
@@ -471,16 +471,15 @@ class WriteTimeConflictResolver:
             node_id: 图节点 id（= user_memory.embedding_node_id）
         """
         try:
-            from internal.context import current_app
-
-            db = current_app.extensions.get("database")
-            if db is None:
-                return
+            # 2026-11-28 审计 P0：运行时 extensions 只注册了 `sqlalchemy`，
+            # `extensions["database"]` 恒为 None → PG 联动从未执行，被取代的
+            # 旧记忆仍被向量召回。这里直接用 extension 里的 db（单一来源）。
+            from internal.extension.database_extension import db
             from sqlalchemy import text as _text
 
             db.session.execute(
                 _text(
-                    "UPDATE user_memory SET status = 'deprecated', "
+                    "UPDATE user_memory SET status = :status, "
                     "metadata = jsonb_set(coalesce(metadata, '{}'::jsonb), "
                     "'{valid_to}', to_jsonb(CAST(:valid_to AS text))), "
                     "updated_at = CURRENT_TIMESTAMP(0) "
@@ -488,6 +487,7 @@ class WriteTimeConflictResolver:
                 ),
                 {
                     "node_id": node_id,
+                    "status": str(status or "deprecated"),
                     "valid_to": datetime.now(UTC).isoformat(),
                 },
             )
@@ -524,7 +524,7 @@ class WriteTimeConflictResolver:
             ).consume()
 
         # 键值互补联动：PG 投影行同步置为非 active
-        self._deactivate_projection_row(node_id)
+        self._deactivate_projection_row(node_id, status="deprecated")
 
     # ----------------------------------------------------------
     # 降级检查

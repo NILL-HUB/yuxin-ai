@@ -791,6 +791,14 @@ class MemoryGovernor:
             if target is None:
                 target = self._lookup_memory_row_by_id(memory_id)
             if target is not None:
+                # 媒体资产随记忆一起删：资产含图片完整描述/音频全文/视频时间轴，
+                # 不删则「删除记忆」可被 media_memory_read 绕过（2026-11-28 审计 P1）。
+                from sqlalchemy import text as _text
+
+                db.session.execute(
+                    _text("DELETE FROM memory_media_asset WHERE memory_id = :mid"),
+                    {"mid": str(target.id)},
+                )
                 db.session.delete(target)
                 db.session.commit()
         except Exception:

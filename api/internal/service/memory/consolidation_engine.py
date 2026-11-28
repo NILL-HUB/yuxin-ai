@@ -1040,7 +1040,9 @@ class ConsolidationEngine:
             if not node_id:
                 continue
             archived += self._archive_aggregate_members(
-                owner_key, [m["id"] for m in members]
+                owner_key,
+                [m["id"] for m in members],
+                [str(m.get("node_id") or "") for m in members],
             )
             aggregated += 1
 
@@ -1211,7 +1213,12 @@ class ConsolidationEngine:
             logger.warning("_phase_topic_aggregate: 持久化聚合体失败", exc_info=True)
             return None
 
-    def _archive_aggregate_members(self, owner_key: str, member_ids: list[str]) -> int:
+    def _archive_aggregate_members(
+        self,
+        owner_key: str,
+        member_ids: list[str],
+        node_ids: list[str] | None = None,
+    ) -> int:
         """把原条目置为 `aggregated`（常规召回排除，证据保留）。
 
         **PG 与图两侧都要改**：BM25 / 图扩展 / Community 展开读的是 Neo4j 节点
@@ -1237,8 +1244,11 @@ class ConsolidationEngine:
             db.session.commit()
 
             # 图侧同步：否则 BM25/图扩展/Community 仍能召回已归档流水。
+            # 注意 PG 用 user_memory.id、图用 embedding_node_id（两套 id 不同，
+            # 2026-11-28 审计：此前统一传 m["id"] 导致图侧命中 0）。
+            graph_ids = [item for item in (node_ids or []) if item]
             driver = self._driver or self._get_driver()
-            if driver is not None:
+            if driver is not None and graph_ids:
                 node_where = owner.neo4j_filter_condition("n")
                 try:
                     with driver.session() as session:
@@ -1251,7 +1261,7 @@ class ConsolidationEngine:
                                 n.aggregated_at = $now
                             """,
                             {
-                                "ids": member_ids,
+                                "ids": graph_ids,
                                 "now": datetime.now(UTC).isoformat(),
                             },
                         )

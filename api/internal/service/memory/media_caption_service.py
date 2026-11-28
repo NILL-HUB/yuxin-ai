@@ -81,7 +81,11 @@ VIDEO_SUMMARY_PROMPT = (
 class MediaCaptionService:
     """把图片转成简短文本描述（同步，供 Celery 记忆写入任务调用）。"""
 
-    def captions(self, image_urls: list[str] | None) -> list[str]:
+    def captions(
+        self, image_urls: list[str] | None, *, keep_placeholders: bool = False
+    ) -> list[str]:
+        """图片 → 完整描述。``keep_placeholders`` 时与输入等长（失败空串），
+        供写入端按下标配对 URL，避免 zip 把后续描述错挂到前一张图。"""
         urls = [str(url or "").strip() for url in (image_urls or [])]
         urls = [url for url in urls if url][:MAX_IMAGES]
         if not urls:
@@ -101,10 +105,14 @@ class MediaCaptionService:
                 text = " ".join(text.split())[:MAX_CAPTION_CHARS]
                 if text:
                     results.append(text)
+                elif keep_placeholders:
+                    results.append("")
             except Exception:
                 logger.warning(
                     "图片记忆 caption 失败（跳过该图）url=%s", url[:120], exc_info=True
                 )
+                if keep_placeholders:
+                    results.append("")
         return results
 
     def transcribe(self, audio_urls: list[str] | None) -> list[str]:

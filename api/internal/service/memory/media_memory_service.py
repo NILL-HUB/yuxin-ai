@@ -68,24 +68,26 @@ class MediaMemoryService:
         for asset in assets or []:
             asset_id = str(asset.get("id") or uuid4())
             try:
-                row = MemoryMediaAsset(
-                    id=asset_id,
-                    **owner_columns,
-                    memory_id=str(memory_id) if memory_id else None,
-                    kind=str(asset.get("kind") or "image"),
-                    url=str(asset.get("url") or ""),
-                    duration_sec=float(asset["duration"]) if asset.get("duration") else None,
-                    summary=str(asset.get("summary") or ""),
-                    detail_text=str(asset.get("detail_text") or ""),
-                    transcript=str(asset.get("transcript") or ""),
-                    timeline=list(asset.get("timeline") or []),
-                )
-                self.db.session.add(row)
-                self.db.session.flush()
+                # SAVEPOINT 隔离：单条失败不连带回滚同批已成功的资产
+                # （2026-11-28 审计：此前 rollback 会把前序 flush 的行丢光）。
+                with self.db.session.begin_nested():
+                    row = MemoryMediaAsset(
+                        id=asset_id,
+                        **owner_columns,
+                        memory_id=str(memory_id) if memory_id else None,
+                        kind=str(asset.get("kind") or "image"),
+                        url=str(asset.get("url") or ""),
+                        duration_sec=float(asset["duration"]) if asset.get("duration") else None,
+                        summary=str(asset.get("summary") or ""),
+                        detail_text=str(asset.get("detail_text") or ""),
+                        transcript=str(asset.get("transcript") or ""),
+                        timeline=list(asset.get("timeline") or []),
+                    )
+                    self.db.session.add(row)
+                    self.db.session.flush()
                 saved.append(asset_id)
             except Exception:
                 logger.warning("媒体资产落库失败（跳过该条）", exc_info=True)
-                self.db.session.rollback()
         try:
             self.db.session.commit()
         except Exception:
@@ -108,6 +110,22 @@ class MediaMemoryService:
         asset = self._locate(owner_key, media_id=media_id, query=query)
         if asset is None:
             return {"found": False, "error": "未找到匹配的媒体资产"}
+
+        # 源记忆已删除/失效时不可读：否则「删除记忆」会被资产读取绕过
+        # （2026-11-28 审计 P1：软删/硬删/GDPR 都不清这张表）。
+        if asset.memory_id:
+            from internal.model.knowledge import UserMemory
+
+            alive = (
+                self.db.session.query(UserMemory.id)
+                .filter(
+                    UserMemory.id == asset.memory_id,
+                    UserMemory.status == "active",
+                )
+                .first()
+            )
+            if alive is None:
+                return {"found": False, "error": "源记忆已删除或失效"}
 
         timeline = list(asset.timeline or [])
         picked = timeline

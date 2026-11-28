@@ -337,6 +337,30 @@ class ConflictDetector:
             )
             return [dict(record) for record in result]
 
+    def _sync_projection_status(self, node_id: str, status: str) -> None:
+        """图节点失效时同步 PG 投影（否则向量通道仍召回旧事实）。
+
+        2026-11-28 审计：本检测器此前只改 Neo4j，PG 投影仍 active，
+        导致同一事实新旧两条都被向量召回。
+        """
+        try:
+            from internal.extension.database_extension import db
+            from sqlalchemy import text as _text
+
+            db.session.execute(
+                _text(
+                    "UPDATE user_memory SET status = :status, "
+                    "updated_at = CURRENT_TIMESTAMP(0) "
+                    "WHERE embedding_node_id = :node_id AND status = 'active'"
+                ),
+                {"status": status, "node_id": node_id},
+            )
+            db.session.commit()
+        except Exception:
+            logger.warning(
+                "conflict_detector: PG 投影失效同步失败 node=%s", node_id, exc_info=True
+            )
+
     def _mark_deprecated(
         self,
         driver,
@@ -362,6 +386,7 @@ class ConflictDetector:
                     "now": now.isoformat(),
                 },
             ).consume()
+        self._sync_projection_status(node_id, "deprecated")
 
     def _mark_superseded(
         self,
@@ -408,6 +433,7 @@ class ConflictDetector:
                     "now": now.isoformat(),
                 },
             ).consume()
+        self._sync_projection_status(older_id, "superseded")
 
     def _create_complementary_edge(
         self,
