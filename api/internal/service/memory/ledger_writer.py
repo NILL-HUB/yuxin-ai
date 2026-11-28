@@ -58,6 +58,29 @@ def _event_created_from(event, default: str = "memory_system") -> str:
         return default
 
 
+# 投影 metadata 白名单重建时必须透传的字段：多模态原图与来源/时效。
+# 2026-11-28 实测断链：FULL/SUMMARY/DIARY 三条写入路径的 payload 都是手写白名单，
+# image_urls/image_captions 被静默丢弃 → 命中记忆后拿不到原图（caption 虽进了正文）。
+_MEDIA_METADATA_KEYS = (
+    "source_kind",
+    "fact_confidence",
+    "image_urls",
+    "image_captions",
+    "valid_from",
+)
+
+
+def _media_metadata(event) -> dict:
+    """从事件 metadata 提取需要跨层透传的多模态/来源字段（仅在有值时）。"""
+    meta = getattr(event, "metadata", None) or {}
+    out = {}
+    for key in _MEDIA_METADATA_KEYS:
+        value = meta.get(key)
+        if value:
+            out[key] = value
+    return out
+
+
 def _is_noise_entity(entity: dict) -> bool:
     """实体是否属于"角色/指代噪音"（对话角色、通用指代、括号注解形态）。
 
@@ -515,6 +538,8 @@ class LedgerWriter:
                 "sensitivity_types": list(sensitivity_types or []),
                 "importance": importance,
                 "retention": retention,
+                # 多模态/来源字段不能丢：命中记忆后要能回显原图、按来源置信加权
+                **_media_metadata(event),
             }
             if salience_score is not None:
                 vector_payload["salience_score"] = float(salience_score)
@@ -756,6 +781,7 @@ class LedgerWriter:
                         if salience_source
                         else {}
                     ),
+                    **_media_metadata(event),
                 },
                 owner_key=owner_key,
             )
@@ -845,6 +871,7 @@ class LedgerWriter:
                             "period_end": result.get("period_end") or period_end,
                             "created_from": _event_created_from(event),
                             "owner": (owner_key or MemoryOwnerKey.for_user(event.user_id)).to_key(),
+                            **_media_metadata(event),
                         },
                     )
                 except Exception:
@@ -927,6 +954,7 @@ class LedgerWriter:
                 "event_id": str(event.event_id),
                 "created_from": _event_created_from(event),
                 "owner": owner_key_obj.to_key(),
+                **_media_metadata(event),
             }
             row = UserMemory(
                 id=memory_id,

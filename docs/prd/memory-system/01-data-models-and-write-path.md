@@ -2213,3 +2213,13 @@ nudge_model: str = "gpt-4o-mini"  # nudge 条件判定用轻量模型
 - `MediaCaptionService`：每轮最多 3 张图，走 `vision_analyze` 的 `invoke_vision_model` 生成 1–2 句描述；
   单张失败跳过，未配置视觉模型时正文退化为「用户发送了 N 张图片」。
 - caption 拼入记忆正文 `User: … [图片] …` 后随文本 embedding 召回；原图 URL 留在 `metadata.image_urls`。
+- **三条写入路径都要保留图片信息（2026-11-28 实测修复）**：
+  - FULL/SUMMARY：投影 payload 显式透传 `image_urls/image_captions/source_kind/fact_confidence/valid_from`
+    （`ledger_writer._media_metadata`）。此前三条路径都是手写白名单，caption 进了正文但原图 URL 被静默丢弃，
+    命中记忆后拿不到原图。
+  - DIARY：纯提问带图（如「这张图里是什么」）会被编码策略判成日记，summary 现为
+    「用户问过：… + `[图片] caption`」（`_diary_summary`），否则换说法再问召不回。
+  - `agent_curated`（Agent `memory_add` 策展）：正文已含模型看到的图片内容，但工具参数不带原图 URL，
+    `metadata.image_urls` 为空——这是已知边界，原图以当前消息为准。
+- 端到端验证（2026-11-28，`realpath_p0@scale500.local` + 真实图片 URL）：
+  FULL 路径投影 `metadata.image_urls` 与 `image_captions` 均有值；DIARY 路径 content 含 `[图片]` 描述且 metadata 带原图 URL。

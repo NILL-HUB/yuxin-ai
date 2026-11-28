@@ -53,6 +53,19 @@ from internal.service.memory.write_time_conflict_resolver import WriteTimeConfli
 logger = logging.getLogger(__name__)
 
 
+def _diary_summary(query: str, answer: str, captions: list[str] | None = None) -> str:
+    """日记一行摘要：只记用户侧，但图片 caption 属于用户发来的内容，必须保留。
+
+    2026-11-28 实测：纯提问的带图轮次（「这张图里是什么」）走日记路径，
+    summary 原为 ``用户问过：…`` → 图片描述丢失，用户换说法问就召不回图。
+    """
+    summary = f"用户问过：{query[:120]}" if query else str(answer or "")[:120]
+    caps = [str(c).strip() for c in (captions or []) if str(c).strip()]
+    if caps:
+        summary = f"{summary}\n[图片] {'；'.join(caps[:3])}"
+    return summary
+
+
 @inject
 @dataclass
 class MemoryWriteService:
@@ -553,7 +566,9 @@ class MemoryWriteService:
         # 助手答「18:11」，这条流水被召回后模型就说「我记得你提过 18:11」）。
         # 日记只记**用户侧**（他说了什么/要什么）；助手结论若值得长期记住，
         # 由 EncodingPolicy 判成 FULL/SUMMARY 走长期记忆，不靠日记兜底。
-        summary = f"用户问过：{query[:120]}" if query else answer[:120]
+        summary = _diary_summary(
+            query, answer, (event.metadata or {}).get("image_captions")
+        )
         try:
             embedding = self._embed_text(summary)
             result = self.ledger_writer.write_diary_path(

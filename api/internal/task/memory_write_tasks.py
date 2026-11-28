@@ -68,6 +68,9 @@ def _write_memory_impl(
     allow_long_term: bool = True,
     message_id: str = "",
     invoke_from: str = "",
+    source_kind: str = "user_message",
+    fact_confidence: float = 0.9,
+    image_urls: list[str] | None = None,
 ) -> dict:
     """任务主体（可单测：不依赖 Celery 运行时）。
 
@@ -110,6 +113,9 @@ def _write_memory_impl(
             ai_response=ai_response,
             conversation_id=conversation_id,
             allow_long_term=allow_long_term,
+            source_kind=source_kind,
+            fact_confidence=fact_confidence,
+            image_urls=list(image_urls or []),
         )
         _maybe_trigger_emergence(
             user_id=str(account_id),
