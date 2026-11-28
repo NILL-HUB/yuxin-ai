@@ -283,11 +283,19 @@ class MemoryRetriever:
             # 边界附近——排序稍有波动（attention/时间衰减微差）就掉到 201+，
             # 于是「有时命中有时不命中」，针召回率停在 ~70%。
             #
-            # 关键：**rerank 的 top_n 已是 300**，只要候选池能把它送进去，rerank 就会
-            # 把它排到第 1（实测 0.971 vs 噪声 0.004）。所以池子扩到 500 不增加
-            # rerank 成本（仍只重排前 300），只是让边界候选有资格参与裁决。
+            # 关键：**候选池不得大于 rerank 的 top_n**。此前池子固定 500、top_n=300，
+            # 池尾 301–500 名不进 rerank、无 rerank 分，随后被 apply_recall_plan 的
+            # rerank 门槛整批丢弃——「扩池」在端到端上完全无效（2026-11-28 审计）。
+            # 现在让池子上限 = top_n：不变量满足，且不增加 rerank 成本。
+            from internal.config.memory_settings import settings as _memory_settings
+
             search_options = search_options.model_copy(
-                update={"top_k": max(requested_top_k * 8, 500)}
+                update={
+                    "top_k": max(
+                        requested_top_k * 8,
+                        int(getattr(_memory_settings.rerank, "top_n", 300) or 300),
+                    )
+                }
             )
         # 追问的「有效查询」：指代消解产出的句子才是本轮真正该检索的那一句。
         # 原句（「那它多少钱？」）没有内容词——既召不回目标，也会让 plan 的主题

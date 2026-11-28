@@ -111,7 +111,15 @@ def _match_memory_rows(rows: list[Any], keywords: str) -> tuple[str, list[tuple[
     if len(matches) == 1:
         return str(matches[0].id), []
     if len(matches) > 1:
-        return "", [(str(row.id), _text(row)[:60]) for row in matches[:5]]
+        def _preview(row: Any) -> str:
+            # 机密记忆在服务端解密只用于匹配；**不得把明文回显给模型**
+            # （2026-11-28 审计：此前候选列表直接拼解密后前 60 字，绕过读取确认闸门）。
+            content = str(row.content or "")
+            if ConfidentialContentService.is_encrypted_content(content):
+                return "（机密记忆，内容不显示）"
+            return content[:60]
+
+        return "", [(str(row.id), _preview(row)) for row in matches[:5]]
     return "", []
 
 

@@ -81,7 +81,11 @@ class MemoryRecallHandle:
                 memory_recall_timeout_total.inc()
             except Exception:
                 pass
-        outcome = self._box.get("outcome") or MemoryRecallOutcome()
+        outcome = self._box.get("outcome")
+        if outcome is None and self._box.get("deep_raw"):
+            # 超时/竞态下 gate 未写 outcome：用已就绪的深检结果，别丢真实召回。
+            outcome = MemoryRecallOutcome(text=str(self._box.get("deep_raw") or ""))
+        outcome = outcome or MemoryRecallOutcome()
         if not getattr(self, "_recorded", False):
             self._recorded = True
             try:
@@ -195,6 +199,20 @@ def start_user_memory_recall(
                     max_chars=char_budget,
                     conversation_id=conversation_id,
                 )
+
+                # gate 判定（实测约 5.6s）可能比检索慢：先把已就绪的深检结果
+                # 登记到 box，`result()` 超时路径据此返回**真实召回**而不是
+                # 预置画像摘要（2026-11-28 审计：此前 gate 慢会丢掉已算好的结果，
+                # 用户侧表现为「记忆召回时好时坏」）。
+                def _stash_deep(fut) -> None:
+                    try:
+                        raw = fut.result()
+                    except Exception:
+                        return
+                    if raw:
+                        box["deep_raw"] = raw
+
+                f_recall.add_done_callback(_stash_deep)
                 need = f_gate.result()
                 if need.skip:
                     logger.info(

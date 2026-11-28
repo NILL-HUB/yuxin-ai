@@ -1214,7 +1214,9 @@ class ConsolidationEngine:
     def _archive_aggregate_members(self, owner_key: str, member_ids: list[str]) -> int:
         """把原条目置为 `aggregated`（常规召回排除，证据保留）。
 
-        图侧的 `is_active=false` 已在上一步的证据边里一并设置。
+        **PG 与图两侧都要改**：BM25 / 图扩展 / Community 展开读的是 Neo4j 节点
+        属性，只改 PG 会让图通道继续召回已归档流水（同一记忆不同通道可见性
+        分裂）。2026-11-28 审计确认此前只改 PG，注释声称的「图侧已设置」不存在。
         """
         if not member_ids:
             return 0
@@ -1233,6 +1235,31 @@ class ConsolidationEngine:
                 {**binds, "ids": member_ids},
             ).rowcount
             db.session.commit()
+
+            # 图侧同步：否则 BM25/图扩展/Community 仍能召回已归档流水。
+            driver = self._driver or self._get_driver()
+            if driver is not None:
+                node_where = owner.neo4j_filter_condition("n")
+                try:
+                    with driver.session() as session:
+                        session.run(
+                            f"""
+                            MATCH (n)
+                            WHERE n.node_id IN $ids AND {node_where}
+                            SET n.status = 'aggregated',
+                                n.is_active = false,
+                                n.aggregated_at = $now
+                            """,
+                            {
+                                "ids": member_ids,
+                                "now": datetime.now(UTC).isoformat(),
+                            },
+                        )
+                except Exception:
+                    logger.warning(
+                        "_phase_topic_aggregate: 图侧归档标记失败（PG 已归档）",
+                        exc_info=True,
+                    )
             return int(n or 0)
         except Exception:
             logger.warning("_phase_topic_aggregate: 归档原条目失败", exc_info=True)
@@ -2133,57 +2160,47 @@ class ConsolidationEngine:
             return []
 
         try:
-            from internal.model.knowledge import UserMemory
+            from internal.service.embedding_table_router import EmbeddingTableRouter
+            from sqlalchemy import text as _sql_text
 
             owner = MemoryOwnerKey.parse(owner_key)
+            router = EmbeddingTableRouter.get_instance()
+            dimension = router.resolve_system_default_dimension()
+            table_name = router.get_user_memory_table_name(dimension)
+            where, binds = owner.pg_sql_predicate("um")
 
-            # 查找源节点的 embedding
-            source = (
-                db.session.query(UserMemory.embedding, UserMemory.embedding_node_id)
-                .filter(*owner.pg_filter_conditions(UserMemory))
-                .filter(UserMemory.embedding_node_id == node_id)
-                .filter(UserMemory.embedding.isnot(None))
-                .first()
-            )
-
-            if source is None or source.embedding is None:
+            # 2026-11-28 修复：生产写入只进维度分表，`user_memory.embedding` 列
+            # 基本全为 NULL（实测 1059/1110），旧查询让本阶段恒返回 0（静默空转）。
+            source = db.session.execute(
+                _sql_text(
+                    f"SELECT e.embedding::text FROM {table_name} e "
+                    f"JOIN user_memory um ON um.id = e.memory_id "
+                    f"WHERE {where} AND um.embedding_node_id = :node_id LIMIT 1"
+                ),
+                {**binds, "node_id": node_id},
+            ).first()
+            if source is None or not source[0]:
                 return []
+            query_vec = str(source[0])
 
-            query_vec = source.embedding
-
-            # 查找相似节点
-            rows = (
-                db.session.query(
-                    UserMemory.embedding_node_id,
-                    UserMemory.embedding,
-                )
-                .filter(*owner.pg_filter_conditions(UserMemory))
-                .filter(UserMemory.embedding.isnot(None))
-                .filter(UserMemory.embedding_node_id != node_id)
-                .order_by(UserMemory.embedding.cosine_distance(query_vec))
-                .limit(10)
-                .all()
-            )
-
-            import numpy as np
-
-            source_vec = np.array(query_vec, dtype=np.float32)
-            source_norm = np.linalg.norm(source_vec)
-            if source_norm < 1e-10:
-                return []
-
-            results = []
-            for row in rows:
-                if row.embedding is None or not row.embedding_node_id:
-                    continue
-                vec = np.array(row.embedding, dtype=np.float32)
-                vec_norm = np.linalg.norm(vec)
-                if vec_norm < 1e-10:
-                    continue
-                similarity = float(np.dot(source_vec, vec) / (source_norm * vec_norm))
-                if similarity >= threshold:
-                    results.append((row.embedding_node_id, similarity))
-
+            rows = db.session.execute(
+                _sql_text(
+                    f"SELECT um.embedding_node_id, "
+                    f"1 - (e.embedding <=> CAST(:vec AS vector)) AS similarity "
+                    f"FROM {table_name} e "
+                    f"JOIN user_memory um ON um.id = e.memory_id "
+                    f"WHERE {where} AND um.status = 'active' "
+                    f"AND um.embedding_node_id IS NOT NULL "
+                    f"AND um.embedding_node_id <> :node_id "
+                    f"ORDER BY e.embedding <=> CAST(:vec AS vector) LIMIT 10"
+                ),
+                {**binds, "vec": query_vec, "node_id": node_id},
+            ).all()
+            return [
+                (str(row[0]), float(row[1]))
+                for row in rows
+                if row[0] and row[1] is not None and float(row[1]) >= threshold
+            ]
             return results
         except Exception:
             logger.warning("_find_similar_nodes_pgvector: 失败", exc_info=True)

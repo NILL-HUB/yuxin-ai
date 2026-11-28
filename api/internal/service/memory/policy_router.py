@@ -133,9 +133,13 @@ PREDEFINED_VIEWS: dict[str, ViewProfile] = {
     ),
     "knowledge": ViewProfile(
         view_name="knowledge",
-        description="知识视图（巩固产出的 SemanticMemory，只存图内）",
+        description="知识视图（巩固产出的 SemanticMemory；图节点 + PG 投影都要能召回）",
         node_labels=["SemanticMemory"],
         edge_types=["IS_ABSTRACTION_OF", "MERGED_INTO", "TOPIC_OF"],
+        # 2026-11-28 修复：主题聚合体会同时写 PG 投影（memory_type='semantic'），
+        # 但此前没有任何视图包含它 → 向量/词面/问法三通道全过滤掉，而原 Episode
+        # 已被归档，聚合在运行时等于「删记忆」。这里必须显式纳入。
+        pg_memory_types=["semantic"],
     ),
     "themes": ViewProfile(
         view_name="themes",
