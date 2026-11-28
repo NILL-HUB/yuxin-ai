@@ -334,6 +334,20 @@ const router = createRouter({
           component: () => import('@/user/views/auth/LoginView.vue'),
         },
         {
+          // 旧分享链接兼容：历史二维码/链接指向 /register?invite=CODE。
+          // 前端没有独立注册页（注册在登录页内切换视图），旧链接直接 404
+          // （2026-11-29 实测）。这里原样把 invite 透传到登录页。
+          path: 'register',
+          name: 'auth-register',
+          redirect: (to) => ({
+            path: '/auth/login',
+            query: {
+              ...(typeof to.query.invite === 'string' ? { invite: to.query.invite } : {}),
+              mode: 'register',
+            },
+          }),
+        },
+        {
           path: 'auth/forgot-password',
           name: 'auth-forgot-password',
           redirect: '/home',

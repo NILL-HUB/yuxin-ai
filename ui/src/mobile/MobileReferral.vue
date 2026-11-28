@@ -60,7 +60,36 @@
           <span class="m2-row__label">{{ t('mobile.referral.rateLabel') }}</span>
           <span class="m2-row__value">{{ commissionRate }}</span>
         </div>
-        <img v-if="qrcodeUrl" :src="qrcodeUrl" class="mr-qr" :alt="t('mobile.referral.title')" />
+      </div>
+
+      <!-- 面对面扫码注册：二维码 + 保存到相册（手机场景的主入口） -->
+      <div class="m-sectitle">{{ t('mobile.referral.scanTitle') }}</div>
+      <div class="m2-card mr-scan">
+        <p class="mr-scan__hint">{{ t('mobile.referral.scanSubtitle') }}</p>
+        <div class="mr-scan__qr">
+          <img
+            v-if="qrcodeUrl"
+            :src="qrcodeUrl"
+            class="mr-qr"
+            :alt="t('mobile.referral.scanTitle')"
+            data-test="referral-qrcode"
+          />
+          <span v-else-if="qrLoading" class="mr-scan__state">
+            {{ t('mobile.referral.qrLoading') }}
+          </span>
+          <span v-else class="mr-scan__state">
+            {{ t('mobile.referral.qrUnavailable') }}
+          </span>
+        </div>
+        <button
+          type="button"
+          class="m2-primary"
+          :disabled="!qrcodeUrl || savingQr"
+          data-test="referral-save-qr"
+          @click="saveQrcode"
+        >
+          {{ t('mobile.referral.saveQr') }}
+        </button>
       </div>
       <p class="m2-note">{{ t('mobile.referral.inviteHint') }}</p>
 
@@ -157,6 +186,8 @@ const subordinates = ref<DistributionSubordinate[]>([])
 const commissions = ref<DistributionCommission[]>([])
 const qrcodeUrl = ref('')
 const shareUrl = ref('')
+const qrLoading = ref(false)
+const savingQr = ref(false)
 
 const withdrawDraft = ref('')
 
@@ -208,17 +239,48 @@ const load = async () => {
     subordinates.value = (subs.list || []) as DistributionSubordinate[]
     commissions.value = (comm.list || []) as DistributionCommission[]
 
+    qrLoading.value = true
     try {
       const qr = await getDistributionQrcode()
       qrcodeUrl.value = qr?.qrcode_url || ''
       if (qr?.share_url) shareUrl.value = qr.share_url
     } catch {
       /* 二维码失败不影响分享链接 */
+    } finally {
+      qrLoading.value = false
     }
   } catch (error) {
     Message.error(getErrorMessage(error, t('mobile.referral.loadFailed')))
   } finally {
     loading.value = false
+  }
+}
+
+/**
+ * 保存二维码到相册（手机场景的主要动作：面对面让对方扫）。
+ *
+ * 走 fetch→blob→objectURL→a[download]；iOS Safari 对 download 支持有限，
+ * 失败时提示用户长按二维码保存（比报错更有用）。
+ */
+const saveQrcode = async () => {
+  if (!qrcodeUrl.value || savingQr.value) return
+  savingQr.value = true
+  try {
+    const response = await fetch(qrcodeUrl.value)
+    const blob = await response.blob()
+    const objectUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = `invite-${referralCode.value || 'qr'}.png`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(objectUrl)
+    Message.success(t('mobile.referral.saveQrSuccess'))
+  } catch {
+    Message.error(t('mobile.referral.saveQrFailed'))
+  } finally {
+    savingQr.value = false
   }
 }
 
@@ -259,6 +321,55 @@ onMounted(load)
 </script>
 
 <style scoped>
+.mr-scan {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.mr-scan__hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--aicss-muted);
+  text-align: center;
+}
+
+.mr-scan__qr {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 168px;
+}
+
+.mr-scan__state {
+  font-size: 12px;
+  color: var(--aicss-muted);
+}
+
+.mr-qr {
+  width: 168px;
+  height: 168px;
+  border-radius: var(--aicss-radius-sm, 8px);
+  background: var(--color-white);
+}
+
+.m2-primary {
+  width: 100%;
+  padding: 10px 0;
+  border: none;
+  border-radius: var(--aicss-radius-sm, 8px);
+  background: var(--aicss-accent);
+  color: var(--color-white);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.m2-primary:disabled {
+  opacity: 0.5;
+}
+
 .mr-hero {
   margin-top: 10px;
   padding: 18px 16px;

@@ -331,7 +331,10 @@ class DistributionService:
         balance_account = self._get_balance_service().ensure_account(account_id)
         rate = self.commission_rate(balance_account, subordinate_count)
         self.session.commit()
-        share_path = f"/register?invite={referral.code}"
+        # 注册入口是 /auth/login（前端没有独立 /register 页面）。此前分享链接
+        # 指向 /register → 扫码 404（2026-11-29 实测）。这里同时带 mode=register，
+        # 登录页据此直接进入注册视图并锁定邀请码。
+        share_path = f"/auth/login?invite={referral.code}&mode=register"
         return {
             "referral_code": referral.code,
             "share_url": f"{base_url.rstrip('/')}{share_path}" if base_url else share_path,

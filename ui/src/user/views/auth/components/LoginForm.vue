@@ -472,6 +472,10 @@ const applyRegisterDraft = (identifier: string, password: string) => {
 
 const initInviteCode = async () => {
   const code = getInviteCodeFromRoute()
+  // 分享链接带 mode=register：直接进入注册视图（扫码即注册，无需先找注册入口）
+  if (route.query.mode === 'register') {
+    authView.value = 'register'
+  }
   if (!code) return
   inviteCodeLocked.value = true
   registerForm.value.invite_code = code

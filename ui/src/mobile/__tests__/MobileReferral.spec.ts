@@ -35,7 +35,7 @@ const stubs = {
   'icon-copy': { template: '<i />' },
 }
 
-const mountPage = async () => {
+const mountPage = async (qr?: { qrcode_url: string; share_url: string }) => {
   mocks.getBalanceProfile.mockResolvedValue({
     balance: 325.5,
     recharge_balance: 0,
@@ -54,7 +54,9 @@ const mountPage = async () => {
     high_rate_locked: false,
     commission_rate: '0.1',
   })
-  mocks.getDistributionQrcode.mockResolvedValue({ qrcode_url: '', share_url: '' })
+  mocks.getDistributionQrcode.mockResolvedValue(
+    qr || { qrcode_url: '', share_url: '' },
+  )
   mocks.listWithdrawals.mockResolvedValue({ list: [] })
   mocks.listSubordinates.mockResolvedValue({
     list: [{ id: 's1', name: '小明', email: null, bound_at: 1790000000, source: 'link' }],
@@ -109,5 +111,24 @@ describe('MobileReferral', () => {
     await wrapper.find('.mm-input').setValue('999')
     const button = wrapper.find('.mr-withdraw .m2-btn')
     expect(button.attributes('disabled')).toBeDefined()
+  })
+
+  it('renders the scan-to-register QR block with a disabled save button when QR missing', async () => {
+    const wrapper = await mountPage()
+    // 二维码不可用时展示降级文案，保存按钮禁用（不误导用户）
+    expect(wrapper.text()).toContain('二维码暂不可用')
+    const save = wrapper.find('[data-test="referral-save-qr"]')
+    expect(save.exists()).toBe(true)
+    expect(save.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-test="referral-qrcode"]').exists()).toBe(false)
+  })
+
+  it('renders the QR image when available', async () => {
+    // 注意：mountPage 内部会设置 mock，覆盖必须在调用时传入（否则被覆盖）
+    const wrapper = await mountPage({ qrcode_url: 'blob:qr-demo', share_url: '' })
+    const img = wrapper.find('[data-test="referral-qrcode"]')
+    expect(img.exists()).toBe(true)
+    expect(img.attributes('src')).toBe('blob:qr-demo')
+    expect(wrapper.find('[data-test="referral-save-qr"]').attributes('disabled')).toBeUndefined()
   })
 })

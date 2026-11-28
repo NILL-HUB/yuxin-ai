@@ -30,7 +30,6 @@ import {
   setAutoRenewalStatus,
 } from '@/shared/services/commerce'
 import {
-  getDistributionQrcode,
   getMyDistribution,
   listMyCommissions,
   listSubordinates,
@@ -67,7 +66,6 @@ const renewals = ref<AutoRenewal[]>([])
 const distribution = ref<MyDistribution | null>(null)
 const subordinates = ref<DistributionSubordinate[]>([])
 const commissions = ref<DistributionCommission[]>([])
-const qrcodeUrl = ref('')
 const plans = ref<CommercePlan[]>([])
 const loading = ref(false)
 
@@ -326,13 +324,8 @@ const reloadSecondary = async () => {
     orders.value = o.list || []
     renewals.value = r.list || []
     distribution.value = d
-    try {
-      const qrcode = await getDistributionQrcode()
-      qrcodeUrl.value = qrcode.qrcode_url || ''
-      if (qrcode.share_url) shareUrlText.value = qrcode.share_url
-    } catch {
-      /* 二维码失败可忽略 */
-    }
+    // 桌面端不再展示二维码（只有手机方便扫码）：二维码在移动端生成。
+    if (distribution.value?.share_url) shareUrlText.value = distribution.value.share_url
   } catch {
     /* 部分接口失败不阻塞整体 */
   }
@@ -918,10 +911,11 @@ onMounted(loadAll)
             <dt>累计下级</dt>
             <dd class="mono">{{ subordinateCount }}</dd>
           </div>
+          <!-- 扫码注册在电脑上没法扫：面板不再渲染二维码，只留一句去处说明，
+               二维码与保存到相册在移动端「分享赚钱 → 面对面扫码注册」。 -->
           <div class="qr-box">
-            <span>分享二维码</span>
-            <img v-if="qrcodeUrl" :src="qrcodeUrl" class="qr-img" alt="referral qrcode" />
-            <span v-else class="qr"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></svg></span>
+            <span>扫码注册</span>
+            <span class="qr-hint">在手机端「分享赚钱 → 面对面扫码注册」中查看</span>
           </div>
         </dl>
 
@@ -1596,26 +1590,7 @@ svg { flex-shrink: 0; }
 .dist-summary dd { margin: 6px 0 0; font-size: 22px; font-weight: 650; color: var(--aicss-accent-text); }
 .qr-box { text-align: center; min-width: 132px; padding: 6px 10px; }
 .qr-box > span { font-size: 12px; color: var(--aicss-muted); }
-.qr-img {
-  display: block;
-  width: 60px;
-  height: 60px;
-  margin: 6px auto 0;
-  border-radius: var(--aicss-radius-sm);
-  object-fit: contain;
-}
-.qr {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 56px;
-  margin: 8px auto 0;
-  border-radius: var(--aicss-radius-sm);
-  background: var(--aicss-accent);
-  color: #fff;
-}
-.qr svg { width: 28px; height: 28px; }
+.qr-hint { display: block; margin-top: 6px; line-height: 1.5; max-width: 160px; }
 .code-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
 .code-block label { display: block; font-size: 12px; color: var(--aicss-muted); }
 .code-row { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }

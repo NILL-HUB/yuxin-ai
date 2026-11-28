@@ -392,3 +392,23 @@ Agent 池
 - 分身版本管理与 A/B 测试
 
 ---
+
+## 面对面扫码注册（2026-11-29）
+
+**入口只在移动端**（手机 Web / APP）：`/m/referral`（我的 → 分享赚钱）新增
+「面对面扫码注册」区块，展示邀请二维码并提供「保存二维码」到相册；桌面完整面板
+不再渲染二维码，只提示去手机端查看（电脑扫码不方便，且桌面端此前拉取的二维码
+与实际注册入口不一致）。
+
+### 链路（含一处历史断链修复）
+
+| 环节 | 事实 |
+|---|---|
+| 分享链接 | `DistributionService.my_distribution_summary` 生成 `/auth/login?invite=<CODE>&mode=register`。**此前是 `/register?invite=`，而前端没有 `/register` 路由 → 扫码 404**（2026-11-29 实测修复） |
+| 旧链接兼容 | 路由新增 `/register` → 重定向到 `/auth/login`，原样透传 `invite` 并补 `mode=register` |
+| 注册视图 | `LoginForm.initInviteCode` 见 `mode=register` 直接切到注册视图；邀请码预填且锁定，页面提示「已为你预填邀请码，注册后将与邀请人绑定分销关系」 |
+| 二维码 | `GET /distribution/qrcode` 返回 PNG（`qrcode` 库缺失时降级返回 `share_url`）；移动端可保存到相册，iOS 保存失败时提示长按手动保存 |
+
+实测（390×844 移动视口 + iPhone UA）：访问 `/register?invite=TGRJ4JA7` →
+最终落在 `/auth/login?invite=TGRJ4JA7&mode=register`，页面直接显示注册表单且
+邀请码已预填锁定。
