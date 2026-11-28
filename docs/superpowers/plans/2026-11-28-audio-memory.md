@@ -55,7 +55,7 @@
 | T1 | `MediaCaptionService.transcribe(audio_urls)` + 正文拼接扩展 + 单测 | mock 下载与 ASR：成功/失败/超限/最多 3 条 |
 | T2 | schema `audio_urls` + chat 服务透传到 dispatcher | 单测：字段进入 dispatcher 调用参数 |
 | T3 | Celery 任务签名 + `write_from_conversation` + metadata 透传（含任务层单测） | 任务层测试：`audio_urls` 透传，缺省不报错 |
-| T4 | 前端 `ChatComposer` accept 扩 `audio/*`、上传后随消息提交 `audio_urls`；5 个入口透传 | 组件测试：音频文件进入提交载荷；既有图片用例不回归 |
+| T4 | 前端 `ChatComposer` accept 扩 `audio/*`、上传后随消息提交 `audio_urls`；5 个入口透传 | **组件层已完成**：`ChatComposer` 音频按钮/附件条/隐藏 input、`use-chat-audio-upload`（3 条/20MB 校验）、`uploadAudio` 服务、i18n 双侧、hook 测试；**入口接线未做**：HomeView / MobileChat / MyAppChatPanel / PreviewDebugChat 的提交载荷与队列 `entry_payload` 尚未加 `audio_urls`（当前音频附件只在组件层可用，页面还传不出去） |
 | T5 | 端到端：真实对话带音频 → 查 `user_memory` 正文含 `[语音]`、metadata 含 `audio_urls/audio_transcripts` | 数据库记录截图/输出 |
 | T6 | 文档：`docs/prd/memory-system/01-data-models-and-write-path.md` 多模态小节补音频；API 契约重生成 | `api_contract.py check` 0 硬失败 |
 

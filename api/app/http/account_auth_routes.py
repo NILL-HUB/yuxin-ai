@@ -1103,3 +1103,58 @@ def register_routes(quart_app):
             _get_service(CosService).get_file_url, upload_file.key
         )
         return _ok({"image_url": image_url})
+
+    @quart_app.post("/upload-files/audio")
+    async def async_upload_audio() -> Response:
+        """async 上传音频附件（对话记忆 ASR 转写用，≤20MB）。
+
+        为什么单独一个端点：`/upload-files/file` 只允许文档扩展名，音频需要按
+        `ALLOWED_AUDIO_EXTENSION` 校验并返回可直接下载的 URL（记忆写入进程
+        按 URL 取回音频做转写）。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.entity.upload_file_entity import ALLOWED_AUDIO_EXTENSION
+        from internal.service import CosService
+
+        max_bytes = 20 * 1024 * 1024
+        content_length = request.content_length or 0
+        if content_length > max_bytes:
+            return _json_resp(
+                code="payload_too_large",
+                message="音频不能超过 20MB，请压缩后重试",
+                data=None,
+                status=413,
+            )
+
+        files = await request.files
+        file = files.get("file")
+        if file is None or not file.filename:
+            return _json_resp(
+                code="validate_error",
+                message="请选择要上传的音频",
+                data={"file": ["请选择要上传的音频"]},
+                status=400,
+            )
+
+        extension = (
+            file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
+        )
+        if extension not in ALLOWED_AUDIO_EXTENSION:
+            allowed = "/".join(ALLOWED_AUDIO_EXTENSION)
+            return _json_resp(
+                code="validate_error",
+                message=f"仅允许上传 {allowed} 音频文件",
+                data={"file": [f"仅允许上传 {allowed} 音频文件"]},
+                status=400,
+            )
+
+        upload_file = await _to_thread(
+            _get_service(CosService).upload_file, file, False, account
+        )
+        audio_url = await _to_thread(
+            _get_service(CosService).get_file_url, upload_file.key
+        )
+        return _ok({"audio_url": audio_url})

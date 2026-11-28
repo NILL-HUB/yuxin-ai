@@ -12,3 +12,18 @@ export const uploadImage = (image: File) => {
     data: formData,
   })
 }
+
+export type UploadAudioResponse = {
+  data: {
+    audio_url: string
+  }
+}
+
+// 上传音频附件（记忆 ASR 转写用，≤20MB）
+export const uploadAudio = (audio: File) => {
+  const formData = new FormData()
+  formData.append('file', audio)
+  return upload<UploadAudioResponse>(`/upload-files/audio`, {
+    data: formData,
+  })
+}

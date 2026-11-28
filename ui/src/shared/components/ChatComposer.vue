@@ -26,6 +26,13 @@ const props = defineProps({
     default: undefined,
   },
   imageUrls: { type: Array as PropType<string[]>, default: () => [] },
+  /** 音频附件 URL（最多 3 段，仅展示文件名；转写在记忆写入时做） */
+  audioUrls: { type: Array as PropType<string[]>, default: () => [] },
+  audioUploadLoading: { type: Boolean, default: false },
+  audioInputRefSetter: {
+    type: Function as PropType<(element: HTMLInputElement | null) => void>,
+    default: undefined,
+  },
   showImagePreviews: { type: Boolean, default: false },
   showClearButton: { type: Boolean, default: true },
   showUploadButton: { type: Boolean, default: true },
@@ -67,6 +74,9 @@ const emit = defineEmits([
   'clear',
   'upload',
   'remove-image',
+  'upload-audio',
+  'remove-audio',
+  'audio-file-change',
   'start-record',
   'stop-record',
   'voice-interactive',
@@ -95,6 +105,26 @@ watch(
 )
 
 const onFileInputChange = (event: Event) => emit('file-change', event)
+
+// 音频附件：与图片分开的 <input accept="audio/*">，宿主通过 setter 拿 ref 触发
+const audioInputRef = ref<HTMLInputElement | null>(null)
+watch(
+  audioInputRef,
+  (element) => props.audioInputRefSetter?.(element),
+  { immediate: true },
+)
+const onAudioInputChange = (event: Event) => emit('audio-file-change', event)
+const handleUploadAudio = () => emit('upload-audio')
+const audioFileName = (url: string) => {
+  const clean = String(url || '').split('?')[0]
+  const parts = clean.split('/')
+  const name = parts[parts.length - 1] || String(url || '')
+  try {
+    return decodeURIComponent(name)
+  } catch {
+    return name
+  }
+}
 const localTextareaRef = ref<HTMLTextAreaElement | null>(null)
 
 const isCompact = computed(() => props.size === 'compact')
@@ -241,6 +271,29 @@ const handleBlur = (event: FocusEvent) => {
         </div>
       </div>
 
+      <!-- 音频附件（只展示文件名；转写在记忆写入时做） -->
+      <div v-if="audioUrls.length > 0" class="chat-composer__attachments">
+        <div
+          v-for="(audioUrl, index) in audioUrls"
+          :key="`${audioUrl}-${index}`"
+          class="chat-composer__attachment chat-composer__attachment--audio"
+        >
+          <span class="chat-composer__audio-name" :title="audioUrl">
+            {{ audioFileName(audioUrl) }}
+          </span>
+          <button
+            type="button"
+            class="chat-composer__attachment-remove"
+            :title="t('chat.composer.removeAudio')"
+            @click.stop="$emit('remove-audio', index)"
+          >
+            <svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
       <!-- 文本域 -->
       <textarea
         :ref="assignTextareaRef"
@@ -274,6 +327,32 @@ const handleBlur = (event: FocusEvent) => {
               viewBox="0 0 24 24"
             >
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+            </svg>
+            <svg v-else :class="[iconSizeClass, 'animate-spin']" viewBox="0 0 24 24" fill="none">
+              <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
+              <path class="opacity-90" d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+
+          <!-- 音频附件入口：上传后会随消息提交 audio_urls，记忆写入时 ASR 转写 -->
+          <button
+            v-if="showUploadButton"
+            type="button"
+            :disabled="audioUploadLoading || uploadDisabled"
+            :title="uploadDisabled ? resolvedUploadDisabledTitle : t('chat.composer.uploadAudio')"
+            :aria-label="t('chat.composer.uploadAudio')"
+            class="chat-composer__icon-btn"
+            data-test="chat-composer-upload-audio"
+            @click.stop="handleUploadAudio"
+          >
+            <svg
+              v-if="!audioUploadLoading"
+              :class="iconSizeClass"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18.5a3.5 3.5 0 0 0 3.5-3.5V6a3.5 3.5 0 1 0-7 0v9a3.5 3.5 0 0 0 3.5 3.5Zm7-3.5a7 7 0 0 1-14 0M12 18.5V22" />
             </svg>
             <svg v-else :class="[iconSizeClass, 'animate-spin']" viewBox="0 0 24 24" fill="none">
               <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
@@ -437,6 +516,16 @@ const handleBlur = (event: FocusEvent) => {
       class="chat-composer__file"
       @change="onFileInputChange"
     />
+
+    <!-- 上传音频入口（隐藏）：由宿主 triggerAudioInput() 触发 click -->
+    <input
+      ref="audioInputRef"
+      type="file"
+      accept="audio/*"
+      class="chat-composer__file"
+      data-test="chat-composer-audio-input"
+      @change="onAudioInputChange"
+    />
   </div>
 </template>
 
@@ -499,6 +588,25 @@ const handleBlur = (event: FocusEvent) => {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+/* 音频附件只展示文件名：不做波形预览，避免为首屏引入解码库 */
+.chat-composer__attachment--audio {
+  width: auto;
+  max-width: 220px;
+  height: 32px;
+  padding: 0 26px 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-composer__audio-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--aicss-text);
 }
 
 .chat-composer__attachment-remove {

@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/account_auth_routes.py`
-- 路由数：45
-- 鉴权分布：user 29、public 16
+- 路由数：46
+- 鉴权分布：user 30、public 16
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -56,5 +56,6 @@
 | POST | `/auth/send-reset-code` | public | body(email:?) | null | async 发送密码重置验证码 |
 | POST | `/oauth/authorize/{provider_name}` | user | path(provider_name:str!); query(code:?); body(code:?, intent:?) | AuthorizeResp | async OAuth 授权回调 |
 | GET | `/oauth/{provider_name}` | public | path(provider_name:str!) | {redirect_url} | async OAuth 授权入口（返回重定向地址） |
+| POST | `/upload-files/audio` | user | — | {audio_url} | async 上传音频附件（对话记忆 ASR 转写用，≤20MB） |
 | POST | `/upload-files/file` | user | — | UploadFileResp | async 上传文件/文档 |
 | POST | `/upload-files/image` | user | — | {image_url} | async 上传图片 |
