@@ -12,6 +12,7 @@ import {
 import { useProvider } from '@/shared/hooks/use-oauth'
 import { type LoginAuthorizationData, type LoginChallengeChannel } from '@/shared/models/auth'
 import { parseInviteCode, startQrScan } from '@/shared/utils/invite-qr-scan'
+import { isNativeApp, scanQrNative } from '@/shared/utils/native-bridge'
 import { adminLogin } from '@/shared/services/admin-auth'
 import { shouldUseMobileShell } from '@/mobile/use-mobile-shell'
 import {
@@ -503,6 +504,15 @@ const applyScannedInvite = async (raw: string) => {
 }
 
 const openInviteScanner = async () => {
+  // App 内优先原生 MLKit 扫码（WebView getUserMedia 在低版本/非 https 下会失败）
+  if (isNativeApp()) {
+    const scanned = await scanQrNative()
+    if (scanned) {
+      await applyScannedInvite(scanned)
+      return
+    }
+    // 原生不可用/用户取消：继续走 Web 摄像头兜底
+  }
   scannerVisible.value = true
   await nextTick()
   const video = scannerVideo.value

@@ -9,6 +9,8 @@ ALLOWED_IMAGE_EXTENSION = ["jpg", "jpeg", "png", "webp", "gif", "svg"]
 ALLOWED_DOCUMENT_EXTENSION = ["markdown", "md", "doc", "docx", "ppt", "pptx", "txt", "pdf", "csv", "xlsx", "xls", "html", "htm"]
 ALLOWED_VIDEO_EXTENSION = ["mp4", "mov", "avi", "mkv", "webm"]
 ALLOWED_AUDIO_EXTENSION = ["mp3", "wav", "m4a", "aac", "flac"]
+# 安装包（管理员上传 App 安装包，供 /client-downloads 下发）
+ALLOWED_PACKAGE_EXTENSION = ["apk", "ipa", "exe", "dmg", "msi", "zip"]
 
 # 媒体类型 -> 允许的扩展名列表
 MEDIA_TYPE_EXTENSIONS = {
@@ -16,18 +18,26 @@ MEDIA_TYPE_EXTENSIONS = {
     "image": ALLOWED_IMAGE_EXTENSION,
     "video": ALLOWED_VIDEO_EXTENSION,
     "audio": ALLOWED_AUDIO_EXTENSION,
+    # package 不并入 mixed 知识库上传：安装包只走管理员上传通道，
+    # 避免用户把 exe/apk 当知识库素材传进来。
+    "package": ALLOWED_PACKAGE_EXTENSION,
 }
 
 
 def allowed_extensions_for_base_type(base_type: str) -> list[str]:
     """按知识库板块类型返回允许的扩展名列表。
 
-    mixed 或不认识的类型返回全部扩展名的并集，保证存量库可继续上传。
+    mixed 或不认识的类型返回知识库可上传扩展名的并集，保证存量库可继续上传。
+
+    **安装包扩展名（apk/exe/dmg…）只走管理员上传通道**，不并入 mixed——
+    否则用户可以把 exe/apk 当知识库素材传进来（安全与解析都不适用）。
     """
     if base_type in MEDIA_TYPE_EXTENSIONS:
         return list(MEDIA_TYPE_EXTENSIONS[base_type])
     merged: list[str] = []
-    for extensions in MEDIA_TYPE_EXTENSIONS.values():
+    for media_type, extensions in MEDIA_TYPE_EXTENSIONS.items():
+        if media_type == "package":
+            continue
         for ext in extensions:
             if ext not in merged:
                 merged.append(ext)

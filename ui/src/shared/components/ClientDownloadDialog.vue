@@ -5,13 +5,15 @@
  * 数据由 `GET /client-downloads` 提供，后台未配置的平台不渲染；入口组件
  * （ClientDownloadButton）在拉到可用平台前不展示，避免出现死按钮。
  */
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 
 import AppModal from '@/shared/components/AppModal.vue'
 import type { ClientDownloadPlatform, ClientDownloads } from '@/shared/services/client-downloads'
 import { copyTextToClipboard } from '@/shared/utils/clipboard'
+import { isMobileUserAgent } from '@/mobile/use-mobile-shell'
+import { getDistributionQrcodeDataUrl } from '@/shared/utils/qrcode'
 
 const props = withDefaults(
   defineProps<{
@@ -31,7 +33,26 @@ const desktop = computed<ClientDownloadPlatform | null>(() =>
 const android = computed<ClientDownloadPlatform | null>(() =>
   props.data?.enabled && props.data.android.available ? props.data.android : null,
 )
-const hasAny = computed(() => Boolean(desktop.value || android.value))
+// 电脑上没法扫码：PC/桌面端把 Android 卡片渲染成二维码（手机扫走）；
+// 手机上没法装 exe：移动端只展示 App 直装，不展示桌面安装包。
+const onMobile = computed(() => isMobileUserAgent())
+const desktopCard = computed(() =>
+  !onMobile.value ? desktop.value : null,
+)
+const showDesktopCard = computed(() => Boolean(desktopCard.value))
+const androidCard = computed(() => android.value)
+const showAndroidCard = computed(() => Boolean(androidCard.value))
+const hasAny = computed(() => Boolean(showDesktopCard.value || showAndroidCard.value))
+
+// 手机扫码用的二维码（内容 = APK 直链，手机原生相机识别为 https 链接可直接下载）
+const androidQr = ref('')
+watch(
+  () => android.value?.url || '',
+  async (url) => {
+    androidQr.value = url ? await getDistributionQrcodeDataUrl(url) : ''
+  },
+  { immediate: true },
+)
 
 const formatSize = (bytes: number): string => {
   if (!bytes) return ''
@@ -62,7 +83,7 @@ const copyLink = async (url: string) => {
     <p class="dl-subtitle">{{ t('downloads.subtitle') }}</p>
 
     <div v-if="hasAny" class="dl-grid">
-      <section v-if="desktop" class="dl-card">
+      <section v-if="desktopCard" class="dl-card">
         <div class="dl-icon dl-icon--desktop" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="4" width="18" height="12" rx="2" />
@@ -73,25 +94,25 @@ const copyLink = async (url: string) => {
           <h4>{{ t('downloads.desktopTitle') }}</h4>
           <p>{{ t('downloads.desktopDesc') }}</p>
           <div class="dl-meta">
-            <span v-if="desktop.version" class="dl-badge">
-              {{ t('downloads.version', { version: desktop.version }) }}
+            <span v-if="desktopCard.version" class="dl-badge">
+              {{ t('downloads.version', { version: desktopCard.version }) }}
             </span>
-            <span v-if="desktop.size" class="dl-badge">
-              {{ t('downloads.size', { size: formatSize(desktop.size) }) }}
+            <span v-if="desktopCard.size" class="dl-badge">
+              {{ t('downloads.size', { size: formatSize(desktopCard.size) }) }}
             </span>
           </div>
         </div>
         <div class="dl-actions">
-          <a class="dl-download" :href="desktop.url" target="_blank" rel="noopener noreferrer">
+          <a class="dl-download" :href="desktopCard.url" target="_blank" rel="noopener noreferrer">
             {{ t('downloads.download') }}
           </a>
-          <button type="button" class="dl-copy" @click="copyLink(desktop.url)">
+          <button type="button" class="dl-copy" @click="copyLink(desktopCard.url)">
             {{ t('downloads.copyLink') }}
           </button>
         </div>
       </section>
 
-      <section v-if="android" class="dl-card">
+      <section v-if="androidCard" class="dl-card">
         <div class="dl-icon dl-icon--android" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <rect x="7" y="3" width="10" height="18" rx="2.5" />
@@ -102,16 +123,26 @@ const copyLink = async (url: string) => {
           <h4>{{ t('downloads.androidTitle') }}</h4>
           <p>{{ t('downloads.androidDesc') }}</p>
           <div class="dl-meta">
-            <span v-if="android.version" class="dl-badge">
-              {{ t('downloads.version', { version: android.version }) }}
+            <span v-if="androidCard.version" class="dl-badge">
+              {{ t('downloads.version', { version: androidCard.version }) }}
             </span>
           </div>
         </div>
+        <!-- 电脑上没法扫码，手机上没法装 exe：PC 显示二维码，手机显示直装 -->
+        <div v-if="!onMobile" class="dl-qr">
+          <img
+            v-if="androidQr"
+            :src="androidQr"
+            class="dl-qr__img"
+            :alt="t('downloads.androidQrAlt')"
+          />
+          <p class="dl-qr__hint">{{ t('downloads.androidQrHint') }}</p>
+        </div>
         <div class="dl-actions">
-          <a class="dl-download" :href="android.url" target="_blank" rel="noopener noreferrer">
-            {{ t('downloads.download') }}
+          <a class="dl-download" :href="androidCard.url" target="_blank" rel="noopener noreferrer">
+            {{ onMobile ? t('downloads.androidInstall') : t('downloads.download') }}
           </a>
-          <button type="button" class="dl-copy" @click="copyLink(android.url)">
+          <button type="button" class="dl-copy" @click="copyLink(androidCard.url)">
             {{ t('downloads.copyLink') }}
           </button>
         </div>
@@ -210,6 +241,31 @@ const copyLink = async (url: string) => {
   color: var(--aicss-text-2);
   font-size: 11px;
   line-height: 1.6;
+}
+
+.dl-qr {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+}
+
+.dl-qr__img {
+  width: 120px;
+  height: 120px;
+  border-radius: var(--aicss-radius-sm, 8px);
+  background: var(--color-white);
+}
+
+.dl-qr__hint {
+  margin: 0;
+  max-width: 132px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--aicss-muted);
+  text-align: center;
 }
 
 .dl-actions {

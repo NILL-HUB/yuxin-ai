@@ -90,26 +90,12 @@
         </div>
       </section>
 
-      <!-- 客户端下载入口：后台未配置安装包时整块不渲染 -->
-      <section v-if="downloads && (downloads.desktop.available || downloads.android.available)">
+      <!-- App 下载入口：手机上没法装 exe，**只展示 App**，不展示桌面客户端 -->
+      <section v-if="downloads && downloads.android.available">
         <div class="m2-section__head">
           <span class="m2-section__title">{{ t('downloads.title') }}</span>
         </div>
         <div class="m2-card">
-          <a
-            v-if="downloads.desktop.available"
-            class="m2-row m2-row--button"
-            :href="downloads.desktop.url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <icon-computer class="m2-row__icon" />
-            <span class="m2-row__label">{{ t('downloads.desktopTitle') }}</span>
-            <span v-if="downloads.desktop.version" class="m2-row__value">
-              {{ downloads.desktop.version }}
-            </span>
-            <icon-right class="m2-row__chev" />
-          </a>
           <a
             v-if="downloads.android.available"
             class="m2-row m2-row--button"

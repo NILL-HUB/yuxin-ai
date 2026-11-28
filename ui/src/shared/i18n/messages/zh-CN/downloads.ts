@@ -12,6 +12,9 @@ export default {
     download: '下载安装',
     empty: '暂无可用安装包',
     copyLink: '复制链接',
+    androidQrHint: '用手机相机扫这张码即可下载安装',
+    androidQrAlt: 'Android App 下载二维码',
+    androidInstall: '下载安装',
     copied: '下载链接已复制',
     copyFailed: '复制失败，请手动打开下载地址',
 }

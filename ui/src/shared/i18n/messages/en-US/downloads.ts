@@ -12,6 +12,9 @@ export default {
     download: 'Download',
     empty: 'No installer available yet',
     copyLink: 'Copy link',
+    androidQrHint: 'Scan this with your phone camera to download and install',
+    androidQrAlt: 'Android app download QR code',
+    androidInstall: 'Download & install',
     copied: 'Download link copied',
     copyFailed: 'Copy failed. Please open the download URL manually.',
 }

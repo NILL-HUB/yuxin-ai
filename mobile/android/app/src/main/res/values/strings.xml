@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">钰见我</string>
+    <string name="title_activity_main">钰见我</string>
+    <string name="package_name">ai.yujianwo.mobile</string>
+    <string name="custom_url_scheme">ai.yujianwo.mobile</string>
+</resources>

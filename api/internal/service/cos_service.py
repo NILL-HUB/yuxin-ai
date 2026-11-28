@@ -129,7 +129,13 @@ class CosService:
         filename = file.filename
         extension = filename.rsplit(".", 1)[-1] if "." in filename else ""
         extension_lower = extension.lower()
+        # 安装包（apk/exe/dmg…）单列放行：它们不并入 mixed（避免用户把安装包
+        # 当知识库素材上传），但管理员上传 App 安装包必须能过。
+        from internal.entity.upload_file_entity import ALLOWED_PACKAGE_EXTENSION
+
         allowed_extensions = allowed_extensions_for_base_type("mixed")
+        if extension_lower in ALLOWED_PACKAGE_EXTENSION:
+            allowed_extensions = list(allowed_extensions) + list(ALLOWED_PACKAGE_EXTENSION)
         if extension_lower not in allowed_extensions:
             raise FailException(f"该.{extension}扩展的文件不允许上传")
         elif only_image and extension_lower not in ALLOWED_IMAGE_EXTENSION:

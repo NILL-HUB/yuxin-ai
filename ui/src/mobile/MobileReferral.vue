@@ -172,6 +172,7 @@ import type {
   MyDistribution,
 } from '@/shared/models/distribution'
 import { getErrorMessage } from '@/shared/utils/error'
+import { saveFileNative } from '@/shared/utils/native-bridge'
 import MobileTopBar from './components/MobileTopBar.vue'
 
 const { t } = useI18n()
@@ -268,6 +269,11 @@ const saveQrcode = async () => {
   try {
     const response = await fetch(qrcodeUrl.value)
     const blob = await response.blob()
+    // App 内写设备文档目录（WebView 的 a[download] 在 Android/iOS 上不可靠）
+    if (await saveFileNative(blob, `invite-${referralCode.value || 'qr'}.png`)) {
+      Message.success(t('mobile.referral.saveQrSuccess'))
+      return
+    }
     const objectUrl = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = objectUrl
