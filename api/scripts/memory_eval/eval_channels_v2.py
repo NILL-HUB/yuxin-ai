@@ -13,7 +13,11 @@
 用法（容器内）::
 
     PYTHONPATH=/app/api python scripts/memory_eval/eval_channels_v2.py --limit 300
-"""
+
+
+口径说明（2026-11-28）：本脚本直连候选池函数 `_system2_deep_search`，
+只衡量候选池召回，**不等于生产端到端**（生产还包含 episode/日记补召、
+plan 过滤、rerank 门槛与机密闸门）。引用数字时请标注「候选池口径」。"""
 
 from __future__ import annotations
 

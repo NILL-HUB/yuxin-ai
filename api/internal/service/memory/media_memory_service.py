@@ -40,6 +40,13 @@ def _tokens(text: str) -> set[str]:
     return {token.lower() for token in _TOKEN_RE.findall(str(text or ""))}
 
 
+def _normalize_owner(owner_key) -> MemoryOwnerKey:
+    """接受字符串键或 MemoryOwnerKey 对象（系统内 owner_key 多数是字符串）。"""
+    if isinstance(owner_key, MemoryOwnerKey):
+        return owner_key
+    return MemoryOwnerKey.parse(str(owner_key))
+
+
 def _overlap_score(query: str, text: str) -> float:
     """轻量相关性：查询词的命中比例（避免为读时间轴再启动一次 embedding 服务）。"""
     query_tokens = _tokens(query)
@@ -64,6 +71,7 @@ class MediaMemoryService:
     ) -> list[str]:
         """落库媒体资产并回填 memory_id，返回资产 id 列表（失败逐条跳过）。"""
         saved: list[str] = []
+        owner_key = _normalize_owner(owner_key)
         owner_columns = owner_key.pg_kwargs()
         for asset in assets or []:
             asset_id = str(asset.get("id") or uuid4())
@@ -107,6 +115,7 @@ class MediaMemoryService:
         limit: int = 3,
     ) -> dict:
         """读取媒体资产：无 id 先定位资产，有 id 按时间段/问题取原文。"""
+        owner_key = _normalize_owner(owner_key)
         asset = self._locate(owner_key, media_id=media_id, query=query)
         if asset is None:
             return {"found": False, "error": "未找到匹配的媒体资产"}

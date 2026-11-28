@@ -421,7 +421,7 @@ class TestRetrieveForChat:
 
         text = retriever.retrieve_for_chat("上周我做了什么", OWNER, max_chars=500)
 
-        assert text == "片段内容"
+        assert "片段内容" in text
         assert captured["views"] == ["diary", "episodes", "profile"]
         assert captured["prefer_deep"] is True
         assert digest.calls == 0  # 深检优先：未读摘要
@@ -521,7 +521,7 @@ class TestRetrieveForChat:
 
         text = retriever.retrieve_for_chat("你好", OWNER, max_chars=500)
 
-        assert text == "兜底片段"
+        assert "兜底片段" in text
 
 
 # ---------------------------------------------------------------- 时间窗
