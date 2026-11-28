@@ -55,7 +55,11 @@ class TestAppRuntimeServiceBuildTools:
         assert retrieval_capture["k"] == 6
 
     def test_empty_knowledge_base_ids_should_skip_retrieval(self):
-        """knowledge_base_ids 为空时不构建任何检索工具。"""
+        """knowledge_base_ids 为空时不构建任何**知识库检索**工具。
+
+        App 运行时现在固定附带记忆工具（memory_add / media_memory_read 等，
+        保证「写入媒体的入口也能读回原文」），因此不再断言整个列表为空。
+        """
         retrieval_service = SimpleNamespace()
         account = SimpleNamespace(id=uuid4())
 
@@ -68,7 +72,13 @@ class TestAppRuntimeServiceBuildTools:
             flask_app="flask-app",
         )
 
-        assert tools == []
+        assert all(
+            "retrieval" not in str(getattr(tool, "name", "")).lower()
+            for tool in tools
+        )
+        assert not any(
+            str(getattr(tool, "name", "")).startswith("kb_") for tool in tools
+        )
 
     def test_knowledge_base_ids_default_strategy_should_be_hybrid(self):
         """retrieval_config 缺失 retrieval_strategy 时默认使用 hybrid 策略。"""

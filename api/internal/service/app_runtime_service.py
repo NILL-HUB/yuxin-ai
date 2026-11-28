@@ -471,6 +471,26 @@ class AppRuntimeService(BaseService):
                 app_id=str(app_id) if app_id else None,
             )
 
+        # WebApp 写入媒体/记忆后的读侧对称：同一入口挂记忆工具（含
+        # media_memory_read）。否则用户发进 App 的图片/录音被写成资产，
+        # 但在 App 内追问「刚才那张图/录音里是什么」永远读不到（2026-11-28 审计）。
+        try:
+            from internal.service.memory.agent_memory_tool import (
+                create_agent_memory_tools,
+            )
+
+            memory_ctx = runtime_context or {}
+            tools.extend(
+                create_agent_memory_tools(
+                    flask_app=flask_app,
+                    account_id=account.id,
+                    conversation_id=str(memory_ctx.get("conversation_id") or ""),
+                    message_id=str(memory_ctx.get("message_id") or ""),
+                )
+            )
+        except Exception:
+            logger.warning("App 记忆工具装配失败（不影响其他工具）", exc_info=True)
+
         return tools
 
     @staticmethod

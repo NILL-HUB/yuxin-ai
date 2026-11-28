@@ -205,14 +205,16 @@ class MemoryRecallGate:
         self._redis = redis_client
 
     # ------------------------------------------------------------------
-    def judge(self, query: str, *, history: list[str] | None = None) -> RecallNeed:
+    def judge(
+        self, query: str, *, history: list[str] | None = None, cache_scope: str = ""
+    ) -> RecallNeed:
         """判定召回需求；任何异常都 fail-open 到 `full`（绝不因判定失败而失忆）。"""
         text = str(query or "").strip()
         ruled = rule_need(text)
         if ruled is not None:
             return ruled
 
-        cached = self._cache_get(text)
+        cached = self._cache_get(text, cache_scope)
         if cached is not None:
             return cached
 
@@ -226,7 +228,7 @@ class MemoryRecallGate:
             result = RecallNeed(FAIL_OPEN_NEED, "判定失败，保守全量召回", source="fallback")
         else:
             result = RecallNeed(need, reason, source="llm")
-        self._cache_set(text, result)
+        self._cache_set(text, result, cache_scope)
         return result
 
     # ------------------------------------------------------------------
@@ -270,13 +272,16 @@ class MemoryRecallGate:
             pool.shutdown(wait=False)
 
     # ------------------------------------------------------------------
-    def _cache_key(self, query: str) -> str:
+    def _cache_key(self, query: str, cache_scope: str = "") -> str:
         import hashlib
 
-        digest = hashlib.sha256(query.encode("utf-8")).hexdigest()[:16]
+        # scope 必须进 key：同一 query 在不同主体/上下文下判定可能不同
+        # （2026-11-28 审计：此前跨用户共享判定结果）。
+        material = f"{cache_scope}|{query}"
+        digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
         return f"mem:recall_gate:{digest}"
 
-    def _cache_get(self, query: str) -> RecallNeed | None:
+    def _cache_get(self, query: str, cache_scope: str = "") -> RecallNeed | None:
         client = self._redis
         if client is None:
             try:
@@ -288,7 +293,7 @@ class MemoryRecallGate:
         if client is None:
             return None
         try:
-            raw = client.get(self._cache_key(query))
+            raw = client.get(self._cache_key(query, cache_scope))
             if not raw:
                 return None
             data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
@@ -299,7 +304,7 @@ class MemoryRecallGate:
             logger.debug("召回需求缓存读取失败（忽略）", exc_info=True)
         return None
 
-    def _cache_set(self, query: str, result: RecallNeed) -> None:
+    def _cache_set(self, query: str, result: RecallNeed, cache_scope: str = "") -> None:
         client = self._redis
         if client is None:
             try:
@@ -312,7 +317,7 @@ class MemoryRecallGate:
             return
         try:
             client.setex(
-                self._cache_key(query),
+                self._cache_key(query, cache_scope),
                 self.CACHE_TTL_SECONDS,
                 json.dumps({"need": result.need, "reason": result.reason}, ensure_ascii=False),
             )

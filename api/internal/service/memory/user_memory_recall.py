@@ -191,7 +191,7 @@ def start_user_memory_recall(
             with ThreadPoolExecutor(
                 max_workers=2, thread_name_prefix="mem-recall"
             ) as pool:
-                f_gate = pool.submit(gate.judge, query)
+                f_gate = pool.submit(gate.judge, query, cache_scope=str(owner_key))
                 f_recall = pool.submit(
                     _retrieve_memory,
                     owner_key=owner_key,
