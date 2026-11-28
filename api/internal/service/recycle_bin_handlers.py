@@ -1356,6 +1356,7 @@ def restore_memory(snapshot: dict[str, Any]) -> bool:
                     MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity OR n:Diary)
                       AND (n.node_id = $memory_id OR n.id = $memory_id)
                     SET n.is_active = true,
+                        n.status = 'active',
                         n.deleted_at = NULL,
                         n.t_invalidated_at = NULL
                     RETURN count(n) AS cnt

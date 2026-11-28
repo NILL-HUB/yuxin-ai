@@ -198,7 +198,7 @@ def main() -> None:
                     # 与生产一致：追问先做指代消解，消解结果作为无条件并集
                     extra_queries=r._coref_queries(it["query"], it.get("history")),
                     extra_query_provider=(
-                        (lambda: r._rewrite_extra_queries(it["query"], it["owner"]))
+                        (lambda: r._rewrite_extra_queries(it["query"]))
                         if args.with_provider
                         else None
                     ),

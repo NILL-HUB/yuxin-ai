@@ -961,9 +961,10 @@ class MemoryRetriever:
           bge 给 8e-4（低于绝对下限 1e-3）后整条注入变空。
         """
         metadata = getattr(result, "metadata", None) or {}
-        return bool(metadata.get("is_old_memory")) or str(
-            metadata.get("recall_segment") or ""
-        ) == "episode_supplement"
+        # 2026-11-28 审计：episode 补召此前也走白名单，实际最多 200 条且未过
+        # plan.min_score，rerank 判「全都不相关」时仍会被注入。白名单只保留
+        # 冷层显式深回忆（时间衰减必然低分、但它是唯一证据）。
+        return bool(metadata.get("is_old_memory"))
 
     @staticmethod
     def _result_memory_type(result) -> str:
@@ -1068,7 +1069,18 @@ class MemoryRetriever:
                 if score >= threshold or self._is_policy_recall(item)
             ]
 
-        scores = [float(getattr(item, "score", 0.0) or 0.0) for item in candidates]
+        # 语义门槛必须作用在**语义分**上：`min_score`/`semantic_floor` 是按
+        # embedding 相似度标定的，而 `item.score` 在深检后是混合分（0.36–0.56
+        # 窄带，2026-11-28 审计）。向量/问法通道写入 semantic_score 后用它；
+        # lexical/graph 通道没有余弦分，回退各自归一化后的 score。
+        def _semantic_score(item) -> float:
+            metadata = getattr(item, "metadata", None) or {}
+            value = metadata.get("semantic_score")
+            if value is not None:
+                return float(value)
+            return float(getattr(item, "score", 0.0) or 0.0)
+
+        scores = [_semantic_score(item) for item in candidates]
         top_score = max(scores, default=0.0)
         threshold = max(plan.min_score, top_score * plan.score_ratio)
         return [
@@ -2162,7 +2174,7 @@ class MemoryRetriever:
                     SELECT um.id::text AS memory_id,
                            um.content,
                            um.memory_type,
-                           um.created_at,
+                           COALESCE(um.last_used_at, um.created_at) AS created_at,
                            um.embedding_node_id,
                            MAX(1 - (q.embedding <=> CAST(:embedding AS vector))) AS score
                     FROM user_memory_question_embedding_1536 q
@@ -2172,7 +2184,7 @@ class MemoryRetriever:
                       {type_clause}
                       {time_clause}
                       {tier_clause}
-                    GROUP BY um.id, um.content, um.memory_type, um.created_at, um.embedding_node_id
+                    GROUP BY um.id, um.content, um.memory_type, um.last_used_at, um.created_at, um.embedding_node_id
                     ORDER BY score DESC
                     LIMIT :top_k
                     """
@@ -2209,7 +2221,10 @@ class MemoryRetriever:
                     score=float(row.score or 0.0),
                     source="question_vector",
                     timestamp=row.created_at or datetime.now(UTC),
-                    metadata={"memory_type": str(row.memory_type or "")},
+                    metadata={
+                        "memory_type": str(row.memory_type or ""),
+                        "semantic_score": float(row.score or 0.0),
+                    },
                 )
             )
         return results

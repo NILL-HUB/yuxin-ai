@@ -1911,6 +1911,7 @@ class LedgerWriter:
                 cypher = f"""
                 MATCH (e:Episode {{node_id: $node_id, {_owner_pattern(props)}}})
                 SET e.status = $status,
+                    e.is_active = false,
                     e.t_invalidated_at = datetime()
                 """
                 with driver.session() as session:
