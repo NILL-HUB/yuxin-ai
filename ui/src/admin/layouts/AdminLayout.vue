@@ -698,6 +698,15 @@ h1 {
   justify-content: center;
 }
 
+/* admin 侧边栏固定深色底：下载入口跟随侧边栏文字色，避免主题 token 在深底上不可见 */
+.sidebar-download :deep(.client-download-trigger) {
+  color: #8f9db5;
+}
+
+.sidebar-download :deep(.client-download-trigger:hover) {
+  color: #e6edf7;
+}
+
 .sidebar-theme-label {
   color: #8f9db5;
   font-size: 12px;

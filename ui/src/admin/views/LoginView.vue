@@ -215,6 +215,15 @@ onMounted(() => {
   z-index: 2;
 }
 
+/* 管理端登录页固定深色底：入口用浅色，避免主题 token 落在深底上看不见 */
+.admin-login-download :deep(.client-download-trigger) {
+  color: #9fb2d4;
+}
+
+.admin-login-download :deep(.client-download-trigger:hover) {
+  color: #eaf1ff;
+}
+
 .admin-stage {
   position: relative;
   min-height: 100vh;
