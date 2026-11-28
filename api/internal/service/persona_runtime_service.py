@@ -401,6 +401,9 @@ class PersonaRuntimeService(BaseService):
                 owner_key,
                 top_k=5,
                 max_chars=6000,
+                # 分身/访客入口没有确认卡片通道：命中机密时给「请到主对话确认」
+                # 的话术，而不是声称已发卡片（2026-11-28 审计）。
+                confirmation_hint=False,
             )
             return str(text or "").strip()
         except Exception:

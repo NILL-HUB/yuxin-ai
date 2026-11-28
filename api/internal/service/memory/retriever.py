@@ -1147,6 +1147,7 @@ class MemoryRetriever:
         access: Optional[ConfidentialAccess] = None,
         status: Optional[dict] = None,
         history: Optional[list[str]] = None,
+        confirmation_hint: bool = True,
     ) -> str:
         """对话召回（用户侧 / admin 侧共用入口）：策略路由 → 系统 1/2 → 文本组装。
 
@@ -1298,7 +1299,9 @@ class MemoryRetriever:
             # （Digest 会重新把视频/周报等无关画像塞回来）。
             if not body and plan.allow_digest_fallback:
                 body = (self._system1_fast_path(query, owner_key, plan) or "")[:max_chars]
-            return self._with_confidential_hint(body, withheld)
+            return self._with_confidential_hint(
+                body, withheld, confirmation_hint=confirmation_hint
+            )
 
         digest = self._system1_fast_path(query, owner_key, plan)
         if digest:
@@ -1318,7 +1321,11 @@ class MemoryRetriever:
                 )
             )
         )
-        return self._with_confidential_hint(self._assemble_text(allowed, max_chars), withheld)
+        return self._with_confidential_hint(
+            self._assemble_text(allowed, max_chars),
+            withheld,
+            confirmation_hint=confirmation_hint,
+        )
 
     @staticmethod
     def _needs_rewrite_escalation(results: list, plan) -> bool:
@@ -1481,7 +1488,9 @@ class MemoryRetriever:
         return allowed, withheld
 
     @staticmethod
-    def _with_confidential_hint(text: str, withheld: list) -> str:
+    def _with_confidential_hint(
+        text: str, withheld: list, *, confirmation_hint: bool = True
+    ) -> str:
         """机密记忆被暂缓时给模型的提示：先请用户确认，别声称"没有任何记录"。"""
         if not withheld:
             return text
@@ -1492,11 +1501,20 @@ class MemoryRetriever:
             len(withheld),
             labels,
         )
-        hint = (
-            f"（系统提示：本次命中 {len(withheld)} 条机密记忆（{labels}），按隐私策略已暂不注入；"
-            "系统已向用户发出确认卡片，请提示他点「允许读取」后再问一次；他确认后系统会自动把该记忆注入你的上下文，"
-            "你无需调用任何工具即可直接回答。不要声称\"没有任何记录\"。）"
-        )
+        if confirmation_hint:
+            hint = (
+                f"（系统提示：本次命中 {len(withheld)} 条机密记忆（{labels}），按隐私策略已暂不注入；"
+                "系统已向用户发出确认卡片，请提示他点「允许读取」后再问一次；他确认后系统会自动把该记忆注入你的上下文，"
+                "你无需调用任何工具即可直接回答。不要声称\"没有任何记录\"。）"
+            )
+        else:
+            # persona / 访客等无确认卡片通道的入口：不得声称「已发卡片」
+            # （2026-11-28 审计：模型会让访客去点一个不存在的确认）。
+            hint = (
+                f"（系统提示：本次命中 {len(withheld)} 条机密记忆（{labels}），按隐私策略已暂不注入；"
+                "当前入口无法发起授权确认，请告知用户在主对话中确认后再询问，"
+                "不要声称\"没有任何记录\"。）"
+            )
         joiner = chr(10)
         return (text + joiner + hint) if text else hint
 
