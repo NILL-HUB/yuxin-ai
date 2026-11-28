@@ -217,19 +217,3 @@ class MediaMemoryService:
         )
 
     # ------------------------------------------------------------------
-    def list_recent(self, *, owner_key: MemoryOwnerKey, limit: int = 5) -> list[dict]:
-        base = self.db.session.query(MemoryMediaAsset)
-        if owner_key.owner_account_id is not None:
-            base = base.filter(
-                MemoryMediaAsset.owner_account_id == owner_key.owner_account_id
-            )
-        rows = base.order_by(MemoryMediaAsset.created_at.desc()).limit(limit).all()
-        return [
-            {
-                "media_id": str(row.id),
-                "kind": row.kind,
-                "summary": row.summary[:200],
-                "duration_sec": row.duration_sec,
-            }
-            for row in rows
-        ]

@@ -314,20 +314,6 @@ class MemoryRecallPolicy:
         return any(marker in lowered for marker in _SELF_REFERENCE_MARKERS)
 
     @classmethod
-    def recall_budget_seconds(cls, query: str) -> float:
-        """对话召回总预算（秒，单一权威）。
-
-        按查询对记忆的依赖程度分档；下游若已有秒级等待（指挥官决策/工具装配），
-        实际额外等待会被自动抵扣。任何异常退化为普通档预算。
-        """
-        try:
-            plan = cls.build(query)
-        except Exception:
-            logger.warning("MemoryRecallPolicy: 预算判定失败，使用普通档", exc_info=True)
-            return GENERAL_RECALL_BUDGET_SECONDS
-        return cls.recall_budget_for_plan(plan)
-
-    @classmethod
     def with_query(cls, plan: "MemoryRecallPlan", query: str) -> "MemoryRecallPlan":
         """把 plan 的「查询侧判定」切到更完整的查询（追问经指代消解后的句子）。
 

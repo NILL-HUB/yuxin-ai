@@ -176,7 +176,12 @@ class VisualEmbeddingService(BaseService):
         partition_id: UUID | None = None,
         media_types: list[str] | None = None,
     ) -> list[dict]:
-        """以图搜图：库内视觉向量按余弦相似度排序。"""
+        """以图搜图：库内视觉向量按余弦相似度排序。
+
+        **愿景设计、未实现（运行时不可达）**：当前知识库检索只接了
+        `search_by_text`（以文搜图），没有任何生产入口调用本方法
+        （2026-11-28 审计）。保留实现供后续接线；接入前不要对外宣称支持以图搜图。
+        """
         query_vector = self.embed_image(image_uri)
         if not query_vector:
             return []

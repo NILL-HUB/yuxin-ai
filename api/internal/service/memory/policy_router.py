@@ -303,30 +303,6 @@ class PolicyRouter:
             return True
         return False
 
-    def select_retrieval_strategy(self) -> str:
-        """根据依赖健康状态返回降级策略。
-
-        委托 DegradationManager 获取状态，未初始化时尝试直接检查 Neo4j。
-
-        Returns:
-            "full" | "vector_only" | "graph_only" | "digest_only" | "disabled"
-        """
-        from internal.service.memory.degradation_manager import get_degradation_manager
-
-        dm = get_degradation_manager()
-        if dm is not None:
-            return dm.get_retrieval_strategy()
-
-        # DegradationManager 未初始化，降级直接检查 Neo4j
-        neo4j_ok = self._check_neo4j_quick()
-        if neo4j_ok:
-            return "graph_only"
-        return "disabled"
-
-    # =========================================================
-    # 内部方法
-    # =========================================================
-
     @staticmethod
     def _rule_classify(query: str) -> IntentClassification:
         """基于关键词匹配的规则分类。

@@ -1125,7 +1125,7 @@ class MemoryRetriever:
         query: str,
         owner_key: str,
         *,
-        # 注意：**生产对话路径显式传 top_k=5**（``confidential_gate.gated_recall``），
+        # 注意：**生产对话路径显式传 top_k=assemble_max_items（默认 12）**（``confidential_gate.gated_recall``），
         # 且 ``_assemble_text`` 只组装前 5 条——本默认值只影响直连调用（脚本/测试/
         # 召回探针）。2026-11-07 曾把默认值 8→12 并归因「评估集准确率下降」，实为
         # 误判：评估脚本没走生产参数（当时用 max_chars=600），top_k 变化对生产注入
@@ -1397,35 +1397,6 @@ class MemoryRetriever:
         if prev and prev != str(query or "").strip():
             return [f"{prev} {str(query or '').strip()}".strip()]
         return None
-
-    def _extra_queries(
-        self, query: str, history: Optional[list[str]] = None
-    ) -> Optional[list[str]]:
-        """级联升级时用的额外查询：**指代消解**（有历史）+ **查询改写**。
-
-        指代消解放第一位：追问（「那它贵不贵」）本身没有内容词，补全后的查询才是
-        真正能召回目标的那一句；改写是「同一句说得更完整」，作为第二路补充。
-
-        只做加法（并集召回），不替换原查询——替换会丢掉原话里的时间/对象锚点
-        （2026-11-08 实测：替换式救回 15/25 但打坏 8/100）。
-        """
-        out: list[str] = []
-        if history:
-            try:
-                if self._query_rewriter is None:
-                    from internal.service.memory.query_rewriter import MemoryQueryRewriter
-
-                    self._query_rewriter = MemoryQueryRewriter()
-                resolved = self._query_rewriter.resolve(query, history)
-                if resolved:
-                    out.append(resolved)
-            except Exception:
-                logger.warning("指代消解失败（忽略）", exc_info=True)
-        rewritten = self._rewrite_extra_queries(query)
-        for q in rewritten or []:
-            if q not in out:
-                out.append(q)
-        return out or None
 
     def _rewrite_extra_queries(self, query: str) -> Optional[list[str]]:
         """多查询召回的附加查询；改写不可用/超时/无变化时返回 None（退回单查询）。
@@ -2695,43 +2666,6 @@ class MemoryRetriever:
             now=now,
         )
         return max(0.01, min(1.0, score))
-
-    def _apply_early_stop(
-        self,
-        scored: list[RetrievalResult],
-        top_k: int,
-    ) -> list[RetrievalResult]:
-        """top_k + score_gap 判断，触发早停则截断。
-
-        Args:
-            scored: 已排序的检索结果（按 score 降序）
-            top_k: 返回数量上限
-
-        Returns:
-            截断后的结果列表
-        """
-        if len(scored) <= top_k:
-            return scored
-
-        # 检查 cutoff 处与前一处的分数差
-        cutoff = self._config.early_stop_top_k
-        score_gap = self._config.early_stop_score_gap
-
-        if cutoff >= len(scored):
-            return scored
-
-        score_at_cutoff = scored[cutoff].score
-        score_before = scored[cutoff - 1].score
-
-        if score_before - score_at_cutoff > score_gap:
-            # 分差超过阈值，截断
-            return scored[:cutoff]
-
-        return scored
-
-    # =========================================================
-    # 辅助方法
-    # =========================================================
 
     def _embed_query(self, query: str) -> Optional[list[float]]:
         """将查询文本转为向量。
