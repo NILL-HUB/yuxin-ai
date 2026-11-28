@@ -126,6 +126,8 @@
   font: inherit;
   color: var(--aicss-text);
   text-align: left;
+  /* 行也用于 <a>（如客户端下载），去掉链接默认下划线 */
+  text-decoration: none;
 }
 .m2-row:last-child {
   border-bottom: 0;

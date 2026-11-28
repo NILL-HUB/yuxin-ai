@@ -90,6 +90,43 @@
         </div>
       </section>
 
+      <!-- 客户端下载入口：后台未配置安装包时整块不渲染 -->
+      <section v-if="downloads && (downloads.desktop.available || downloads.android.available)">
+        <div class="m2-section__head">
+          <span class="m2-section__title">{{ t('downloads.title') }}</span>
+        </div>
+        <div class="m2-card">
+          <a
+            v-if="downloads.desktop.available"
+            class="m2-row m2-row--button"
+            :href="downloads.desktop.url"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <icon-computer class="m2-row__icon" />
+            <span class="m2-row__label">{{ t('downloads.desktopTitle') }}</span>
+            <span v-if="downloads.desktop.version" class="m2-row__value">
+              {{ downloads.desktop.version }}
+            </span>
+            <icon-right class="m2-row__chev" />
+          </a>
+          <a
+            v-if="downloads.android.available"
+            class="m2-row m2-row--button"
+            :href="downloads.android.url"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <icon-phone class="m2-row__icon" />
+            <span class="m2-row__label">{{ t('downloads.androidTitle') }}</span>
+            <span v-if="downloads.android.version" class="m2-row__value">
+              {{ downloads.android.version }}
+            </span>
+            <icon-right class="m2-row__chev" />
+          </a>
+        </div>
+      </section>
+
       <button
         type="button"
         class="m2-btn m2-btn--danger m2-btn--block"
@@ -116,6 +153,7 @@ import { useAccountStore } from '@/shared/stores/account'
 import { getConversationPlacements } from '@/shared/services/conversation'
 import { getCurrentUser } from '@/shared/services/account'
 import { getMembershipSummary } from '@/shared/services/billing'
+import { getClientDownloads, type ClientDownloads } from '@/shared/services/client-downloads'
 import { logout } from '@/shared/services/auth'
 import { useCredentialStore } from '@/shared/stores/credential'
 import type { ConversationPlacement } from '@/shared/services/conversation'
@@ -133,6 +171,17 @@ const { themeId, isDark } = useTheme()
 const placements = ref<ConversationPlacement[]>([])
 const membershipLabel = ref('')
 const creditsLabel = ref('')
+/** 客户端下载信息：总开关关闭或未配置安装包时整块隐藏（与桌面端共用同一公开接口） */
+const downloads = ref<ClientDownloads | null>(null)
+
+const loadDownloads = async () => {
+  try {
+    const response = await getClientDownloads()
+    downloads.value = response.data?.enabled ? response.data : null
+  } catch {
+    downloads.value = null
+  }
+}
 const loggingOut = ref(false)
 
 const accountInitial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
@@ -238,6 +287,7 @@ onMounted(() => {
   void ensureAccount()
   void loadPlacements()
   void loadAccountSummary()
+  void loadDownloads()
 })
 </script>
 
