@@ -1199,6 +1199,9 @@ class AssistantAgentService(BaseService):
                     image_urls=list(
                         getattr(getattr(req, "image_urls", None), "data", []) or []
                     ),
+                    audio_urls=list(
+                        getattr(getattr(req, "audio_urls", None), "data", []) or []
+                    ),
                 )
         except Exception:
             logger.warning("direct_answer 真流式执行失败", exc_info=True)
@@ -1543,6 +1546,9 @@ class AssistantAgentService(BaseService):
                     image_urls=list(
                         getattr(getattr(req, "image_urls", None), "data", []) or []
                     ),
+                    audio_urls=list(
+                        getattr(getattr(req, "audio_urls", None), "data", []) or []
+                    ),
                 )
         except Exception as e:
             logger.warning("单智能体经协调器执行失败: %s", e, exc_info=True)
@@ -1771,6 +1777,9 @@ class AssistantAgentService(BaseService):
                     str(message.id),
                     image_urls=list(
                         getattr(getattr(req, "image_urls", None), "data", []) or []
+                    ),
+                    audio_urls=list(
+                        getattr(getattr(req, "audio_urls", None), "data", []) or []
                     ),
                 )
         except Exception as e:
@@ -2307,6 +2316,7 @@ class AssistantAgentService(BaseService):
         self, account, query, ai_response, conversation_id, invoke_from: str = "",
         message_id: str = "",
         image_urls: list[str] | None = None,
+        audio_urls: list[str] | None = None,
     ):
         """对话后自动写入记忆，无需用户确认。降级时跳过。
 
@@ -2347,6 +2357,7 @@ class AssistantAgentService(BaseService):
                     ),
                     fact_confidence=0.7 if is_schedule else 0.9,
                     image_urls=list(image_urls or []),
+                    audio_urls=list(audio_urls or []),
                 )
         except Exception:
             logger.warning("记忆写入调度失败，不影响主流程", exc_info=True)

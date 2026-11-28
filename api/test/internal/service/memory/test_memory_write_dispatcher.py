@@ -67,6 +67,7 @@ def test_enqueue_user_passes_full_contract(monkeypatch):
             "source_kind": "user_message",
             "fact_confidence": 0.9,
             "image_urls": [],
+            "audio_urls": [],
         }
     ]
 

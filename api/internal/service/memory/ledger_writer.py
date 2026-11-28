@@ -66,6 +66,8 @@ _MEDIA_METADATA_KEYS = (
     "fact_confidence",
     "image_urls",
     "image_captions",
+    "audio_urls",
+    "audio_transcripts",
     "valid_from",
 )
 

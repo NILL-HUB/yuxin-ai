@@ -15,6 +15,7 @@ caption 随记忆正文一起 embedding。命中记忆后原图 URL 从 metadata
 
 from __future__ import annotations
 
+import io
 import logging
 from typing import Any
 
@@ -22,6 +23,24 @@ logger = logging.getLogger(__name__)
 
 MAX_IMAGES = 3
 MAX_CAPTION_CHARS = 300
+
+# 音频：优先 ASR 转写（成本远低于视觉理解），不建多模态向量库。
+# 与图片共用「每轮最多 3 个媒体」预算；单条失败/超限只跳过该条。
+MAX_AUDIO_ITEMS = 3
+MAX_AUDIO_BYTES = 20 * 1024 * 1024
+MAX_TRANSCRIPT_CHARS = 300
+
+_AUDIO_EXT_BY_MIME = {
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/mp4": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/ogg": "ogg",
+    "audio/webm": "webm",
+    "audio/amr": "amr",
+}
 
 CAPTION_PROMPT = (
     "用 1-2 句中文描述这张图片的主要内容（主体、场景、可辨认的文字），"
@@ -58,19 +77,86 @@ class MediaCaptionService:
                 )
         return results
 
+    def transcribe(self, audio_urls: list[str] | None) -> list[str]:
+        """音频 → 文本转写（ASR 优先；失败只跳过该条，不阻断记忆写入）。
+
+        为什么不「描述音频」：音频里最有价值的是**说了什么**，ASR 转写比让
+        视觉/omni 模型概述更准也更便宜（ASR 单价远低于 LLM）。
+        """
+        urls = [str(url or "").strip() for url in (audio_urls or [])]
+        urls = [url for url in urls if url][:MAX_AUDIO_ITEMS]
+        if not urls:
+            return []
+
+        from internal.service.audio_service import AudioService
+
+        results: list[str] = []
+        service = AudioService()
+        for url in urls:
+            try:
+                raw, mime = self._download_audio(url)
+                from werkzeug.datastructures import FileStorage
+
+                filename = "voice.%s" % _AUDIO_EXT_BY_MIME.get(mime, "mp3")
+                text = str(
+                    service.audio_to_text(
+                        FileStorage(
+                            stream=io.BytesIO(raw),
+                            filename=filename,
+                            content_type=mime or "audio/mpeg",
+                        )
+                    )
+                    or ""
+                ).strip()
+                text = " ".join(text.split())[:MAX_TRANSCRIPT_CHARS]
+                if text:
+                    results.append(text)
+            except Exception:
+                logger.warning(
+                    "音频记忆转写失败（跳过该段）url=%s", url[:120], exc_info=True
+                )
+        return results
+
+    @staticmethod
+    def _download_audio(url: str) -> tuple[bytes, str]:
+        """下载音频并做 URL 安全校验与大小上限（与图片同源守卫）。"""
+        from internal.core.tools.builtin_tools.providers.vision_tools.vision_analyze import (
+            _is_safe_image_url,
+        )
+        from internal.lib.http_client import fetch_bytes
+
+        safe, reason = _is_safe_image_url(url)
+        if not safe:
+            raise ValueError(reason)
+        raw, headers, _status = fetch_bytes(
+            url, timeout_total=30, max_bytes=MAX_AUDIO_BYTES + 1
+        )
+        if len(raw) > MAX_AUDIO_BYTES:
+            raise ValueError("音频超过大小限制")
+        mime = ""
+        for key, value in (headers or {}).items():
+            if str(key).lower() == "content-type":
+                mime = str(value)
+                break
+        return raw, (mime or "audio/mpeg").split(";")[0].strip()
+
     @staticmethod
     def build_content(
         query: str,
         ai_response: str,
         captions: list[str],
         image_count: int,
+        transcripts: list[str] | None = None,
     ) -> str:
-        """把 caption 拼进记忆正文（保持 User/Assistant 结构便于抽取）。"""
-        media = ""
+        """把图片描述与语音转写拼进记忆正文（保持 User/Assistant 结构便于抽取）。"""
+        media_parts: list[str] = []
         if captions:
-            media = "\n[图片] " + "；".join(captions)
+            media_parts.append("[图片] " + "；".join(captions))
         elif image_count > 0:
-            media = f"\n[图片] 用户发送了 {image_count} 张图片（未能生成描述）"
+            media_parts.append(f"[图片] 用户发送了 {image_count} 张图片（未能生成描述）")
+        if transcripts:
+            media_parts.append("[语音] " + "；".join(transcripts))
+        media = ("\n" + "\n".join(media_parts)) if media_parts else ""
         return f"User: {query}{media}\nAssistant: {ai_response}"
 
     @staticmethod

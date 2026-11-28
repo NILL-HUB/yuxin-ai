@@ -53,16 +53,25 @@ from internal.service.memory.write_time_conflict_resolver import WriteTimeConfli
 logger = logging.getLogger(__name__)
 
 
-def _diary_summary(query: str, answer: str, captions: list[str] | None = None) -> str:
-    """日记一行摘要：只记用户侧，但图片 caption 属于用户发来的内容，必须保留。
+def _diary_summary(
+    query: str,
+    answer: str,
+    captions: list[str] | None = None,
+    transcripts: list[str] | None = None,
+) -> str:
+    """日记一行摘要：只记用户侧，但图片/语音属于用户发来的内容，必须保留。
 
     2026-11-28 实测：纯提问的带图轮次（「这张图里是什么」）走日记路径，
     summary 原为 ``用户问过：…`` → 图片描述丢失，用户换说法问就召不回图。
+    语音同理：转写文本是用户说过的内容，必须留在摘要里。
     """
     summary = f"用户问过：{query[:120]}" if query else str(answer or "")[:120]
     caps = [str(c).strip() for c in (captions or []) if str(c).strip()]
     if caps:
         summary = f"{summary}\n[图片] {'；'.join(caps[:3])}"
+    voices = [str(t).strip() for t in (transcripts or []) if str(t).strip()]
+    if voices:
+        summary = f"{summary}\n[语音] {'；'.join(voices[:3])}"
     return summary
 
 
@@ -134,6 +143,7 @@ class MemoryWriteService:
         source_kind: str = "user_message",
         fact_confidence: float = 0.9,
         image_urls: list[str] | None = None,
+        audio_urls: list[str] | None = None,
     ) -> Optional[dict[str, Any]]:
         """从对话内容构建 MemoryEvent 并写入。
 
@@ -196,8 +206,14 @@ class MemoryWriteService:
                 captions = MediaCaptionService().captions(image_urls)
             except Exception:
                 logger.warning("图片描述生成失败（按纯文本写入记忆）", exc_info=True)
+        transcripts: list[str] = []
+        if audio_urls:
+            try:
+                transcripts = MediaCaptionService().transcribe(audio_urls)
+            except Exception:
+                logger.warning("语音转写失败（按纯文本写入记忆）", exc_info=True)
         content = MediaCaptionService.build_content(
-            query, ai_response, captions, len(image_urls or [])
+            query, ai_response, captions, len(image_urls or []), transcripts
         )
         event_source = {
             "system_observation": EventSource.SYSTEM_OBSERVATION,
@@ -219,6 +235,8 @@ class MemoryWriteService:
                 "fact_confidence": float(fact_confidence),
                 "image_urls": list(image_urls or []),
                 "image_captions": list(captions),
+                "audio_urls": list(audio_urls or []),
+                "audio_transcripts": list(transcripts),
                 "valid_from": datetime.now(UTC).isoformat(),
             },
             session_id=str(conversation_id),
@@ -567,7 +585,10 @@ class MemoryWriteService:
         # 日记只记**用户侧**（他说了什么/要什么）；助手结论若值得长期记住，
         # 由 EncodingPolicy 判成 FULL/SUMMARY 走长期记忆，不靠日记兜底。
         summary = _diary_summary(
-            query, answer, (event.metadata or {}).get("image_captions")
+            query,
+            answer,
+            (event.metadata or {}).get("image_captions"),
+            (event.metadata or {}).get("audio_transcripts"),
         )
         try:
             embedding = self._embed_text(summary)

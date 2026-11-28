@@ -43163,6 +43163,9 @@ components:
         image_urls:
           type: array
           items: {}
+        audio_urls:
+          type: array
+          items: {}
         conversation_id:
           type: string
           description: conversation_id

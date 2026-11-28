@@ -47,12 +47,14 @@ def test_forwards_multimodal_fields():
         source_kind="system_observation",
         fact_confidence=0.7,
         image_urls=["https://example.com/a.jpg"],
+        audio_urls=["https://example.com/a.mp3"],
     )
 
     assert result == {"ok": True}
     assert captured["source_kind"] == "system_observation"
     assert captured["fact_confidence"] == 0.7
     assert captured["image_urls"] == ["https://example.com/a.jpg"]
+    assert captured["audio_urls"] == ["https://example.com/a.mp3"]
 
 
 def test_defaults_when_fields_absent():
@@ -61,6 +63,7 @@ def test_defaults_when_fields_absent():
     assert captured["source_kind"] == "user_message"
     assert captured["fact_confidence"] == 0.9
     assert captured["image_urls"] == []
+    assert captured["audio_urls"] == []
 
 
 def test_schedule_source_skips_without_calling_write():

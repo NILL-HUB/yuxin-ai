@@ -65,3 +65,61 @@ def test_build_content_with_and_without_captions():
 
     plain = service.build_content("你好", "在", [], 0)
     assert plain == "User: 你好\nAssistant: 在"
+
+
+@pytest.fixture()
+def _mock_asr(monkeypatch):
+    calls: list[str] = []
+
+    def _fake_download(url: str):
+        if "bad" in url:
+            raise ValueError("下载失败")
+        ext = url.rsplit(".", 1)[-1].lower()
+        mime = {"wav": "audio/wav", "m4a": "audio/mp4"}.get(ext, "audio/mpeg")
+        return b"audio-bytes", mime
+
+    class _FakeAudioService:
+        def audio_to_text(self, audio, **_kwargs):
+            calls.append(audio.filename)
+            return "  明天下午三点开会，记得带合同  "
+
+    import internal.service.audio_service as audio_mod
+
+    monkeypatch.setattr(mod.MediaCaptionService, "_download_audio", staticmethod(_fake_download))
+    monkeypatch.setattr(audio_mod, "AudioService", _FakeAudioService)
+    return calls
+
+
+def test_transcribe_success_limit_and_failure(_mock_asr):
+    transcripts = mod.MediaCaptionService().transcribe(
+        ["a.mp3", "bad.mp3", "c.wav", "d.m4a"]
+    )
+
+    # 最多处理 3 条，失败只跳过该条；结果做空白归一
+    assert transcripts == [
+        "明天下午三点开会，记得带合同",
+        "明天下午三点开会，记得带合同",
+    ]
+    assert _mock_asr == ["voice.mp3", "voice.wav"]
+
+
+def test_transcribe_empty_input():
+    assert mod.MediaCaptionService().transcribe(None) == []
+    assert mod.MediaCaptionService().transcribe([]) == []
+
+
+def test_build_content_includes_transcripts():
+    service = mod.MediaCaptionService()
+
+    content = service.build_content(
+        "听一下这段录音", "收到", [], 0, ["明天下午三点开会"]
+    )
+
+    assert "[语音] 明天下午三点开会" in content
+    assert content.startswith("User: 听一下这段录音\n")
+
+    combined = service.build_content(
+        "看图并听录音", "好", ["北欧风"], 1, ["明天开会"]
+    )
+    assert "[图片] 北欧风" in combined
+    assert "[语音] 明天开会" in combined

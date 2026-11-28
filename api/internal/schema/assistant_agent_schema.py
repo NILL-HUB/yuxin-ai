@@ -21,6 +21,8 @@ class AssistantAgentChat(Form):
     """辅助Agent会话请求结构体"""
     reasoning_effort = StringField("reasoning_effort", default="", validators=[Optional()])
     image_urls = ListField("image_urls", default=[])
+    # 音频/语音附件：只做 ASR 转写进记忆正文，不建多模态向量库（2026-11-28）
+    audio_urls = ListField("audio_urls", default=[])
     conversation_id = StringField("conversation_id", default="", validators=[Optional()])
     # 会话级设备绑定（桌面设备 device_id）：
     # - 缺省/None：不改动现有绑定；- 空串：解绑回自动解析；- 非空：绑定该校验通过的设备
@@ -57,6 +59,19 @@ class AssistantAgentChat(Form):
             result = urlparse(image_url)
             if not all([result.scheme, result.netloc]):
                 raise ValidationError("上传的图片URL地址格式错误，请核实后重试")
+
+    def validate_audio_urls(self, field: ListField) -> None:
+        """校验音频附件 URL：最多 3 条，格式必须带 scheme 与 host。"""
+        if not isinstance(field.data, list):
+            return []
+
+        if len(field.data) > 3:
+            raise ValidationError("上传的音频数量不能超过3，请核实后重试")
+
+        for audio_url in field.data:
+            result = urlparse(str(audio_url or ""))
+            if not all([result.scheme, result.netloc]):
+                raise ValidationError("上传的音频URL地址格式错误，请核实后重试")
 
 
 

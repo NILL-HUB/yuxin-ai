@@ -19,6 +19,8 @@ def test_extracts_media_and_source_fields():
             "answer": "狗",
             "image_urls": ["https://example.com/a.jpg"],
             "image_captions": ["沙滩上的拉布拉多"],
+            "audio_urls": ["https://example.com/a.mp3"],
+            "audio_transcripts": ["明天下午三点开会"],
             "source_kind": "user_message",
             "fact_confidence": 0.9,
             "valid_from": "2026-11-28T00:00:00+00:00",
@@ -30,6 +32,8 @@ def test_extracts_media_and_source_fields():
     assert picked == {
         "image_urls": ["https://example.com/a.jpg"],
         "image_captions": ["沙滩上的拉布拉多"],
+        "audio_urls": ["https://example.com/a.mp3"],
+        "audio_transcripts": ["明天下午三点开会"],
         "source_kind": "user_message",
         "fact_confidence": 0.9,
         "valid_from": "2026-11-28T00:00:00+00:00",
