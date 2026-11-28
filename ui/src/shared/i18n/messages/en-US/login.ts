@@ -89,6 +89,14 @@ export default  {
     inviteCodeRequired: 'Please enter an invitation code before registering.',
     inviteCodeLockedHint:
       'Invitation code prefilled. You will be bound to the inviter after registration.',
+    scanInvite: 'Scan',
+    scanInviteTitle: 'Scan invitation QR code',
+    scanInviteHint: 'Point at their invitation QR code — the code fills in automatically',
+    scanInviteInvalid: "Couldn't read an invitation code. Please aim at the QR code and retry.",
+    scanInviteDenied: 'Camera permission denied. Allow it in system settings and retry.',
+    scanInviteMissing: 'No camera available.',
+    scanInviteFailed: 'Could not start the camera. Please retry.',
+    scanInviteClose: 'Close',
     inviterName: 'Inviter: {name}',
     challengeNewIpHint:
       'A login from a new IP environment was detected. Please enter the verification code sent to {email} to confirm it is you.',
