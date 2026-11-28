@@ -975,6 +975,7 @@ def register_routes(quart_app):
         code = str(payload.get("code") or "")
         username = str(payload.get("username") or "").strip()
         password = str(payload.get("password") or "")
+        invite_code = str(payload.get("invite_code") or "").strip()
         if not phone or not code:
             return _json_resp(
                 code="validate_error",
@@ -996,6 +997,7 @@ def register_routes(quart_app):
             code=code,
             username=username,
             password=password,
+            invite_code=invite_code,
         )
         return _ok(PasswordLoginResp().dump(credential))
 

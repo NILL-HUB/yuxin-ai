@@ -36,6 +36,7 @@ export default  {
     signIn: 'Sign In',
     noAccount: "Don't have an account?",
     registerEntry: 'Sign up with username/email',
+    registerAction: 'Register',
     haveAccount: 'Already have an account?',
     backToLogin: 'Back to sign in',
     backToPrevious: 'Back to previous step',
@@ -85,6 +86,7 @@ export default  {
     yourEmail: 'your email',
     inviteCodePlaceholder: 'Invitation code (optional)',
     inviteCodePlaceholderRequired: 'Invitation code (required)',
+    inviteCodeRequired: 'Please enter an invitation code before registering.',
     inviteCodeLockedHint:
       'Invitation code prefilled. You will be bound to the inviter after registration.',
     inviterName: 'Inviter: {name}',

@@ -128,7 +128,7 @@ const errorMessage = ref('')
 const loginForm = ref({ identifier: '', password: '' })
 const phoneLoginForm = ref({ phone: '', code: '' })
 const emailLoginForm = ref({ email: '', code: '' })
-const phoneRegisterForm = ref({ phone: '', code: '', username: '', password: '' })
+const phoneRegisterForm = ref({ phone: '', code: '', username: '', password: '', invite_code: '' })
 const methods = ref<{
   email_enabled: boolean
   phone_enabled: boolean
@@ -246,11 +246,22 @@ const registerEntryDescription = computed(() =>
     ? t('login.registerEntryHintInvite')
     : t('login.registerEntryHintFree'),
 )
-const inviteCodePlaceholder = computed(() =>
-  methods.value.invite_required
-    ? t('login.inviteCodePlaceholderRequired')
-    : t('login.inviteCodePlaceholder'),
+const inviteRequired = computed(
+  () => methods.value.invite_required || Boolean(inviteInfo.value?.required),
 )
+const inviteCodePlaceholder = computed(() =>
+  inviteRequired.value ? t('login.inviteCodePlaceholderRequired') : t('login.inviteCodePlaceholder'),
+)
+/** 邀请码实际提交值：表单优先，其次分享链接预填（锁定时用户无法改动输入框）。 */
+const resolveInviteCode = () => registerForm.value.invite_code.trim() || getInviteCodeFromRoute()
+/** 分销开启时注册前先拦空邀请码，避免提交后才被后端拒绝。 */
+const ensureInviteCode = (): boolean => {
+  if (inviteRequired.value && !resolveInviteCode()) {
+    Message.error(t('login.inviteCodeRequired'))
+    return false
+  }
+  return true
+}
 const registerVerifyDescription = computed(() => {
   const email = loginForm.value.identifier.trim()
   if (email) return t('login.registerVerifyHint', { email })
@@ -997,12 +1008,15 @@ const handlePhoneRegisterVerify = async () => {
     return
   }
 
+  if (!ensureInviteCode()) return
+
   try {
     errorMessage.value = ''
     phoneRegisterVerifyLoading.value = true
     const resp = await phoneRegisterVerify(phone, code, {
       username: username || undefined,
       password: password || undefined,
+      invite_code: resolveInviteCode() || undefined,
     })
     const loginResult = resp.data
     if (password) {
@@ -1043,13 +1057,15 @@ const handleStartEmailRegister = async () => {
     return
   }
 
+  if (!ensureInviteCode()) return
+
   try {
     sendingRegisterCode.value = true
     const resp = await handlePrepareRegister(
       registerForm.value.username.trim(),
       email,
       password,
-      registerForm.value.invite_code.trim(),
+      resolveInviteCode(),
     )
     Message.success(resp.message || t('login.registerCodeSent'))
     registerForm.value.email = email
@@ -1088,6 +1104,8 @@ const handleVerifyEmailRegister = async () => {
     return
   }
 
+  if (!ensureInviteCode()) return
+
   try {
     errorMessage.value = ''
     await handleVerifyRegister(
@@ -1095,7 +1113,7 @@ const handleVerifyEmailRegister = async () => {
       email,
       password,
       code,
-      registerForm.value.invite_code.trim(),
+      resolveInviteCode(),
     )
     const loginResult = verifyRegisterAuthorization.value
     saveCredentials({
@@ -1127,11 +1145,13 @@ const handleStartRegister = async () => {
     return
   }
 
+  if (!ensureInviteCode()) return
+
   errorMessage.value = ''
 
   try {
     clearOauthOnlyProviders()
-    await handleDirectRegister(username, password, registerForm.value.invite_code.trim())
+    await handleDirectRegister(username, password, resolveInviteCode())
     saveCredentials({
       identifier: username,
       password,
@@ -1212,7 +1232,10 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
       errorMessage.value = ''
       await adminLogin(loginForm.value.identifier.trim(), loginForm.value.password)
       Message.success(t('login.loginSuccess'))
-      await router.replace(shouldUseMobileShell() ? '/admin/m/overview' : '/admin')
+      // 嵌入弹窗（管理端就地登录）只关闭弹窗，不整页跳转；独立登录页才跳后台首页
+      if (!props.embedded) {
+        await router.replace(shouldUseMobileShell() ? '/admin/m/overview' : '/admin')
+      }
       emits('success')
     } catch (error: unknown) {
       errorMessage.value = getUserFriendlyErrorMessage(error, t('login.loginFailed'))
@@ -1670,7 +1693,7 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
             class="login-submit-btn !text-base !font-medium"
             @click="handleStartRegister"
           >
-            注册
+            {{ $t('login.registerAction') }}
           </a-button>
         </div>
 
@@ -1789,6 +1812,15 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
                 <icon-lock class="text-muted" />
               </template>
             </a-input-password>
+          </a-form-item>
+
+          <a-form-item hide-label class="login-input !mb-4">
+            <a-input
+              v-model="phoneRegisterForm.invite_code"
+              size="large"
+              allow-clear
+              :placeholder="inviteCodePlaceholder"
+            />
           </a-form-item>
 
           <a-form-item hide-label class="login-input !mb-3">

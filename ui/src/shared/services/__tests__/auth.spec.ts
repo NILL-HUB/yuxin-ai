@@ -155,6 +155,7 @@ describe('auth service', () => {
     await phoneRegisterVerify('13800138000', '654321', {
       username: 'PhoneUser',
       password: 'Abcd1234',
+      invite_code: 'ABC12345',
     })
 
     expect(request.post).toHaveBeenNthCalledWith(1, '/auth/register/phone-prepare', {
@@ -166,6 +167,7 @@ describe('auth service', () => {
         code: '654321',
         username: 'PhoneUser',
         password: 'Abcd1234',
+        invite_code: 'ABC12345',
       },
     })
   })

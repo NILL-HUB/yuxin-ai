@@ -340,6 +340,39 @@ class TestAccountService:
         with pytest.raises(ValidateErrorException):
             service.direct_register("AtlasUser1", "123")
 
+    def test_direct_register_should_require_invite_code_when_distribution_enabled(self):
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+        service.distribution_service = SimpleNamespace(is_enabled=lambda: True)
+
+        with pytest.raises(FailException, match="注册需要填写邀请码"):
+            service.direct_register("AtlasUser1", "Abcd_1234")
+
+    def test_phone_register_should_require_invite_code_when_distribution_enabled(self, monkeypatch):
+        from internal.service import auth_switch_service
+
+        monkeypatch.setattr(
+            auth_switch_service,
+            "get_auth_switches",
+            lambda **kwargs: {"AUTH_PHONE_ENABLED": True, "AUTH_EMAIL_ENABLED": True},
+        )
+        service = _new_account_service(
+            db=_DBStub(_SessionStub({Account: _QueryStub(one_or_none_result=None)})),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+            email_service=SimpleNamespace(PHONE_REGISTER_SCENE="phone_register"),
+        )
+        service.distribution_service = SimpleNamespace(is_enabled=lambda: True)
+        monkeypatch.setattr(
+            service,
+            "create_account",
+            lambda **_kwargs: (_ for _ in ()).throw(AssertionError("空邀请码不得建号")),
+        )
+
+        with pytest.raises(FailException, match="注册需要填写邀请码"):
+            service.phone_register(phone="13800138000", code="123456")
+
     def test_password_login_should_accept_username_identifier(self, monkeypatch):
         account = Account(id=uuid4(), username="AtlasUser1", email="tester@example.com", password="hashed", password_salt="salt", status="active")
         service = _new_account_service(
@@ -821,7 +854,7 @@ class TestAccountService:
         assert len(sessions) == 1
         assert sessions[0]["current"] is True
         assert sessions[0]["legacy"] is False
-        assert sessions[0]["device_name"] == "Windows · Chrome"
+        assert sessions[0]["device_name"] == "Chrome 123.0 · Windows"
         assert sessions[0]["location"] == "上海市"
 
     def test_get_account_sessions_should_include_legacy_current_device_when_token_is_old(self, monkeypatch):
@@ -2619,6 +2652,11 @@ class TestAccountService:
                 verify_code=lambda email, code, scene="", contact=None: True,
             ),
         )
+        service.distribution_service = SimpleNamespace(
+            is_enabled=lambda: False,
+            ensure_referral_code=lambda _account_id: None,
+            bind_superior=lambda *_args, **_kwargs: None,
+        )
         monkeypatch.setattr(service, "_set_password", lambda account, password: None)
         monkeypatch.setattr(
             service,
@@ -2629,9 +2667,10 @@ class TestAccountService:
         result = service.phone_register(phone="13800138000", code="123456")
 
         assert result["access_token"] == "jwt"
-        assert len(session.added_entities) == 1
-        account = session.added_entities[0]
-        assert account.username.startswith("user_8000_")
+        accounts = [item for item in session.added_entities if isinstance(item, Account)]
+        assert len(accounts) == 1
+        account = accounts[0]
+        assert account.username.startswith("user8000")
         assert account.phone == "13800138000"
         assert account.phone_verified_at is not None
 
@@ -2652,6 +2691,11 @@ class TestAccountService:
                 verify_code=lambda email, code, scene="", contact=None: True,
             ),
         )
+        service.distribution_service = SimpleNamespace(
+            is_enabled=lambda: False,
+            ensure_referral_code=lambda _account_id: None,
+            bind_superior=lambda *_args, **_kwargs: None,
+        )
         set_password_calls = []
         monkeypatch.setattr(service, "_set_password", lambda account, password: set_password_calls.append(password))
         monkeypatch.setattr(
@@ -2664,7 +2708,8 @@ class TestAccountService:
 
         assert result["access_token"] == "jwt"
         assert set_password_calls == ["Abcd_1234"]
-        assert session.added_entities[0].username == "AtlasPhone"
+        accounts = [item for item in session.added_entities if isinstance(item, Account)]
+        assert accounts[0].username == "AtlasPhone"
 
     def test_phone_register_should_raise_when_phone_exists(self, monkeypatch):
         from internal.service import auth_switch_service
@@ -2684,6 +2729,7 @@ class TestAccountService:
                 verify_code=lambda email, code, scene="", contact=None: True,
             ),
         )
+        service.distribution_service = SimpleNamespace(is_enabled=lambda: False)
 
         with pytest.raises(FailException, match="该手机号已注册"):
             service.phone_register(phone="13800138000", code="123456")

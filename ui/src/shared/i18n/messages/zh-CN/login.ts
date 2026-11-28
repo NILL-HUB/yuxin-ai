@@ -36,6 +36,7 @@ export default  {
     signIn: '登录',
     noAccount: '没有账号？',
     registerEntry: '用户名/邮箱注册',
+    registerAction: '注册',
     haveAccount: '已有账号？',
     backToLogin: '返回登录',
     backToPrevious: '返回上一步',
@@ -81,6 +82,7 @@ export default  {
     yourEmail: '您的邮箱',
     inviteCodePlaceholder: '邀请码（选填）',
     inviteCodePlaceholderRequired: '邀请码（必填）',
+    inviteCodeRequired: '请填写邀请码后再注册',
     inviteCodeLockedHint: '已为你预填邀请码，注册后将与邀请人绑定分销关系',
     inviterName: '邀请人：{name}',
     challengeNewIpHint:

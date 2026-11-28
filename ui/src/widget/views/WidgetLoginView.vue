@@ -90,11 +90,11 @@
           />
         </label>
         <label class="wlg-field">
-          <span class="wlg-label">{{ t('widget.login.inviteCode') }}</span>
+          <span class="wlg-label">{{ inviteLabel }}</span>
           <input
             v-model="registerForm.inviteCode"
             class="wlg-input"
-            :placeholder="t('widget.login.inviteCodePlaceholder')"
+            :placeholder="invitePlaceholder"
             @keyup.enter="submitRegister"
           />
         </label>
@@ -125,10 +125,10 @@
  * 注册成功与登录成功复用同一 `finalize`（凭证落库 + 拉账号 + emit loggedIn），
  * 全程留在组件态、不跳完整面板。用户名/密码校验收敛在 auth-validation / password-policy。
  */
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { sendCode } from '@/shared/services/auth'
+import { getLoginMethods, sendCode } from '@/shared/services/auth'
 import { getCurrentUser } from '@/shared/services/account'
 import {
   useDirectRegister,
@@ -174,6 +174,16 @@ const sendingCode = ref(false)
 const countdown = ref(0)
 const challenge = ref<{ id: string; email: string } | null>(null)
 const registerForm = ref({ username: '', password: '', inviteCode: '' })
+/** 分销开启时邀请码必填：由 /auth/login-methods 驱动，避免组件态仍显示「选填」。 */
+const inviteRequired = ref(false)
+const inviteLabel = computed(() =>
+  inviteRequired.value ? t('widget.login.inviteCodeRequired') : t('widget.login.inviteCode'),
+)
+const invitePlaceholder = computed(() =>
+  inviteRequired.value
+    ? t('widget.login.inviteCodePlaceholderRequired')
+    : t('widget.login.inviteCodePlaceholder'),
+)
 
 let timer: number | null = null
 
@@ -259,6 +269,10 @@ const submitRegister = async () => {
     error.value = t('widget.login.passwordInvalid')
     return
   }
+  if (inviteRequired.value && !registerForm.value.inviteCode.trim()) {
+    error.value = t('widget.login.inviteCodeMissing')
+    return
+  }
   try {
     await handleDirectRegister(username, passwordValue, registerForm.value.inviteCode.trim())
     await finalize(registerAuthorization.value, { identifier: username, password: passwordValue })
@@ -308,6 +322,14 @@ onMounted(() => {
   } catch {
     /* 忽略损坏的记住密码数据 */
   }
+  void (async () => {
+    try {
+      const resp = await getLoginMethods()
+      inviteRequired.value = Boolean(resp.data?.invite_required)
+    } catch {
+      /* 读不到登录方式时按可选展示；提交仍由后端把关 */
+    }
+  })()
 })
 
 onUnmounted(() => {

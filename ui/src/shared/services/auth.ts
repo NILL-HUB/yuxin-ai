@@ -100,11 +100,12 @@ export const phoneRegisterRequest = (phone: string) => {
 export const phoneRegisterVerify = (
   phone: string,
   code: string,
-  options: { username?: string; password?: string } = {},
+  options: { username?: string; password?: string; invite_code?: string } = {},
 ) => {
   const body: Record<string, string> = { phone, code }
   if (options.username?.trim()) body.username = options.username.trim()
   if (options.password) body.password = options.password
+  if (options.invite_code?.trim()) body.invite_code = options.invite_code.trim()
   return post<VerifyRegisterResponse>(`/auth/register/phone-verify`, { body })
 }
 

@@ -260,6 +260,7 @@ class TestOAuthService:
         account_service = SimpleNamespace(
             get_account_oauth_by_provider_name_and_openid=lambda *_args, **_kwargs: None,
             get_account_by_email=lambda _email: None,
+            distribution_invite_required=lambda: False,
             create_account=lambda **_kwargs: account,
             get_account=lambda _id: account,
             begin_login=lambda _account: {"access_token": "oauth-jwt", "expire_at": 123},
@@ -298,6 +299,28 @@ class TestOAuthService:
                 },
             )
         ]
+
+    def test_oauth_login_should_reject_first_time_signup_when_distribution_enabled(self, monkeypatch):
+        oauth_user = SimpleNamespace(id="openid-new", email="new@example.com", name="new")
+        oauth = SimpleNamespace(
+            get_access_token=lambda _code: "oauth-token",
+            get_user_info=lambda _token: oauth_user,
+        )
+        account_service = SimpleNamespace(
+            get_account_oauth_by_provider_name_and_openid=lambda *_args, **_kwargs: None,
+            get_account_by_email=lambda _email: None,
+            distribution_invite_required=lambda: True,
+            create_account=lambda **_kwargs: (_ for _ in ()).throw(
+                AssertionError("分销开启时不得自动建号")
+            ),
+        )
+        service = self._build_service(account_service=account_service)
+        monkeypatch.setattr(service, "get_oauth_by_provider_name", lambda _name: oauth)
+
+        app = TestApp(__name__)
+        with app.test_request_context("/", environ_base={"REMOTE_ADDR": "10.0.0.11"}):
+            with pytest.raises(FailException, match="邀请码"):
+                service.oauth_login("github", "code-new")
 
     def test_oauth_login_should_use_existing_binding_account(self, monkeypatch):
         account = SimpleNamespace(id=uuid4())

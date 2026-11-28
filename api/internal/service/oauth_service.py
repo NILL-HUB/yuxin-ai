@@ -105,7 +105,13 @@ class OAuthService(BaseService):
             # 5.该授权认证方式是第一次登录，查询邮箱是否存在
             account = self.account_service.get_account_by_email(oauth_user_info.email)
             if not account:
-                # 6.账号不存在，注册账号
+                # 6.账号不存在：分销开启时禁止第三方登录绕过邀请码自动建号。
+                #    已有绑定/同邮箱账号仍可正常登录，仅拦「首次建号」。
+                if self.account_service.distribution_invite_required():
+                    raise FailException(
+                        "分销开启期间不支持第三方登录直接注册，请先使用邀请码注册账号后再绑定第三方登录",
+                        reason_code="INVITE_REQUIRED",
+                    )
                 account = self.account_service.create_account(
                     name=oauth_user_info.name,
                     email=oauth_user_info.email,

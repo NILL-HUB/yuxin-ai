@@ -786,4 +786,40 @@ describe('LoginForm challenge flow', () => {
       vi.useRealTimers()
     }
   })
+
+  it('blocks direct register when distribution requires an invite code', async () => {
+    mocks.getLoginMethods.mockResolvedValue({
+      data: {
+        email_enabled: true,
+        phone_enabled: true,
+        challenge_enabled: true,
+        invite_required: true,
+      },
+      message: 'ok',
+    })
+
+    const wrapper = renderForm()
+    await flushPromises()
+
+    const registerEntryButton = findButtonContainingText(wrapper, '用户名/邮箱注册')
+    expect(registerEntryButton).toBeTruthy()
+    await registerEntryButton!.trigger('click')
+    await flushPromises()
+
+    await wrapper
+      .get('input[placeholder="请输入用户名(大小写字母或数字)"]')
+      .setValue('AtlasUser1')
+    await wrapper
+      .get('input[placeholder="请设置密码(字母+数字，可含_和.，6-32位)"]')
+      .setValue('Abcd_1234')
+
+    const registerButton = findButtonContainingText(wrapper, '注册')
+    expect(registerButton).toBeTruthy()
+    await registerButton!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.messageError).toHaveBeenCalledWith('请填写邀请码后再注册')
+    expect(mocks.directRegister).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
 })

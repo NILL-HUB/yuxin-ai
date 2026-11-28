@@ -1464,6 +1464,14 @@ class AccountService(BaseService):
             self.distribution_service = DistributionService(session=self.db.session)
         return self.distribution_service
 
+    def distribution_invite_required(self) -> bool:
+        """分销开启时所有自助注册路径必须填写邀请码（唯一判据）。
+
+        第三方 OAuth 首次登录、手机号注册等非「用户名/邮箱注册」路径也复用本判据，
+        避免开关只对部分入口生效。
+        """
+        return self._get_distribution_service().is_enabled()
+
     def _validate_invite_code(self, invite_code: str):
         """分销开启时校验邀请码；关闭时可空。返回解析到的邀请人 Account 或 None。"""
         code = (invite_code or "").strip()
@@ -1800,8 +1808,13 @@ class AccountService(BaseService):
         code: str,
         username: str = "",
         password: str = "",
+        invite_code: str = "",
     ) -> dict[str, Any]:
-        """手机号验证码注册：username 空时自动生成，password 非空则一并设置。"""
+        """手机号验证码注册：username 空时自动生成，password 非空则一并设置。
+
+        邀请码分发与直注/邮箱注册同源（`_validate_invite_code`）：分销开启时空码被拒，
+        关闭时可选；建号统一走 `create_account`，不再手工构造 Account 绕过账号策略。
+        """
         from internal.service.auth_switch_service import get_auth_switches
 
         if not get_auth_switches()["AUTH_PHONE_ENABLED"]:
@@ -1810,9 +1823,10 @@ class AccountService(BaseService):
         if not self.is_valid_phone(normalized_phone):
             message = "手机号格式不正确"
             raise ValidateErrorException(message, {"phone": [message]})
-        # 密码强度先校验：不消耗验证码
+        # 密码强度与邀请码先校验：不消耗验证码
         if password:
             self._ensure_password_strength(password)
+        inviter = self._validate_invite_code(invite_code)
         if not self.email_service.verify_code(
             "", code, scene=self.email_service.PHONE_REGISTER_SCENE, contact=normalized_phone
         ):
@@ -1820,18 +1834,18 @@ class AccountService(BaseService):
         if self.get_account_by_phone(normalized_phone):
             raise FailException("该手机号已注册，请直接登录")
         normalized_username = self._validate_username(username)
-        auto_username = normalized_username or f"user_{normalized_phone[-4:]}_{uuid4().hex[:6]}"
-        account = Account(
+        # 自动用户名不引入下划线：账号策略只放行字母/数字（避免历史自动名反被自身规则拒绝）
+        auto_username = normalized_username or f"user{normalized_phone[-4:]}{uuid4().hex[:6]}"
+        account = self.create_account(
             username=auto_username,
             name=auto_username,
             email="",
             phone=normalized_phone,
             phone_verified_at=self._now(),
         )
+        self._bind_inviter_and_code(account, inviter, invite_code)
         if password:
             self._set_password(account, password)
-        self.db.session.add(account)
-        self.db.session.flush()
         return self._complete_login(account, challenge_policy="skip")
 
     def send_reset_code(self, email: str) -> None:
