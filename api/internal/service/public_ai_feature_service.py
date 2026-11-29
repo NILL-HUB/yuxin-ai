@@ -117,21 +117,16 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
     },
     # ---- 仍需保留的路由辅助能力 ----
     # 迁移 m8b9c0d1e2f3 曾以「指挥官已完全替代 orchestrator」为由删除这三条记录，
-    # 但该理由不成立：home_service（首页）仍调用 task_classification /
-    # pool_intent_resolution；tool_selection 仍由统一入口
+    # 但该理由只对 pool_intent_resolution / tool_selection 不成立：
+    # home_service 仍调用 PoolIntentResolver().resolve()，tool_selection 仍由统一入口
     # OrchestratorService.build_tool_subset 调用（指挥官只派活、不碰工具清单）。
     # 记录缺失时 is_feature_enabled 返回 True、tier 回落默认档，导致静默降级
     # 且管理员在 /admin/public-ai-features 看不到、绑不了模型。此处显式登记以恢复
     # admin 可配；fallback_tier 取当前隐式生效的默认档 "2"，保证行为不变。
-    {
-        "feature_key": "task_classification",
-        "feature_name": "任务分类",
-        "feature_category": "routing",
-        "feature_description": "旧 Orchestrator 的任务意图/复杂度/执行模式分类",
-        "model_type": "chat",
-        "fallback_tier": "2",
-        "billable": False,     # 平台路由决策，用户不直接受益
-    },
+    #
+    # task_classification 已于 2026-11-30 下线：TaskClassifierService.classify()
+    # 全仓零调用点（DI 注册了但从未被获取），是纯死代码；其 _VALID_INTENTS 常量
+    # 仍被 routing_quality_metrics_service 用作路由日志意图白名单，故保留常量。
     {
         "feature_key": "pool_intent_resolution",
         "feature_name": "子池匹配",

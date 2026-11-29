@@ -25,7 +25,6 @@ from .knowledge_indexing_service import KnowledgeIndexingService
 from .knowledge_vector_service import KnowledgeVectorService
 from .notification_service import NotificationService
 from .orchestrator_service import OrchestratorService
-from .task_classifier_service import TaskClassifierService
 from .oauth_service import OAuthService
 from .openapi_service import OpenAPIService
 from .redeem_code_service import RedeemCodeService
@@ -95,7 +94,6 @@ __all__ = [
     "KnowledgeIndexingService",
     "KnowledgeVectorService",
     "OrchestratorService",
-    "TaskClassifierService",
     "RequestContextBuilder",
     "ModelAssignmentPolicy",
     "ToolConfirmationService",

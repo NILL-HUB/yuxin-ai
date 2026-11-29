@@ -23,7 +23,6 @@ from internal.service.recycle_bin_service import RecycleBinService
 from internal.service.file_center_service import FileCenterService
 from internal.service.document_export_service import DocumentExportService
 from internal.service.orchestration_feature_flag_service import OrchestrationFeatureFlagService
-from internal.service.task_classifier_service import TaskClassifierService
 from internal.service.request_context_builder_service import RequestContextBuilder
 from internal.service.cost_policy_service import CostPolicyService
 from internal.service.model_assignment_policy_service import ModelAssignmentPolicy
@@ -138,7 +137,6 @@ class ExtensionModule(Module):
         binder.bind(OrchestrationFeatureFlagService, to=OrchestrationFeatureFlagService)
         binder.bind(RoutingLogService, to=RoutingLogService)
         binder.bind(RoutingEventLogger, to=RoutingEventLogger)
-        binder.bind(TaskClassifierService, to=TaskClassifierService)
         binder.bind(RequestContextBuilder, to=RequestContextBuilder)
         binder.bind(CostPolicyService, to=CostPolicyService)
         binder.bind(ModelAssignmentPolicy, to=ModelAssignmentPolicy)

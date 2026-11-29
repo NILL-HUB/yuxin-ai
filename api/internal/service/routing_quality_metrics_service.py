@@ -21,19 +21,25 @@ UNKNOWN_GROUP = "unknown"
 _LATENCY_OUTLIER_MS = 5 * 60 * 1000
 
 
+# 路由日志里允许出现的意图值（白名单）。
+#
+# 2026-11-30：原实现从 `TaskClassifierService._VALID_INTENTS` 延迟导入，但该类
+# `classify()` 全仓零调用点（指挥官已取代 orchestrator），整个模块属死代码；常量
+# 是唯一还被使用的东西，因此**上提到此处成为单一权威**，并删掉该死模块。
+# 归一化时不在白名单的值会回落到执行模式（系统枚举），绝不输出用户原文。
+_VALID_INTENTS: frozenset[str] = frozenset({
+    "deep_thinking_task",
+    "vertical_agent_task",
+    "multi_agent_task",
+    "tool_task",
+    "general_qa",
+})
+
+
 @lru_cache(maxsize=1)
 def _canonical_intents() -> frozenset[str]:
-    """既有分类器的合法意图集合（单一权威：TaskClassifierService）。
-
-    延迟导入避免模块级循环依赖；分类器不可用时退化为空集合，
-    归一化仍会回落到执行模式（系统枚举），绝不输出用户原文。
-    """
-    try:
-        from .task_classifier_service import TaskClassifierService
-
-        return frozenset(TaskClassifierService._VALID_INTENTS)
-    except Exception:
-        return frozenset()
+    """合法意图集合（单一权威：本模块 `_VALID_INTENTS`）。"""
+    return _VALID_INTENTS
 
 
 @inject
