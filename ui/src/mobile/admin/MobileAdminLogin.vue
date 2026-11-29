@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { adminLogin } from '@/shared/services/admin-auth'
-import { getErrorMessage } from '@/shared/utils/error'
+import { getUserFacingErrorMessage } from '@/shared/utils/error'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -29,7 +29,11 @@ const submit = async () => {
     Message.success(t('login.loginSuccess'))
     await router.replace('/admin/m/overview')
   } catch (err) {
-    error.value = getErrorMessage(err, t('admin.workspace.mobile.login.failed'))
+    error.value = getUserFacingErrorMessage(
+      err,
+      t('admin.workspace.mobile.login.failed'),
+      t('login.networkError'),
+    )
   } finally {
     loading.value = false
   }

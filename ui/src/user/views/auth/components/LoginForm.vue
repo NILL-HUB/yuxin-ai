@@ -11,6 +11,7 @@ import {
 } from '@/shared/hooks/use-auth'
 import { useProvider } from '@/shared/hooks/use-oauth'
 import { type LoginAuthorizationData, type LoginChallengeChannel } from '@/shared/models/auth'
+import { getUserFacingErrorMessage } from '@/shared/utils/error'
 import InviteCodeField from './InviteCodeField.vue'
 import { adminLogin } from '@/shared/services/admin-auth'
 import { shouldUseMobileShell } from '@/mobile/use-mobile-shell'
@@ -273,29 +274,8 @@ const showEmailLoginTab = computed(() => methods.value.email_enabled)
 const showPhoneRegisterTab = computed(() => methods.value.phone_enabled)
 const showEmailRegisterTab = computed(() => methods.value.email_enabled)
 
-const getUserFriendlyErrorMessage = (error: unknown, fallback: string) => {
-  const rawMessage = getErrorMessage(error, fallback).trim()
-  if (!rawMessage) return fallback
-
-  const normalizedMessage = rawMessage.toLowerCase()
-  if (
-    normalizedMessage.includes('traceback') ||
-    normalizedMessage.includes('exception') ||
-    normalizedMessage.includes('stack')
-  ) {
-    return fallback
-  }
-
-  if (
-    normalizedMessage.includes('network') ||
-    normalizedMessage.includes('failed to fetch') ||
-    normalizedMessage.includes('timeout')
-  ) {
-    return t('login.networkError')
-  }
-
-  return rawMessage
-}
+const getUserFriendlyErrorMessage = (error: unknown, fallback: string) =>
+  getUserFacingErrorMessage(error, fallback, t('login.networkError'))
 
 const normalizeOauthProviders = (providers: unknown): SupportedOauthProvider[] => {
   if (!Array.isArray(providers)) return []

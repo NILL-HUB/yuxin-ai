@@ -10,7 +10,7 @@ export default  {
     emailTab: 'Email code',
     phoneLogin: 'Sign in with phone',
     emailLogin: 'Sign in with email',
-    directRegisterTab: 'Username/Email',
+    directRegisterTab: 'Username & password',
     emailRegisterTab: 'Email code',
     phoneRegisterTab: 'Phone code',
     phoneRegister: 'Sign up with phone',

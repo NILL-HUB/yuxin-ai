@@ -210,11 +210,16 @@ def test_socketio_extension_should_align_cors_settings_with_http_defaults(monkey
 
     app = socketio_extension.init_socketio_asgi(object(), flask_config)
 
-    # Socket.IO 额外放行 Electron 本地 Origin（file:// 页面握手为 null/file://），
-    # HTTP CORS 白名单不受影响
+    # Socket.IO 额外放行原生壳 Origin：Electron（null / file://）与
+    # Capacitor（https://localhost / capacitor://localhost / ionic://localhost）。
+    # 统一来自 resolve_cors_settings，因此顺序为：默认白名单 → file:// / null →
+    # Capacitor origin。
     assert asgi_calls[0]["cors_allowed_origins"] == [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "https://localhost",
+        "capacitor://localhost",
+        "ionic://localhost",
         "null",
         "file://",
     ]

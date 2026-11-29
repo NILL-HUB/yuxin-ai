@@ -10,7 +10,7 @@ export default  {
     emailTab: '邮箱验证码',
     phoneLogin: '手机号登录',
     emailLogin: '邮箱登录',
-    directRegisterTab: '账号密码',
+    directRegisterTab: '用户名密码',
     emailRegisterTab: '邮箱验证码',
     phoneRegisterTab: '手机验证码',
     phoneRegister: '手机号注册',

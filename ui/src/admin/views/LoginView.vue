@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { adminLogin } from '@/shared/services/admin-auth'
-import { getErrorMessage } from '@/shared/utils/error'
+import { getUserFacingErrorMessage } from '@/shared/utils/error'
 import { resolveLoginRedirect } from '@/shared/utils/login-path'
 import { isMobileUserAgent } from '@/mobile/use-mobile-shell'
 import AdminLoginBackground from '@/admin/components/AdminLoginBackground.vue'
@@ -67,7 +67,11 @@ async function handleLogin() {
     )
     await router.replace(redirect)
   } catch (error) {
-    errorMessage.value = getErrorMessage(error, t('login.errors.loginFailed'))
+    errorMessage.value = getUserFacingErrorMessage(
+      error,
+      t('login.errors.loginFailed'),
+      t('login.networkError'),
+    )
     Message.error(errorMessage.value)
   } finally {
     loading.value = false

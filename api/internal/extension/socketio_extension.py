@@ -24,9 +24,31 @@ _socketio_app: Any = None      # ASGIApp 组合对象（uvicorn 入口）
 _redis_manager: Optional[RedisManager] = None
 
 
+# Capacitor 原生壳的 WebView origin（不可配置，由壳固定）：
+# - Android：`https://localhost`（capacitor.config.ts 的 androidScheme='https'）
+# - iOS：`capacitor://localhost`
+# 这两个 origin 必须放行，否则 App 内所有 HTTP 请求被浏览器按 CORS 拦截，
+# 表现是「failed to fetch」而非业务错误（2026-11-29 实测：管理员登录报
+# failed to fetch，服务端日志里连请求都没有）。
+CAPACITOR_ORIGINS: tuple[str, ...] = (
+    "https://localhost",
+    "capacitor://localhost",
+    "ionic://localhost",
+)
+# 注意：`null` / `file://`（Electron 打包后的渲染进程 Origin）**刻意不放进
+# HTTP CORS** —— 它们也可能来自沙箱 iframe，属于已知的弱 origin；桌面端只在
+# Socket.IO 握手层放行（见 resolve_socketio_origins），HTTP 仍走白名单。
+
+
 def resolve_cors_settings(config: Mapping[str, Any]) -> tuple[list[str], bool]:
     """统一计算 HTTP / Socket.IO 使用的 CORS 配置。"""
-    cors_allow_origins = list(config.get("CORS_ALLOW_ORIGINS") or [])
+    # 归一化：配置可能来自 Config（已切分好的 list）或直接传字符串/元组
+    # （测试/脚本）。`list("a,b")` 会拆成单字符，必须先判断类型。
+    raw_origins = config.get("CORS_ALLOW_ORIGINS") or []
+    if isinstance(raw_origins, str):
+        cors_allow_origins = [item.strip() for item in raw_origins.split(",") if item.strip()]
+    else:
+        cors_allow_origins = [str(item).strip() for item in raw_origins if str(item).strip()]
     cors_supports_credentials = bool(config.get("CORS_SUPPORTS_CREDENTIALS", True))
 
     if cors_supports_credentials and cors_allow_origins == ["*"]:
@@ -38,6 +60,12 @@ def resolve_cors_settings(config: Mapping[str, Any]) -> tuple[list[str], bool]:
             "http://localhost:5173",
             "http://127.0.0.1:5173",
         ]
+
+    # 原生壳 origin 始终放行：配置漏了它们会让 App 内全部 API 不可用，
+    # 而这与业务/凭证无关，属于壳的固定约束。
+    for origin in CAPACITOR_ORIGINS:
+        if origin not in cors_allow_origins:
+            cors_allow_origins.append(origin)
 
     return cors_allow_origins, cors_supports_credentials
 
