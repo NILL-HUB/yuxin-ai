@@ -95,8 +95,8 @@ def test_judge_uses_llm_result(monkeypatch):
     monkeypatch.setattr(
         mod.MemoryRecallGate, "_ask_llm", lambda self, q, h: ("profile", "问偏好")
     )
-    monkeypatch.setattr(mod.MemoryRecallGate, "_cache_get", lambda self, q: None)
-    monkeypatch.setattr(mod.MemoryRecallGate, "_cache_set", lambda self, q, r: None)
+    monkeypatch.setattr(mod.MemoryRecallGate, "_cache_get", lambda self, q, scope="": None)
+    monkeypatch.setattr(mod.MemoryRecallGate, "_cache_set", lambda self, q, r, scope="": None)
 
     out = mod.MemoryRecallGate().judge("我喜欢什么回答风格")
 
@@ -112,8 +112,8 @@ def test_judge_fails_open_to_full(monkeypatch):
         raise RuntimeError("llm down")
 
     monkeypatch.setattr(mod.MemoryRecallGate, "_ask_llm", _boom)
-    monkeypatch.setattr(mod.MemoryRecallGate, "_cache_get", lambda self, q: None)
-    monkeypatch.setattr(mod.MemoryRecallGate, "_cache_set", lambda self, q, r: None)
+    monkeypatch.setattr(mod.MemoryRecallGate, "_cache_get", lambda self, q, scope="": None)
+    monkeypatch.setattr(mod.MemoryRecallGate, "_cache_set", lambda self, q, r, scope="": None)
 
     out = mod.MemoryRecallGate().judge("解释一下 TCP 三次握手")
 
@@ -128,7 +128,7 @@ def test_cache_hit_skips_llm(monkeypatch):
     monkeypatch.setattr(
         mod.MemoryRecallGate,
         "_cache_get",
-        lambda self, q: mod.RecallNeed("none", "cached", source="cache"),
+        lambda self, q, scope="": mod.RecallNeed("none", "cached", source="cache"),
     )
 
     def _boom(*a, **k):

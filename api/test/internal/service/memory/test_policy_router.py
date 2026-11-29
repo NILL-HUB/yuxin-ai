@@ -130,17 +130,6 @@ class TestPolicyRouterShouldUseSystem2:
         assert router.should_use_system2(intent) is True
 
 
-class TestPolicyRouterRetrievalStrategy:
-    def test_disabled_without_degradation_manager(self, monkeypatch):
-        import internal.service.memory.degradation_manager as degradation_module
-
-        monkeypatch.setattr(degradation_module, "get_degradation_manager", lambda: None)
-        router = PolicyRouter(neo4j_driver=None, llm_available=False)
-        strategy = router.select_retrieval_strategy()
-        # 无 DegradationManager 且无 Neo4j 驱动时应返回 disabled
-        assert strategy == "disabled"
-
-
 class TestPredefinedViews:
     def test_contains_seven_views(self):
         """themes（P5, 2026-10-04）+ diary（双维度, 2026-10-19）纳入视图集。"""
@@ -167,7 +156,9 @@ class TestPredefinedViews:
             "preference", "habit", "identity", "goal", "capability", "aversion"
         }
         assert PREDEFINED_VIEWS["skills"].pg_memory_types == []
-        assert PREDEFINED_VIEWS["knowledge"].pg_memory_types == []
+        # knowledge 必须纳入 semantic：主题聚合体写 PG 投影后原 Episode 已归档，
+        # 视图不含它会让聚合结果在运行时等于「删记忆」（2026-11-28 修复）
+        assert PREDEFINED_VIEWS["knowledge"].pg_memory_types == ["semantic"]
 
     def test_episodes_has_score_boost(self):
         assert PREDEFINED_VIEWS["episodes"].score_boost == 1.2

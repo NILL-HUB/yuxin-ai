@@ -343,22 +343,40 @@ class TestGovernorDeleteProjection:
 
 
 class TestConflictDeactivateProjection:
-    def test_deactivate_projection_row_sets_deprecated(self):
-        """图节点被 supersede → 投影行置 non-active，不再被向量召回。"""
-        from test.context import TestApp
+    def test_deactivate_goes_through_single_invalidation_entry(self, monkeypatch):
+        """图节点被弃用 → 必须走 `invalidate_memory_nodes` 单一失效入口。
 
-        db = FakeDB()
-        app = TestApp(__name__)
-        app.extensions["database"] = db
+        历史实现各写一套投影 UPDATE（`_deactivate_projection_row`），删图不删投影
+        会导致向量召回继续命中已失效记忆；2026-11 已收敛到
+        `memory_invalidation.invalidate_memory_nodes`（图 + PG 双侧同步）。
+        """
+        from datetime import UTC, datetime
+
+        from internal.service.memory import memory_invalidation
+
+        calls: list[dict] = []
+
+        def _fake_invalidate(**kwargs):
+            calls.append(kwargs)
+            return {"graph_updated": 1, "projection_updated": 1}
+
+        monkeypatch.setattr(memory_invalidation, "invalidate_memory_nodes", _fake_invalidate)
 
         resolver = WriteTimeConflictResolver.__new__(WriteTimeConflictResolver)
+        resolver._mark_deprecated(
+            driver=None,
+            node_id="node-123",
+            now=datetime.now(UTC),
+            reason="与用户新描述矛盾",
+            owner_key="user:abc",
+        )
 
-        with app.app_context():
-            resolver._deactivate_projection_row("node-123")
-
-        # 应执行 UPDATE user_memory ... status='deprecated'
-        assert any("UPDATE user_memory" in e[0] and "deprecated" in e[0] for e in db.session.executed)
-        assert db.session.committed >= 1
+        assert calls, "必须调用单一失效入口"
+        call = calls[0]
+        assert call["node_ids"] == ["node-123"]
+        assert call["status"] == "deprecated"
+        assert call["owner_key"] == "user:abc"
+        assert call["extra_props"]["deprecated_reason"].startswith("与用户新描述矛盾")
 
 
 # =========================================================

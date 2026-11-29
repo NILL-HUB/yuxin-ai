@@ -87,12 +87,15 @@ def test_resolve_downloads_should_return_explicit_urls(monkeypatch):
     result = service.resolve_downloads()
 
     assert result["enabled"] is True
+    # icon_url 由 resolve_client_assets 统一注入（admin 可单独配图标），
+    # 未配置时为空串、前端回退内置图。
     assert result["desktop"] == {
         "available": True,
         "url": "https://cdn.example.com/yujianwo-setup.exe",
         "version": "0.1.51",
         "size": 0,
         "source": "config",
+        "icon_url": "",
     }
     assert result["android"]["available"] is True
     assert result["android"]["url"] == "https://cdn.example.com/yujianwo.apk"

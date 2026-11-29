@@ -117,7 +117,14 @@ def test_external_unrelated_high_baseline_similarity_is_rejected():
 # ---------------------------------------------------------------- 召回预算分档
 
 def test_recall_budget_tiers_by_memory_dependence():
-    """记忆越重要，允许的召回预算越长；外部资讯最短。"""
-    assert MemoryRecallPolicy.recall_budget_seconds("你记得我什么") == 10.0
-    assert MemoryRecallPolicy.recall_budget_seconds("上海周末天气怎么样") == 5.0
-    assert MemoryRecallPolicy.recall_budget_seconds("帮我写一个快速排序") == 6.0
+    """记忆越重要，允许的召回预算越长；外部资讯最短。
+
+    预算唯一权威是 `recall_budget_for_plan(plan)`（按已构建的 plan 取档），
+    不存在按 query 直接算预算的第二套实现。
+    """
+    def _budget(query: str) -> float:
+        return MemoryRecallPolicy.recall_budget_for_plan(MemoryRecallPolicy.build(query))
+
+    assert _budget("你记得我什么") == 10.0
+    assert _budget("上海周末天气怎么样") == 5.0
+    assert _budget("帮我写一个快速排序") == 6.0

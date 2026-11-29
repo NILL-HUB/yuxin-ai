@@ -318,17 +318,34 @@ class _FilterCapturingQuery:
         return []
 
 
-class _FilterCapturingSession:
-    def __init__(self):
-        self.filters = []
+class _SqlCapturingSession:
+    """捕获 `session.execute(text(...), binds)` 的 SQL 与绑定参数。
 
-    def query(self, *entities, **kwargs):
-        return _FilterCapturingQuery(self.filters)
+    实现已从 ORM filter 改为原生 SQL（维度分表 + pgvector 相似度），
+    归属谓词由 `MemoryOwnerKey.pg_sql_predicate` 生成。
+    """
+
+    def __init__(self):
+        self.statements: list[str] = []
+        self.binds: list[dict] = []
+
+    def execute(self, statement, params=None):
+        self.statements.append(str(statement))
+        self.binds.append(dict(params or {}))
+
+        class _Result:
+            def first(self_inner):
+                return None  # 源节点缺 embedding → 提前返回，本用例只验证谓词
+
+            def all(self_inner):
+                return []
+
+        return _Result()
 
 
 class _FakeDB:
     def __init__(self):
-        self.session = _FilterCapturingSession()
+        self.session = _SqlCapturingSession()
 
 
 def _pgvector_engine():
@@ -342,13 +359,16 @@ def _pgvector_engine():
 
 def test_pgvector_similarity_source_query_scopes_by_owner_type():
     engine, db = _pgvector_engine()
-    owner_key = MemoryOwnerKey.for_user(uuid4()).to_key()
+    account_id = uuid4()
+    owner_key = MemoryOwnerKey.for_user(account_id).to_key()
 
     engine._find_similar_nodes_pgvector(owner_key, "n1", 0.9)
 
-    rendered = " ".join(str(c) for c in db.session.filters)
-    assert "owner_type" in rendered, "PG 分支必须约束 owner_type"
-    assert "owner_account_id" in rendered
+    sql = " ".join(db.session.statements)
+    assert "owner_type" in sql, "PG 分支必须约束 owner_type（防跨主体合并）"
+    assert "owner_account_id = :owner_account_id" in sql
+    # 绑定的主体 id 必须是本账号
+    assert any(str(account_id) in str(v) for v in db.session.binds)
 
 
 def test_pgvector_similarity_source_query_scopes_admin_owner():
@@ -358,10 +378,10 @@ def test_pgvector_similarity_source_query_scopes_admin_owner():
 
     engine._find_similar_nodes_pgvector(owner_key, "n1", 0.9)
 
-    rendered = " ".join(str(c) for c in db.session.filters)
-    assert "owner_admin_user_id" in rendered
-    assert "owner_agent_id IS NULL" in rendered
-    assert "owner_account_id" not in rendered
+    sql = " ".join(db.session.statements)
+    assert "owner_admin_user_id = :owner_admin_user_id" in sql
+    assert "owner_agent_id IS NULL" in sql, "管理员级必须用 IS NULL（= NULL 恒不成立）"
+    assert "owner_account_id" not in sql
 
 
 def test_skipped_when_no_db():

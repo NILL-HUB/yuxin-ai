@@ -2221,7 +2221,6 @@ class ConsolidationEngine:
                 for row in rows
                 if row[0] and row[1] is not None and float(row[1]) >= threshold
             ]
-            return results
         except Exception:
             logger.warning("_find_similar_nodes_pgvector: 失败", exc_info=True)
             return []

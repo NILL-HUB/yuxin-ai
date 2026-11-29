@@ -59,7 +59,10 @@ def test_retrieve_unions_extra_query_candidates(monkeypatch):
         extra_query_provider=lambda: ["改写后的查询"],
     )
 
-    assert calls == ["你固定哪天出门采买", "改写后的查询"]
+    # 主查询会被多通道复用（主检索 + episode 补召 + 日记补召），
+    # 因此只断言「改写查询被调用了一次」而不是严格序列。
+    assert calls.count("改写后的查询") == 1
+    assert calls[0] == "你固定哪天出门采买", "主查询必须先检索"
     # 原查询无命中 → 只有改写查询的候选被补进来
     assert [r.memory_id for r in results] == ["m-habit"]
 
@@ -217,7 +220,8 @@ def test_strong_base_result_does_not_escalate(monkeypatch):
         extra_query_provider=lambda: ["我固定哪天出门采买"],
     )
 
-    assert calls == ["我哪天去赶集"]
+    assert "我固定哪天出门采买" not in calls, "有强命中时不得升级到改写查询"
+    assert calls and set(calls) == {"我哪天去赶集"}, "补召通道复用主查询，但不得用改写查询"
     assert [r.memory_id for r in results] == ["m-good"]
 
 
