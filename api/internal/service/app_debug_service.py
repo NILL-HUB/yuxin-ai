@@ -561,10 +561,20 @@ class AppDebugService(BaseService):
         account = self.app_service.get_app_owner_account_for_admin(app_id)
         return self.get_debug_conversation_messages_with_page(app_id, req, account)
 
-    def debug_chat_for_admin(self, app_id: UUID, req: DebugChatReq) -> Generator:
-        """管理员发起应用调试会话（不校验账号归属，以应用归属账号执行）"""
-        account = self.app_service.get_app_owner_account_for_admin(app_id)
-        return self.debug_chat(app_id, req, account)
+    def debug_chat_for_admin(
+        self, app_id: UUID, req: DebugChatReq, *, exec_account: Account | None = None
+    ) -> Generator:
+        """管理员发起应用调试会话（不校验账号归属）。
+
+        执行账号解析顺序：
+        1. `exec_account`（调用方显式指定，平台级 App 必须走这条——
+           它们 `account_id=NULL`，没有归属账号）；
+        2. 应用归属账号（普通用户 App 的默认行为）。
+        """
+        account = exec_account or self.app_service.get_app_owner_account_for_admin(app_id)
+        # 管理员调试**不校验归属**：平台级 App 的归属是 NULL，用执行账号去比较必然失败；
+        # `skip_owner_check` 是 `debug_chat` 已有的开关（原本只有 app_debug 入口用到）。
+        return self.debug_chat(app_id, req, account, skip_owner_check=True)
 
     def get_debug_conversation_messages_with_page(
             self,

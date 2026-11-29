@@ -697,7 +697,11 @@ def register_routes(quart_app):
                 conversation_id=str(payload.get("conversation_id") or ""),
                 query=query,
                 entry_kind="admin_debug",
-                entry_payload={"app_id": str(app_id)},
+                entry_payload={
+                    "app_id": str(app_id),
+                    # 平台级 App 无归属账号：把执行账号透传到 Celery 侧
+                    **({"debug_account_id": debug_account_id} if debug_account_id else {}),
+                },
                 image_urls=list(payload.get("image_urls") or []),
                 reasoning_effort=str(payload.get("reasoning_effort") or ""),
                 dispatch_source="admin_debug",
@@ -870,6 +874,8 @@ def register_routes(quart_app):
         query = str(payload.get("query") or "").strip()
         if not query:
             raise ValidateErrorException("排队消息不能为空")
+        # 与调试对话端点一致：平台级 App 需要显式执行账号
+        debug_account_id = str(payload.get("debug_account_id") or "").strip()
         try:
             item = await a._to_thread(
                 service.enqueue,
@@ -880,7 +886,11 @@ def register_routes(quart_app):
                 device_id=_conversation.desktop_device_id,
                 reasoning_effort=str(payload.get("reasoning_effort") or ""),
                 entry_kind="admin_debug",
-                entry_payload={"app_id": str(app_id)},
+                entry_payload={
+                    "app_id": str(app_id),
+                    # 平台级 App 无归属账号：把执行账号透传到 Celery 侧
+                    **({"debug_account_id": debug_account_id} if debug_account_id else {}),
+                },
             )
         except ChatQueueFullError as exc:
             return a._json_resp(

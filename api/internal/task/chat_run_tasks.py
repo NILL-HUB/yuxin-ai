@@ -73,7 +73,25 @@ def _build_stream(payload: dict, account) -> Generator:
         from internal.service.app_debug_service import AppDebugService
 
         app_id = UUID(str(entry_payload.get("app_id") or ""))
-        return injector.get(AppDebugService).debug_chat_for_admin(app_id, req)
+        # 平台级 App 无归属账号：由端点写入 `debug_account_id`，这里解析成 Account
+        # 作为执行账号（否则空配置的 admin App 永远无法自测）。
+        exec_account = None
+        raw_debug_account = str(entry_payload.get("debug_account_id") or "").strip()
+        if raw_debug_account:
+            from internal.extension.database_extension import db
+            from internal.model.account import Account
+
+            try:
+                exec_account = (
+                    db.session.query(Account)
+                    .filter(Account.id == UUID(raw_debug_account))
+                    .one_or_none()
+                )
+            except Exception:
+                exec_account = None
+        return injector.get(AppDebugService).debug_chat_for_admin(
+            app_id, req, exec_account=exec_account
+        )
     if entry_kind == "web_app":
         from internal.service import WebAppService
 
