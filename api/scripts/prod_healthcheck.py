@@ -44,6 +44,36 @@ def _session():
     return db.session
 
 
+def _updated_epoch(value, fallback: float) -> float:
+    """把 run status 里的 updated_at 归一为 epoch 秒。
+
+    历史实现直接 float() 强转，但实际存的是 ISO 字符串
+    （`2026-11-29T23:00:37.122241+00:00`），导致巡检脚本自身报
+    ValueError —— 一个连运维工具都崩的格式，必须在读侧兜住。
+    """
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value or "").strip()
+    if not text:
+        return float(fallback or 0)
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime
+
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            # naive 值按 UTC 解释（与写入侧一致）
+            from datetime import UTC
+
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.timestamp()
+    except Exception:
+        return float(fallback or 0)
+
+
 def collect_queues() -> dict:
     """各队列积压长度 + 判读。"""
     client = _redis()
@@ -94,7 +124,7 @@ def collect_runs(stale_minutes: int = 30) -> dict:
             if payload:
                 data = _json.loads(payload)
                 status = str(data.get("status") or "unknown")
-                updated = float(data.get("updated_at") or created_score or now)
+                updated = _updated_epoch(data.get("updated_at"), created_score or now)
                 idle_minutes = round((now - updated) / 60, 1)
             else:
                 idle_minutes = round((now - float(created_score or now)) / 60, 1)
@@ -107,7 +137,34 @@ def collect_runs(stale_minutes: int = 30) -> dict:
             )
 
     stale.sort(key=lambda item: item["idle_minutes"], reverse=True)
-    return {"by_status_active": by_status, "stale_runs": stale[:10], "active_total": len(active)}
+    # 附加「当前活跃明细」：排查时要知道是哪个 run、更新到第几帧、预览多长，
+    # 否则只看到 active_total=1 无法判断是正常长任务还是卡住。
+    details = []
+    for raw_id, created_score in active:
+        run_id = raw_id.decode() if isinstance(raw_id, bytes) else str(raw_id)
+        try:
+            payload = client.get(f"assistant:chat:run:{run_id}:status")
+            data = _json.loads(payload) if payload else {}
+        except Exception:
+            data = {}
+        details.append(
+            {
+                "run_id": run_id,
+                "status": str(data.get("status") or "unknown"),
+                "frames": int(data.get("frame_count") or 0),
+                "preview_len": len(str(data.get("answer_preview") or "")),
+                "idle_minutes": round(
+                    (now - _updated_epoch(data.get("updated_at"), created_score or now)) / 60, 1
+                ),
+                "account_id": str(data.get("account_id") or "")[:8],
+            }
+        )
+    return {
+        "by_status_active": by_status,
+        "stale_runs": stale[:10],
+        "active_total": len(active),
+        "active_details": details,
+    }
 
 
 def collect_errors(minutes: int = 30, limit: int = 15) -> list[str]:
