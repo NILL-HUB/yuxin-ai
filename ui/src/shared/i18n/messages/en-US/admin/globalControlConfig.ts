@@ -115,7 +115,7 @@ export default {
     siteFiling: {
       title: 'Site Filing',
       description:
-        'ICP filing and public security filing shown in the user-facing footer. Prefix and number are separate; clear the number to hide that filing.',
+        'ICP filing and public security filing shown on every first-screen footer (user login, mobile, admin login, home). Prefix and number are separate; clear the number to hide that filing.',
     },
   },
   fields: {
@@ -124,6 +124,8 @@ export default {
     icpLabelPlaceholder: 'e.g. 赣ICP备',
     icpNumber: 'ICP filing number',
     icpNumberPlaceholder: 'e.g. 2024039481 (number only, without the trailing 号)',
+    icpSequence: 'ICP sequence suffix (optional)',
+    icpSequencePlaceholder: 'e.g. -5 (5th site under this entity); leave empty if none',
     icpUrl: 'ICP filing lookup URL',
     icpUrlPlaceholder: 'e.g. https://beian.miit.gov.cn',
     publicSecurityLabel: 'Public security filing prefix',
@@ -134,7 +136,9 @@ export default {
     publicSecurityUrlPlaceholder:
       'e.g. http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=…',
     siteFilingHint:
-      'Takes effect in the user-facing footer on the next load. The number allows 4–32 digits/letters/hyphens; URLs must start with http(s)://.',
+      'Applies to every first-screen footer (user login, mobile, admin login, home) on next load. ' +
+      'The number allows 4-32 digits/letters; the sequence looks like -5; URLs must start with http(s)://. ' +
+      'Rendered as 赣ICP备2024039481号-5 / 赣公网安备36050202000674号.',
     approvalSuspendResumeHint:
       'Recommended together with Conversation Checkpoint (resume without replaying completed tools). A turn suspends after at most 30 seconds of waiting for confirmation.',
     retryAttempts: 'Retry attempts',

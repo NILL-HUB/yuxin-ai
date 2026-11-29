@@ -2,6 +2,7 @@
 import LoginBanner from './components/LoginBanner.vue'
 import LoginForm from './components/LoginForm.vue'
 import ClientDownloadButton from '@/shared/components/ClientDownloadButton.vue'
+import SiteFilingFooter from '@/shared/components/SiteFilingFooter.vue'
 </script>
 
 <template>
@@ -16,6 +17,10 @@ import ClientDownloadButton from '@/shared/components/ClientDownloadButton.vue'
     <!-- 客户端下载入口（后台未配置安装包时组件自身不渲染） -->
     <div class="login-download">
       <client-download-button variant="link" />
+    </div>
+    <!-- 站点备案（ICP + 公安备案）：合规展示要求在首屏可见，不藏在二级页 -->
+    <div class="login-filing">
+      <site-filing-footer variant="block" />
     </div>
   </div>
 </template>
@@ -65,9 +70,30 @@ import ClientDownloadButton from '@/shared/components/ClientDownloadButton.vue'
   z-index: 2;
 }
 
+.login-filing {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 10px;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+}
+
+.login-filing > :deep(*) {
+  pointer-events: auto;
+}
+
 @media (max-width: 768px) {
   .login-page {
     overflow-y: auto;
+  }
+
+  /* 手机上「下载客户端」与备案页脚都在底部，避免遮挡：下载入口上移 */
+  .login-download {
+    bottom: 64px;
   }
 
   .login-panel {

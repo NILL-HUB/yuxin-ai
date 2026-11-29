@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AiDynamicBackground from '@/shared/components/AiDynamicBackground.vue'
+import SiteFilingFooter from '@/shared/components/SiteFilingFooter.vue'
 import AiMessage from '@/shared/components/AiMessage.vue'
 import BillingUsageIndicator from '@/user/components/BillingUsageIndicator.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
@@ -68,7 +69,6 @@ import {
   cancelMemoryConfirmation,
 } from '@/user/services/memory-confirmation'
 import { getPrivacyStatus, verifyPrivacyPin } from '@/shared/services/privacy'
-import { getSiteFiling, type SiteFilingConfig } from '@/shared/services/site-filing'
 import { getErrorMessage } from '@/shared/utils/error'
 import { setPrivacyEnabled, setPrivacyUnlock } from '@/shared/stores/privacy'
 import { refreshThemeFromServer } from '@/shared/theme'
@@ -90,7 +90,6 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import FilingIcon from '@/shared/assets/images/FilingIcon.png'
 import { useGetCurrentUser } from '@/shared/hooks/use-account'
 import { redirectToLogin } from '@/shared/utils/login-redirect'
 import { shouldBlockSubmit } from '@/user/views/pages/home-stream-round'
@@ -2465,35 +2464,8 @@ watch(voiceMode, (active) => {
   }
 })
 
-// 站点备案信息：admin「全局控制配置 → 站点备案」为唯一配置源；
-// 接口不可用（旧后端/离线）时回退内置默认，保证页脚不漏备案号。
-const siteFiling = ref<Partial<SiteFilingConfig> | null>(null)
-const loadSiteFiling = async () => {
-  try {
-    const resp = await getSiteFiling()
-    siteFiling.value = resp.data || null
-  } catch {
-    siteFiling.value = null
-  }
-}
-const filingIcp = computed(() => ({
-  label: siteFiling.value?.icp_label || t('home.footer.icpLabel'),
-  number: siteFiling.value?.icp_number || '2024039481',
-  url: siteFiling.value?.icp_url || 'https://beian.miit.gov.cn',
-}))
-const filingPublicSecurity = computed(() => {
-  const number = siteFiling.value?.public_security_number || '45010202000868'
-  return {
-    label: siteFiling.value?.public_security_label || t('home.footer.publicSecurityLabel'),
-    number,
-    url:
-      siteFiling.value?.public_security_url ||
-      `http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=${number}`,
-  }
-})
-onMounted(() => {
-  void loadSiteFiling()
-})
+// 站点备案：展示逻辑统一在 shared/components/SiteFilingFooter.vue +
+// shared/hooks/use-site-filing.ts（三端唯一实现），本页不再自行拉取与拼装。
 
 // 12.页面DOM加载完毕时初始化数据（仅首次挂载）
 onMounted(async () => {
@@ -2952,27 +2924,7 @@ onUnmounted(() => {
           >
             <span class="whitespace-nowrap">{{ t('home.messages.disclaimer') }}</span>
             <span class="whitespace-nowrap">© 2026 钰见我</span>
-            <a
-              :href="filingIcp.url"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex items-center leading-none hover:opacity-80 transition-opacity whitespace-nowrap"
-            >
-              {{ filingIcp.label }}{{ filingIcp.number }}号
-            </a>
-            <a
-              :href="filingPublicSecurity.url"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex items-center leading-none hover:opacity-80 transition-opacity whitespace-nowrap"
-            >
-              <img
-                :src="FilingIcon"
-                :alt="filingPublicSecurity.label"
-                class="w-2.5 h-2.5 mr-0.5 block shrink-0"
-              />
-              <span>{{ filingPublicSecurity.label }}{{ filingPublicSecurity.number }}号</span>
-            </a>
+            <site-filing-footer variant="inline" />
           </div>
         </div>
       </div>

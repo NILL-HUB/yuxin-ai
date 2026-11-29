@@ -49,11 +49,12 @@ const form = reactive({
   site_filing: {
     icp_label: '赣ICP备',
     icp_number: '2024039481',
+    icp_sequence: '-5',
     icp_url: 'https://beian.miit.gov.cn',
-    public_security_label: '桂公网安备',
-    public_security_number: '45010202000868',
+    public_security_label: '赣公网安备',
+    public_security_number: '36050202000674',
     public_security_url:
-      'http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=45010202000868',
+      'http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=36050202000674',
   },
   model_key_pool: {
     failure_threshold: 3,
@@ -213,6 +214,7 @@ const loadConfig = async () => {
     if (configs.site_filing) {
       form.site_filing.icp_label = configs.site_filing.icp_label || ''
       form.site_filing.icp_number = configs.site_filing.icp_number || ''
+      form.site_filing.icp_sequence = configs.site_filing.icp_sequence || ''
       form.site_filing.icp_url = configs.site_filing.icp_url || ''
       form.site_filing.public_security_label =
         configs.site_filing.public_security_label || ''
@@ -638,6 +640,7 @@ const handleSave = async () => {
       saveGlobalControlSection('site_filing', {
         icp_label: form.site_filing.icp_label.trim(),
         icp_number: form.site_filing.icp_number.trim(),
+        icp_sequence: form.site_filing.icp_sequence.trim(),
         icp_url: form.site_filing.icp_url.trim(),
         public_security_label: form.site_filing.public_security_label.trim(),
         public_security_number: form.site_filing.public_security_number.trim(),
@@ -1984,6 +1987,16 @@ onMounted(() => {
               <a-input
                 v-model="form.site_filing.icp_number"
                 :placeholder="t('admin.globalControlConfig.fields.icpNumberPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.icpSequence')"
+              field="icp_sequence"
+            >
+              <a-input
+                v-model="form.site_filing.icp_sequence"
+                :placeholder="t('admin.globalControlConfig.fields.icpSequencePlaceholder')"
                 allow-clear
               />
             </a-form-item>

@@ -114,7 +114,7 @@ export default {
     siteFiling: {
       title: '站点备案',
       description:
-        '用户端页脚展示的 ICP 备案与公网安备信息。前缀与编号分开填，编号留空则不显示对应备案入口。',
+        '首屏页脚展示的 ICP 备案与公安备案信息（用户端登录、移动端、管理端登录、首页）。前缀与编号分开填，编号留空则不显示对应备案入口。',
     },
   },
   fields: {
@@ -123,16 +123,20 @@ export default {
     icpLabelPlaceholder: '如 赣ICP备',
     icpNumber: 'ICP 备案编号',
     icpNumberPlaceholder: '如 2024039481（只填编号，不需要「号」）',
+    icpSequence: 'ICP 备案序号（可选）',
+    icpSequencePlaceholder: '如 -5（主体下第 5 个网站）；无序号留空',
     icpUrl: 'ICP 备案查询链接',
     icpUrlPlaceholder: '如 https://beian.miit.gov.cn',
     publicSecurityLabel: '公网安备前缀',
-    publicSecurityLabelPlaceholder: '如 桂公网安备',
+    publicSecurityLabelPlaceholder: '如 赣公网安备',
     publicSecurityNumber: '公网安备编号',
-    publicSecurityNumberPlaceholder: '如 45010202000868（只填编号）',
+    publicSecurityNumberPlaceholder: '如 36050202000674（只填编号）',
     publicSecurityUrl: '公网安备查询链接',
     publicSecurityUrlPlaceholder: '如 http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=…',
     siteFilingHint:
-      '保存后用户端页脚在下次加载时生效。编号只允许 4–32 位数字/字母/短横线，链接必须以 http(s):// 开头。',
+      '保存后所有首屏（用户登录、移动端、管理端登录、首页）在下次加载时生效。' +
+      '编号只允许 4-32 位数字/字母；序号形如 -5；链接必须以 http(s):// 开头。' +
+      '展示效果：赣ICP备2024039481号-5 / 赣公网安备36050202000674号。',
     approvalSuspendResumeHint:
       '建议与会话 Checkpoint 一同开启（续跑不重放已完成的工具）；开启后单轮等待确认最长 30 秒即挂起。',
     retryAttempts: '重连次数',

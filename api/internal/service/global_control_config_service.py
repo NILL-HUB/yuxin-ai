@@ -57,14 +57,17 @@ DEFAULT_CONFIGS: dict[str, dict] = {
     "vision_fallback": {"provider": "", "model": ""},
     # 站点备案信息（用户端页脚展示）：label 与编号分开存，链接可改。
     # 默认值为当前线上备案；管理员在「全局控制配置 → 站点备案」维护。
+    # 编号只存数字部分；末尾序号（如 `-5`）单独用 `icp_sequence` 表达，
+    # 拼装规则见 `format_filing_number`（展示为「赣ICP备2024039481号-5」）。
     "site_filing": {
         "icp_label": "赣ICP备",
         "icp_number": "2024039481",
+        "icp_sequence": "-5",
         "icp_url": "https://beian.miit.gov.cn",
-        "public_security_label": "桂公网安备",
-        "public_security_number": "45010202000868",
+        "public_security_label": "赣公网安备",
+        "public_security_number": "36050202000674",
         "public_security_url": (
-            "http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=45010202000868"
+            "http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=36050202000674"
         ),
     },
     "model_key_pool": {"failure_threshold": 3, "cooldown_seconds": 300},
@@ -261,6 +264,8 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
     "site_filing": {
         "icp_label": str,
         "icp_number": str,
+        # ICP 备案号的末尾序号（如 `-5`），与编号分存避免把序号混进校验正则
+        "icp_sequence": str,
         "icp_url": str,
         "public_security_label": str,
         "public_security_number": str,
@@ -706,11 +711,16 @@ class GlobalControlConfigService:
                 cfg[key] = str(value).strip()
 
         if section == "site_filing":
-            # 备案编号与链接会直接渲染成用户端页脚 <a href>：只允许安全字符与 http(s) 链接
+            # 备案编号与链接会直接渲染成用户端页脚 <a href>：只允许安全字符与 http(s) 链接。
+            # 编号里**不含序号**：ICP 的 `-5` 这类序号单独存 `icp_sequence`，
+            # 否则同一条正则既要接受「2024039481」又要接受「-5」会放行非法值。
             for key in ("icp_number", "public_security_number"):
                 number = str(cfg.get(key) or "")
-                if number and not re.fullmatch(r"[0-9A-Za-z\-]{4,32}", number):
-                    raise ValueError(f"{key} 格式不正确（4-32 位数字/字母/短横线）")
+                if number and not re.fullmatch(r"[0-9A-Za-z]{4,32}", number):
+                    raise ValueError(f"{key} 格式不正确（4-32 位数字/字母）")
+            sequence = str(cfg.get("icp_sequence") or "")
+            if sequence and not re.fullmatch(r"-[0-9]{1,4}", sequence):
+                raise ValueError("icp_sequence 格式不正确（形如 -5，短横线 + 1-4 位数字）")
             for key in ("icp_url", "public_security_url"):
                 url = str(cfg.get(key) or "")
                 if url and not re.match(r"^https?://", url, re.I):

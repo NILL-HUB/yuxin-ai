@@ -5,6 +5,8 @@ import { get } from '@/shared/utils/request'
 export interface SiteFilingConfig {
   icp_label: string
   icp_number: string
+  /** ICP 备案号末尾序号（如 `-5`）；编号本身只含数字，展示时拼在「号」之后 */
+  icp_sequence: string
   icp_url: string
   public_security_label: string
   public_security_number: string

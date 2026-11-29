@@ -10,6 +10,7 @@ import { isMobileUserAgent } from '@/mobile/use-mobile-shell'
 import AdminLoginBackground from '@/admin/components/AdminLoginBackground.vue'
 import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
 import ClientDownloadButton from '@/shared/components/ClientDownloadButton.vue'
+import SiteFilingFooter from '@/shared/components/SiteFilingFooter.vue'
 
 defineOptions({ name: 'AdminLoginView' })
 
@@ -197,6 +198,10 @@ onMounted(() => {
     <div class="admin-login-download">
       <client-download-button variant="link" />
     </div>
+    <!-- 站点备案：管理端首屏同样可见（同一份 admin 配置，不在前端另存） -->
+    <div class="admin-login-filing">
+      <site-filing-footer variant="block" />
+    </div>
   </main>
 </template>
 
@@ -213,6 +218,17 @@ onMounted(() => {
   right: 24px;
   bottom: 20px;
   z-index: 2;
+}
+
+.admin-login-filing {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 12px;
+  display: flex;
+  justify-content: center;
+  z-index: 2;
+  padding: 0 16px;
 }
 
 /* 管理端登录页固定深色底：入口用浅色，避免主题 token 落在深底上看不见 */

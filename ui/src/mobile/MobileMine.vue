@@ -133,6 +133,9 @@
       >
         {{ t('mobile.mine.logout') }}
       </button>
+
+      <!-- 站点备案（ICP + 公安备案）：合规要求全端可见 -->
+      <site-filing-footer variant="block" class="mine-filing" />
     </div>
   </div>
 </template>
@@ -159,6 +162,7 @@ import {
   openUpdateUrl,
 } from '@/shared/utils/app-update'
 import { isNativeApp } from '@/shared/utils/native-bridge'
+import SiteFilingFooter from '@/shared/components/SiteFilingFooter.vue'
 import { logout } from '@/shared/services/auth'
 import { useCredentialStore } from '@/shared/stores/credential'
 import type { ConversationPlacement } from '@/shared/services/conversation'
@@ -341,6 +345,10 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.mine-filing {
+  margin: 18px 0 8px;
+}
+
 .mm-user {
   display: flex;
   align-items: center;
