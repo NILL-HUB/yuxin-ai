@@ -1129,6 +1129,12 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - **枚举语义**：`source/channel` 的名称经 `invoke_from_label` 输出中文语义（`assistant_agent→助手`、`web_app→Web 应用`、`debugger→调试`、`schedule→定时任务`、`service_api→开放 API`、`sms→短信`；未登记代码原样，空/unknown→`未知`），不把 Python repr 直接给前端。
 - **粒度**：`timeseries` 仅接受 `day` / `hour`（`SUPPORTED_GRANULARITIES`），其余 → 400；`by_dimension` 的 `limit` 夹紧到 1~200。
 - **时区分桶**（2026-11-26）：`timeseries` 新增 `tz_offset_minutes`（分钟，UTC 东为正，夹紧 −720..840，默认 0 保持 UTC）。`routing_log.created_at` 是 naive UTC，直接 `date_trunc` 会把东八区自然日拆到两个 UTC 日桶（00:00–08:00 落到前一日）。实现为先 `created_at + make_interval(secs => offset)` 再截断，返回的 `timestamp` 减回偏移，语义是「本地桶起点对应的 UTC epoch」；前端按本地时区格式化即用户看到的日期/小时。`overview` / `by_dimension` 的时间过滤不受影响（前端按本地日边界换算 Unix 秒）。
+- **并入「计费与成本」页（2026-11-30）**：成本面板不再是独立菜单，改为
+  `/admin/billing-cost` 的「调用成本」Tab（`CostDashboardView` 以 `embedded` 属性嵌入，
+  隐藏重复标题、保留区间筛选条）。同页另一个 Tab「计费明细」展示 `billing_usage_event`
+  的财务视角（应扣/实扣/成本/毛利）。旧路径 `/admin/cost-stats` 保留为 redirect 别名。
+  两者数据源不同、不可替代：本模块是 `routing_log`（路由调优视角），
+  计费侧是 `billing_usage_event`（财务对账视角）。
 - **管理端面板**（2026-11-26）：`CostDashboardView.vue` 重做为「日期范围 + 快捷区间（今天/近 7 天/近 30 天/本月）→ 4 张指标卡（消耗算力 / 请求次数 / Token 用量 / 消耗最高）→ 双轴趋势图（柱=算力、线=请求次数）→ 维度排行（6 个口径、占比条、分页）」。颜色全部走 `--aicss-*` 主题 token（明暗主题自适应）；纯展示逻辑收敛在 `ui/src/admin/utils/cost-stats-format.ts`（单测 `cost-stats-format.spec.ts`）。
 
 #### 15.4.8 发布检查 routing_metrics 真实聚合（2026-10-27）

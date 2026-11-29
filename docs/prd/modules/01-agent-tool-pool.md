@@ -2549,7 +2549,7 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 |---|---|---|
 | 资源定价（配置态） | 模型池 →「资源定价」Tab（`GET /admin/model-pool/pricing-resources`，价格编辑走 `PATCH /admin/models/<id>`） | 所有资源行（模型 / 媒体 / 搜索 / API 工具 / 数字人）的售价、成本、`billing_unit`、今日实际调用/收入/成本/毛利 |
 | 计量扣费（运行时） | `internal/service/resource_billing_service.py::charge_resource` | `PricingEngine` 计价 → `CreditService.consume_units` → `billing_usage_event`；成本必记、收入按 `public_ai_feature_config.billable` |
-| 账本（展示态） | 用户端会员中心（个人算力）；admin「计费中心」（`/admin/billing-center`） | 计费中心只分**模型计费 / API 计费**两个分区，含总账、按资源、按账号、调用流水 |
+| 账本（展示态） | 用户端会员中心（个人算力）；admin「计费与成本」的**计费明细** Tab（`/admin/billing-cost`） | 只分**模型计费 / API 计费**两个分区（`billing_group` 划分），含总账、按资源、按账号、调用流水；资源名统一由 `_resolve_resource_name()` 解析（不回退裸类型码）。旧路径 `/admin/billing-center` 为 redirect 别名 |
 
 ### 计量与计价
 
