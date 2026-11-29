@@ -103,6 +103,54 @@ def _target_message_status(status_code: str):
     return MessageStatus.ERROR.value
 
 
+def backfill_answer_if_empty(*, message_id, fallback_answer: str = "") -> bool:
+    """run 已 completed 但 message 正文为空时，用 run 的答案回填。
+
+    为什么需要（2026-11-30 整晚测试实测）：外部入口（`admin_debug` / `web_app` /
+    `app_debug`）在 `status_code == "completed"` 时**不会**调用
+    `finalize_interrupted_message`（那条路只处理非 completed），代码假设「主链路
+    已经写好 message」。但主链路偶发写库缺失（实测 message.answer 长度 0、
+    end_reason=empty_answer，而同一 run 的 `answer_preview` 内容完整）——
+    用户在流式里看到了答案，一刷新就变成空白气泡。
+
+    这里只在「message 有 id 且正文为空」时，用 run 侧已聚合的答案补写；
+    正文本就存在时**绝不覆盖**（避免打断主链路已写好的内容）。
+    """
+    if not message_id:
+        return False
+    fallback = str(fallback_answer or "").strip()
+    if not fallback:
+        return False
+    try:
+        from internal.extension.database_extension import db
+        from internal.model import Message
+
+        msg = (
+            db.session.query(Message)
+            .filter(Message.id == UUID(str(message_id)))
+            .one_or_none()
+        )
+        if msg is None or getattr(msg, "is_deleted", False):
+            return False
+        if str(msg.answer or "").strip():
+            return False
+        msg.answer = fallback
+        db.session.commit()
+        logger.info(
+            "回填空洞答案 message_id=%s len=%s", message_id, len(fallback)
+        )
+        return True
+    except Exception:
+        logger.warning("回填答案失败 message_id=%s", message_id, exc_info=True)
+        try:
+            from internal.extension.database_extension import db
+
+            db.session.rollback()
+        except Exception:
+            pass
+        return False
+
+
 def finalize_interrupted_message(
     *,
     message_id,

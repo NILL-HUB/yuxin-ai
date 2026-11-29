@@ -205,6 +205,22 @@ def _consume_stream(run_service, run_id: str, chat_stream, entry_kind: str) -> d
             )
         except Exception:  # noqa: BLE001 - 收尾失败不影响 run 终态
             logger.warning("外部入口 run 收口 message 失败 run_id=%s", run_id, exc_info=True)
+    elif status_code == "completed" and message_id:
+        # completed 时主链路**通常**已写好 message，但实测偶发写库缺失
+        # （message.answer 为空、run.answer_preview 有内容）：用户流式里看到了答案，
+        # 刷新就变空白气泡。这里用 run 侧聚合的答案兜底回填；正文已存在时不覆盖。
+        try:
+            from internal.service.message_finalize_service import (
+                backfill_answer_if_empty,
+            )
+
+            backfill_answer_if_empty(
+                message_id=message_id, fallback_answer=answer_preview
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "外部入口 run 回填空洞答案失败 run_id=%s", run_id, exc_info=True
+            )
     return {
         "executed": True,
         "status": status_code,
