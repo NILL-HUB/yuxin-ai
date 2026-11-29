@@ -57,6 +57,13 @@ import {
 
 use([BarChart, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
+/**
+ * embedded：被「计费与成本」页以 Tab 形式嵌入时为 true。
+ * 此时隐藏顶部 Hero（外层已有 Tab 名 与 面包屑），只保留区间筛选条，
+ * 避免「调用成本 / 成本面板」两个标题叠在一起。
+ */
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
+
 type DimensionKey = 'user' | 'model' | 'model_tier' | 'status' | 'agent_pool' | 'source'
 type Granularity = 'day' | 'hour'
 type PresetKey = CostRangePreset | 'custom'
@@ -423,7 +430,9 @@ onMounted(() => {
 
 <template>
   <section class="cost-page" :aria-busy="loading">
+    <!-- 未嵌入：完整 Hero（标题 + 描述 + 筛选） -->
     <AdminPageHero
+      v-if="!props.embedded"
       :kicker="t('admin.costStats.kicker')"
       :title="t('admin.costStats.title')"
       :description="t('admin.costStats.description')"
@@ -452,6 +461,31 @@ onMounted(() => {
         </a-button>
       </template>
     </AdminPageHero>
+
+    <!-- 嵌入到「计费与成本」Tab 时：外层已有标题，只保留一行筛选条 -->
+    <div v-else class="cost-filter-bar">
+      <div class="range-presets" :aria-label="t('admin.costStats.rangeLabel')">
+        <button
+          v-for="preset in presetOptions"
+          :key="preset.key"
+          type="button"
+          :class="{ 'is-on': activePreset === preset.key }"
+          @click="applyPreset(preset.key)"
+        >
+          {{ preset.label }}
+        </button>
+      </div>
+      <a-range-picker
+        :model-value="range"
+        value-format="YYYY-MM-DD"
+        :allow-clear="false"
+        :style="{ width: '240px' }"
+        @change="onRangeChange"
+      />
+      <a-button type="primary" :loading="refreshing" @click="loadData">
+        {{ t('admin.costStats.refresh') }}
+      </a-button>
+    </div>
 
     <p v-if="updatedText" class="cost-updated">{{ updatedText }}</p>
 
@@ -847,5 +881,15 @@ onMounted(() => {
   font-size: 11px;
   line-height: 1.6;
   color: var(--aicss-subtle);
+}
+.cost-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border: 1px solid var(--aicss-border);
+  border-radius: 12px;
+  background: var(--aicss-surface);
 }
 </style>

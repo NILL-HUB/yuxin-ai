@@ -45,6 +45,56 @@ def _parse_day(value: str, *, end: bool = False):
     return day + timedelta(days=1) if end else day
 
 
+def _resolve_resource_name(
+    rid: str, kind: str, names: dict[str, str], *, fallback_id: str = ""
+) -> str:
+    """资源展示名解析（单一权威，资源列表与流水列表共用）。
+
+    为什么需要单独一层：模型事件的 `model_id` 有两种形态——
+    - 资源行 UUID（能查到 `ModelPoolConfig.display_name`）；
+    - 模型名原文（如 `deepseek/deepseek-v4.1-flash`，历史数据与部分走查路径）。
+    原实现只在「查不到」时回退 `resource_kind`，导致列表上显示裸类型名 `model`
+    （用户反馈「资源和工具列是空的」的根因之一，2026-11-30）。
+
+    回退链：显式名称 → 资源 id 原文（模型名/IP 工具 id）→ 类型中文名。
+    **绝不返回裸类型码**（`model` / `api_tool` 这类英文枚举）。
+    """
+    key = str(rid or "").strip()
+    explicit = str(names.get(key) or "").strip()
+    if explicit:
+        return explicit
+    raw_id = str(fallback_id or key).strip()
+    # UUID 形态的 id 对用户无意义，不展示
+    if raw_id and not _looks_like_uuid(raw_id):
+        return raw_id
+    return _KIND_LABELS.get(str(kind or "").strip(), "未知资源")
+
+
+def _looks_like_uuid(value: str) -> bool:
+    from uuid import UUID
+
+    try:
+        UUID(str(value))
+        return True
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
+# 类型码 → 中文名（用户可见；禁止把英文枚举直接塞给用户）
+_KIND_LABELS = {
+    "model": "模型调用",
+    "api_tool": "API 工具",
+    "web_search": "联网搜索",
+    "mcp": "MCP 工具",
+    "cli": "CLI 工具",
+    "skill": "技能",
+    "digital_human": "数字人",
+    "image": "图像生成",
+    "video": "视频生成",
+    "audio": "音频/语音",
+}
+
+
 def _uuid_strings(values) -> list[str]:
     """只保留合法 UUID 字符串：历史模型事件的 model_id 是模型名（如 deepseek/...），
     直接塞进 UUID 列的 IN 查询会触发 invalid input syntax for type uuid。"""
@@ -378,7 +428,9 @@ class AdminBillingCenterService:
             items.append(
                 {
                     "resource_id": str(row.rid or ""),
-                    "resource_name": names.get(str(row.rid or ""), str(row.kind or "")),
+                    "resource_name": _resolve_resource_name(
+                        str(row.rid or ""), str(row.kind or ""), names
+                    ),
                     "resource_kind": str(row.kind or ""),
                     "billing_group": billing_group(row.kind),
                     "calls": int(row.calls or 0),
@@ -460,10 +512,15 @@ class AdminBillingCenterService:
                         else ""
                     ),
                     "resource_id": resource_id,
-                    "resource_name": (
-                        (resource.display_name or resource.model_name)
-                        if resource is not None
-                        else ""
+                    "resource_name": _resolve_resource_name(
+                        resource_id,
+                        str(event.resource_kind or ""),
+                        (
+                            {resource_id: resource.display_name or resource.model_name}
+                            if resource is not None
+                            else {}
+                        ),
+                        fallback_id=str(event.model_id or ""),
                     ),
                     "resource_kind": str(event.resource_kind or ""),
                     "billing_group": billing_group(event.resource_kind),

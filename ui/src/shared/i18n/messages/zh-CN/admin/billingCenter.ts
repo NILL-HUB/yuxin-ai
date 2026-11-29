@@ -4,6 +4,10 @@ export default {
   start: '开始日期',
   end: '结束日期',
   refresh: '刷新',
+  tabs: {
+    cost: '调用成本',
+    billing: '计费明细',
+  },
   groups: {
     all: '全部',
     model: '模型计费',
@@ -13,7 +17,11 @@ export default {
     today: '今天',
     week: '近 7 天',
     month: '近 30 天',
+    d1: '今天',
+    d7: '近 7 天',
+    d30: '近 30 天',
   },
+  empty: '所选区间内没有计费记录',
   cards: {
     calls: '调用数',
     sell: '收入（算力）',

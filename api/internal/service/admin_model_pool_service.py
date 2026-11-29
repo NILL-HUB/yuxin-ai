@@ -702,15 +702,23 @@ class AdminModelPoolService:
         return self._serialize_key(key)
 
     def create_key(self, payload: dict) -> dict:
-        self._require_fields(
-            payload,
-            {"provider": "供应商", "key_alias": "Key 别名", "key_value": "Key 值"},
-        )
-        # API 工具凭证：provider 命名空间为 api_tool:<provider_id>，
-        # 不走模型供应商校验；资源行已由 ApiToolResourceService 建好。
-        provider_name = str(payload["provider"])
+        # 必填字段分两档：
+        # - 全路径必需：provider / key_alias（用于定位与展示）；
+        # - 仅**模型 Key** 必需 `key_value`（单值）：API 工具凭证走多字段 `credentials`，
+        #   没有 `key_value`。此前把 key_value 放进第一档，导致 API 工具凭证创建
+        #   必 400（`_require_fields` 在 api_tool 分支之前就抛了，2026-11-30 核查发现）。
+        #
+        # 注意顺序：先报「provider / key_alias 都缺」这类基础错误（一次性列全），
+        # 只有确定是模型 Key 时才继续要求 key_value，避免把 API 工具的合法请求判成缺字段。
+        provider_name = str(payload.get("provider") or "").strip()
+        base_required = {"provider": "供应商", "key_alias": "Key 别名"}
         if provider_name.startswith("api_tool:"):
+            self._require_fields(payload, base_required)
             return self._create_api_tool_key(payload)
+
+        self._require_fields(
+            payload, {**base_required, "key_value": "Key 值"}
+        )
 
         # 校验 provider 存在且 active
         from internal.model.model_provider_entity import ModelProviderConfig

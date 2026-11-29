@@ -171,8 +171,7 @@ const menuGroups = computed(() => ([
     items: [
       { to: '/admin/plans', label: t('admin.adminLayout.menu.plans'), permission: 'plan:read' },
       { to: '/admin/billing', label: t('admin.adminLayout.menu.billing'), permissions: ['plan:read', 'redeem_code:read'] },
-      { to: '/admin/cost-stats', label: t('admin.adminLayout.menu.costStats'), permissions: ['cost_stats:read'] },
-      { to: '/admin/billing-center', label: t('admin.adminLayout.menu.billingCenter'), permission: 'plan:read' },
+      { to: '/admin/billing-cost', label: t('admin.adminLayout.menu.billingCost'), permissions: ['cost_stats:read', 'plan:read'] },
     ],
   },
   {

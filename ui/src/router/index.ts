@@ -427,9 +427,7 @@ const router = createRouter({
             },
             {
               path: 'billing-center',
-              name: 'admin-billing-center',
-              component: () => import('@/admin/views/BillingCenterView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['plan:read'] },
+              redirect: (to) => ({ path: '/admin/billing-cost', query: to.query }),
             },
             {
               path: 'billing-reconciliations',
@@ -492,10 +490,15 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['system_config:manage'] },
             },
             {
+              path: 'billing-cost',
+              name: 'admin-billing-cost',
+              component: () => import('@/admin/views/BillingCostView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['plan:read', 'cost_stats:read'] },
+            },
+            {
+              // 旧路由保留为别名：历史书签/外部跳转不 404
               path: 'cost-stats',
-              name: 'admin-cost-stats',
-              component: () => import('@/admin/views/CostDashboardView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['cost_stats:read'] },
+              redirect: (to) => ({ path: '/admin/billing-cost', query: to.query }),
             },
             {
               path: 'admin-users',

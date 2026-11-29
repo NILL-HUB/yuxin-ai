@@ -405,6 +405,38 @@ class TestWriteContractValidation:
 
         assert set(exc.value.data) == {"provider", "key_alias", "key_value"}
 
+    def test_create_api_tool_key_does_not_require_key_value(self, model_pool_db):
+        """API 工具凭证走多字段 credentials，不应被模型 Key 的 key_value 必填拦截。
+
+        历史缺陷（2026-11-30 核查）：`create_key` 把 key_value 放进第一档必填，
+        在 `api_tool:` 分支之前就抛 400，导致管理端「新建 API 工具凭证」永远失败。
+        本用例断言：缺 key_value 时**不再报缺字段**，而是进到资源查找逻辑
+        （本测试未建资源行，因此预期 NotFoundException 而非 ValidateErrorException）。
+        """
+        from internal.exception import NotFoundException
+
+        service = AdminModelPoolService(session=model_pool_db.session)
+
+        with pytest.raises(NotFoundException):
+            service.create_key({
+                "provider": "api_tool:some-provider-id",
+                "key_alias": "demo",
+                "credentials": [{"name": "Authorization", "value": "Bearer x"}],
+            })
+
+    def test_create_model_key_still_requires_key_value(self, model_pool_db):
+        """模型 Key 仍必须提供 key_value（不能因上面的放宽而漏校验）。"""
+        from internal.exception import ValidateErrorException
+
+        _ensure_new_pricing_columns(model_pool_db)
+        _seed_provider(model_pool_db)
+        service = AdminModelPoolService(session=model_pool_db.session)
+
+        with pytest.raises(ValidateErrorException) as exc:
+            service.create_key({"provider": "openai", "key_alias": "no-value"})
+
+        assert "key_value" in set(exc.value.data)
+
     def test_serialized_boolean_flags_are_bool_not_string(self, model_pool_db):
         _ensure_new_pricing_columns(model_pool_db)
         _seed_provider(model_pool_db)

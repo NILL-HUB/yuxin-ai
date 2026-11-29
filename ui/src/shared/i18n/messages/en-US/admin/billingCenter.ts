@@ -4,6 +4,10 @@ export default {
   start: 'Start date',
   end: 'End date',
   refresh: 'Refresh',
+  tabs: {
+    cost: 'Call Cost',
+    billing: 'Billing Detail',
+  },
   groups: {
     all: 'All',
     model: 'Model billing',
@@ -13,7 +17,11 @@ export default {
     today: 'Today',
     week: 'Last 7 days',
     month: 'Last 30 days',
+    d1: 'Today',
+    d7: 'Last 7 days',
+    d30: 'Last 30 days',
   },
+  empty: 'No billing records in the selected range',
   cards: {
     calls: 'Calls',
     sell: 'Revenue (credits)',

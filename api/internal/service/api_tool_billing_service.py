@@ -18,13 +18,6 @@ API_TOOL_USAGE_SOURCE = "api_tool"
 API_TOOL_CONSUME_DESCRIPTION = "API 工具调用"
 
 
-def feature_billable() -> bool:
-    """API 工具调用是否由用户承担（admin 公共 AI 配置的 billable 开关）。"""
-    from internal.service.resource_billing_service import feature_billable as _feature_billable
-
-    return _feature_billable(API_TOOL_FEATURE_KEY)
-
-
 def charge_api_tool(
     account_id: UUID | str | None,
     *,
