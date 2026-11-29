@@ -101,6 +101,30 @@
 
 **构建产物一致性**：`docker/ui-prod.sh|ps1` 增加 `--no-cache` / `-NoCache` 开关。Docker 层缓存偶尔会命中旧 `ui/src` 快照（表现为「源码已改、页面依旧」），此时用强制重建；常规构建后可用 `docker exec llmops-ui grep <新类名> /usr/share/nginx/html/assets/*.css` 自证产物已更新。
 
+### 2.3 App 内更新（2026-11-29 修好断链）
+
+**机制**：`ui/src/shared/utils/app-update.ts` 在原生壳内比对
+`manifest.version`（服务端 `/app-update-manifest`）与
+`@capacitor/app` 的 `getInfo().version`（= Android `versionName`），
+`compareVersion(manifest, current) > 0` 才提示；更新走系统浏览器打开 APK 直链
+（Android 不允许 App 内静默安装）。
+
+**曾经的故障（已修）**：`build.gradle` 把 `versionName` 硬编码为 `"1.0"`，而
+`release.sh` 又在构建**之后**才写 `mobile/package.json` 版本 → 打出来的包版本号
+永远是 `1.0`，`compareVersion("0.1.2","1.0") = -1` → **恒判「无更新」**，用户在
+App 里永远收不到提示。能力代码和单测都正确，唯独版本值从未同步。
+
+**现行规则（勿破）**：
+- 版本号唯一事实源是 `mobile/package.json`；`build.gradle` 从中读取
+  `versionName`，并由语义化版本推导 `versionCode`（`major*10000+minor*100+patch`）。
+- 发版必须走 `mobile/scripts/release.sh <x.y.z>`：它先写版本号、再 `cap sync`
+  与 `assembleRelease`。**手改 package.json 后忘记同步会导致包版本落后**。
+- 守卫：`api/test/test_mobile_app_update_wiring.py` 断言这三条（versionName 无字面量、
+  写版本早于构建、版本号形如 x.y.z）。
+
+**过渡注意**：修复前发出的包（versionName=`1.0`）在语义上「比 0.1.3 新」，
+因此这些设备**必须手动安装一次 0.1.3**；从 0.1.3 起（含 0.1.3→0.1.4）才会自动提示更新。
+
 ### 2.2 Android 安装包下载入口（2026-11-29 落地）
 
 - Web 端（含手机 H5、用户/管理端侧边栏、登录页、Widget）统一由 `ui/src/shared/components/ClientDownloadButton.vue` 呈现下载入口；Android 是否出现由后台 `desktop_client_config.android_download_url` 决定，总开关为 `download_enabled`。**手机 H5 走 `MobileShell` 而非 `DefaultLayout`**，入口在「我的」页（`MobileMine.vue`）以列表行呈现，与桌面侧边栏共用同一公开接口。
