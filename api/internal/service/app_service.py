@@ -442,6 +442,15 @@ class AppService(BaseService):
                 account_id=None,
                 created_by_admin=created_by_admin,
                 name=str(name or "未命名 Agent")[:255],
+                # icon 必须显式给值：`model/app.py` 的 icon 是 nullable=False +
+                # server_default=''，但 ORM 显式传 None 会**覆盖** server_default，
+                # 插入时直接 NotNullViolation。2026-11-30 实测：审批 Agent 提案 /
+                # 自动进化建 Agent 100% 500（`null value in column "icon"`），
+                # 且失败后 app 表残留「未命名 Agent」脏行。
+                # 这里与 create_app 的兜底一致：空串表示「前端按名称首字渲染」。
+                icon=self.app_icon_service._generate_default_icon(
+                    str(name or "未命名 Agent")
+                ),
                 description=str(description or "")[:1024],
                 status=AppStatus.DRAFT.value,
                 is_public=is_public,
@@ -718,12 +727,20 @@ class AppService(BaseService):
         return self.update_draft_app_config(app_id, draft_app_config, account)
 
     def get_app_owner_account_for_admin(self, app_id: UUID) -> Account:
-        """管理员视角：获取应用归属账号（不校验归属），供其他服务复用"""
+        """管理员视角：获取应用归属账号（不校验归属），供其他服务复用。
+
+        平台级 App（`account_id IS NULL`）没有归属账号 —— 调用方（如后台调试对话）
+        必须改传一个执行账号，否则无法派发。这里给出**可操作**的提示，而不是
+        `_get_owner_account(None)` 抛出的「资源所属账号不存在」（那句话会让人以为
+        App 数据坏了，实际是设计上就没有归属账号）。
+        """
         app = self._get_app_for_admin(app_id)
-        account = self._get_owner_account(app.account_id)
-        if account is None:
-            raise FailException("该应用为平台级资源，暂不支持以账号维度执行该操作")
-        return account
+        if app.account_id is None:
+            raise FailException(
+                "该应用为平台级资源（无归属账号），调试对话请指定 debug_account_id"
+                "（任一真实用户账号 ID）后重试"
+            )
+        return self._get_owner_account(app.account_id)
 
     def get_published_config_for_admin(self, app_id: UUID) -> dict[str, Any]:
         """管理员获取应用发布配置（不校验账号归属，平台级应用同样可读）"""

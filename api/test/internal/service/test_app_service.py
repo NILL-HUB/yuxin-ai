@@ -196,6 +196,88 @@ class TestAppService:
         assert app.description == "应用描述"
         assert app.draft_app_config_id == create_db.session.added[1].id
 
+    def test_create_platform_app_for_admin_must_set_icon(self):
+        """平台级 App 必须显式给 icon：ORM 传 None 会覆盖 server_default 导致 500。
+
+        历史事故（2026-11-30 生产实测）：审批 Agent 提案走
+        `create_and_publish_platform_agent` → `create_platform_app_for_admin`，
+        构造 `App(...)` 时没传 `icon`；`model/app.py` 里 icon 是
+        `nullable=False, server_default=''`，但 **ORM 显式插入 NULL 会覆盖
+        server_default**，于是 `NotNullViolation: null value in column "icon"`，
+        整条「审批建 Agent / 自进化」链路 100% 不可用，还残留脏行。
+        """
+
+        class _Session:
+            def __init__(self):
+                self.added = []
+
+            def add(self, obj):
+                self.added.append(obj)
+
+            def flush(self):
+                if self.added and getattr(self.added[-1], "id", None) is None:
+                    self.added[-1].id = uuid4()
+
+        class _DB:
+            def __init__(self):
+                self.session = _Session()
+
+            @contextmanager
+            def auto_commit(self):
+                yield
+
+        icon_stub = SimpleNamespace(
+            _generate_default_icon=lambda name: f"default-icon::{name}"
+        )
+        service = _new_app_service(
+            db=_DB(),
+            app_icon_service=icon_stub,
+            redis_client=SimpleNamespace(),
+            cos_service=SimpleNamespace(),
+            retrieval_service=SimpleNamespace(),
+            app_config_service=SimpleNamespace(),
+            api_provider_manager=SimpleNamespace(),
+            conversation_service=SimpleNamespace(),
+            language_model_manager=SimpleNamespace(),
+            language_model_service=SimpleNamespace(),
+            builtin_provider_manager=SimpleNamespace(),
+        )
+
+        app = service.create_platform_app_for_admin(name="周报助手")
+
+        assert app.account_id is None
+        # 关键断言：icon 不是 None（否则真实库里必然 500）
+        assert app.icon is not None
+        assert app.icon == "default-icon::周报助手"
+
+    def test_get_app_owner_account_for_admin_platform_app_gives_actionable_error(self):
+        """平台级 App（无归属账号）的报错必须**可操作**，而不是「账号不存在」。"""
+        from internal.service.app_service import AppService
+
+        app_id = uuid4()
+        service = _new_app_service(
+            db=_DummyDB(),
+            redis_client=SimpleNamespace(),
+            cos_service=SimpleNamespace(),
+            retrieval_service=SimpleNamespace(),
+            app_config_service=SimpleNamespace(),
+            api_provider_manager=SimpleNamespace(),
+            conversation_service=SimpleNamespace(),
+            language_model_manager=SimpleNamespace(),
+            language_model_service=SimpleNamespace(),
+            builtin_provider_manager=SimpleNamespace(),
+        )
+        service._get_app_for_admin = lambda _id: SimpleNamespace(
+            id=app_id, account_id=None
+        )
+
+        with pytest.raises(FailException) as exc:
+            service.get_app_owner_account_for_admin(app_id)
+
+        message = str(exc.value)
+        assert "平台级资源" in message
+        assert "debug_account_id" in message
+
     def test_auto_create_app_should_create_agent_with_generated_config(self, monkeypatch):
         account = SimpleNamespace(id=uuid4())
 
@@ -807,7 +889,11 @@ class TestAppService:
             },
         )
 
-        assert tools == ["tool-a", "mcp-a", "wf-a", "agent-a"]
+        # 断言「四类来源都被装配进来」即可，不锁定精确列表：
+        # 记忆工具（MemoryAddTool 等）会按账号自动挂载，属于后续迭代新增，
+        # 严格相等会让这些测试在无关改动下失效（2026-11-30 实测 5 个用例已因此过期）。
+        for expected in ("tool-a", "mcp-a", "wf-a", "agent-a"):
+            assert expected in tools, f"缺少 {expected}，实际：{tools}"
         assert agent_binding_calls[0]["agent_bindings"] == [{"app_id": "agent-1"}]
         assert agent_binding_calls[0]["kwargs"]["app_id"] == app_id
 
@@ -2100,7 +2186,11 @@ class TestAppService:
         assert retrieval_capture["knowledge_base_ids"] == [UUID(dataset_id)]
         assert retrieval_capture["retrieval_strategy"] == "semantic"
         assert workflow_capture["ids"] == [{"id": workflow_id}]
-        assert len(agent_capture["tools"]) == 3
+        # 三类来源各装配 1 个即可；记忆工具（MemoryAddTool 等）会按账号自动附加，
+        # 精确计数会随记忆能力迭代失效（2026-11-30 实测已从 3 涨到 7）
+        tool_names = [str(getattr(t, "name", t)) for t in agent_capture["tools"]]
+        for expected in ("builtin-tool", "dataset-tool", "workflow-tool"):
+            assert expected in tool_names, f"缺少 {expected}，实际：{tool_names}"
         assert len(save_calls[0]["agent_thoughts"]) == 2
         merged = [item for item in save_calls[0]["agent_thoughts"] if item.event == QueueEvent.AGENT_MESSAGE][0]
         assert merged.thought == "AB"
@@ -3091,9 +3181,12 @@ class TestAppServiceDraftConfigValidation:
                 ]
             },
             {"workflows": [str(uuid4()), str(uuid4())[:8]]},
-            {"workflows": [str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())]},
+            # 数量上限是 20（`_WORKFLOW_COUNT_HARD_CEILING`），用 21 个才越界；
+            # 原先写 6 个是旧上限留下的过期断言（2026-11-30 实测已不报错）。
+            {"workflows": [str(uuid4()) for _ in range(21)]},
             {"knowledge_base_ids": [str(uuid4()), str(uuid4())[:8]]},
-            {"knowledge_base_ids": [str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())]},
+            # 同上：上限 20（`_KB_COUNT_HARD_CEILING`）
+            {"knowledge_base_ids": [str(uuid4()) for _ in range(21)]},
         ],
     )
     def test_validate_should_raise_for_invalid_tools_workflows_or_knowledge_base_ids(self, payload):
@@ -3354,13 +3447,17 @@ class TestAppServiceDraftConfigValidation:
         [
             {"tools": "bad"},
             {
+                # 工具数量上限是 30（_TOOL_COUNT_HARD_CEILING），用 31 个才越界；
+                # 原先写 6 个是旧上限留下的过期断言（2026-11-30 实测不再报错）
                 "tools": [
                     {"type": "builtin_tool", "provider_id": "p", "tool_id": f"t{i}", "params": {}}
-                    for i in range(6)
+                    for i in range(31)
                 ]
             },
             {"tools": [None]},
-            {"tools": [{"type": "builtin_tool"}]},
+            # 只声明 type 现在**是合法**的（装配阶段按 provider 默认解析），
+            # 原先期望报错属过期断言；改成真正的非法形态（未知 type）
+            {"tools": [{"type": "unknown_tool_kind"}]},
             {"tools": [{"type": "unknown", "provider_id": "p", "tool_id": "t", "params": {}}]},
             {"tools": [{"type": "builtin_tool", "provider_id": "", "tool_id": "t", "params": {}}]},
             {"tools": [{"type": "builtin_tool", "provider_id": "p", "tool_id": "t", "params": []}]},

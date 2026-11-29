@@ -662,9 +662,32 @@ def register_routes(quart_app):
                 data={"query": ["用户提问query不能为空"]},
                 status=400,
             )
-        owner = await a._to_thread(
-            a._get_service(AppService).get_app_owner_account_for_admin, app_id
-        )
+        # 平台级 App（account_id=NULL，管理员创建/自进化产出）没有归属账号，
+        # 而对话派发必须有一个执行账号。这里允许管理员显式指定 `debug_account_id`
+        # 用某个真实用户账号跑调试；不指定时给出**可操作**的提示，而不是
+        # 「资源所属账号不存在」（2026-11-30 实测：admin 造完 App 无法自测，
+        # 只能等用户侧反馈，闭环断了）。
+        debug_account_id = str(payload.get("debug_account_id") or "").strip()
+        if debug_account_id:
+            from internal.model.account import Account
+
+            owner = await a._to_thread(
+                lambda: a._get_service(AppService)
+                .db.session.query(Account)
+                .filter(Account.id == debug_account_id)
+                .one_or_none()
+            )
+            if owner is None:
+                return a._json_resp(
+                    code="not_found",
+                    message="指定的调试账号不存在",
+                    data={"debug_account_id": ["账号不存在"]},
+                    status=404,
+                )
+        else:
+            owner = await a._to_thread(
+                a._get_service(AppService).get_app_owner_account_for_admin, app_id
+            )
         dispatcher = a._get_service(ChatRunDispatchService)
         run_service = a._get_service(ChatRunService)
         try:
