@@ -127,6 +127,8 @@ desktop-updates/
 desktop/dist-verify/
 desktop/release/
 ui/dist-desktop/
+# 移动端（Capacitor）构建产物：由 `vite build --mode mobile` 生成，不入库
+ui/dist-mobile/
 # 打包时从本机 cua-driver 安装复制而来（MIT，不入库；见 desktop/scripts/stage-cua-driver.js）
 desktop/vendor/cua-driver/
 # 打包时暂存的渲染运行时（不入库；见 desktop/scripts/stage-render-runtime.js）

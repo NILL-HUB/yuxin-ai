@@ -38,15 +38,26 @@ rsync -avz --exclude 'api/.env' --exclude 'docker/volumes' --exclude 'node_modul
 
 ---
 
+**部署前跑一次换行守卫（两次事故的固化）**：
+
+```bash
+python api/scripts/check_shell_line_endings.py         # 期望 SHELL_LF_OK
+python api/scripts/check_shell_line_endings.py --fix   # 有 CRLF 时就地修
+```
+
 **手工 tar 上传时必须先转 LF（2026-11-28 实测事故）**：Windows 工作区的 `docker/**/*.sh`
-可能带 CRLF，直接打包上传后容器启动报 `set: illegal option -` / `line 2: : not found`，
+可能带 CRLF，直接打包上传后容器启动报 `set: illegal option -` / `line 2: 
+: not found`，
 nginx 进入重启循环、整站 502。上传前在本机执行：
 
 ```bash
-for f in $(grep -rlI $'' docker --include="*.sh"); do sed -i 's/$//' "$f"; done
+for f in $(grep -rlI $'
+' docker --include="*.sh"); do sed -i 's/
+$//' "$f"; done
 ```
 
-或在服务器解压后立刻 `find docker -maxdepth 2 -name "*.sh" -exec sed -i 's/$//' {} +`
+或在服务器解压后立刻 `find docker -maxdepth 2 -name "*.sh" -exec sed -i 's/
+$//' {} +`
 （`deploy.sh` 开头已内置该兜底，只有手工 tar 流程会绕过它）。
 
 ## 2. 生成生产配置
@@ -174,6 +185,45 @@ sudo bash docker/production/deploy.sh --smoke-only
    本仓库多次出现「本机开发库手工加过列、迁移链从未记录」的缺口（历史案例：
    `account.deleted_at`、`model_provider_config.is_full_url`），新环境迁到 head 后接口才 500
    （`psycopg2.errors.UndefinedColumn`）。发现漂移应**补 alembic 迁移**，不要手改库。
+
+### 6.0.1 移动端 App 发布（Android）
+
+**前提（必须理解，否则装上去连不上）**：Capacitor App 的 WebView origin 是
+`https://localhost`。Web 版产物用相对 API 前缀 `/api/`，装进 App 后请求会打到
+`https://localhost/api` —— 手机上没有这个服务端，表现为「页面能打开、所有请求失败」。
+因此 App 必须用 **mobile 构建模式**（2026-11-29 修复）：
+
+```bash
+cd ui && npx vite build --mode mobile          # → ui/dist-mobile（base './' + 绝对 API）
+cd ../mobile && npx cap sync android
+cd android && ./gradlew assembleRelease        # → app/build/outputs/apk/release/app-release.apk
+```
+
+- `ui/.env.mobile` 提供 `VITE_MOBILE_BUILD=1` 与 `VITE_API_PREFIX=https://<域名>/api`；
+  vite 在 mobile 模式下强制校验该前缀是**绝对地址**，否则构建直接失败（防止再打出连不上服务端的包）。
+- `mobile/capacitor.config.ts` 的 `webDir` 指向 `../ui/dist-mobile`（不是 Web 的 `ui/dist`）。
+- 签名依赖 `mobile/android/keystore.properties` + `*.keystore`（均 gitignore，不入库）；
+  缺文件时 gradle 降级为未签名包，安装会被系统拒绝。
+
+**发布到服务器（当前用 nginx 静态，因生产 COS 凭据未配置）**：
+
+```bash
+# 本机：产物 + 清单
+cp mobile/android/app/build/outputs/apk/release/app-release.apk desktop-updates/app-releases/yujianwo-latest.apk
+# latest.json 必须写真实 size / sha256（App 更新校验用）
+scp desktop-updates/app-releases/* <server>:~/openagent/desktop-updates/app-releases/
+
+# 服务器：写 admin 配置（下载直链 + 更新渠道）
+docker exec -e PYTHONPATH=/app/api llmops-api python /tmp/set_prod_client_config.py
+```
+
+- 分发路径 `/app-releases/`（nginx `entrypoint.sh` 两个 server 块都有），
+  与桌面 `/desktop-updates/` 同挂载根但路径独立。
+- 校验：`curl -s https://<域名>/api/app-update-manifest` 的 `size`/`sha256`
+  必须与下载到的文件一致；`/api/client-downloads` 的 android 应 `available: true`。
+- **不要**把 APK 提交进仓库（`.gitignore` 已排除 `*.apk`；仓库只存 Capacitor 工程）。
+
+---
 
 ### 6.0 从本地迁移模型池配置
 

@@ -120,6 +120,14 @@ ${ADMIN_ACCESS_RULES}
 
     # 桌面客户端更新包（electron-builder generic provider 的 base url）；
     # 文件由 ./desktop-updates 挂载进容器，关闭目录列表。
+    # Android App 安装包与 latest.json（App 更新渠道）；与桌面同一挂载根目录，
+    # 但对外路径独立，便于 admin 配置 app_update_feed_url 时不与桌面混用。
+    location /app-releases/ {
+        alias /usr/share/nginx/desktop-updates/app-releases/;
+        autoindex off;
+        add_header Cache-Control "no-cache";
+    }
+
     location /desktop-updates/ {
         alias /usr/share/nginx/desktop-updates/;
         autoindex off;
@@ -197,6 +205,14 @@ ${ADMIN_ACCESS_RULES}
 
     # 桌面客户端更新包（electron-builder generic provider 的 base url）；
     # 文件由 ./desktop-updates 挂载进容器，关闭目录列表。
+    # Android App 安装包与 latest.json（App 更新渠道）；与桌面同一挂载根目录，
+    # 但对外路径独立，便于 admin 配置 app_update_feed_url 时不与桌面混用。
+    location /app-releases/ {
+        alias /usr/share/nginx/desktop-updates/app-releases/;
+        autoindex off;
+        add_header Cache-Control "no-cache";
+    }
+
     location /desktop-updates/ {
         alias /usr/share/nginx/desktop-updates/;
         autoindex off;

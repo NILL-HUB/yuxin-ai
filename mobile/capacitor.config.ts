@@ -13,7 +13,8 @@ import type { CapacitorConfig } from '@capacitor/cli'
 const config: CapacitorConfig = {
   appId: 'ai.yujianwo.mobile',
   appName: '钰见我',
-  webDir: '../ui/dist',
+  // App 用的是 mobile 模式产物（相对资源 + 绝对 API 前缀），不是 Web 的 dist
+  webDir: '../ui/dist-mobile',
   android: {
     // WebView 内混合内容（用户上传的 http 图片）允许加载，否则头像/素材裂图
     allowMixedContent: true,

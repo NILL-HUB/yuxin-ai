@@ -7,7 +7,7 @@
     "sync": "cap sync",
     "android": "cap open android",
     "ios": "cap open ios",
-    "build": "cd ../ui && npm run build && cd ../mobile && cap sync",
+    "build": "cd ../ui && npx vite build --mode mobile && cd ../mobile && cap sync",
     "release": "bash scripts/release.sh",
     "release:resend": "bash scripts/release.sh"
   },

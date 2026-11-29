@@ -88,6 +88,12 @@ const isMermaidOnlyModule = (id: string) => {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const isDesktopBuild = env.VITE_DESKTOP_BUILD === '1'
+  // 移动端（Capacitor App）构建：WebView 的 origin 是 https://localhost，
+  // 资源必须相对路径；且相对 API 前缀 `/api/` 会打到 https://localhost —— 手机
+  // 上连不到服务端（2026-11-29 实测：装包后所有请求 ECONNREFUSED）。
+  // 因此 mobile 构建要求显式 `VITE_API_ORIGIN`（如 https://yjwai.cn），
+  // 由 .env.mobile 提供，构建期拼成绝对前缀。
+  const isMobileBuild = env.VITE_MOBILE_BUILD === '1'
 
   // VITE_API_PREFIX 构建期校验（2026-11-14 白屏事故）：
   // 在 Git Bash 里 `VITE_API_PREFIX=/api/ npm run build` 会被 MSYS 转成
@@ -125,8 +131,26 @@ export default defineConfig(({ mode }) => {
         ]
       : []
 
+  // mobile 构建：`VITE_API_PREFIX` 必须是**绝对地址**。
+  // Capacitor WebView 的 origin 是 https://localhost，相对 `/api/` 会让所有请求
+  // 打到 https://localhost/api（手机上必然连不上服务端，2026-11-29 实测）。
+  // 单一事实源就是这个 env 值（.env.mobile 提供），不另设 VITE_API_ORIGIN，
+  // 也不用 define 覆盖（Vite 内建的 env 替换优先，define 同名键实测不生效）。
+  if (isMobileBuild) {
+    const mobilePrefix = String(
+      process.env.VITE_API_PREFIX || env.VITE_API_PREFIX || '',
+    ).trim()
+    if (!/^https?:\/\//i.test(mobilePrefix)) {
+      throw new Error(
+        'mobile 构建要求 VITE_API_PREFIX 为绝对地址（如 https://yjwai.cn/api）：' +
+          'WebView origin 是 https://localhost，相对路径会连不上服务端。' +
+          ` 当前值：${mobilePrefix || '(空)'}`,
+      )
+    }
+  }
+
   return {
-  base: isDesktopBuild ? './' : '/',
+  base: isDesktopBuild || isMobileBuild ? './' : '/',
   plugins: [
     vue(),
     {
@@ -163,7 +187,7 @@ export default defineConfig(({ mode }) => {
     alias: [...excludeAdminAlias, { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) }],
   },
   build: {
-    outDir: isDesktopBuild ? 'dist-desktop' : 'dist',
+    outDir: isDesktopBuild ? 'dist-desktop' : isMobileBuild ? 'dist-mobile' : 'dist',
     // 输出构建清单：首屏分包守门脚本（scripts/check-first-screen-bundles.mjs）
     // 依赖 manifest 的模块级静态/动态依赖边，避免用正则猜 chunk 内容导致误报。
     manifest: true,
