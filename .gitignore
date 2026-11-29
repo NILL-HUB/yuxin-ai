@@ -152,3 +152,5 @@ deliverables/
 
 # 部署手册属于源码，必须入库（其余 *.md 由上面的规则忽略）
 !docker/production/*.md
+# 桌面端发版说明：electron-builder 读它写 latest.yml 的 releaseNotes（构建必需）
+!desktop/release-notes.md
