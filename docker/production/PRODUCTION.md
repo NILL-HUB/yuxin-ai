@@ -186,6 +186,42 @@ sudo bash docker/production/deploy.sh --smoke-only
    `account.deleted_at`、`model_provider_config.is_full_url`），新环境迁到 head 后接口才 500
    （`psycopg2.errors.UndefinedColumn`）。发现漂移应**补 alembic 迁移**，不要手改库。
 
+### 6.0.2 从本地搬 admin 业务配置（换环境免重配）
+
+```bash
+# 源环境（本机容器）导出 —— 文件含**明文凭据**，用完即删
+docker exec -e PYTHONPATH=/app/api llmops-api   python /app/api/scripts/admin_config_transfer.py export /tmp/cfg.json
+docker cp llmops-api:/tmp/cfg.json ./cfg.json
+
+# 目标环境：先备份再导入
+docker exec llmops-db pg_dump -U postgres -d llmops   -t global_control_config -t public_ai_feature_config -t model_provider_config   -t model_pool_config -t model_key_config -t model_tier_policy -t sandbox_config   -t tool_governance_policy -t sub_pool_definition -t cli_provider   > ~/backup-config-$(date +%s).sql
+docker cp ./cfg.json llmops-api:/tmp/cfg.json
+docker exec -e PYTHONPATH=/app/api llmops-api   python /app/api/scripts/admin_config_transfer.py import /tmp/cfg.json
+docker exec llmops-api rm -f /tmp/cfg.json   # 清掉明文
+docker restart llmops-api llmops-celery llmops-celery-memory llmops-celery-beat
+```
+
+**会搬**：模型池（供应商/档位/模型/KEY）、公共 AI 配置、沙箱配置（含加密凭据）、
+工具治理策略、子池定义、CLI 工具来源、`prompt_template` 的 `source=custom` 记录、
+`global_control_config` 的除 `site_filing` 外全部 section。
+KEY/凭据在源端**解密**、目标端用**目标环境自己的 `MODEL_KEY_ENCRYPTION_KEY`**
+重新加密（两个环境的加密密钥不同，不能直接搬密文）。
+
+**不会搬**（环境专用，覆盖会坏事）：
+| 项 | 原因 |
+|---|---|
+| `desktop_client_config` | 下载直链/更新源必须是**该环境自己的域名**；本机的 `127.0.0.1` 覆盖到生产会让客户端连错后端 |
+| `global_control_config.site_filing` | 备案号是主体/网站真实信息，各环境不同 |
+| `storage_config` | 本机 cos、生产 local（生产 COS 凭据为空），搬过去上传全挂 |
+| `account` / `admin_user` | 生产有自己的管理员 |
+
+**验证导入是否真的可用**（不只是行数对）：
+```bash
+# 沙箱凭据能否连上真实服务
+curl -s -X POST http://127.0.0.1:5001/admin/sandbox/probe   -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json'   -d '{"capability":"code_interpreter"}'
+# 期望 {"ok": true}
+```
+
 ### 6.0.1 移动端 App 发布（Android）
 
 **前提（必须理解，否则装上去连不上）**：Capacitor App 的 WebView origin 是
