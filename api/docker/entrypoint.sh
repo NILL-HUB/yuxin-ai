@@ -191,6 +191,11 @@ elif [[ "${MODE}" == "celery" ]]; then
     -c "${CELERY_WORKER_AMOUNT:-1}"
     ${CELERY_QUEUE_ARGS}
     --loglevel DEBUG
+    # 单 worker 进程会随对话轮次累积内存（2026-11-30 整晚测试实测：
+    # -c 1 持续跑数小时后 RSS 涨到 1.5GB+，4G 机器触发大量 swap，接口变慢）。
+    # 每处理 N 个任务回收一次子进程，把 RSS 拉回基线；N 取 40 是「够摊销启动
+    # 开销（每次约 2s）又不至于在单个大任务里堆积」的经验值，可用环境变量覆盖。
+    --max-tasks-per-child "${CELERY_MAX_TASKS_PER_CHILD:-40}"
   )
   if is_dev_reload_enabled; then
     echo "[dev] DEV_RELOAD=1：celery 交给 watchfiles 托管（变更即重启，监听 ${DEV_RELOAD_WATCH_DIR}）"
