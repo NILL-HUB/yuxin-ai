@@ -63,6 +63,18 @@
             <span class="m2-row__value">{{ themeLabel }}</span>
             <icon-right class="m2-row__chev" />
           </button>
+          <button
+            v-if="isApp"
+            type="button"
+            class="m2-row m2-row--button"
+            data-test="mobile-check-update"
+            @click="handleCheckUpdate"
+          >
+            <icon-download class="m2-row__icon" />
+            <span class="m2-row__label">{{ t('mobile.mine.checkUpdate') }}</span>
+            <span v-if="appVersion" class="m2-row__value">v{{ appVersion }}</span>
+            <icon-right class="m2-row__chev" />
+          </button>
           <button type="button" class="m2-row m2-row--button" @click="restartOnboarding">
             <icon-question-circle class="m2-row__icon" />
             <span class="m2-row__label">{{ t('mobile.mine.replayOnboarding') }}</span>
@@ -140,6 +152,13 @@ import { getConversationPlacements } from '@/shared/services/conversation'
 import { getCurrentUser } from '@/shared/services/account'
 import { getMembershipSummary } from '@/shared/services/billing'
 import { getClientDownloads, type ClientDownloads } from '@/shared/services/client-downloads'
+import {
+  checkAppUpdate,
+  formatBytes,
+  getCurrentAppVersion,
+  openUpdateUrl,
+} from '@/shared/utils/app-update'
+import { isNativeApp } from '@/shared/utils/native-bridge'
 import { logout } from '@/shared/services/auth'
 import { useCredentialStore } from '@/shared/stores/credential'
 import type { ConversationPlacement } from '@/shared/services/conversation'
@@ -168,6 +187,49 @@ const loadDownloads = async () => {
     downloads.value = null
   }
 }
+// App 内手动检查更新（Web/桌面不显示该行）
+const isApp = isNativeApp()
+const appVersion = ref('')
+const checkingUpdate = ref(false)
+
+const loadAppVersion = async () => {
+  if (!isApp) return
+  appVersion.value = await getCurrentAppVersion()
+}
+
+const handleCheckUpdate = async () => {
+  if (checkingUpdate.value) return
+  checkingUpdate.value = true
+  try {
+    const decision = await checkAppUpdate()
+    if (decision.error) {
+      Message.error(t('mobile.update.checkFailed'))
+      return
+    }
+    if (!decision.hasUpdate || !decision.manifest?.url) {
+      Message.success(t('mobile.update.upToDate'))
+      return
+    }
+    const manifest = decision.manifest
+    const lines = [
+      t('mobile.update.version', { from: decision.currentVersion, to: manifest.version }),
+    ]
+    const size = formatBytes(manifest.size)
+    if (size) lines.push(t('mobile.update.size', { size }))
+    if (manifest.notes) lines.push('', manifest.notes)
+    Modal.confirm({
+      title: t('mobile.update.title'),
+      content: lines.join('\n'),
+      okText: t('mobile.update.download'),
+      cancelText: t('mobile.update.later'),
+      hideCancel: Boolean(manifest.mandatory),
+      onOk: () => void openUpdateUrl(manifest.url),
+    })
+  } finally {
+    checkingUpdate.value = false
+  }
+}
+
 const loggingOut = ref(false)
 
 const accountInitial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
@@ -274,6 +336,7 @@ onMounted(() => {
   void loadPlacements()
   void loadAccountSummary()
   void loadDownloads()
+  void loadAppVersion()
 })
 </script>
 

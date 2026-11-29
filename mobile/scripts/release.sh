@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# 钰见我 客户端/App 一键发布（2026-11-29）
+#
+# 做四件事，全部可重复执行、覆盖式发布：
+#   1. 用当前 ui/dist 重新同步进 Android 工程并构建签名 release APK；
+#   2. 计算 size/sha256，写 latest.json（App 更新清单）；
+#   3. 把 APK + latest.json 发布到固定 key（覆盖式，下载地址永久有效）；
+#   4. 把版本号/校验和写回 admin 全局控制配置（android_version / 下载直链）。
+#
+# 用法：
+#   bash mobile/scripts/release.sh 0.1.1                 # 发布指定版本
+#   bash mobile/scripts/release.sh 0.1.1 --skip-build    # 跳过构建，仅重发产物
+#
+# 前置：本机有 JDK 17/21（脚本会优先用 Android Studio 自带 JBR）、Android SDK、
+#      以及可用的 Docker（发布与配置都经容器内的 CosService / DB）。
+set -euo pipefail
+
+VERSION="${1:-}"
+if [[ -z "$VERSION" ]]; then
+  echo "用法: bash mobile/scripts/release.sh <version> [--skip-build]" >&2
+  exit 1
+fi
+SKIP_BUILD="${2:-}"
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+MOBILE_DIR="$REPO_ROOT/mobile"
+ANDROID_DIR="$MOBILE_DIR/android"
+APK_PATH="$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk"
+CONTAINER="${LLMOPS_API_CONTAINER:-llmops-api}"
+
+# JDK：Capacitor 6 / Gradle 8 不兼容 JDK 24，优先用 Android Studio 自带 JBR(21)
+if [[ -x "/c/Program Files/Android/Android Studio/jbr/bin/java" ]]; then
+  export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
+fi
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/AppData/Local/Android/Sdk}"
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+
+echo "==> 发布版本: $VERSION"
+
+# 1) 同步 Web 产物 + 构建
+if [[ "$SKIP_BUILD" != "--skip-build" ]]; then
+  echo "==> [1/4] 同步 Web 产物到 Android 工程"
+  ( cd "$MOBILE_DIR" && npx cap sync android )
+
+  echo "==> [2/4] 构建签名 release APK"
+  ( cd "$ANDROID_DIR" && ./gradlew assembleRelease --no-daemon -Djava.net.preferIPv4Stack=true )
+else
+  echo "==> [1-2/4] 跳过构建（--skip-build）"
+fi
+
+if [[ ! -f "$APK_PATH" ]]; then
+  echo "APK 不存在: $APK_PATH" >&2
+  exit 1
+fi
+
+# 2) 计算校验
+SIZE=$(wc -c < "$APK_PATH" | tr -d ' ')
+SHA256=$(python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$APK_PATH")
+echo "==> APK: $(python -c "print(f'{int($SIZE)/1048576:.1f} MB')")  sha256=$SHA256"
+
+# 3) 发布到固定 key + 写最新配置
+echo "==> [3/4] 上传到稳定路径并更新配置"
+docker cp "$APK_PATH" "$CONTAINER:/tmp/yujianwo-app-$VERSION.apk"
+docker exec -i "$CONTAINER" python - "$VERSION" "$SHA256" "$SIZE" <<'PY'
+import hashlib
+import json
+import sys
+
+version, sha256, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+
+from app.http.app import app
+
+with app.app_context():
+    from internal.service import CosService
+    from internal.service.desktop_client_config_service import (
+        DesktopClientConfigService,
+    )
+
+    raw = open(f"/tmp/yujianwo-app-{version}.apk", "rb").read()
+    assert hashlib.sha256(raw).hexdigest() == sha256, "本地与容器内 APK 不一致"
+    assert len(raw) == size, "大小不一致"
+
+    apk_key = "app/releases/android/yujianwo-latest.apk"
+    manifest_key = "app/releases/android/latest.json"
+
+    apk_url = CosService.publish_release_asset(key=apk_key, content=raw)
+    manifest = {
+        "version": version,
+        "path": "yujianwo-latest.apk",  # 相对 feed 目录，避免重复拼接
+        "size": size,
+        "sha256": sha256,
+        "notes": "",
+        "mandatory": False,
+        "min_supported_version": "0.1.0",
+    }
+    CosService.publish_release_asset(
+        key=manifest_key,
+        content=json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
+    )
+
+    cfg = DesktopClientConfigService().update_config(
+        {
+            "download_enabled": True,
+            "android_download_url": apk_url,
+            "android_version": version,
+            "app_update_enabled": True,
+            "app_update_feed_url": apk_url.rsplit("/", 1)[0],
+        }
+    )
+    print(json.dumps(
+        {
+            "apk_url": apk_url,
+            "android_version": cfg["android_version"],
+            "app_update_enabled": cfg["app_update_enabled"],
+            "feed_url": cfg["app_update_feed_url"],
+        },
+        ensure_ascii=False,
+        indent=2,
+    ))
+PY
+
+# 4) 同步 mobile/package.json 版本（cap sync 会把 versionName 写进 Android）
+echo "==> [4/4] 同步 mobile/package.json 版本号"
+python - "$MOBILE_DIR/package.json" "$VERSION" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+data = json.loads(path.read_text(encoding="utf-8"))
+data["version"] = sys.argv[2]
+path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+print(f"mobile/package.json -> {sys.argv[2]}")
+PY
+
+echo "==> 完成：v$VERSION 已发布（下载地址与 App 更新清单均为固定路径）"

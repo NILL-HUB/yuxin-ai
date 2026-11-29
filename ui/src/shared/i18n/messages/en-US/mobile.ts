@@ -177,6 +177,7 @@ export default {
     themeLight: 'Light',
     themeDark: 'Dark',
     replayOnboarding: 'Replay onboarding',
+    checkUpdate: 'Check for updates',
     logout: 'Sign out',
     logoutConfirmTitle: 'Sign out?',
     logoutConfirmContent: 'You will need to sign in again to continue.',
@@ -268,8 +269,12 @@ export default {
   update: {
     title: 'New version available',
     version: 'Current {from} → latest {to}',
+    size: 'Package size: {size}',
+    unknownVersion: 'unknown',
     download: 'Download',
     later: 'Later',
+    checkFailed: 'Failed to check for updates. Please try again later.',
+    upToDate: 'You are on the latest version',
   },
   referral: {
     title: 'Refer & earn',

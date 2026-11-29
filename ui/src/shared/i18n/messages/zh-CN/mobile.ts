@@ -176,6 +176,7 @@ export default {
     themeLight: '浅色',
     themeDark: '深色',
     replayOnboarding: '重看新手引导',
+    checkUpdate: '检查更新',
     logout: '退出登录',
     logoutConfirmTitle: '退出登录？',
     logoutConfirmContent: '退出后需要重新输入账号密码才能继续使用。',
@@ -266,8 +267,12 @@ export default {
   update: {
     title: '发现新版本',
     version: '当前 {from} → 最新 {to}',
+    size: '安装包大小：{size}',
+    unknownVersion: '未知版本',
     download: '去下载',
     later: '稍后',
+    checkFailed: '检查更新失败，请稍后重试',
+    upToDate: '已是最新版本',
   },
   referral: {
     title: '分享赚钱',

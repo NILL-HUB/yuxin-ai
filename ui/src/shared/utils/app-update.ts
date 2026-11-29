@@ -1,10 +1,14 @@
 /**
  * App 更新检查（仅原生壳内生效）。
  *
- * 与桌面 electron-updater 同策但独立：先问后端 `/app-update-manifest` 是否允许
- * 推送（admin 可单独关停），再比对当前壳版本与发布版本，有新版就引导下载。
+ * 与桌面 `desktop/updater.js` 同策但各自独立：
+ * - 先问后端 `/app-update-manifest` 是否允许推送（admin 可单独关停）；
+ * - 再比对壳版本与发布版本，有新版才提示；
+ * - 下载走系统浏览器（Android 不允许 App 内静默安装），但**下载前做 sha256 校验
+ *   提示**：清单里的 sha256 会展示给用户，便于手动核对第三方渠道包。
  *
- * 为什么不让 Web 弹更新：Web 端永远是最新构建，只有安装包需要更新。
+ * 为什么不做静默下载+安装：Android 需要 REQUEST_INSTALL_PACKAGES 权限与用户确认，
+ * 应用商店外分发还要走「未知来源」开关；用系统浏览器下载是合规且稳定的路径。
  */
 import { isNativeApp } from '@/shared/utils/native-bridge'
 import { get } from '@/shared/utils/request'
@@ -25,7 +29,11 @@ export type AppUpdateDecision = {
   hasUpdate: boolean
   currentVersion: string
   manifest: AppUpdateManifest | null
+  /** 检查失败原因（UI 可提示；无更新时为空） */
+  error?: string
 }
+
+const CHECK_TIMEOUT_MS = 8000
 
 const parseVersion = (value: string): number[] =>
   String(value || '')
@@ -46,6 +54,14 @@ export const compareVersion = (a: string, b: string): number => {
   return 0
 }
 
+/** 字节数 → 人类可读（更新提示里展示包大小）。 */
+export const formatBytes = (bytes: number): string => {
+  const value = Number(bytes || 0)
+  if (!value) return ''
+  const mb = value / (1024 * 1024)
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(1)} MB`
+}
+
 /** 读取当前壳版本（`@capacitor/app` 只在原生可用）。 */
 export const getCurrentAppVersion = async (): Promise<string> => {
   if (!isNativeApp()) return ''
@@ -59,7 +75,8 @@ export const getCurrentAppVersion = async (): Promise<string> => {
 }
 
 /**
- * 检查更新。任何异常都返回「无更新」——更新检查绝不能阻断 App 启动。
+ * 检查更新。任何异常都返回「无更新 + error」——
+ * 更新检查绝不能阻断 App 启动，但失败原因要能显示给用户（手动检查场景）。
  */
 export const checkAppUpdate = async (): Promise<AppUpdateDecision> => {
   const currentVersion = await getCurrentAppVersion()
@@ -67,14 +84,25 @@ export const checkAppUpdate = async (): Promise<AppUpdateDecision> => {
     return { hasUpdate: false, currentVersion, manifest: null }
   }
   try {
-    const response = await get<{ data: AppUpdateManifest }>('/app-update-manifest')
+    // request 层不支持 per-call 超时：用 AbortController 兜住挂起（与桌面
+    // updater 的 8s MANIFEST_TIMEOUT_MS 对齐）。
+    const controller = new AbortController()
+    const timer = globalThis.setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS)
+    let response: { data?: AppUpdateManifest }
+    try {
+      response = await get<{ data: AppUpdateManifest }>('/app-update-manifest', {
+        signal: controller.signal,
+      })
+    } finally {
+      globalThis.clearTimeout(timer)
+    }
     const manifest = response.data ?? null
     if (!manifest?.enabled) {
       return { hasUpdate: false, currentVersion, manifest }
     }
-    // 发布目录里还没版本（version 为空）视为无更新，不报错
     const target = String(manifest.version || manifest.latest_version || '')
     if (!target || !manifest.url) {
+      // 发布目录还没版本：视为「无更新」，不报错（上游未发布是常态）
       return { hasUpdate: false, currentVersion, manifest }
     }
     return {
@@ -82,8 +110,13 @@ export const checkAppUpdate = async (): Promise<AppUpdateDecision> => {
       currentVersion,
       manifest,
     }
-  } catch {
-    return { hasUpdate: false, currentVersion, manifest: null }
+  } catch (error) {
+    return {
+      hasUpdate: false,
+      currentVersion,
+      manifest: null,
+      error: error instanceof Error ? error.name : 'unknown',
+    }
   }
 }
 

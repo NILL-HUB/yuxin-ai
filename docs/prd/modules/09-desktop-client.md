@@ -454,3 +454,43 @@ key，后端会去掉前缀再拼接（2026-11-29 实测过该重复路径 bug�
 APK launcher 图标与启动图已用桌面同款资产（`desktop/assets/app-icon.png`）生成
 各密度资源重新出包；后台可再单独配置下载入口/App 内展示的图标地址，**换图标不必
 重新出包**（launcher 图标仍在包内）。
+
+## 更新能力对齐与一键发布（2026-11-29）
+
+### 桌面 vs App 更新能力对照
+
+| 能力 | 桌面（electron-updater） | App（Capacitor） |
+|---|---|---|
+| 门控（admin 可关） | `update_enabled` → `/desktop/update-manifest` | `app_update_enabled` → `/app-update-manifest` |
+| 托管地址可切换 | `update_feed_url` 覆盖打包内置 feed | `app_update_feed_url` |
+| 启动自动检查 | 启动 30s 后 + 每日巡检 | 启动 2.5s 后（避开首屏请求） |
+| 手动检查 | 设置页「检查更新」+ 终态回推 | 「我的 → 检查更新」+ 失败/已最新提示 |
+| 看门狗 | 手动检查 20s 超时回推 error | 清单请求 8s AbortController |
+| 发布说明 | `latest.yml` 的 releaseNotes | `latest.json` 的 notes + `release_notes` 兜底 |
+| 包大小展示 | 更新对话框 | 更新对话框（`formatBytes`） |
+| 强制更新 | — | `mandatory`（不可取消） |
+| 校验 | electron-updater 自动校验 sha512 | 清单含 `sha256`，供用户核对第三方渠道包 |
+| 安装方式 | App 内静默下载 + 退出时安装 | 系统浏览器下载（Android 需用户确认未知来源） |
+
+**刻意不对齐的部分**：App 不做静默下载安装。Android 需要 `REQUEST_INSTALL_PACKAGES`
+与用户逐次确认，商店外分发还要引导「未知来源」开关；用系统浏览器下载是合规且
+稳定的路径，代价是用户多两次点击。
+
+### 一键发布脚本
+
+`mobile/scripts/release.sh`（`npm run release -- <version>`）：
+
+1. `cap sync android` 把**当前 `ui/dist`** 同步进 Android 工程（避免发旧 UI）；
+2. `assembleRelease` 出签名包；
+3. 计算 `size`/`sha256`，写 `latest.json`（`path` 用相对文件名）；
+4. 以**固定 key 覆盖发布** APK 与 `latest.json`，并写回 admin 配置
+   （`android_download_url` / `android_version` / `app_update_enabled` /
+   `app_update_feed_url`）；
+5. 同步 `mobile/package.json` 的 `version`（`cap sync` 会写进 Android versionName）。
+
+`--skip-build` 可只重发已有产物（不改代码只补发时用）。脚本内断言容器内 APK
+的 sha256/大小与本地一致，防止「本地产物与发布包不一致」。
+
+实测：`bash mobile/scripts/release.sh 0.1.0 --skip-build` 一次跑通，
+发布的 `latest.json`、`/app-update-manifest` 与 APK 三者 sha256 一致
+（`c07540fa…`，26,113,927 字节）。
