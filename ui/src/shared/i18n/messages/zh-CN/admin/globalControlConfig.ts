@@ -275,6 +275,20 @@ export default {
     versionPlaceholder: '如 0.1.51',
     downloadHint:
       '下载入口出现在登录页、用户端/管理端侧边栏与手机 H5；未配置的平台自动隐藏。桌面直链留空时读取更新包地址下的 latest.yml（5 分钟缓存）。',
+    appUpdateSectionTitle: 'App 更新渠道（与桌面推送独立）',
+    appUpdateEnabled: '向 App 下发更新',
+    appUpdateFeedUrl: 'App 发布目录',
+    appUpdateFeedUrlPlaceholder: 'https://…/app/releases/android（目录下需有 latest.json）',
+    releaseNotes: '发布说明（可选）',
+    releaseNotesPlaceholder: '展示在 App 的更新提示里，例如：修复扫码偶发失败',
+    appUpdateHint:
+      'App 与桌面各自独立推送：关掉这里只停 App 更新，不影响桌面。发布目录下需有 latest.json（version/path/size/sha256/notes），App 据此比对版本。',
+    iconSectionTitle: '客户端图标（各端可单独配置）',
+    desktopIconUrl: '桌面端图标地址（可选）',
+    appIconUrl: 'App 图标地址（可选）',
+    iconUrlPlaceholder: '留空则使用内置图标',
+    iconHint:
+      '图标与安装包解耦：换图标只需改这里，不必重新出包。App 内桌面（launcher）图标仍由安装包内置，改这里影响下载入口与 App 内展示。',
     checkUpdate: '检查更新',
     updateLatestVersion: '上游最新版本：{version}',
     updatePublishedAt: '发布时间：{date}',

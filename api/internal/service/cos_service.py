@@ -123,6 +123,27 @@ class CosService:
             return f"{prefix}/{normalized_folder}/{random_filename}"
         return f"{prefix}/{random_filename}"
 
+    @classmethod
+    def publish_release_asset(cls, *, key: str, content: bytes) -> str:
+        """把发布产物写到**固定 key**（覆盖式），返回可长期分发的匿名直链。
+
+        为什么不用 upload_file：它按 `年/月/日/uuid.ext` 生成随机 key，每次
+        发布会换地址，下载页/App 更新渠道必须能指向稳定地址（2026-11-29）。
+        对象同时置为 public-read：安装包要允许匿名下载。
+        """
+        normalized = str(key or "").strip().lstrip("/")
+        if not normalized:
+            raise FailException("发布产物 key 不能为空")
+        client = cls._get_client()
+        bucket = cls._get_bucket()
+        # 注意：_upload_with_retry 不接受 content_type，MIME 由扩展名推断
+        cls._upload_with_retry(client, bucket, content, normalized)
+        try:
+            client.put_object_acl(Bucket=bucket, Key=normalized, ACL="public-read")
+        except Exception:
+            logging.warning("发布产物置公开读失败（可能桶 ACL 已允许）key=%s", normalized)
+        return cls.build_anonymous_url(normalized)
+
     def upload_file(self, file: FileStorage, only_image: bool, account: Account) -> UploadFile:
         """上传文件到腾讯云cos对象存储，上传后返回文件的信息"""
         # 1.提取文件扩展名并检测是否可以上传

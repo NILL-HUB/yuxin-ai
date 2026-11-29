@@ -265,6 +265,12 @@ export default {
       failed: 'Failed',
     },
   },
+  update: {
+    title: 'New version available',
+    version: 'Current {from} → latest {to}',
+    download: 'Download',
+    later: 'Later',
+  },
   referral: {
     title: 'Refer & earn',
     commissionLabel: 'Available commission',

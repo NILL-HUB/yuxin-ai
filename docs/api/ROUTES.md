@@ -9,9 +9,9 @@
 
 ## 总览
 
-- 路由总数：828
-- 唯一路径：710
-- 鉴权分布：admin(rbac) 351、user 345、public 76、admin(system_config:manage) 17、admin(agent_pool:read) 10、admin(agent_pool:manage) 8、admin(admin_workspace:read) 6、admin(order:view) 2、admin(payment_config:manage) 2、a2a 1、admin(tool_governance:read) 1、admin(openapi:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1
+- 路由总数：829
+- 唯一路径：711
+- 鉴权分布：admin(rbac) 351、user 345、public 77、admin(system_config:manage) 17、admin(agent_pool:read) 10、admin(agent_pool:manage) 8、admin(admin_workspace:read) 6、admin(order:view) 2、admin(payment_config:manage) 2、a2a 1、admin(tool_governance:read) 1、admin(openapi:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1
 - SSE 路由：24
 - 参数不完整（动态读取）：8
 - 响应未知：29
@@ -39,7 +39,7 @@
 | [chunked_upload_routes](routes/chunked_upload_routes.md) | 6 | user 6 |
 | [commerce_routes](routes/commerce_routes.md) | 23 | user 19、public 4 |
 | [conversation_routes](routes/conversation_routes.md) | 25 | user 25 |
-| [desktop_routes](routes/desktop_routes.md) | 8 | public 4、user 4 |
+| [desktop_routes](routes/desktop_routes.md) | 9 | public 5、user 4 |
 | [document_poster_routes](routes/document_poster_routes.md) | 3 | user 3 |
 | [file_center_routes](routes/file_center_routes.md) | 11 | user 11 |
 | [home_misc_routes](routes/home_misc_routes.md) | 41 | user 32、public 9 |

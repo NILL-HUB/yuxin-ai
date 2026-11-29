@@ -8,11 +8,12 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/desktop_routes.py`
-- 路由数：8
-- 鉴权分布：public 4、user 4
+- 路由数：9
+- 鉴权分布：public 5、user 4
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
+| GET | `/app-update-manifest` | public | — | unknown | App 更新门控清单（公开、无鉴权） |
 | GET | `/client-downloads` | public | — | unknown | 返回桌面客户端 / Android App 的下载信息（公开、无鉴权） |
 | GET | `/desktop-config` | public | — | {api_origin, api_prefix, app_name} | 返回桌面客户端连接地址：优先 admin 配置的 api_origin（desktop_client_config 表）， |
 | GET | `/desktop/devices` | user | — | unknown | 列出当前账号已注册的桌面设备（token 脱敏） |

@@ -13,16 +13,45 @@
  * - 本壳只负责高度与滚动容器，以及首次进入跳引导。
  */
 import { onMounted } from 'vue'
+import { Modal } from '@arco-design/web-vue'
+import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useMobileShell } from './use-mobile-shell'
+import { checkAppUpdate, openUpdateUrl } from '@/shared/utils/app-update'
 
 const router = useRouter()
+const { t } = useI18n()
 const { onboarded } = useMobileShell()
+
+/**
+ * App 内检查更新：只有安装包需要更新（Web 永远是最新构建）。
+ * admin 可单独关停（`app_update_enabled`），关掉后这里静默跳过。
+ */
+const checkUpdate = async () => {
+  const decision = await checkAppUpdate()
+  if (!decision.hasUpdate || !decision.manifest?.url) return
+  const manifest = decision.manifest
+  Modal.confirm({
+    title: t('mobile.update.title'),
+    content: manifest.notes
+      ? `${t('mobile.update.version', { from: decision.currentVersion, to: manifest.version })}
+${manifest.notes}`
+      : t('mobile.update.version', { from: decision.currentVersion, to: manifest.version }),
+    okText: t('mobile.update.download'),
+    cancelText: t('mobile.update.later'),
+    hideCancel: Boolean(manifest.mandatory),
+    closable: !manifest.mandatory,
+    maskClosable: !manifest.mandatory,
+    onOk: () => void openUpdateUrl(manifest.url),
+  })
+}
 
 onMounted(() => {
   if (!onboarded.value) {
     void router.replace({ path: '/m/onboarding' })
   }
+  // 不阻塞首屏：晚一点再检查，避免和首屏请求抢带宽
+  window.setTimeout(() => void checkUpdate(), 2500)
 })
 </script>
 

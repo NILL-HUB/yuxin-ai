@@ -228,6 +228,7 @@ export type ApiRoute =
   | 'GET /api-tools'
   | 'GET /api-tools/{provider_id}'
   | 'GET /api-tools/{provider_id}/tools/{tool_name}'
+  | 'GET /app-update-manifest'
   | 'GET /apps'
   | 'GET /apps/{app_id}'
   | 'GET /apps/{app_id}/conversations/messages'

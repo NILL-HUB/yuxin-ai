@@ -277,6 +277,20 @@ export default {
     versionPlaceholder: 'e.g. 0.1.51',
     downloadHint:
       'Download entries appear on the login page, user/admin sidebars, and mobile H5. Platforms without a URL are hidden. When the desktop URL is empty, the backend reads latest.yml from the update feed (5-minute cache).',
+    appUpdateSectionTitle: 'App update channel (independent of desktop)',
+    appUpdateEnabled: 'Push updates to the app',
+    appUpdateFeedUrl: 'App release directory',
+    appUpdateFeedUrlPlaceholder: 'https://…/app/releases/android (needs latest.json inside)',
+    releaseNotes: 'Release notes (optional)',
+    releaseNotesPlaceholder: 'Shown in the app update prompt, e.g. Fixed occasional scan failures',
+    appUpdateHint:
+      'App and desktop update independently: turning this off only stops app updates. The release directory must contain latest.json (version/path/size/sha256/notes).',
+    iconSectionTitle: 'Client icons (per-platform)',
+    desktopIconUrl: 'Desktop icon URL (optional)',
+    appIconUrl: 'App icon URL (optional)',
+    iconUrlPlaceholder: 'Leave empty to use the built-in icon',
+    iconHint:
+      'Icons are decoupled from installers: changing an icon here does not require rebuilding. The Android launcher icon still ships inside the APK.',
     checkUpdate: 'Check for updates',
     updateLatestVersion: 'Latest upstream version: {version}',
     updatePublishedAt: 'Published at: {date}',

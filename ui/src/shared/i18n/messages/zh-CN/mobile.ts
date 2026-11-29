@@ -263,6 +263,12 @@ export default {
       failed: '支付失败',
     },
   },
+  update: {
+    title: '发现新版本',
+    version: '当前 {from} → 最新 {to}',
+    download: '去下载',
+    later: '稍后',
+  },
   referral: {
     title: '分享赚钱',
     commissionLabel: '可提现佣金',

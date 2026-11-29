@@ -173,6 +173,12 @@ const desktopDownloadUrl = ref('')
 const desktopVersion = ref('')
 const androidDownloadUrl = ref('')
 const androidVersion = ref('')
+// App 更新渠道（与桌面推送独立）与多端图标
+const appUpdateEnabled = ref(false)
+const appUpdateFeedUrl = ref('')
+const appIconUrl = ref('')
+const desktopIconUrl = ref('')
+const releaseNotes = ref('')
 const checkingUpdate = ref(false)
 const updateCheckResult = ref<DesktopUpdateCheckResult | null>(null)
 
@@ -332,6 +338,11 @@ const loadConfig = async () => {
     desktopDownloadUrl.value = desktop.desktop_download_url || ''
     desktopVersion.value = desktop.desktop_version || ''
     androidDownloadUrl.value = desktop.android_download_url || ''
+    appUpdateEnabled.value = Boolean(desktop.app_update_enabled)
+    appUpdateFeedUrl.value = desktop.app_update_feed_url || ''
+    appIconUrl.value = desktop.app_icon_url || ''
+    desktopIconUrl.value = desktop.desktop_icon_url || ''
+    releaseNotes.value = desktop.release_notes || ''
     androidVersion.value = desktop.android_version || ''
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.globalControlConfig.loadFailed')))
@@ -641,6 +652,11 @@ const handleSave = async () => {
         desktop_version: desktopVersion.value.trim(),
         android_download_url: androidDownloadUrl.value.trim(),
         android_version: androidVersion.value.trim(),
+        app_update_enabled: appUpdateEnabled.value,
+        app_update_feed_url: appUpdateFeedUrl.value.trim(),
+        app_icon_url: appIconUrl.value.trim(),
+        desktop_icon_url: desktopIconUrl.value.trim(),
+        release_notes: releaseNotes.value.trim(),
       }),
     ])
     Message.success(t('admin.globalControlConfig.saved'))
@@ -2099,6 +2115,88 @@ onMounted(() => {
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.downloadHint') }}</p>
+
+          <div class="my-4 border-t border-border-c"></div>
+          <div class="mb-2 text-sm font-medium">
+            {{ t('admin.globalControlConfig.fields.appUpdateSectionTitle') }}
+          </div>
+          <a-form
+            :model="{ app_update_enabled: appUpdateEnabled, app_update_feed_url: appUpdateFeedUrl }"
+            layout="vertical"
+          >
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.appUpdateEnabled')"
+              field="app_update_enabled"
+            >
+              <a-switch v-model="appUpdateEnabled" data-test="app-update-enabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.appUpdateFeedUrl')"
+              field="app_update_feed_url"
+            >
+              <a-input
+                v-model="appUpdateFeedUrl"
+                :placeholder="t('admin.globalControlConfig.fields.appUpdateFeedUrlPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.releaseNotes')"
+              field="release_notes"
+            >
+              <a-textarea
+                v-model="releaseNotes"
+                :placeholder="t('admin.globalControlConfig.fields.releaseNotesPlaceholder')"
+                :auto-size="{ minRows: 2, maxRows: 4 }"
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.appUpdateHint') }}</p>
+
+          <div class="my-4 border-t border-border-c"></div>
+          <div class="mb-2 text-sm font-medium">
+            {{ t('admin.globalControlConfig.fields.iconSectionTitle') }}
+          </div>
+          <a-form
+            :model="{ desktop_icon_url: desktopIconUrl, app_icon_url: appIconUrl }"
+            layout="vertical"
+          >
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.desktopIconUrl')"
+              field="desktop_icon_url"
+            >
+              <a-input
+                v-model="desktopIconUrl"
+                :placeholder="t('admin.globalControlConfig.fields.iconUrlPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.appIconUrl')"
+              field="app_icon_url"
+            >
+              <a-input
+                v-model="appIconUrl"
+                :placeholder="t('admin.globalControlConfig.fields.iconUrlPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.iconHint') }}</p>
+          <div v-if="desktopIconUrl || appIconUrl" class="mt-2 flex items-center gap-4">
+            <div v-if="desktopIconUrl" class="flex flex-col items-center gap-1">
+              <img :src="desktopIconUrl" class="h-10 w-10 rounded" alt="" />
+              <span class="text-xs text-gray-500">
+                {{ t('admin.globalControlConfig.fields.desktopIconUrl') }}
+              </span>
+            </div>
+            <div v-if="appIconUrl" class="flex flex-col items-center gap-1">
+              <img :src="appIconUrl" class="h-10 w-10 rounded" alt="" />
+              <span class="text-xs text-gray-500">
+                {{ t('admin.globalControlConfig.fields.appIconUrl') }}
+              </span>
+            </div>
+          </div>
 
           <div class="mt-2 flex items-center gap-2">
             <a-button size="small" :loading="checkingUpdate" @click="handleCheckUpdate">

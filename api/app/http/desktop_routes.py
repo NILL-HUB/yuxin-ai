@@ -74,6 +74,27 @@ def register_routes(quart_app):
             logging.exception("读取桌面端更新推送配置失败，回退为不推送")
         return _ok(manifest)
 
+    @quart_app.get("/app-update-manifest")
+    async def async_app_update_manifest() -> Response:
+        """App 更新门控清单（公开、无鉴权）。
+
+        与桌面 `/desktop/update-manifest` 同策但互相独立：管理员可只推桌面、
+        只推 App，或都关。读不到发布目录的 latest.json 时返回「无更新」而不是
+        报错（上游尚未发布是常态）。
+        """
+        manifest = {"enabled": False, "feed_url": "", "version": "", "url": ""}
+        try:
+            from app.http.support import _to_thread
+            from internal.service.desktop_client_config_service import (
+                DesktopClientConfigService,
+            )
+
+            service = DesktopClientConfigService()
+            manifest = await _to_thread(service.resolve_app_update_manifest)
+        except Exception:
+            logging.exception("读取 App 更新配置失败，回退为不推送")
+        return _ok(manifest)
+
     @quart_app.get("/client-downloads")
     async def async_client_downloads() -> Response:
         """返回桌面客户端 / Android App 的下载信息（公开、无鉴权）。
@@ -82,11 +103,15 @@ def register_routes(quart_app):
         更新包地址时，从 latest.yml 解析当前版本。DB/上游不可用时按「无可用平台」
         回退，前端整体隐藏下载入口，不得 500。
         """
-        payload = {
-            "enabled": False,
-            "desktop": {"available": False, "url": "", "version": "", "size": 0, "source": ""},
-            "android": {"available": False, "url": "", "version": "", "size": 0, "source": ""},
+        empty = {
+            "available": False,
+            "url": "",
+            "version": "",
+            "size": 0,
+            "source": "",
+            "icon_url": "",
         }
+        payload = {"enabled": False, "desktop": dict(empty), "android": dict(empty)}
         try:
             from app.http.support import _to_thread
             from internal.service.desktop_client_config_service import (

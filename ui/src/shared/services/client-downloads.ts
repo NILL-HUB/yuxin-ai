@@ -10,6 +10,8 @@ export type ClientDownloadPlatform = {
   size: number
   /** config = 后台直链；latest_yml = 从更新包目录解析 */
   source: string
+  /** admin 可配置的图标地址；空则用内置图标 */
+  icon_url?: string
 }
 
 export type ClientDownloads = {

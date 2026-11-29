@@ -412,3 +412,45 @@ Electron 主进程（desktop/main.js，唯一入口）
     `cua-driver.exe` 保留原名（不修改第三方二进制，避免破坏其完整性）。
 - **守卫**：`desktop/test/desktop-shell.test.js` 对单实例接线、图标存在性/打包登记、
   win 段元数据与 worker 版本资源做源码断言；`npm run check:packaging` 在 `pack/dist` 前置拦截。
+
+## 稳定发布路径与 App 更新渠道（2026-11-29）
+
+### 稳定下载路径
+
+安装包不再用「年/月/日/uuid.apk」这类一次性 key（每次发布会换地址，下载页与 App
+更新渠道无法长期指向）。新增 `CosService.publish_release_asset(key, content)`：
+**固定 key 覆盖式发布**，对象置 `public-read`，返回无签名直链。
+
+| 产物 | 固定 key |
+|---|---|
+| Android APK | `app/releases/android/yujianwo-latest.apk` |
+| App 更新清单 | `app/releases/android/latest.json` |
+
+`latest.json` 字段：`version / path / size / sha256 / notes / mandatory /
+min_supported_version`。`path` 允许写相对文件名；若写成含 feed 目录前缀的完整
+key，后端会去掉前缀再拼接（2026-11-29 实测过该重复路径 bug）。
+
+### App 更新渠道（与桌面独立）
+
+桌面走 electron-builder 的 `latest.yml`；Android 没有 electron 更新器，走
+`latest.json`。两者在 admin **互相独立开关**：
+
+| 配置项 | 作用 |
+|---|---|
+| `update_enabled` / `update_feed_url` | 桌面推送（既有） |
+| `app_update_enabled` / `app_update_feed_url` | App 推送（新增） |
+| `release_notes` | 发布说明，展示在 App 更新提示 |
+| `app_icon_url` / `desktop_icon_url` | **各端可单独配置图标**（空则用内置） |
+
+运行时读取点：
+- `GET /app-update-manifest`（公开）：返回 `enabled/version/url/size/sha256/notes/mandatory`；
+  读不到 `latest.json` 时返回「无更新」而不是报错（上游未发布是常态）。
+- `GET /client-downloads` 的每个平台新增 `icon_url`，下载弹窗据此渲染可配置图标。
+- App 端 `MobileShell` 启动 2.5s 后调用 `checkAppUpdate()`：管理员关停则静默跳过；
+  有更新弹出确认（`mandatory` 时不可取消），确认后用系统浏览器打开下载地址。
+
+### 图标
+
+APK launcher 图标与启动图已用桌面同款资产（`desktop/assets/app-icon.png`）生成
+各密度资源重新出包；后台可再单独配置下载入口/App 内展示的图标地址，**换图标不必
+重新出包**（launcher 图标仍在包内）。

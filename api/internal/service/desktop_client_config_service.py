@@ -39,6 +39,17 @@ DEFAULT_KEYS = {
     "desktop_version": "",
     "android_download_url": "",
     "android_version": "",
+    # ---- App 更新渠道（Android 没有 electron 更新器，走独立 latest.json）----
+    # app_update_enabled：是否向 App 下发更新检查（关闭后 App 静默跳过）
+    "app_update_enabled": False,
+    # app_update_feed_url：App 发布目录（目录下需有 latest.json + apk 文件）
+    "app_update_feed_url": "",
+    # app_icon_url：App 图标（管理员可单独配置；空则用内置桌面同款图标）
+    "app_icon_url": "",
+    # ---- 下载入口各端图标（与安装包解耦，改图标不必重新出包）----
+    "desktop_icon_url": "",
+    # release_notes：发布说明（App 更新对话框展示）
+    "release_notes": "",
 }
 
 GATEWAY_MODES = ("off", "prefer", "fallback")
@@ -118,6 +129,17 @@ class DesktopClientConfigService:
         for key, label in (("desktop_version", "桌面版本"), ("android_version", "Android 版本")):
             if key in payload:
                 cfg[key] = str(payload[key] or "").strip()[:32]
+        if "app_update_enabled" in payload:
+            cfg["app_update_enabled"] = _normalize_bool(payload["app_update_enabled"])
+        for key, label in (
+            ("app_update_feed_url", "App 更新包地址"),
+            ("app_icon_url", "App 图标地址"),
+            ("desktop_icon_url", "桌面图标地址"),
+        ):
+            if key in payload:
+                cfg[key] = _normalize_http_url(payload[key], label)
+        if "release_notes" in payload:
+            cfg["release_notes"] = str(payload["release_notes"] or "").strip()[:2000]
         row = self._row()
         row.configs = cfg
         self.session.commit()
@@ -158,7 +180,14 @@ class DesktopClientConfigService:
     # ------------------------------------------------------------------
     @staticmethod
     def _empty_platform() -> dict:
-        return {"available": False, "url": "", "version": "", "size": 0, "source": ""}
+        return {
+            "available": False,
+            "url": "",
+            "version": "",
+            "size": 0,
+            "source": "",
+            "icon_url": "",
+        }
 
     @staticmethod
     def _read_latest_yml(feed_url: str) -> dict:
@@ -228,6 +257,94 @@ class DesktopClientConfigService:
             "source": "config",
         }
 
+    # ------------------------------------------------------------------
+    # App 更新（公开接口 GET /app-update-manifest + GET /client-assets）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _read_latest_json(feed_url: str) -> dict:
+        """读取 App 发布目录的 latest.json（5 分钟缓存）；失败返回空 dict。"""
+        now = time.time()
+        cache_key = f"json:{feed_url}"
+        cached = _LATEST_YML_CACHE.get(cache_key)
+        if cached and now - cached[0] < _LATEST_YML_TTL_SECONDS:
+            return dict(cached[1])
+
+        import json as _json
+
+        import requests
+
+        response = requests.get(f"{feed_url}/latest.json", timeout=5)
+        response.raise_for_status()
+        meta = _json.loads(response.text or "{}")
+        payload = {
+            "version": str(meta.get("version") or ""),
+            "path": str(meta.get("path") or ""),
+            "size": int(meta.get("size") or 0),
+            "sha256": str(meta.get("sha256") or ""),
+            "notes": str(meta.get("notes") or ""),
+            "mandatory": bool(meta.get("mandatory")),
+            "min_supported_version": str(meta.get("min_supported_version") or ""),
+        }
+        _LATEST_YML_CACHE[cache_key] = (now, payload)
+        return payload
+
+    def resolve_app_update_manifest(self) -> dict:
+        """App 检查更新用的清单（与桌面 latest.yml 同构的语义）。
+
+        - enabled=False：管理员关闭推送，App 静默跳过；
+        - 读不到 latest.json 时返回 enabled=True 但 version 为空，
+          App 据此「无更新」而不是报错（上游目录还没发布时是常态）。
+        """
+        cfg = self.get_config()
+        enabled = bool(cfg.get("app_update_enabled"))
+        feed_url = str(cfg.get("app_update_feed_url") or "").strip().rstrip("/")
+        manifest = {
+            "enabled": enabled,
+            "feed_url": feed_url,
+            "version": "",
+            "url": "",
+            "size": 0,
+            "sha256": "",
+            "notes": str(cfg.get("release_notes") or ""),
+            "mandatory": False,
+            # 当前对外发布的版本（下载入口展示用），App 会话内比较用
+            "latest_version": str(cfg.get("android_version") or ""),
+        }
+        if not enabled or not feed_url:
+            return manifest
+        try:
+            meta = self._read_latest_json(feed_url)
+        except Exception:
+            logger.warning("解析 App 更新包 latest.json 失败：%s", feed_url, exc_info=True)
+            return manifest
+        # path 允许写相对文件名或已含目录；若以 feed 目录前缀开头则去掉，
+        # 避免拼成 `feed/app/releases/android/xxx` 这类重复路径（2026-11-29 实测）。
+        path = str(meta.get("path") or "").strip().lstrip("/")
+        if not path:
+            return manifest
+        feed_path = urlparse(feed_url).path.strip("/")
+        if feed_path and path.startswith(f"{feed_path}/"):
+            path = path[len(feed_path) + 1 :]
+        manifest.update(
+            {
+                "version": str(meta.get("version") or "") or manifest["latest_version"],
+                "url": f"{feed_url}/{path}",
+                "size": int(meta.get("size") or 0),
+                "sha256": str(meta.get("sha256") or ""),
+                "notes": str(meta.get("notes") or "") or manifest["notes"],
+                "mandatory": bool(meta.get("mandatory")),
+            }
+        )
+        return manifest
+
+    def resolve_client_assets(self) -> dict:
+        """各端可配置图标（admin 可单独改，不必重新出包）。"""
+        cfg = self.get_config()
+        return {
+            "desktop_icon_url": str(cfg.get("desktop_icon_url") or ""),
+            "android_icon_url": str(cfg.get("app_icon_url") or ""),
+        }
+
     def resolve_downloads(self) -> dict:
         """公开下载信息：总开关关闭或平台未配置时 available=False，前端据此隐藏入口。"""
         cfg = self.get_config()
@@ -238,8 +355,14 @@ class DesktopClientConfigService:
                 "desktop": self._empty_platform(),
                 "android": self._empty_platform(),
             }
+        icons = self.resolve_client_assets()
+        desktop = self._resolve_desktop_download(cfg)
+        android = self._resolve_android_download(cfg)
+        # 图标可由 admin 单独配置；未配置时前端回退内置图
+        desktop["icon_url"] = icons["desktop_icon_url"]
+        android["icon_url"] = icons["android_icon_url"]
         return {
             "enabled": True,
-            "desktop": self._resolve_desktop_download(cfg),
-            "android": self._resolve_android_download(cfg),
+            "desktop": desktop,
+            "android": android,
         }

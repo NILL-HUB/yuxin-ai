@@ -16,6 +16,16 @@ export interface DesktopClientConfigPayload {
   /** Android APK 直链（空 = 不展示 Android 下载） */
   android_download_url: string
   android_version: string
+  /** 是否向 App 下发更新（与桌面推送互相独立） */
+  app_update_enabled: boolean
+  /** App 发布目录（目录下需有 latest.json + apk；与桌面 update_feed_url 分开） */
+  app_update_feed_url: string
+  /** App 图标地址（空 = 用内置桌面同款图标） */
+  app_icon_url: string
+  /** 桌面端下载入口图标地址（空 = 用内置图标） */
+  desktop_icon_url: string
+  /** 发布说明（App 更新提示展示） */
+  release_notes: string
 }
 
 /** 检查更新包目录的结果（读上游 latest.yml 解析） */

@@ -85,7 +85,21 @@ const copyLink = async (url: string) => {
     <div v-if="hasAny" class="dl-grid">
       <section v-if="desktopCard" class="dl-card">
         <div class="dl-icon dl-icon--desktop" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <img
+            v-if="desktopCard.icon_url"
+            :src="desktopCard.icon_url"
+            class="dl-icon__img"
+            alt=""
+          />
+          <svg
+            v-else
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
             <rect x="3" y="4" width="18" height="12" rx="2" />
             <path d="M8 20h8M12 16v4" />
           </svg>
@@ -114,7 +128,21 @@ const copyLink = async (url: string) => {
 
       <section v-if="androidCard" class="dl-card">
         <div class="dl-icon dl-icon--android" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <img
+            v-if="androidCard.icon_url"
+            :src="androidCard.icon_url"
+            class="dl-icon__img"
+            alt=""
+          />
+          <svg
+            v-else
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
             <rect x="7" y="3" width="10" height="18" rx="2.5" />
             <path d="M11 18h2" />
           </svg>
@@ -201,6 +229,13 @@ const copyLink = async (url: string) => {
 .dl-icon--desktop {
   color: var(--aicss-accent-text);
   background: var(--aicss-accent-soft);
+}
+
+.dl-icon__img {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--aicss-radius-sm, 8px);
+  object-fit: cover;
 }
 
 .dl-icon--android {
