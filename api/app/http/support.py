@@ -318,8 +318,14 @@ async def _resolve_account(account_id_override: str | None = None):
                         _get_services()[2].validate_access_session,
                         payload,
                     )
-                except UnauthorizedException:
-                    return None, _err("unauthorized", "登录会话已失效，请重新登录", 401)
+                except UnauthorizedException as exc:
+                    # **透传服务层的具体原因**，不要统一换成通用文案：
+                    # `validate_access_session` 已区分「不存在 / 被吊销（常是同类客户端
+                    # 别处重新登录把自己顶掉）/ 已过期 / 密码变更」，这些对用户自助
+                    # 排查差别很大（2026-11-30 整晚测试实测：用户看到「已失效」不知道
+                    # 是自己另一处登录顶掉的）。仅当原文为空时才用兜底文案。
+                    detail = str(exc).strip() or "登录会话已失效，请重新登录"
+                    return None, _err("unauthorized", detail, 401)
                 account = await asyncio.to_thread(_load_account, UUID(account_id))
                 if account is None:
                     # token 有效但账号已被删除/注销：返回 404，避免调用方拿到 (None, None) 后崩溃

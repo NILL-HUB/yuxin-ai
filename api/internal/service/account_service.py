@@ -981,7 +981,13 @@ class AccountService(BaseService):
             raise UnauthorizedException("登录会话不存在或已失效,请重新登录")
 
         if account_session.revoked_at is not None:
-            raise UnauthorizedException("登录会话已失效,请重新登录")
+            # 会话被吊销的最常见原因是「同类型客户端在别处重新登录」（单会话互斥），
+            # 或管理员强制下线/密码变更。原提示只有「已失效」，用户不知道是自己
+            # 在手机/网页又登了一次把自己顶掉（2026-11-30 整晚测试实测困惑点）。
+            raise UnauthorizedException(
+                "登录已失效：可能是在其他设备或浏览器重新登录了同一类客户端。"
+                "如非本人操作，请立即修改密码后重新登录"
+            )
 
         expires_at = getattr(account_session, "expires_at", None)
         if expires_at and expires_at < self._now():
