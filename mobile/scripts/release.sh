@@ -42,6 +42,24 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
 echo "==> 发布版本: $VERSION"
 
+# 0) **先**把版本写进 mobile/package.json：Android 的 versionName 由它推导
+#    （见 android/app/build.gradle），而 App 内更新检查用 versionName 与服务端
+#    发布清单比较。历史事故（2026-11-29）：这段原来在构建**之后**执行，打出来的
+#    包 versionName 永远是上一版（甚至硬编码 1.0），更新提示因此永不触发。
+echo "==> [0/4] 写入版本号（必须在构建前）"
+python3 - "$MOBILE_DIR/package.json" "$VERSION" <<'PY_VERSION'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+data = json.loads(path.read_text(encoding="utf-8"))
+previous = str(data.get("version") or "")
+data["version"] = sys.argv[2]
+path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+print(f"mobile/package.json: {previous} -> {sys.argv[2]}")
+PY_VERSION
+
 # 1) 同步 Web 产物 + 构建
 if [[ "$SKIP_BUILD" != "--skip-build" ]]; then
   echo "==> [1/4] 同步 Web 产物到 Android 工程"
@@ -128,20 +146,6 @@ with app.app_context():
         ensure_ascii=False,
         indent=2,
     ))
-PY
-
-# 4) 同步 mobile/package.json 版本（cap sync 会把 versionName 写进 Android）
-echo "==> [4/4] 同步 mobile/package.json 版本号"
-python - "$MOBILE_DIR/package.json" "$VERSION" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-data = json.loads(path.read_text(encoding="utf-8"))
-data["version"] = sys.argv[2]
-path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-print(f"mobile/package.json -> {sys.argv[2]}")
 PY
 
 echo "==> 完成：v$VERSION 已发布（下载地址与 App 更新清单均为固定路径）"

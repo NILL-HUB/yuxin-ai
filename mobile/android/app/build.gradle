@@ -1,5 +1,23 @@
 apply plugin: 'com.android.application'
 
+// 版本号**唯一事实源**是 mobile/package.json。
+//
+// 历史事故（2026-11-29）：这里曾硬编码 `versionName "1.0"`，而发布清单写的是
+// `0.1.2`；App 内更新检查用 `@capacitor/app` 的 getInfo().version（= versionName）
+// 与服务端清单比较 → `compareVersion("0.1.2", "1.0") = -1` → **永远判定「无更新」**，
+// 用户在 App 里根本收不到更新提示（表现为「不是应该直接提示更新吗」）。
+// 现在把 versionName 绑到 package.json，并据语义化版本推导 versionCode
+// （0.1.3 -> 103），保证每次发版两个值都自动同步。
+def mobilePackageJson = new groovy.json.JsonSlurper().parseText(
+    file("$rootDir/../package.json").text
+)
+def appVersionName = mobilePackageJson.version as String
+// 语义化版本 -> 递增整数：major*10000 + minor*100 + patch（0.1.3 -> 103）。
+// versionCode 必须单调递增，否则 Android 拒绝覆盖安装。
+def versionParts = appVersionName.tokenize('.').collect { it.replaceAll(/\D.*$/, '') as int }
+while (versionParts.size() < 3) { versionParts << 0 }
+def appVersionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
+
 android {
     namespace "ai.yujianwo.mobile"
     compileSdk rootProject.ext.compileSdkVersion
@@ -7,8 +25,8 @@ android {
         applicationId "ai.yujianwo.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode appVersionCode
+        versionName appVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
