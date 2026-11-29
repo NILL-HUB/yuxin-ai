@@ -186,6 +186,46 @@ sudo bash docker/production/deploy.sh --smoke-only
    `account.deleted_at`、`model_provider_config.is_full_url`），新环境迁到 head 后接口才 500
    （`psycopg2.errors.UndefinedColumn`）。发现漂移应**补 alembic 迁移**，不要手改库。
 
+### 6.0.3 生产 COS 存储（独立桶，不与开发混用）
+
+生产用**独立的 COS 桶**，避免和本地开发/测试桶共用（对象混在一起、
+误删影响生产、配额互相挤占）：
+
+| 项 | 值 |
+|---|---|
+| 桶 | `yujianwo-prod-1351299461`（ap-guangzhou，与服务器同地域） |
+| 权限 | `public-read`（安装包/头像/素材需匿名可读；写仍需密钥） |
+| CORS | 允许 `*` 的 GET/HEAD/PUT/POST（前端直传与预览） |
+| 访问域名 | `https://yujianwo-prod-1351299461.cos.ap-guangzhou.myqcloud.com` |
+| 凭据 | 写入 `api/.env` 的 `COS_SECRET_ID/KEY/BUCKET/REGION/DOMAIN`（密钥不入库） |
+| switch | `storage_config` 的 `cos` 行为 `is_active=true`，其余两行保持 `{}` |
+
+**切换后必须 `--force-recreate`**（`docker restart` 不重读 env）：
+
+```bash
+docker compose --env-file docker/.env -f docker/docker-compose.yaml   up -d --force-recreate --no-build llmops-api llmops-celery llmops-celery-memory llmops-celery-beat
+```
+
+**验证不要只看配置**，跑一次真实上传+读回（探针用完即删）：
+
+```bash
+docker exec -e PYTHONPATH=/app/api llmops-api python /tmp/verify_cos_prod.py
+# 期望：active backend: cos / readback OK (200) / probe deleted
+```
+
+**关于自定义域名 `cos.yjwai.cn`（当前未启用，可后续再接）**：
+CNAME 与 COS 域名绑定都已配好（`put_bucket_domain` 生效，HTTP 能取到对象），
+但**HTTPS 证书未生效**——COS 返回的仍是 `*.cos.ap-guangzhou.myqcloud.com`
+默认证书，浏览器会报 `Hostname mismatch`。
+已申请到覆盖该域名的免费证书（证书 ID `clAxoCNN`，有效期至 2027-02-28），
+但 S3 兼容接口 `put_bucket_domain_certificate` 对该桶恒返回 `InvalidArgument`
+（多种 XML 结构与 `CertType` 取值均试过），账户也**未开通 CDN**（CDN 域名数 0），
+因此无法走 CDN 侧挂证书。
+结论：域名映射的 HTTPS 需要在 **COS 控制台 → 域名与传输管理 → 自定义 CDN 加速域名**
+手动完成（控制台会引导开通 CDN 并挂证书）。在那之前，生产继续用 COS 默认域名
+（已验证可用），`COS_DOMAIN` 不要指向 `cos.yjwai.cn`，否则上传成功但读回会
+`SSL: CERTIFICATE_VERIFY_FAILED`。
+
 ### 6.0.2 从本地搬 admin 业务配置（换环境免重配）
 
 ```bash
