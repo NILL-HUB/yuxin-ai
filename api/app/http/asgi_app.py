@@ -265,8 +265,13 @@ async def _add_cors_headers(response: Response) -> Response:
     response.headers["Access-Control-Allow-Credentials"] = (
         "true" if supports_credentials else "false"
     )
+    # 允许头必须覆盖前端所有实际发送的自定义头：
+    # - X-Device-Id：桌面/手机客户端注册设备后**每个请求**都会带（request.ts），
+    #   漏了它会让 App 内全部请求预检失败（表现「登录后 API 全挂」，2026-11-29 实测）。
+    # - X-Account-Id / X-Client-Type：访客与多端标识。
+    # 这里用白名单拼装而非回显请求头，避免把任意头透传给下游。
     response.headers["Access-Control-Allow-Headers"] = (
-        "Content-Type, Authorization, X-Account-Id, X-Client-Type"
+        "Content-Type, Authorization, X-Account-Id, X-Client-Type, X-Device-Id"
     )
     response.headers["Access-Control-Allow-Methods"] = (
         "GET, POST, PUT, PATCH, DELETE, OPTIONS"

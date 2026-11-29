@@ -11,6 +11,8 @@ import { useI18n } from 'vue-i18n'
 import AppButton from '@/shared/components/AppButton.vue'
 import ClientDownloadDialog from '@/shared/components/ClientDownloadDialog.vue'
 import { getClientDownloads, type ClientDownloads } from '@/shared/services/client-downloads'
+import { isNativeApp } from '@/shared/utils/native-bridge'
+import { isDesktopClient } from '@/shared/config'
 
 const props = withDefaults(
   defineProps<{
@@ -31,6 +33,10 @@ const data = ref<ClientDownloads | null>(null)
 const visible = ref(false)
 
 const hasAvailable = computed(() => {
+  // 原生壳（Capacitor Android/iOS）内不展示下载入口：用户已经在 App 里，
+  // 再提供「下载 App」既无意义也可能引导去装重复的包（2026-11-29 实机反馈）。
+  // 桌面客户端同理（Electron 壳内也不需要再下载桌面端）。
+  if (isNativeApp() || isDesktopClient()) return false
   const value = data.value
   if (!value?.enabled) return false
   return Boolean(value.desktop.available || value.android.available)

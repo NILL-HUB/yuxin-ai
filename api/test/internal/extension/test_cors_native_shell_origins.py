@@ -57,3 +57,37 @@ def test_wildcard_with_credentials_is_still_rejected():
         {"CORS_ALLOW_ORIGINS": "*", "CORS_SUPPORTS_CREDENTIALS": True}
     )
     assert "*" not in origins
+
+
+def test_allow_headers_cover_every_custom_header_the_clients_send():
+    """允许头必须覆盖前端实际发送的全部自定义头。
+
+    历史事故（2026-11-29）：`Access-Control-Allow-Headers` 是硬编码的
+    `Content-Type, Authorization, X-Account-Id, X-Client-Type`，漏了
+    `X-Device-Id` —— 而客户端一旦注册了设备（桌面/手机壳），**每个请求**
+    都会带这个头（`ui/src/shared/utils/request.ts`），浏览器预检被拒后
+    全部请求变 `Failed to fetch`。用户表现为「App 里登录成功后 API 全挂」，
+    服务端日志里能看到请求却看不懂为什么前端说失败。
+
+    这里直接断言响应头的取值，避免再有人只改常量忘了同步。
+    """
+    import asyncio
+
+    import app.http.asgi_app as asgi_app
+
+    client = asgi_app.quart_app.test_client()
+    response = asyncio.run(
+        client.get("/site/filing", headers={"Origin": "https://localhost"})
+    )
+    allowed = response.headers.get("Access-Control-Allow-Headers", "")
+    lowered = {item.strip().lower() for item in allowed.split(",")}
+
+    # 前端 request.ts 会设置的全部自定义头（新增时必须同步本断言）
+    for header in (
+        "content-type",
+        "authorization",
+        "x-account-id",
+        "x-client-type",
+        "x-device-id",
+    ):
+        assert header in lowered, f"缺少允许头 {header}（当前：{allowed}）"

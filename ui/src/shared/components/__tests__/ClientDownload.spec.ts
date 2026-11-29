@@ -143,3 +143,58 @@ describe('ClientDownloadDialog', () => {
     expect(wrapper.text()).toContain('暂无可用安装包')
   })
 })
+
+describe('ClientDownloadButton 在原生壳/桌面壳内隐藏', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.resetModules()
+  })
+
+  it('Capacitor 原生壳内不渲染下载入口（已在 App 里，不该再提示下载 App）', async () => {
+    mocks.getClientDownloads.mockResolvedValue({ data: DESKTOP_DATA, message: 'ok' })
+    vi.doMock('@/shared/utils/native-bridge', () => ({ isNativeApp: () => true }))
+    vi.doMock('@/shared/config', () => ({ isDesktopClient: () => false }))
+
+    const { default: Button } = await import('@/shared/components/ClientDownloadButton.vue')
+    const wrapper = mount(Button, {
+      global: {
+        stubs: { AppButton: AppButtonStub, ClientDownloadDialog: AppConfirmDialogStub },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('button').exists()).toBe(false)
+  })
+
+  it('桌面客户端内不渲染下载入口（同理，已经在桌面端里了）', async () => {
+    mocks.getClientDownloads.mockResolvedValue({ data: DESKTOP_DATA, message: 'ok' })
+    vi.doMock('@/shared/utils/native-bridge', () => ({ isNativeApp: () => false }))
+    vi.doMock('@/shared/config', () => ({ isDesktopClient: () => true }))
+
+    const { default: Button } = await import('@/shared/components/ClientDownloadButton.vue')
+    const wrapper = mount(Button, {
+      global: {
+        stubs: { AppButton: AppButtonStub, ClientDownloadDialog: AppConfirmDialogStub },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('button').exists()).toBe(false)
+  })
+
+  it('普通 Web 端仍然渲染（对照用例，防止过度隐藏）', async () => {
+    mocks.getClientDownloads.mockResolvedValue({ data: DESKTOP_DATA, message: 'ok' })
+    vi.doMock('@/shared/utils/native-bridge', () => ({ isNativeApp: () => false }))
+    vi.doMock('@/shared/config', () => ({ isDesktopClient: () => false }))
+
+    const { default: Button } = await import('@/shared/components/ClientDownloadButton.vue')
+    const wrapper = mount(Button, {
+      global: {
+        stubs: { AppButton: AppButtonStub, ClientDownloadDialog: AppConfirmDialogStub },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('button').exists()).toBe(true)
+  })
+})
