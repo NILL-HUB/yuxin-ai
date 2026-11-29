@@ -20,6 +20,11 @@ if [[ -z "$VERSION" ]]; then
   echo "用法: bash mobile/scripts/release.sh <version> [--skip-build]" >&2
   exit 1
 fi
+# 版本号格式校验：必须形如 0.1.0（防止空值/非法值把 admin 配置写成空串）
+if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "版本号必须是 x.y.z 形式（当前: '$VERSION'）" >&2
+  exit 1
+fi
 SKIP_BUILD="${2:-}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -61,12 +66,18 @@ echo "==> APK: $(python -c "print(f'{int($SIZE)/1048576:.1f} MB')")  sha256=$SHA
 # 3) 发布到固定 key + 写最新配置
 echo "==> [3/4] 上传到稳定路径并更新配置"
 docker cp "$APK_PATH" "$CONTAINER:/tmp/yujianwo-app-$VERSION.apk"
-docker exec -i "$CONTAINER" python - "$VERSION" "$SHA256" "$SIZE" <<'PY'
+# 注意：`python -` 从 stdin 读脚本时**不接受位置参数**（`-` 之后会被当成脚本路径），
+# 必须用环境变量传递（2026-11-29 实测：位置参数被忽略导致版本/地址被写成空串）。
+docker exec -i   -e "RELEASE_VERSION=$VERSION"   -e "RELEASE_SHA256=$SHA256"   -e "RELEASE_SIZE=$SIZE"   "$CONTAINER" python - <<'PY'
 import hashlib
 import json
-import sys
+import os
 
-version, sha256, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+version = os.environ["RELEASE_VERSION"]
+sha256 = os.environ["RELEASE_SHA256"]
+size = int(os.environ["RELEASE_SIZE"])
+if not version:
+    raise SystemExit("RELEASE_VERSION 为空，拒绝发布（防止把配置写成空串）")
 
 from app.http.app import app
 

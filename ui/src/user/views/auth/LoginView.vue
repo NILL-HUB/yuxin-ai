@@ -6,22 +6,29 @@ import SiteFilingFooter from '@/shared/components/SiteFilingFooter.vue'
 </script>
 
 <template>
-  <!-- 页面容器（标题栏毛玻璃悬浮其上，视觉保持全屏沉浸） -->
+  <!--
+    页面容器：桌面端铺满一屏、内容居中；移动端改为**正常文档流**（可滚动），
+    页脚与下载入口不再用 position: fixed —— 手机键盘弹起时视口变矮，fixed
+    元素会贴到新底部压住表单与按钮（2026-11-29 实测：备案号直接叠在「注册」上）。
+  -->
   <div class="login-page">
     <!-- 全屏粒子动画背景层 -->
     <login-banner />
-    <!-- 居中登录表单 -->
+    <!-- 登录/注册表单 -->
     <div class="login-panel">
       <login-form />
     </div>
-    <!-- 客户端下载入口（后台未配置安装包时组件自身不渲染） -->
-    <div class="login-download">
-      <client-download-button variant="link" />
-    </div>
-    <!-- 站点备案（ICP + 公安备案）：合规展示要求在首屏可见，不藏在二级页 -->
-    <div class="login-filing">
-      <site-filing-footer variant="block" />
-    </div>
+    <!-- 底部区（下载入口 + 备案）：移动端跟随文档流，桌面端绝对定位到右下/底部 -->
+    <footer class="login-foot">
+      <!-- 客户端下载入口（后台未配置安装包时组件自身不渲染） -->
+      <div class="login-download">
+        <client-download-button variant="block" />
+      </div>
+      <!-- 站点备案（ICP + 公安备案）：合规展示要求在首屏可见，不藏在二级页 -->
+      <div class="login-filing">
+        <site-filing-footer variant="block" />
+      </div>
+    </footer>
   </div>
 </template>
 
@@ -29,10 +36,8 @@ import SiteFilingFooter from '@/shared/components/SiteFilingFooter.vue'
 .login-page {
   position: relative;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100vh;
-  overflow: hidden;
+  flex-direction: column;
+  min-height: 100dvh;
   color: var(--aicss-text);
   background:
     radial-gradient(
@@ -57,47 +62,71 @@ import SiteFilingFooter from '@/shared/components/SiteFilingFooter.vue'
   position: relative;
   z-index: 1;
   display: flex;
+  flex: 1;
   align-items: center;
   justify-content: center;
   width: 100%;
-  height: 100%;
+  padding: 32px 0;
 }
 
-.login-download {
-  position: fixed;
-  right: 24px;
-  bottom: 20px;
-  z-index: 2;
-}
-
-.login-filing {
-  position: fixed;
-  left: 0;
+/* 底部区：桌面端固定在右侧底部；移动端作为文档流最后一段 */
+.login-foot {
+  position: absolute;
   right: 0;
-  bottom: 10px;
+  bottom: 0;
+  left: 0;
   z-index: 2;
   display: flex;
-  justify-content: center;
-  padding: 0 16px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 24px 12px;
   pointer-events: none;
 }
 
-.login-filing > :deep(*) {
+.login-foot > * {
   pointer-events: auto;
 }
 
-@media (max-width: 768px) {
-  .login-page {
-    overflow-y: auto;
-  }
+.login-download {
+  order: 2;
+}
 
-  /* 手机上「下载客户端」与备案页脚都在底部，避免遮挡：下载入口上移 */
-  .login-download {
-    bottom: 64px;
+.login-filing {
+  order: 1;
+  display: flex;
+  justify-content: center;
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 768px) {
+  /* 移动端：底部区回到文档流，键盘弹起时随内容滚动，不覆盖表单 */
+  .login-page {
+    min-height: 100dvh;
   }
 
   .login-panel {
-    padding: 24px 16px;
+    align-items: flex-start;
+    padding: max(16px, env(safe-area-inset-top)) 16px 12px;
+  }
+
+  .login-foot {
+    position: static;
+    flex-direction: column;
+    gap: 10px;
+    /* 底部安全区：iPhone home indicator 不压住备案号 */
+    padding: 4px 16px calc(10px + env(safe-area-inset-bottom));
+  }
+
+  .login-download {
+    order: 1;
+    width: 100%;
+  }
+
+  .login-filing {
+    order: 2;
+    width: 100%;
   }
 }
 </style>

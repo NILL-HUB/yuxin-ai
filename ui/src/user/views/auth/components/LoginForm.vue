@@ -11,8 +11,7 @@ import {
 } from '@/shared/hooks/use-auth'
 import { useProvider } from '@/shared/hooks/use-oauth'
 import { type LoginAuthorizationData, type LoginChallengeChannel } from '@/shared/models/auth'
-import { parseInviteCode, startQrScan } from '@/shared/utils/invite-qr-scan'
-import { isNativeApp, scanQrNative } from '@/shared/utils/native-bridge'
+import InviteCodeField from './InviteCodeField.vue'
 import { adminLogin } from '@/shared/services/admin-auth'
 import { shouldUseMobileShell } from '@/mobile/use-mobile-shell'
 import {
@@ -472,65 +471,22 @@ const applyRegisterDraft = (identifier: string, password: string) => {
   }
 }
 
-// ---- 扫一扫（面对面注册）：识别邀请二维码 → 预填并锁定邀请码 ----
-const scannerVisible = ref(false)
-const scannerVideo = ref<HTMLVideoElement | null>(null)
-let scannerController: { stop: () => void } | null = null
-
-const closeInviteScanner = () => {
-  scannerController?.stop()
-  scannerController = null
-  scannerVisible.value = false
-}
-
-const applyScannedInvite = async (raw: string) => {
-  const parsed = parseInviteCode(raw)
-  if (!parsed) {
-    Message.error(t('login.scanInviteInvalid'))
-    return
-  }
-  closeInviteScanner()
+/**
+ * 扫码成功回调（InviteCodeField 触发）：锁定邀请码并回查邀请人信息。
+ * 三种注册方式共用；组件内已做二维码解析与错误提示。
+ */
+const handleScannedInviteCode = async (code: string) => {
   inviteCodeLocked.value = true
-  registerForm.value.invite_code = parsed.code
+  registerForm.value.invite_code = code
+  phoneRegisterForm.value.invite_code = code
   try {
-    const info = await handleQueryInviteInfo(parsed.code)
+    const info = await handleQueryInviteInfo(code)
     if (info) {
       inviteInfo.value = { required: info.required, inviter_name: info.inviter_name || '' }
     }
   } catch {
     inviteInfo.value = null
   }
-  Message.success(t('login.inviteCodeLockedHint'))
-}
-
-const openInviteScanner = async () => {
-  // App 内优先原生 MLKit 扫码（WebView getUserMedia 在低版本/非 https 下会失败）
-  if (isNativeApp()) {
-    const scanned = await scanQrNative()
-    if (scanned) {
-      await applyScannedInvite(scanned)
-      return
-    }
-    // 原生不可用/用户取消：继续走 Web 摄像头兜底
-  }
-  scannerVisible.value = true
-  await nextTick()
-  const video = scannerVideo.value
-  if (!video) return
-  scannerController = await startQrScan({
-    video,
-    onResult: (text) => void applyScannedInvite(text),
-    onError: (code) => {
-      closeInviteScanner()
-      const key =
-        code === 'camera_denied'
-          ? 'login.scanInviteDenied'
-          : code === 'camera_missing'
-            ? 'login.scanInviteMissing'
-            : 'login.scanInviteFailed'
-      Message.error(t(key))
-    },
-  })
 }
 
 const initInviteCode = async () => {
@@ -651,7 +607,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  closeInviteScanner()
   if (countdownTimer.value) {
     window.clearInterval(countdownTimer.value)
   }
@@ -1736,35 +1691,15 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
             </a-input-password>
           </a-form-item>
 
-          <a-form-item hide-label class="login-input !mb-4">
-            <div class="invite-input-row">
-              <a-input
-                v-model="registerForm.invite_code"
-                size="large"
-                :disabled="inviteCodeLocked"
-                :placeholder="inviteCodePlaceholder"
-                data-test="register-invite-input"
-                @keyup.enter="handleStartRegister"
-              />
-              <a-button
-                v-if="!inviteCodeLocked"
-                size="large"
-                class="invite-scan-btn"
-                data-test="register-invite-scan"
-                @click="openInviteScanner"
-              >
-                <template #icon><icon-qrcode /></template>
-                {{ $t('login.scanInvite') }}
-              </a-button>
-            </div>
-            <div v-if="inviteCodeLocked" class="mt-1 text-xs text-brand-text">
-              <span v-if="registerInviteInfoLoading">{{ $t('common.loading') }}</span>
-              <template v-else>
-                <span>{{ $t('login.inviteCodeLockedHint') }}</span>
-                <span v-if="inviteInfo?.inviter_name"> · {{ $t('login.inviterName', { name: inviteInfo.inviter_name }) }}</span>
-              </template>
-            </div>
-          </a-form-item>
+          <InviteCodeField
+            v-model="registerForm.invite_code"
+            :locked="inviteCodeLocked"
+            :placeholder="inviteCodePlaceholder"
+            locked-hint=""
+            :inviter-name="inviteInfo?.inviter_name || ''"
+            :loading="registerInviteInfoLoading"
+            :on-code="handleScannedInviteCode"
+          />
 
           <a-button
             :loading="directRegisterLoading"
@@ -1809,14 +1744,14 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
             </a-input-password>
           </a-form-item>
 
-          <a-form-item hide-label class="login-input !mb-4">
-            <a-input
-              v-model="registerForm.invite_code"
-              size="large"
-              :disabled="inviteCodeLocked"
-              :placeholder="inviteCodePlaceholder"
-            />
-          </a-form-item>
+          <InviteCodeField
+            v-model="registerForm.invite_code"
+            :locked="inviteCodeLocked"
+            :placeholder="inviteCodePlaceholder"
+            :inviter-name="inviteInfo?.inviter_name || ''"
+            :loading="registerInviteInfoLoading"
+            :on-code="handleScannedInviteCode"
+          />
 
           <a-form-item hide-label class="login-input !mb-3">
             <a-input
@@ -1895,14 +1830,14 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
             </a-input-password>
           </a-form-item>
 
-          <a-form-item hide-label class="login-input !mb-4">
-            <a-input
-              v-model="phoneRegisterForm.invite_code"
-              size="large"
-              allow-clear
-              :placeholder="inviteCodePlaceholder"
-            />
-          </a-form-item>
+          <InviteCodeField
+            v-model="phoneRegisterForm.invite_code"
+            :locked="inviteCodeLocked"
+            :placeholder="inviteCodePlaceholder"
+            :inviter-name="inviteInfo?.inviter_name || ''"
+            :loading="registerInviteInfoLoading"
+            :on-code="handleScannedInviteCode"
+          />
 
           <a-form-item hide-label class="login-input !mb-3">
             <a-input
@@ -2129,26 +2064,6 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
       </div>
     </div>
 
-    <!-- 扫一扫：识别邀请二维码后自动填入并锁定邀请码（面对面注册主路径之一） -->
-    <div
-      v-if="scannerVisible"
-      class="invite-scanner"
-      data-test="invite-scanner"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div class="invite-scanner__panel">
-        <p class="invite-scanner__title">{{ $t('login.scanInviteTitle') }}</p>
-        <p class="invite-scanner__hint">{{ $t('login.scanInviteHint') }}</p>
-        <div class="invite-scanner__viewport">
-          <video ref="scannerVideo" class="invite-scanner__video" muted playsinline />
-          <span class="invite-scanner__frame" />
-        </div>
-        <a-button long size="large" @click="closeInviteScanner">
-          {{ $t('login.scanInviteClose') }}
-        </a-button>
-      </div>
-    </div>
   </div>
 </template>
 
@@ -2345,77 +2260,6 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
 }
 
 /* 管理员入口只服务 H5 移动端；桌面管理端继续走 /admin/login。 */
-.invite-input-row {
-  display: flex;
-  gap: 8px;
-  align-items: stretch;
-}
-
-.invite-input-row > :first-child {
-  flex: 1;
-  min-width: 0;
-}
-
-.invite-scan-btn {
-  flex: 0 0 auto;
-}
-
-.invite-scanner {
-  position: fixed;
-  inset: 0;
-  z-index: 2000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgb(0 0 0 / 70%);
-}
-
-.invite-scanner__panel {
-  width: 100%;
-  max-width: 360px;
-  padding: 16px;
-  border-radius: var(--aicss-radius);
-  background: var(--aicss-surface);
-  color: var(--aicss-text);
-  text-align: center;
-}
-
-.invite-scanner__title {
-  margin: 0 0 4px;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.invite-scanner__hint {
-  margin: 0 0 12px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--aicss-muted);
-}
-
-.invite-scanner__viewport {
-  position: relative;
-  margin-bottom: 12px;
-  border-radius: var(--aicss-radius-sm, 8px);
-  overflow: hidden;
-  background: #000;
-  aspect-ratio: 1;
-}
-
-.invite-scanner__video {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.invite-scanner__frame {
-  position: absolute;
-  inset: 18%;
-  border: 2px solid var(--aicss-accent);
-  border-radius: 8px;
-  pointer-events: none;
-}
 
 @media (min-width: 769px) {
   .admin-entry {

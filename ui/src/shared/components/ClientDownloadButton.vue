@@ -14,8 +14,11 @@ import { getClientDownloads, type ClientDownloads } from '@/shared/services/clie
 
 const props = withDefaults(
   defineProps<{
-    /** sidebar：侧边栏入口；link：登录页/Widget 的轻量文字入口 */
-    variant?: 'sidebar' | 'link'
+    /**
+     * sidebar：侧边栏入口；link：Widget/嵌入处的轻量文字入口；
+     * block：登录页等需要明确「按钮感」的场景（描边按钮，移动端占满一行）。
+     */
+    variant?: 'sidebar' | 'link' | 'block'
     /** 侧边栏收起态：只显示图标 */
     collapsed?: boolean
   }>(),
@@ -48,8 +51,11 @@ onMounted(async () => {
   <AppButton
     v-if="hasAvailable"
     class="client-download-trigger"
-    :class="{ 'client-download-trigger--link': variant === 'link' }"
-    :variant="variant === 'link' ? 'text' : 'ghost'"
+    :class="{
+      'client-download-trigger--link': variant === 'link',
+      'client-download-trigger--block': variant === 'block',
+    }"
+    :variant="variant === 'link' ? 'text' : variant === 'block' ? 'outline' : 'ghost'"
     :size="variant === 'link' ? 'mini' : 'small'"
     :icon-only="variant === 'sidebar' && collapsed"
     :title="t('downloads.button')"
@@ -91,6 +97,21 @@ onMounted(async () => {
 .client-download-trigger--link {
   width: auto;
   justify-content: center;
+}
+
+/* block：描边按钮，桌面端自适应宽度、移动端占满一行（登录页底部用） */
+.client-download-trigger--block {
+  width: auto;
+  justify-content: center;
+  gap: 6px;
+  color: var(--aicss-text);
+}
+
+@media (max-width: 768px) {
+  .client-download-trigger--block {
+    width: 100%;
+    justify-content: center;
+  }
 }
 
 /* 收起态：圆形图标位不拉伸 */
