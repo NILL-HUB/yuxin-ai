@@ -1228,6 +1228,29 @@ api/internal/core/prompts/
 - **断点续传（2026-11-17）**：`GET /runs/<id>/stream?after=N` 按原始帧下标回放，引导 ping 帧标记
   `synthetic: true` 不占游标；前端 `connectRunStream` 统一维护游标、指数退避重连（最多 3 次）。
   手动发送（拿到 run_id 后）与自动派发的外部 run 接管共用该能力；发送请求本身失败不自动重发（防重复扣费）。
+- **跨端接管入口矩阵（2026-12-01 全量核对）**：进行中 run 的「换端/换入口接着看」在各端共用
+  `useExternalRunStream` 与 `probeConversationActiveRun`，但**每个入口都必须同时具备三要素**，
+  缺一即出现「帧收到了界面不更新」或「恒判已完成」：
+
+  | 入口 | 路径 | `probeActiveRun` + `refreshProbe()` | `ensureMessage` 返回响应式对象 | loading 用 `attachedMessageId` |
+  |---|---|---|---|---|
+  | PC Web 首页 | `/home?conversation_id=` | ✅ 历史加载后 | ✅ `messages.value[0]` | ✅ |
+  | 移动 Web / App | `/m/session/:id` | ✅ 历史加载后 | ✅ | ✅ |
+  | Web App 分享页 | `/web-apps/:token` | ✅ 会话切换后 | ✅ | ✅ |
+  | 管理端调试 | `/admin/app-editor/...` | ✅ | ✅ | ✅ |
+  | 桌面组件 | `/widget` | 自有 `resumeActiveRun`（`use-widget-chat`） | reactive 占位 | `item.loading` |
+  | 我的应用面板 | `/space/apps` 内嵌 | **不接**（面板无历史分页，无「打开已有会话」场景） | ✅ | ✅ |
+
+  三处历史坑（已修，勿回退）：
+  1. `ensureMessage` 必须返回 `messages.value[0]` 而非原始对象——`unshift` 后元素被 Vue 包成 Proxy，
+     返回原始对象会让后续 `applyChatStreamEvent` 改到未托管对象上（SSE 200 但界面零变化）。
+  2. `:loading` 不能用本端 `message_id` 判定——换端后它是本端发送变量、恒为空，外部 run 永远被判「已完成」；
+     必须用 hook 暴露的 `attachedMessageId`。
+  3. 组件形态单独实现（组件窗口不走完整面板路由），新建占位时必须用 `getChatRunStatus(runId)`
+     回填用户原始提问，否则只显示一条没有提问的助手卡。
+- **构建产物三套**：Web `ui/dist`（`npm run build`）、桌面 `ui/dist-desktop`（`build:desktop`，
+  hash 路由 + 排除管理端）、App `ui/dist-mobile`（`build:mobile`，Capacitor `webDir`）。
+  改前端后三者都要重建：App 用的是 `dist-mobile`，只重建 `dist` 的话手机端仍是旧代码。
 - **边界**：公开应用预览（匿名 `service_api`）不接入；管理端调试走 `/admin` 前缀的同一队列服务。
 
 单一权威：后端 `ChatQueueService`，前端 `useChatQueue` + `ChatComposer` 内的队列条/选择弹窗。
