@@ -599,3 +599,37 @@ KB-P4 的剪辑三件套（`video_trim` / `video_concat` / `video_subtitle`）�
 | subtitle（同源 2s，两条字幕） | 产物 2.00s，字幕像素已烧入（相对源帧 md5 发生变化） |
 | 字体缺失场景 | 修复前：退出码 0 但产物与源帧 md5 完全相同（静默失效）；修复后：`fc-list` 校验拦下并抛可读错误 |
 
+
+### 7.5 重启后端后域名 502 的排查顺序（两层 nginx 都要刷）
+
+**代理链是两层，各自缓存上游 IP**，只刷一层仍会 502：
+
+```
+浏览器 → llmops-nginx(80/443) → llmops-ui(3000, 镜像内 nginx) → llmops-api(5001)
+                                 ↘ 同一层还代理 /api 等
+```
+
+| 层 | 容器 | 缓存的上游 | 不刷新的症状 |
+| --- | --- | --- | --- |
+| 外层 | `llmops-nginx` | `llmops-ui` / API | **域名入口** `/api/*` 全部 502 |
+| 内层 | `llmops-ui` | `llmops-api:5001` | 直连 `:3000` 的 `/api` 502 |
+
+排查与恢复：
+
+```bash
+# 1) 先确认容器都健康（API 直连正常说明问题在代理层，不在应用）
+docker exec llmops-api curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5001/health
+
+# 2) 两层代理一起刷（只刷一层往往不够）
+docker restart llmops-ui llmops-nginx
+
+# 3) 复验：域名与直连都要通
+curl -s -o /dev/null -w 'root=%{http_code}\n' https://<域名>/
+curl -s -o /dev/null -w 'api=%{http_code}\n'  https://<域名>/api/auth/login-methods
+```
+
+- 日志判据：`llmops-nginx` 出现 `upstream prematurely closed connection while reading
+  response header from upstream` 且上游 IP 是**旧容器 IP** → 就是缓存旧上游。
+- **`docker/api-dev.sh` / `docker/api-prod.sh` 已内置两层刷新**（2026-11-30 补），
+  走脚本切换不需要手工执行第 2 步；只有「不经脚本、直接 `docker restart llmops-api`」
+  的场景需要自己补刷 nginx。
