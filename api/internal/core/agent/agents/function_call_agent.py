@@ -2236,6 +2236,18 @@ class FunctionCallAgent(BaseAgent):
                         latency=(time.perf_counter() - start_at),
                     ))
                     clarification_pending = True
+                    # AGENT_END：本轮到此结束，必须发终态事件释放流。
+                    # 缺这一步的后果（2026-11-30 生产 run 71c736cc 实测）：
+                    # AgentQueueManager.stop_listen() 只在终态事件里被调用，
+                    # 图走到 END 但不发终态 → BaseAgent.stream() 的 listen() 空转，
+                    # 每 10s 发一次心跳「系统自动化任务执行中，请稍候」，
+                    # 默认上限 86400s（24 小时）；后台模式（Celery 单 worker）
+                    # 下会把整个对话队列堵死。审批挂起分支一直有这一步，澄清漏了。
+                    self.agent_queue_manager.publish(state["task_id"], AgentThought(
+                        id=uuid.uuid4(),
+                        task_id=state["task_id"],
+                        event=QueueEvent.AGENT_END.value,
+                    ))
                     # 同一批里剩余的工具一律不执行，并用 ToolMessage 闭合，避免悬空 tool_calls。
                     for pending_call in tool_calls[call_index + 1:]:
                         messages.append(ToolMessage(
