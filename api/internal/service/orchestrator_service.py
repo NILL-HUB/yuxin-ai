@@ -403,6 +403,27 @@ class OrchestratorService:
             return default
         return self.feature_flag_service.is_enabled(code)
 
+    def _rollback_after_query_error(self) -> None:
+        """DB 查询失败后回滚，恢复事务可用状态。
+
+        SQLAlchemy 的语义：一个 session 上任何 DB 错误（query timeout、约束冲突、
+        语句错误）都会把当前事务标为 aborted，之后同一 session 上的所有 SQL 一律
+        抛 ``InFailedSqlTransaction``。被 ``except Exception`` 吞掉但不回滚，就等于
+        把「一次可降级的查询失败」升级成「整轮对话失败」——这是生产上 41 次
+        事务中毒的根因（2026-11-30）。
+
+        只 rollback 不 commit：本方法调用点都是「读失败要降级」的场景，
+        回滚掉未提交的读事务是安全的；写入路径不应复用本方法。
+        """
+        session = getattr(getattr(self, "db", None), "session", None)
+        rollback = getattr(session, "rollback", None)
+        if not callable(rollback):
+            return
+        try:
+            rollback()
+        except Exception:
+            logger.warning("查询失败后回滚事务失败（忽略）", exc_info=True)
+
     def _emit(self, event_type: str, routing_log_id, detail: dict | None = None) -> None:
         if not self._flag_enabled("ENABLE_ROUTING_LOGS", default=False):
             return
@@ -542,7 +563,16 @@ class OrchestratorService:
                 collected = self.tool_subset_builder.build(account_id)
                 candidates = collected.get("candidates", []) if isinstance(collected, dict) else []
             except Exception as exc:
+                # ⚠️ 必须 rollback：SQLAlchemy 里任何 DB 错误（statement timeout /
+                # 约束冲突等）都会把当前事务置为 aborted，之后所有 SQL 都报
+                # 「current transaction is aborted, commands ignored until end of
+                # transaction block」。只记 WARNING 而不回滚，会把一次查询失败
+                # 扩散成整轮对话不可用（2026-11-30 生产实测：41 次事务中毒，
+                # 用户看到「本次执行未成功完成」）。
+                # 本方法设计为 fail-open（失败就用空候选继续），因此事务状态
+                # 也必须一并恢复到可用，否则 fail-open 是假的。
                 logger.warning("工具候选收集失败，使用空候选列表: %s", exc, exc_info=True)
+                self._rollback_after_query_error()
 
         # 自我指涉记忆查询（「你记得我在做…」）不进入知识库/文件中心；过滤放在
         # 选择器之前，确保选择为空时回退的默认排序也不会把被排除的工具带回来。

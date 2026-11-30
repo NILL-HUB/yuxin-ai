@@ -220,7 +220,12 @@ class ToolCandidateCollector:
         self._attach_usage_stats(candidates)
         cache = ToolCandidateCollector._collect_cache
         if len(cache) >= ToolCandidateCollector._COLLECT_CACHE_MAX_ENTRIES:
-            cache.clear()  # 账号数暴涨时整体清空即可（缓存只是优化，非正确性依赖）
+            # 淘汰**最旧的一条**而不是整体清空：清空会把所有活跃账号的缓存同时打掉，
+            # 紧接着每个请求都要重跑 9 类数据源查询——一旦其中某个查询接近
+            # statement_timeout，就会从「偶发慢」放大成「全站变慢」
+            # （2026-11-30 生产实测：工具候选收集 30s 超时 → 事务中毒 41 次）。
+            oldest_key = min(cache, key=lambda key: cache[key][0])
+            cache.pop(oldest_key, None)
         cache[cache_key] = (now, candidates)
         return list(candidates)
 
@@ -259,8 +264,15 @@ class ToolCandidateCollector:
                 [str(item.get("id") or "") for item in candidates], days=days
             )
         except Exception:
-            # 统计表未迁移 / 查询异常不得阻断候选收集（工具可用性优先）
+            # 统计表未迁移 / 查询异常不得阻断候选收集（工具可用性优先）。
+            # ⚠️ 必须 rollback：DB 错误会把事务置为 aborted，吞掉异常却不回滚会让
+            # 后续所有 SQL 报 InFailedSqlTransaction（2026-11-30 生产实测：
+            # statement timeout 后整轮对话失败）。fail-open 的前提是事务可用。
             logger.warning("tool usage stats load failed", exc_info=True)
+            try:
+                self.session.rollback()
+            except Exception:
+                logger.warning("回滚统计查询事务失败（忽略）", exc_info=True)
             return
         for candidate in candidates:
             item = stats.get(str(candidate.get("id") or ""))
