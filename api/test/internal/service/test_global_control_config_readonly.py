@@ -76,3 +76,56 @@ def test_get_config_ignores_unknown_keys_in_row():
 
     assert "unknown_key" not in cfg
     assert cfg["headroom_ratio"] == 9
+
+
+def test_get_config_ends_read_transaction_when_no_pending_writes():
+    """纯读场景：读完必须结束隐式事务（否则 idle in transaction）。
+
+    SQLAlchemy autobegin：任何 SELECT 都会开启事务；不收尾连接就一直挂着。
+    生产实测（2026-11-30）：13/36 连接 idle in transaction，最长 73 分钟。
+    """
+    session = MagicMock()
+    session.query.return_value.filter.return_value.one_or_none.return_value = None
+    # 纯读：无 pending 写
+    session.new = set()
+    session.dirty = set()
+    session.deleted = set()
+
+    service = _service_with_session(session)
+    service.get_config("context_budget")
+
+    session.rollback.assert_called_once()
+
+
+def test_get_config_does_not_touch_transaction_with_pending_writes():
+    """有 pending 业务写时不得 rollback（不能悄悄回滚调用方的写）。
+
+    `get_config` 会在会话流程中间被调用。若此时 rollback，调用方已 flush
+    但未 commit 的业务数据会被丢弃。
+    """
+    session = MagicMock()
+    session.query.return_value.filter.return_value.one_or_none.return_value = None
+    # 模拟调用方有未提交的写
+    session.new = {"pending-object"}
+    session.dirty = set()
+    session.deleted = set()
+
+    service = _service_with_session(session)
+    service.get_config("context_budget")
+
+    session.rollback.assert_not_called()
+
+
+def test_get_config_rolls_back_on_query_error():
+    """查询抛错时回滚（事务已中毒，必须恢复）。"""
+    session = MagicMock()
+    session.query.side_effect = RuntimeError("statement timeout")
+    session.new = set()
+    session.dirty = set()
+    session.deleted = set()
+
+    service = _service_with_session(session)
+    cfg = service.get_config("context_budget")
+
+    assert isinstance(cfg, dict) and cfg, "失败仍应回退默认值"
+    assert session.rollback.called

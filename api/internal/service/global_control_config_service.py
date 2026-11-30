@@ -654,18 +654,72 @@ class GlobalControlConfigService:
             .one_or_none()
         )
 
+    def _end_read_transaction(self) -> None:
+        """读路径收尾：结束 SQLAlchemy 自动开启的事务。
+
+        ## 为什么只「不写」还不够
+
+        SQLAlchemy 2.x 的 autobegin 语义：session 上执行任何 SELECT 都会隐式
+        `BEGIN`。若不 commit/rollback，连接就停在 `idle in transaction`——
+        PostgreSQL 未配置 `idle_in_transaction_session_timeout` 时会一直挂着，
+        占住连接池与表锁。
+
+        实测（2026-11-30）：只把 `add/flush` 去掉后仍出现新的
+        `idle in transaction`（xact 里正是这条 SELECT），说明根因是
+        **事务未收尾**，不是「读了不该读的写操作」。
+
+        ## 为什么用 rollback 而不是 commit
+
+        `get_config` 会被**会话流程中间**调用（如 assistant_agent_service 在
+        处理一轮对话时读配置）。若此处 commit，会把调用方尚未提交的业务写入
+        一并提交——那是不可接受的副作用。rollback 只丢弃「本次读开启的空事务」，
+        对已 `flush` 但未 commit 的写会回滚，因此**只在本次调用没有 pending
+        写操作时才安全**。
+
+        判定：`session.new` / `session.dirty` / `session.deleted` 均为空时才是
+        纯读场景，此时 rollback 无副作用；否则**什么都不做**（把事务收尾交给
+        调用方，宁可偶尔多一个 idle in transaction，也不能悄悄回滚别人的业务写）。
+        """
+        session = self.session
+        rollback = getattr(session, "rollback", None)
+        if not callable(rollback):
+            return
+        try:
+            has_pending_writes = any(
+                bool(getattr(session, attr, None))
+                for attr in ("new", "dirty", "deleted")
+            )
+        except Exception:
+            has_pending_writes = True  # 无法判定 → 保守处理，不动事务
+        if has_pending_writes:
+            return
+        try:
+            rollback()
+        except Exception:
+            logger.warning("结束配置读事务失败（忽略）", exc_info=True)
+
     def get_config(self, section: str) -> dict:
         """读取指定 section 的配置，未知 section 或字段缺失时回退默认值。"""
         defaults = DEFAULT_CONFIGS.get(section)
         if defaults is None:
             return {}
         cfg = dict(defaults)
-        # 读路径必须用 _readonly_row：不得 add/flush（见其 docstring）
-        row = self._readonly_row()
-        if row is not None and row.configs and isinstance(row.configs, dict):
-            raw = row.configs.get(section)
-            if isinstance(raw, dict):
-                cfg.update({k: v for k, v in raw.items() if k in defaults})
+        # 读路径：只查不建（_readonly_row），且读完必须结束隐式事务，
+        # 否则连接停在 idle in transaction（见 _end_read_transaction）。
+        try:
+            row = self._readonly_row()
+            if row is not None and row.configs and isinstance(row.configs, dict):
+                raw = row.configs.get(section)
+                if isinstance(raw, dict):
+                    cfg.update({k: v for k, v in raw.items() if k in defaults})
+        except Exception:
+            logger.warning("读取全局控制配置失败，使用默认值 section=%s", section, exc_info=True)
+            try:
+                self.session.rollback()
+            except Exception:
+                pass
+        finally:
+            self._end_read_transaction()
         return cfg
 
     def get_all_configs(self) -> dict:
