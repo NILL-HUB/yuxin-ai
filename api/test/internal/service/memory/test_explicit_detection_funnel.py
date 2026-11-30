@@ -291,3 +291,93 @@ def test_matrix_questions_are_cheaply_skipped(text):
     detector = _RecordingDetector(llm_response=None)
     detector.detect(_event(text))
     assert detector.llm_calls == [], f"「{text}」不应消耗 LLM 调用"
+
+
+# ============================================================
+# 分类判定只看用户原话（2026-12-01 生产实测缺陷）
+# ============================================================
+
+
+class TestClassificationUsesUserStatementOnly:
+    """判定输入必须剥掉助手回复。
+
+    ## 真实缺陷（生产实测）
+
+    `event.content` 形态是 `"User: {query}\nAssistant: {ai_response}"`。
+    助手常在回复里**汇总前几轮聊过的内容**：
+
+    ```
+    User: 我的客户主要是二手房业主
+    Assistant: 记下了。现在这轮对话里我记着四条：慢性胃炎忌辣忌油；
+               芒果过敏，一吃就起疹子；七个人在城东…
+    ```
+
+    检测器拿到整段，按最显著的判成 `relationship` → 该条记忆的
+    `explicit_category` 与内容错配（摘要里同时含 health/preference 内容）。
+    同时摘要 LLM 也会把助手复述的旧内容当「本轮用户说的」重复提炼。
+    """
+
+    def test_strips_assistant_reply(self):
+        ev = MemoryEvent(
+            user_id=str(uuid4()),
+            content=(
+                "User: 我的客户主要是二手房业主\n"
+                "Assistant: 记下了。我记着四条：慢性胃炎忌辣忌油；芒果过敏；七个人在城东"
+            ),
+            query="我的客户主要是二手房业主",
+        )
+        assert ExplicitStatementDetector._user_statement(ev) == "我的客户主要是二手房业主"
+
+    def test_prefers_metadata_query(self):
+        """metadata.query 是调用方转交的用户原话，优先级最高。"""
+        ev = MemoryEvent(
+            user_id=str(uuid4()),
+            content="User: 完全是别的东西\nAssistant: 复述一堆旧事实",
+            metadata={"query": "我只接二手房翻新"},
+        )
+        assert ExplicitStatementDetector._user_statement(ev) == "我只接二手房翻新"
+
+    def test_handles_chinese_markers(self):
+        ev = MemoryEvent(
+            user_id=str(uuid4()),
+            content="用户：我对芒果过敏\n助手：记下了，会避开芒果",
+            metadata={},
+        )
+        assert ExplicitStatementDetector._user_statement(ev) == "我对芒果过敏"
+
+    def test_falls_back_to_full_content(self):
+        """无结构可切时保留全文（宁可多留，不漏判）。"""
+        ev = MemoryEvent(user_id=str(uuid4()), content="我很爱吃辣", metadata={})
+        assert ExplicitStatementDetector._user_statement(ev) == "我很爱吃辣"
+
+    def test_user_statement_without_assistant_marker(self):
+        """有 User: 但无 Assistant: 时不报错。"""
+        ev = MemoryEvent(user_id=str(uuid4()), content="User: 我有胃炎", metadata={})
+        assert ExplicitStatementDetector._user_statement(ev) == "我有胃炎"
+
+    def test_regex_prescan_ignores_assistant_content(self):
+        """正则 hint 也不能被助手复述的内容污染。"""
+        ev = MemoryEvent(
+            user_id=str(uuid4()),
+            content=(
+                "User: 我的客户主要是二手房业主\n"
+                "Assistant: 你之前说过：我对芒果过敏；我查出胃炎；我很爱吃辣"
+            ),
+            query="我的客户主要是二手房业主",
+        )
+        hits = ExplicitStatementDetector()._regex_prescan(
+            ExplicitStatementDetector._user_statement(ev)
+        )
+        assert hits, "用户原话应命中 relationship"
+        assert hits[0][0] == ExplicitCategory.RELATIONSHIP, (
+            f"首要类别应为 relationship，实际 {hits[0][0]}——说明助手内容污染了判定"
+        )
+
+    def test_prescreen_uses_user_statement(self):
+        """预筛同样只看用户原话（否则助手回复里的寒暄会误跳）。"""
+        ev = MemoryEvent(
+            user_id=str(uuid4()),
+            content="User: 我很爱吃辣\nAssistant: 你好！很高兴为您服务",
+            query="我很爱吃辣",
+        )
+        assert ExplicitStatementDetector._should_skip_detection(ev) == ""

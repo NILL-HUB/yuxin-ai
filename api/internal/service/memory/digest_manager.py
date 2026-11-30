@@ -428,10 +428,14 @@ class DigestManager:
 
     @staticmethod
     def _render_explicit_profile(records: list) -> str:
-        """按 category + polarity 分组渲染显式陈述为六组结构化文本。
+        """按 category 分组渲染显式陈述为结构化文本。
 
-        分组: 偏好(preference+positive) / 厌恶(aversion或preference+negative) /
-              习惯(habit) / 身份(identity) / 目标(goal) / 能力(capability)
+        分组按 **category**（不是 category+polarity）：正负偏好必须同组，
+        否则变化叙事无法合并（2026-12-01 修复）。
+
+        2026-12-01 新增三组：健康 / 关系 / 约束——生产语料实测这三类内容
+        此前被迫塞进偏好或身份，导致「胃炎」「手下五个人」「只用立邦漆」
+        与真正的喜好混在一起，模型分不清哪条是不可协商的。
         """
         groups: dict[str, list[str]] = {
             "偏好": [],
@@ -440,6 +444,9 @@ class DigestManager:
             "身份": [],
             "目标": [],
             "能力": [],
+            "健康": [],
+            "关系": [],
+            "约束": [],
         }
 
         for record in records:
@@ -495,6 +502,12 @@ class DigestManager:
                 groups["目标"].append(item)
             elif category == "capability":
                 groups["能力"].append(item)
+            elif category == "health":
+                groups["健康"].append(item)
+            elif category == "relationship":
+                groups["关系"].append(item)
+            elif category == "constraint":
+                groups["约束"].append(item)
             elif category == "meta_instruction":
                 # 元指令归入偏好组
                 groups["偏好"].append(item)

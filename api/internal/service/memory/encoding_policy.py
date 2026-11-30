@@ -93,6 +93,11 @@ _PROFILE_EXPLICIT_CATEGORIES = frozenset(
         ExplicitCategory.GOAL.value,
         ExplicitCategory.AVERSION.value,
         ExplicitCategory.CAPABILITY.value,
+        # 2026-12-01 新增三类：健康/关系/约束同样是「关于这个人」的稳定事实，
+        # 必须落 FULL 才能进画像与被召回。
+        ExplicitCategory.HEALTH.value,
+        ExplicitCategory.RELATIONSHIP.value,
+        ExplicitCategory.CONSTRAINT.value,
     }
 )
 

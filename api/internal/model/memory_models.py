@@ -145,12 +145,31 @@ class ConflictType(str, Enum):
 
 
 class ExplicitCategory(str, Enum):
-    """显式陈述分类，对应 7 类正则模式库。
+    """显式陈述分类，对应 10 类（7 类原有 + health/relationship/constraint）。
 
     用于 ExplicitStatementDetector 输出与 HebbianDecay 衰减豁免判定：
-    - preference/identity/aversion：强豁免（×0.1）
-    - habit/goal/capability：中等豁免（×0.5）
+    - preference/identity/aversion/health/constraint：强豁免（×0.1）
+      （健康与业务约束一旦记错会直接造成伤害或事故，必须长期有效）
+    - habit/goal/capability/relationship：中等豁免（×0.5）
     - meta_instruction：不豁免（按原衰减速率）
+
+    ## 2026-12-01 新增三类的理由（生产语料实测）
+
+    真实用户语料里大量内容被迫塞进不合适的类：
+
+    | 真实内容 | 原归类 | 问题 |
+    |---|---|---|
+    | 「查出胃炎，医生要求戒辣」 | preference/habit | 健康事实被当成口味偏好 |
+    | 「手下带五个人」「客户多在城西」 | identity | 人际/合作 ≠ 「我是谁」 |
+    | 「只接二手房翻新」「只用立邦漆」 | preference | 硬约束 ≠ 可商量的喜好 |
+
+    **语义边界（写清楚避免再次混用）**：
+    - `health` 管**身体事实与医疗限制**（病、过敏、忌口、伤残、用药）；
+      它不同于 `preference`——「爱吃辣」是喜好，「胃炎不能吃辣」是身体约束。
+    - `relationship` 管**与我有关的人与组织**（家人、同事、下属、客户、供应商）；
+      不同于 `identity`——「我是包工头」是身份，「手下带五个人」是关系。
+    - `constraint` 管**不可协商的业务/现实边界**（只做什么、不做什么、必须满足什么）；
+      不同于 `preference`——「喜欢立邦」可改，「只用立邦」是硬规则。
     """
 
     PREFERENCE = "preference"            # 偏好：我喜欢/不喜欢...
@@ -160,6 +179,9 @@ class ExplicitCategory(str, Enum):
     GOAL = "goal"                         # 目标：我想/我打算...
     META_INSTRUCTION = "meta_instruction"  # 元指令：以后请/记住...
     CAPABILITY = "capability"             # 能力：我擅长/我会...
+    HEALTH = "health"                     # 健康：我有胃炎/对X过敏/医生让我戒...
+    RELATIONSHIP = "relationship"         # 关系：我手下带N人/我老婆/我客户...
+    CONSTRAINT = "constraint"             # 约束：只接X/只用X/必须X/不能X（业务硬规则）
 
 
 class ExplicitPolarity(str, Enum):

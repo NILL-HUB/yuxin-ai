@@ -37,7 +37,7 @@ from internal.entity.memory_owner_entity import MemoryOwnerKey
 
 logger = logging.getLogger(__name__)
 
-_GROUP_CN = ("偏好", "厌恶", "习惯", "身份", "目标", "能力")
+_GROUP_CN = ("偏好", "厌恶", "习惯", "身份", "目标", "能力", "健康", "关系", "约束")
 _EPISODE_INVALID_STATUSES = ("superseded", "deprecated")
 
 
@@ -403,7 +403,12 @@ class ProfileGraphService:
     # =========================================================
 
     def _map_category(self, category: str, polarity: str, content: str):
-        """把 Episode 的 explicit_category/polarity 映射为 Trait/Preference 描述。"""
+        """把 Episode 的 explicit_category/polarity 映射为 Trait/Preference 描述。
+
+        2026-12-01 补三类（health/relationship/constraint）：此前它们没有映射，
+        落进末尾的 `return None, ...` → **静默不进画像**，即使 explicit_category
+        已正确写入。这类「新增分类但漏映射表」的缺陷没有任何报错，只能实测发现。
+        """
         cleaned = _slug(content)
         if category == "preference" and polarity == "negative":
             return "Preference", f"aversion_{cleaned}", content, "厌恶", "negative"
@@ -417,6 +422,15 @@ class ProfileGraphService:
             return "Trait", f"identity_{cleaned}", content, "身份", "neutral"
         if category == "capability":
             return "Trait", f"capability_{cleaned}", content, "能力", "neutral"
+        if category == "health":
+            # 身体事实，落 Trait（不是偏好）；极性保留以便表达「已痊愈/仍有症状」
+            return "Trait", f"health_{cleaned}", content, "健康", polarity or "neutral"
+        if category == "relationship":
+            return "Trait", f"relation_{cleaned}", content, "关系", "neutral"
+        if category == "constraint":
+            # 业务硬约束与偏好同落 Preference 节点（都影响「该怎么做」），
+            # 但 category 记为「约束」，让上游能区分「可商量」与「不可商量」
+            return "Preference", f"constraint_{cleaned}", content, "约束", "neutral"
         if category == "goal":
             return "Preference", f"goal_{cleaned}", content, "目标", "goal"
         if category == "meta_instruction":

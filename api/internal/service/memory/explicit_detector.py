@@ -53,7 +53,10 @@ class _ExplicitLLMResult(BaseModel):
     is_explicit: bool = Field(..., description="是否为显式陈述")
     category: str = Field(
         ...,
-        description="分类：preference/habit/identity/aversion/goal/meta_instruction/capability/none",
+        description=(
+            "分类：preference/habit/identity/aversion/goal/meta_instruction/"
+            "capability/health/relationship/constraint/none"
+        ),
     )
     polarity: str = Field(..., description="极性：positive/negative/neutral")
     confidence: float = Field(..., ge=0.0, le=1.0, description="置信度 0-1")
@@ -64,12 +67,54 @@ class _ExplicitLLMResult(BaseModel):
 
 
 # =========================================================
-# 7 类正则模式库
+# 10 类正则模式库
 # =========================================================
-# 每项为 (正则, 极性)。正则只做粗筛，语义判定与三元组提取交给 LLM。
-# 覆盖中文常见显式陈述表达，基于 NLP 语料库常见句式。
+# 每项为 (正则, 极性)。正则只做粗筛（作为 LLM 的 hint 或降级兜底），
+# 语义判定与三元组提取交给 LLM。
+#
+# ⚠️ **dict 的插入顺序就是优先级**：`_regex_prescan` 返回的 `hits[0]` 是主类别，
+# 所以越靠前越优先。健康类必须排在 AVERSION 之前——否则「我对花粉过敏」
+# 会先命中 AVERSION 的「我对…过敏」模式，健康事实被当成喜恶。
 
 _EXPLICIT_PATTERNS: dict[ExplicitCategory, list[tuple[re.Pattern, ExplicitPolarity]]] = {
+    ExplicitCategory.HEALTH: [
+        # 疾病/诊断
+        (re.compile(
+            r"我(?:有|得了|查出|确诊|患上|换有|做过)"
+            r".{0,8}(?:病|炎|症|癌|结石|高血压|糖尿病|心脏病|哮喘|抑郁|焦虑)"
+        ), ExplicitPolarity.NEGATIVE),
+        # 身体限制/医生嘱托
+        (re.compile(r"(?:医生|大夫|医院)(?:说|让|要求|叮嘱|嘱咐|建议)我"), ExplicitPolarity.NEGATIVE),
+        (re.compile(r"我.{0,6}(?:不能吃|不能喝|忌口|戒了|戒酒|戒烟|忌烟|忌辣|忌辛)"), ExplicitPolarity.NEGATIVE),
+        # 过敏/体质（**必须在 AVERSION 之前**，过敏是身体事实不是喜恶）
+        (re.compile(r"我(?:对).{0,10}(?:过敏|不耐受)"), ExplicitPolarity.NEGATIVE),
+        # 手术/治疗史（写在 identity 的「我做…」之前，否则会被身份抢走）
+        (re.compile(r"我(?:做过|动过|接受过).{0,8}(?:手术|治疗|化疗|理疗|透析)"), ExplicitPolarity.NEGATIVE),
+        # 康复/好转
+        (re.compile(r"我.{0,8}(?:已经好了|痊愈|康复|恢复健康|出院了)"), ExplicitPolarity.POSITIVE),
+    ],
+    ExplicitCategory.CONSTRAINT: [
+        # 业务硬边界：只做/不做/必须/一律。
+        #
+        # 主语常常省略（「只接二手房翻新」「装修只用立邦漆」），不能要求「我」
+        # 前缀——2026-12-01 实测这两种最典型的约束表达在带前缀时全部漏检。
+        (re.compile(r"[只仅](?:接|做|用|收|卖|提供|接受|认|要)"), ExplicitPolarity.NEUTRAL),
+        # 「我从不接清包」——宾语五花八门，动词后不限定字表，用「接+任意宾语」。
+        (re.compile(r"(?:一概|一律|绝对|从来|压根|根本)(?:不|没)(?:接|做|用|收|卖|考虑)"), ExplicitPolarity.NEGATIVE),
+        (re.compile(r"我(?:从不|从来不|绝不|绝不)(?:接|做|用|收|卖)"), ExplicitPolarity.NEGATIVE),
+        (re.compile(r"(?:必须|务必|只能|一定要|硬性要求)(?:用|走|按|通过|是)"), ExplicitPolarity.NEUTRAL),
+        # 「别的一概不用」「其他一律不做」这类后置强调
+        (re.compile(r"(?:别的|其他|其它|剩下的)(?:一概|一律|都)?(?:不|没)(?:用|要|接|做)"), ExplicitPolarity.NEGATIVE),
+    ],
+    ExplicitCategory.RELATIONSHIP: [
+        # 下属/团队
+        (re.compile(r"我(?:手下|团队|公司|店里|工地)(?:有|带|管|雇)"), ExplicitPolarity.NEUTRAL),
+        (re.compile(r"我(?:手下带|带着|管着).{0,6}(?:个|人|号)"), ExplicitPolarity.NEUTRAL),
+        # 家人/亲友
+        (re.compile(r"我(?:老婆|老公|爱人|媳妇|丈夫|妻子|爸|妈|父亲|母亲|儿子|女儿|孩子|哥|姐|弟|妹)"), ExplicitPolarity.NEUTRAL),
+        # 客户/合作方
+        (re.compile(r"我(?:的)?(?:客户|客人|合作方|供应商|甲方|乙方)(?:主要|大多|都|一般)?"), ExplicitPolarity.NEUTRAL),
+    ],
     ExplicitCategory.PREFERENCE: [
         # 正向偏好
         # 允许「我」与谓词之间插入程度副词（2026-12-01 实测漏检）：
@@ -98,7 +143,28 @@ _EXPLICIT_PATTERNS: dict[ExplicitCategory, list[tuple[re.Pattern, ExplicitPolari
         (re.compile(r"我(?:是|叫|名为|名叫|身为|作为)"), ExplicitPolarity.NEUTRAL),
         # 2026-12-01 实测漏检：「我姓李」「我做装修的」「我干装修的」——
         # 中文自我介绍最常用的三种句式，原正则一个都没覆盖。
-        (re.compile(r"我(?:姓|做|干|搞|从事|经营|开)(?:着|的)?[一-鿿]"), ExplicitPolarity.NEUTRAL),
+        #
+        # ⚠️ 但这三个动词极易**误吞关系/约束表达**（2026-12-01 生产实测）：
+        #   「我手下带七个人」  → 被「我带」吞成 identity（应 relationship）
+        #   「我的客户主要是…」→ 被「我做」…实际是「客户」被后续规则抢
+        #   「我只接二手房翻新」→ identity（应 constraint）
+        # 原正则 `我(?:姓|做|干|搞|从事|经营|开)(?:着|的)?[一-鿿]` 的
+        # `[一-鿿]` 匹配任意汉字，等于「我+动词+任何字」全中。
+        #
+        # 修法：动词后必须紧跟**行业/职业词**，并显式排除关系语义
+        # （带/管/有/的客户/的团队/的兄弟/的伙计）。
+        (re.compile(
+            r"我(?:姓)[一-鿿]"
+            # 「我在杭州开面馆」「我经营一家店」——地点/量词可插在动词与行业词之间
+            r"|我(?:在|于).{0,8}?(?:开|做|干|搞|经营)"
+            r".{0,4}?(?:装修|家装|设计|工程|施工|销售|餐饮|面馆|店|铺|厂|批发|贸易|"
+            r"软件|开发|编程|运营|财务|会计|教育|培训|房产|中介|物流|运输)"
+            r"|我(?:做|干|搞|从事|经营|开)"
+            r"(?!活|完|好|过|了|嘛|吧|啊|错|对|成)"
+            r"(?:装修|家装|设计|工程|施工|销售|餐饮|面馆|店|铺|厂|批发|贸易|"
+            r"软件|开发|编程|运营|财务|会计|教育|培训|律师|医生|护士|司机|保安|"
+            r"房产|中介|物流|运输|[一-鿿]{0,3}行业|[一-鿿]{0,3}这行)"
+        ), ExplicitPolarity.NEUTRAL),
         (re.compile(r"我(?:的身份|职业|角色|岗位|职位|工作|专业|籍贯|性别)(?:是|为)"), ExplicitPolarity.NEUTRAL),
     ],
     ExplicitCategory.AVERSION: [
@@ -106,8 +172,9 @@ _EXPLICIT_PATTERNS: dict[ExplicitCategory, list[tuple[re.Pattern, ExplicitPolari
         (re.compile(r"我(?:讨厌|厌恶|憎恶|痛恨|反感|嫌弃|受不了|看不惯|嫌|厌烦)"), ExplicitPolarity.NEGATIVE),
         # 恐惧
         (re.compile(r"我(?:害怕|恐惧|畏惧|惧怕|怕|胆怯|忌惮|发怵)"), ExplicitPolarity.NEGATIVE),
-        # 生理排斥
-        (re.compile(r"我(?:对|对).{0,10}(?:过敏|不适|反胃|恶心|起疹)"), ExplicitPolarity.NEGATIVE),
+        # 注：「我对 X 过敏」已上移到 HEALTH（2026-12-01）——过敏是身体事实，
+        # 影响的是安全决策（推荐食物/材料），不是喜恶。留在这里会让健康记忆
+        # 被归进「厌恶」分组，模型据此认为「用户不喜欢花粉」而非「接触会出事」。
         # 厌恶变体（"现在看到菠萝就舌头发麻"类表达）
         (re.compile(r"我(?:现在|现在).{0,5}(?:看到|听到|闻到|吃到|想到).{0,10}(?:就|会|都)(?:麻|吐|烦|腻|反胃|不舒服)"), ExplicitPolarity.NEGATIVE),
     ],
@@ -231,7 +298,7 @@ class ExplicitStatementDetector:
                 return self._build_not_explicit(event, reason=skip_reason)
 
         # ===== 正则预筛：结果只作为 hint =====
-        regex_hits = self._regex_prescan(event.content)
+        regex_hits = self._regex_prescan(self._user_statement(event))
         hint_category = regex_hits[0][0] if regex_hits else None
         if hint_category is not None:
             MetricsCollector.record_explicit_detection(
@@ -254,6 +321,47 @@ class ExplicitStatementDetector:
             )
         return self._build_not_explicit(event, reason="正则未命中且 LLM 不可用")
 
+    @staticmethod
+    def _user_statement(event: MemoryEvent) -> str:
+        """**只取用户原话**，剥掉助手回复（分类判定的唯一权威输入）。
+
+        ## 为什么必须剥（2026-12-01 生产实测缺陷）
+
+        `event.content` 的形态是 ``"User: {query}\\nAssistant: {ai_response}"``。
+        直接拿它做分类，助手回复里的内容会**污染判定**：
+
+        ```
+        User: 我的客户主要是二手房业主
+        Assistant: 记下了。现在这轮对话里我记着四条：慢性胃炎忌辣忌油；
+                   芒果过敏，一吃就起疹子；七个人在城东…
+        ```
+
+        → 检测器看到 5 件事，按最显著的判成 `relationship`，
+          该条记忆的 explicit_category 变成 relationship，
+          但摘要里同时含 health/preference 内容 → 分类与内容错配。
+
+        同一段文字也会被摘要 LLM 误当「本轮用户说的」提炼进去（助手复述的旧内容
+        被重复写入新记忆）。
+
+        ## 取法顺序（宽松降级，绝不返回空导致全漏）
+
+        1. `metadata["query"]`（调用方显式转交的用户原话，最准）；
+        2. content 里的 `User:` / `用户：` 段落（剥掉 Assistant 之后的部分）；
+        3. 整体 content（无结构可切时的兜底，宁可多留也不漏）。
+        """
+        query = str((getattr(event, "metadata", None) or {}).get("query") or "").strip()
+        if query:
+            return query
+        raw = str(getattr(event, "content", None) or "")
+        for user_marker, assistant_marker in (
+            ("User:", "Assistant:"),
+            ("用户：", "助手："),
+        ):
+            if user_marker in raw:
+                head = raw.split(assistant_marker, 1)[0] if assistant_marker in raw else raw
+                return head.replace(user_marker, "", 1).strip()
+        return raw
+
     # ----------------------------------------------------------
     # 第 1 层：排除式预筛
     # ----------------------------------------------------------
@@ -270,7 +378,7 @@ class ExplicitStatementDetector:
         - `external_fact_query`：纯外部事实查询（「今天天气」「多少钱」）
         - `too_short`：去掉标点后不足 4 字（「嗯」「好」）
         """
-        text = str(getattr(event, "content", "") or "").strip()
+        text = ExplicitStatementDetector._user_statement(event).strip()
         if not text:
             return "empty"
 
@@ -435,7 +543,9 @@ class ExplicitStatementDetector:
                 if hint_category is not None
                 else "（正则未命中，请独立判断；不要因为没给候选就默认判非陈述）"
             ),
-            event_content=event.content,
+            # 只把**用户原话**给 LLM（2026-12-01）：带上助手回复会让 LLM
+            # 把助手复述的旧事实也当成「用户这轮说的」，判出与内容不匹配的类别。
+            event_content=self._user_statement(event),
             recent_context=recent_context,
         )
 

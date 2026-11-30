@@ -860,8 +860,20 @@ class MemoryWriteService:
             anchors = {**empty_anchors, **(anchors or {})}
         return summary, list(entities), list(relations), anchors
 
+    # 会被升级为画像 memory_type 的分类。
+    #
+    # **与 `encoding_policy._PROFILE_EXPLICIT_CATEGORIES` 必须同源**——后者决定
+    # 「哪些类型值得走 FULL」，这里决定「哪些类型会被升级」。分裂会导致
+    # 「升级了但没数据」或「有数据但没升级」。守卫见
+    # `test_memory_encoding_policy.py::test_profile_categories_matches_write_service`。
+    #
+    # 2026-12-01 补 health/relationship/constraint：这三类同样是「关于这个人」的
+    # 稳定事实，且比偏好更关键（记错健康/约束会直接造成伤害或事故）。
     _PROFILE_TYPES = frozenset(
-        {"preference", "habit", "identity", "goal", "aversion", "capability"}
+        {
+            "preference", "habit", "identity", "goal", "aversion", "capability",
+            "health", "relationship", "constraint",
+        }
     )
 
     def _upgrade_to_profile_type(

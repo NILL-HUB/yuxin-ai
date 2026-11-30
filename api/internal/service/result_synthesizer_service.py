@@ -51,8 +51,19 @@ class SystemRulePriorityResolver:
         KnowledgeScope.USER_MEMORY.value,
         KnowledgeScope.USER_CONTENT.value,
     }
-    # 事实性记忆类型：不视为偏好，不参与规则冲突检测
-    FACTUAL_MEMORY_TYPES = {"secret", "event", "project"}
+    # 参与规则冲突检测的「会约束行为」的记忆类型。
+    #
+    # 为什么 health/constraint 必须在列：系统若给出与「胃炎忌辣」「只用立邦漆」
+    # 相冲突的建议，就是**实质性错误**——比上下文不合口味严重得多。
+    # relationship/identity/capability 同样刻画「这个人能/不能做什么」，一并纳入。
+    #
+    # 2026-12-01 删除了并列的 `FACTUAL_MEMORY_TYPES`（{"secret","event","project"}）：
+    # 它此前定义了却从未被引用（真正执行的是 `if memory_type == "preference"`），
+    # 属于「声明一套、执行另一套」的死常量。白名单已完整表达语义（不在列即事实）。
+    PREFERENCE_LIKE_MEMORY_TYPES = {
+        "preference", "aversion", "habit", "identity", "goal", "capability",
+        "health", "relationship", "constraint", "meta_instruction",
+    }
 
     def resolve(self, retrieval_context: list[dict] | None) -> dict:
         """将检索上下文按作用域分类为系统规则区与用户偏好区，并构建 prompt 区段。
@@ -92,11 +103,13 @@ class SystemRulePriorityResolver:
                 # system/tenant/project 作用域视为系统规则
                 system_rules.append(item)
             elif scope == KnowledgeScope.USER_MEMORY.value:
-                # user_memory 通过 memory_type 区分事实性记忆与偏好
-                if memory_type == "preference":
+                # user_memory 通过 memory_type 区分「会约束行为的」与「纯事实的」。
+                # 用白名单而非 `== "preference"`：后者会让 health/constraint 等
+                # 静默落进 neutral_facts，与「胃炎忌辣」冲突的建议不被检出。
+                if memory_type in self.PREFERENCE_LIKE_MEMORY_TYPES:
                     user_preferences.append(item)
                 else:
-                    # secret/event/project 类记忆为事实性，不参与规则冲突
+                    # secret/event/project 等纯事实记忆不参与规则冲突
                     neutral_facts.append(item)
             elif scope in self.USER_PREFERENCE_SCOPES:
                 # user_content 视为软性参考

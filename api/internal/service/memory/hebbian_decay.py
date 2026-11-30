@@ -37,19 +37,32 @@ from internal.model.memory_models import ExplicitCategory, MemoryEdge, StorageTi
 logger = logging.getLogger(__name__)
 
 
-# 衰减豁免系数映射表
-_DECAY_EXEMPTION_MAP: dict[str, float] = {
-    # 强豁免：近不遗忘
+# =========================================================
+# 类别衰减豁免系数（**唯一权威**）
+# =========================================================
+#
+# `retention_policy.CATEGORY_EXEMPTION` 直接引用本表——此前是两份各自维护的
+# 字面量，注释写着「共用同一张表」实际却各写一套，新增分类时必漏一处
+# （典型的「口径漂移」）。现在只有这一份，改这里即全链路生效。
+DECAY_EXEMPTION_BY_CATEGORY: dict[str, float] = {
+    # 强豁免：近乎不遗忘。记错会直接造成伤害或事故（健康/约束），
+    # 或构成对这个人最基本的认知（偏好/身份/厌恶）。
     ExplicitCategory.PREFERENCE.value: 0.1,
     ExplicitCategory.IDENTITY.value: 0.1,
     ExplicitCategory.AVERSION.value: 0.1,
-    # 中等豁免：缓慢遗忘
+    ExplicitCategory.HEALTH.value: 0.1,
+    ExplicitCategory.CONSTRAINT.value: 0.1,
+    # 中等豁免：缓慢遗忘（会变，但变化前的版本仍有参考价值）
     ExplicitCategory.HABIT.value: 0.5,
     ExplicitCategory.GOAL.value: 0.5,
     ExplicitCategory.CAPABILITY.value: 0.5,
-    # 不豁免：按原速率
+    ExplicitCategory.RELATIONSHIP.value: 0.5,
+    # 不豁免：按原速率（指令类过时应尽快淡出）
     ExplicitCategory.META_INSTRUCTION.value: 1.0,
 }
+
+# 兼容旧名指向同一对象（不是第二份实现）
+_DECAY_EXEMPTION_MAP = DECAY_EXEMPTION_BY_CATEGORY
 
 # tier 强弱序：一个节点有多条入射边时取最强的那条（hot > warm > cold）。
 TIER_RANK: dict[str, int] = {"hot": 2, "warm": 1, "cold": 0}

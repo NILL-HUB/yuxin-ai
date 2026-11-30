@@ -22,17 +22,14 @@ from typing import Optional
 
 from internal.config.memory_settings import settings
 from internal.model.memory_models import ExplicitCategory, StorageTier
+from internal.service.memory.hebbian_decay import DECAY_EXEMPTION_BY_CATEGORY
 
-# 类别豁免：与 HebbianDecay 共用同一张表（避免两处口径漂移）。
-CATEGORY_EXEMPTION: dict[str, float] = {
-    ExplicitCategory.PREFERENCE.value: 0.1,
-    ExplicitCategory.IDENTITY.value: 0.1,
-    ExplicitCategory.AVERSION.value: 0.1,
-    ExplicitCategory.HABIT.value: 0.5,
-    ExplicitCategory.GOAL.value: 0.5,
-    ExplicitCategory.CAPABILITY.value: 0.5,
-    ExplicitCategory.META_INSTRUCTION.value: 1.0,
-}
+# 类别豁免：**直接引用** HebbianDecay 的权威表，不再自己写一份。
+#
+# 历史缺陷（2026-12-01 发现）：此处曾独立写了一份相同内容、注释却声称
+# 「与 HebbianDecay 共用同一张表」——新增分类时必然只改一处，导致
+# 「衰减豁免了但保留策略没豁免」（或反之），行为取决于走哪条路径。
+CATEGORY_EXEMPTION: dict[str, float] = DECAY_EXEMPTION_BY_CATEGORY
 
 PERMANENT_RETENTIONS = {"permanent"}
 MILESTONE_IMPORTANCE = "milestone"
