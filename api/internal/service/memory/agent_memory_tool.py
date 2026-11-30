@@ -40,13 +40,88 @@ class MemoryAddInput(BaseModel):
 
     content: str = Field(description="要记录的记忆内容（如用户偏好、习惯、重要事实、账号/密码等机密信息）")
     memory_type: str = Field(
-        default="preference",
+        # 默认 "auto"：交给系统统一分类（三层漏斗），**不要**让 Agent 自己猜。
+        #
+        # 2026-12-01 生产实测缺陷：默认值曾是 "preference"，Agent 于是把
+        # 「腰椎有伤，医生不让搬重物」写成 preference、「手下带六个人」写成
+        # identity——**完全绕过显式陈述检测器**，健康/关系/约束三类永远写不进去。
+        # 对话自动写入走三层漏斗（LLM 判 0.95+ 准确），而 Agent 手工写却各自猜，
+        # 同一件事两条写入路径给出不同分类，是典型的「双权威入口」。
+        default="auto",
         description=(
-            "记忆类型：preference(偏好)/habit(习惯)/identity(身份)/"
-            "goal(目标)/capability(能力)/episode(事件)/secret(机密：密码、验证码、"
-            "邮箱、手机号、密钥等；写入即加密，读取需用户授权)"
+            "记忆类型。**一般留空(auto)即可**——系统会用显式陈述检测器自动判定类别\n"
+            "(preference/habit/identity/aversion/goal/capability/health/relationship/constraint)。\n"
+            "只有以下情况才需要显式指定：\n"
+            "- secret：密码/验证码/密钥/账号（写入即加密，读取需授权）\n"
+            "- episode：纯事件记录（不是关于用户的稳定事实）\n"
+            "- 其他 9 类：仅当你确信自动判定会错时指定"
         ),
     )
+
+
+def _resolve_memory_type(content: str, requested: str) -> str:
+    """把 ``memory_add`` 的类型解析为最终值（**单一权威**：复用检测器）。
+
+    ## 为什么必须复用（2026-12-01 生产实测）
+
+    Agent 手工写记忆曾完全绕过 `ExplicitStatementDetector`：
+    工具默认 `memory_type="preference"`，Agent 看到「腰椎有伤」就传
+    `identity`、「只接城西」也传 `identity`——健康与约束三类从未被写入。
+    而对话自动写入同一条内容会被判 `health`(0.97)/`constraint`(0.95)。
+
+    **同一件事两条写入路径给不同分类**，正是「双权威入口」的典型症状。
+
+    ## 解析规则
+
+    1. 显式 `secret`/`episode`：直接采用（机密加密与事件记录是工具特有语义，
+       检测器不覆盖）；
+    2. `auto` 或空：调检测器判定；检测器判非陈述/失败时退回 `preference`；
+    3. 其他显式画像类型：**仍然调检测器交叉验证**，若检测器给出高置信度
+       （≥0.85）且与 Agent 指定不同，采用检测器的——Agent 对自己写入内容的
+       判断不如专用检测器可靠（实测 Agent 常把所有事实写成 identity）。
+    """
+    value = str(requested or "").strip().lower()
+    # 工具特有语义：不经检测器
+    if value in {"secret", "episode"}:
+        return value
+
+    try:
+        from internal.model.memory_models import MemoryEvent
+        from internal.service.memory.explicit_detector import ExplicitStatementDetector
+
+        detector = ExplicitStatementDetector()
+        # user_id 用占位的合法 UUID：检测器与 MetricsCollector 会读它，
+        # 传 "tool" 这类非 UUID 会在下游解析失败（2026-12-01 实测：
+        # 直接传 "tool" 时整条判定在异常里静默降级，退回了 Agent 的原始猜测）。
+        result = detector.detect(
+            MemoryEvent(
+                user_id=_PLACEHOLDER_USER_ID,
+                content=content,
+                metadata={"query": content},
+            )
+        )
+        detected = getattr(getattr(result, "category", None), "value", None)
+        if result.is_explicit and detected and float(result.confidence or 0) >= 0.85:
+            # 检测器高置信度 → 采用（覆盖 Agent 的手工指定）
+            if detected != value:
+                logger.info(
+                    "_resolve_memory_type: 覆盖 Agent 指定 %s → %s（content=%s）",
+                    value or "auto",
+                    detected,
+                    content[:24],
+                )
+            return detected
+    except Exception:
+        logger.warning("_resolve_memory_type: 检测器不可用，回退请求值", exc_info=True)
+
+    if value and value != "auto":
+        return value
+    return "preference"
+
+
+# 检测器需要合法 UUID（下游会做 owner 解析），这里是占位值——
+# 分类判定与主体无关，只需通过校验。
+_PLACEHOLDER_USER_ID = "00000000-0000-0000-0000-000000000000"
 
 
 class MemoryReplaceInput(BaseModel):
@@ -55,8 +130,8 @@ class MemoryReplaceInput(BaseModel):
     old_memory_id: str = Field(description="要替换的旧记忆 ID")
     new_content: str = Field(description="替换后的新记忆内容")
     memory_type: str = Field(
-        default="preference",
-        description="新记忆的类型（同 memory_add 的 memory_type）",
+        default="auto",
+        description="新记忆的类型（同 memory_add 的 memory_type，一般留空 auto 由系统判定）",
     )
 
 
@@ -174,7 +249,7 @@ class MemoryAddTool(BaseTool):
     conversation_id: str = ""
     message_id: str = ""
 
-    def _run(self, content: str, memory_type: str = "preference", **kwargs: Any) -> str:
+    def _run(self, content: str, memory_type: str = "auto", **kwargs: Any) -> str:
         if self.flask_app is None:
             return "记忆写入不可用：缺少应用上下文"
 
@@ -182,6 +257,19 @@ class MemoryAddTool(BaseTool):
             # 配额检查
             if not _check_quota(self.account_id):
                 return "已达本会话记忆写入上限，请下次对话再记录"
+
+            # 统一分类（单一权威）：Agent 手工指定的类型只作参考，
+            # 以显式陈述检测器的高置信度结果为准（2026-12-01 修复）。
+            resolved_type = _resolve_memory_type(content, memory_type)
+            # INFO 级必现日志：分类结论与来源是排查「这条记忆为什么是 identity」
+            # 的第一手依据（此前只写 DB metadata，无法区分「工具没被调用」与
+            # 「解析失败」两种截然不同的原因）。
+            logger.info(
+                "memory_add 分类: requested=%s → resolved=%s content=%s",
+                str(memory_type or "auto"),
+                resolved_type,
+                content[:26],
+            )
 
             try:
                 from app.http.app import injector
@@ -192,7 +280,17 @@ class MemoryAddTool(BaseTool):
                 memory_id = writer.write_agent_curated(
                     owner_key=MemoryOwnerKey.for_user(self.account_id),
                     content=content,
-                    memory_type=memory_type,
+                    memory_type=resolved_type,
+                    # 落库解析痕迹：`requested_type`（Agent 传的原值）与
+                    # `type_resolved_by`（谁定的最终类型）让「分类为什么是这样」
+                    # 可追溯，不必再从日志反推（2026-12-01 可观测性要求）。
+                    metadata={
+                        "requested_type": str(memory_type or "auto"),
+                        "type_resolved_by": (
+                            "detector" if resolved_type != str(memory_type or "").strip().lower()
+                            else "agent"
+                        ),
+                    },
                 )
                 if memory_id:
                     # 标记本轮已策展：系统记忆写路径看到后跳过同轮 episode，
@@ -218,7 +316,7 @@ class MemoryAddTool(BaseTool):
                 logger.warning("MemoryAddTool._run: 失败", exc_info=True)
                 return "记忆写入失败"
 
-    async def _arun(self, content: str, memory_type: str = "preference", **kwargs: Any) -> str:
+    async def _arun(self, content: str, memory_type: str = "auto", **kwargs: Any) -> str:
         return self._run(content, memory_type, **kwargs)
 
 
@@ -238,7 +336,7 @@ class MemoryReplaceTool(BaseTool):
     flask_app: Any = None
     account_id: Any = None
 
-    def _run(self, old_memory_id: str, new_content: str, memory_type: str = "preference", **kwargs: Any) -> str:
+    def _run(self, old_memory_id: str, new_content: str, memory_type: str = "auto", **kwargs: Any) -> str:
         if self.flask_app is None:
             return "记忆替换不可用：缺少应用上下文"
 
@@ -247,6 +345,9 @@ class MemoryReplaceTool(BaseTool):
                 from app.http.app import injector
                 from internal.entity.memory_owner_entity import MemoryOwnerKey
                 from internal.service.memory.ledger_writer import LedgerWriter
+
+                # 与 memory_add 同源：分类判定统一走检测器（2026-12-01）
+                resolved_type = _resolve_memory_type(new_content, memory_type)
 
                 writer = injector.get(LedgerWriter)
                 owner_key = MemoryOwnerKey.for_user(self.account_id)
@@ -264,8 +365,11 @@ class MemoryReplaceTool(BaseTool):
                 new_id = writer.write_agent_curated(
                     owner_key=owner_key,
                     content=new_content,
-                    memory_type=memory_type,
-                    metadata={"replaces": old_memory_id},
+                    memory_type=resolved_type,
+                    metadata={
+                        "replaces": old_memory_id,
+                        "requested_type": str(memory_type or "auto"),
+                    },
                 )
                 if new_id:
                     return f"记忆已替换（新 ID: {new_id}，旧 ID: {old_memory_id}）"
@@ -274,7 +378,7 @@ class MemoryReplaceTool(BaseTool):
                 logger.warning("MemoryReplaceTool._run: 失败", exc_info=True)
                 return "记忆替换失败"
 
-    async def _arun(self, old_memory_id: str, new_content: str, memory_type: str = "preference", **kwargs: Any) -> str:
+    async def _arun(self, old_memory_id: str, new_content: str, memory_type: str = "auto", **kwargs: Any) -> str:
         return self._run(old_memory_id, new_content, memory_type, **kwargs)
 
 
