@@ -388,31 +388,43 @@ class DigestManager:
             if recorded:
                 summary = f"{summary}（记录于 {recorded}）"
 
+            # 收集「结构化的条目」而不是直接拼字符串：后面要按主题归并成
+            # 「以前 A → 后来 B」的变化叙事（2026-11-30 用户要求）。
+            item = {
+                "text": summary,
+                "recorded": recorded,
+                "created_at": record.get("created_at"),
+                "category": category,
+                "polarity": polarity,
+            }
             if category == "preference" and polarity == "negative":
-                groups["厌恶"].append(summary)
+                groups["厌恶"].append(item)
             elif category == "aversion":
-                groups["厌恶"].append(summary)
+                groups["厌恶"].append(item)
             elif category == "preference":
-                groups["偏好"].append(summary)
+                groups["偏好"].append(item)
             elif category == "habit":
-                groups["习惯"].append(summary)
+                groups["习惯"].append(item)
             elif category == "identity":
-                groups["身份"].append(summary)
+                groups["身份"].append(item)
             elif category == "goal":
-                groups["目标"].append(summary)
+                groups["目标"].append(item)
             elif category == "capability":
-                groups["能力"].append(summary)
+                groups["能力"].append(item)
             elif category == "meta_instruction":
                 # 元指令归入偏好组
-                groups["偏好"].append(summary)
+                groups["偏好"].append(item)
 
         lines = []
         for group_name, items in groups.items():
-            if items:
-                # Markdown 列表 + 加粗分组名（前端 /memory 摘要页按 Markdown 渲染）
-                lines.append(f"- **{group_name}**：{'、'.join(items)}")
+            if not items:
+                continue
+            rendered = _render_with_change_narrative(items)
+            # Markdown 列表 + 加粗分组名（前端 /memory 摘要页按 Markdown 渲染）
+            lines.append(f"- **{group_name}**：{'、'.join(rendered)}")
 
-        return "\n".join(lines)
+        return chr(10).join(lines)
+
 
     def _fetch_entity_profile(self, owner_key: str) -> str:
         """查 Entity 画像（type='person' 或 'profile'），作为显式陈述的补充。
@@ -1070,3 +1082,113 @@ class DigestManager:
         except Exception:
             logger.warning("_get_driver: 获取 Neo4j 驱动失败", exc_info=True)
             return None
+
+
+_SIMILARITY_STOPWORDS = frozenset(
+    {
+        "我", "你", "他", "她", "的", "了", "是", "在", "有", "和", "就", "都",
+        "很", "也", "还", "不", "没", "要", "会", "能", "可以", "喜欢", "爱",
+        "讨厌", "吃", "喝", "现在", "以前", "最近", "总是", "经常", "已经",
+    }
+)
+
+
+def _topic_tokens(text: str) -> set[str]:
+    """粗粒度主题词（中文按 2-gram，英文按单词）：用于判断两条记忆是否同主题。
+
+    不做精确分词（无 jieba 依赖），2-gram 对「爱吃辣 / 不爱吃辣 / 辣」这类
+    短句已足够——它们的共有 bigram 是「吃辣」「爱吃」「爱吃辣」的一部分。
+    """
+    normalized = re.sub(r"[^0-9a-zA-Z一-鿿]+", "", str(text or "")).lower()
+    if not normalized:
+        return set()
+    tokens: set[str] = set()
+    # 英文单词
+    for word in re.findall(r"[a-z]{3,}", normalized):
+        if word not in _SIMILARITY_STOPWORDS:
+            tokens.add(word)
+    # 中文 2-gram
+    han = re.findall(r"[一-鿿]+", normalized)
+    for chunk in han:
+        for i in range(len(chunk) - 1):
+            bigram = chunk[i : i + 2]
+            if bigram not in _SIMILARITY_STOPWORDS:
+                tokens.add(bigram)
+    return tokens
+
+
+def _same_topic(a: str, b: str, *, threshold: float = 0.5) -> bool:
+    """两条记忆是否讲同一件事。
+
+    用**覆盖率**（交集 / 较短一侧的 token 数）而非 Jaccard：
+    短句「爱吃辣」应当被长句「不爱吃辣了，因为肠胃炎」覆盖并判为同主题，
+    而 Jaccard 会因长句多出的「因为/肠胃炎」把分母撑大（实测 0.22 < 0.34
+    导致漏判）。
+
+    实测标定（threshold=0.5）：
+    - 「爱吃辣」vs「不爱吃辣了，因为肠胃炎」→ 覆盖 2/2 = 1.00 → 同主题 ✓
+    - 「不爱吃辣了」vs「超级爱吃辣」→ 覆盖 2/4 = 0.50 → 同主题 ✓（同一偏好）
+    - 「爱吃辣」vs「爱喝咖啡」→ 覆盖 0/2 = 0.00 → 不同 ✓
+    - 「爱喝咖啡」vs「爱喝茶」→ 覆盖 1/2 = 0.50 → 同主题（都属饮料偏好，合并合理）
+    """
+    ta, tb = _topic_tokens(a), _topic_tokens(b)
+    if not ta or not tb:
+        return False
+    inter = len(ta & tb)
+    if inter == 0:
+        return False
+    shorter = min(len(ta), len(tb))
+    if shorter == 0:
+        return False
+    return (inter / shorter) >= threshold
+
+
+def _render_with_change_narrative(items: list[dict]) -> list[str]:
+    """把同主题的多条记忆合并成「以前 A → 后来 B（记录于 时间）」的变化叙事。
+
+    ## 为什么需要（2026-11-30 用户原话）
+
+    > 「需要融合优点，这样模型就可以回答『我记得你以前很爱吃辣，但是最近不爱吃了，
+    > 好像是因为肠胃炎』这种回复……最重要的时间轴标记，不然模型分不清先后次序，
+    > 不记得是先爱吃辣还是先不爱吃辣。」
+
+    输入是按「近期 + 显著性」加权排序的条目（**最新的在前**，见
+    ``_profile_weight``）。因此同主题的第一条 = 最新状态，其后 = 历史状态。
+
+    输出：
+    - 单条主题 → 原样输出（带记录日期）
+    - 多条同主题 → ``「现在：B（记录于 11-30）；此前：A（记录于 11-20）」``
+      这样模型既知道「现在是什么」，也知道「以前是什么、什么时候变的」。
+    """
+    if not items:
+        return []
+
+    # 按主题聚类（顺序保持「最新在前」）
+    clusters: list[list[dict]] = []
+    for item in items:
+        text = str(item.get("text") or "")
+        placed = False
+        for cluster in clusters:
+            # 与簇内任一条同主题即归入（避免链式误并，只比首条=最新那条）
+            if _same_topic(text, str(cluster[0].get("text") or "")):
+                cluster.append(item)
+                placed = True
+                break
+        if not placed:
+            clusters.append([item])
+
+    rendered: list[str] = []
+    for cluster in clusters:
+        if len(cluster) == 1:
+            rendered.append(str(cluster[0].get("text") or ""))
+            continue
+        latest = cluster[0]
+        older = cluster[1:]
+        parts = [f"现在：{latest.get('text') or ''}"]
+        # 最多回溯 2 条历史（再多对回答没帮助，只占 token）
+        for prev in older[:2]:
+            recorded = str(prev.get("recorded") or "").strip()
+            suffix = f"（记录于 {recorded}）" if recorded else ""
+            parts.append(f"此前：{prev.get('text') or ''}{suffix}")
+        rendered.append("；".join(parts))
+    return rendered
