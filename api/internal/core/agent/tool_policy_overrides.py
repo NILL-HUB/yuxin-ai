@@ -37,23 +37,53 @@ def _load_from_db() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]
     from internal.extension.database_extension import db
     from internal.model.tool_governance_entity import ToolGovernancePolicy
 
-    query = db.session.query(ToolGovernancePolicy).filter(
-        (ToolGovernancePolicy.execution_mode.isnot(None))
-        | (ToolGovernancePolicy.timeout_kind.isnot(None))
-        | (ToolGovernancePolicy.timeout_ms.isnot(None))
-        | (ToolGovernancePolicy.cancellation_supported.isnot(None))
-        | (ToolGovernancePolicy.max_concurrency.isnot(None))
-    )
-    by_name: dict[str, dict[str, Any]] = {}
-    by_id: dict[str, dict[str, Any]] = {}
-    for row in query.all():
-        entry = _serialize_overrides(row)
-        if any(value is not None for value in entry.values()):
-            by_id[str(row.tool_id)] = entry
-            name = str(row.tool_name or "").strip()
-            if name:
-                by_name[name] = entry
-    return by_name, by_id
+    try:
+        query = db.session.query(ToolGovernancePolicy).filter(
+            (ToolGovernancePolicy.execution_mode.isnot(None))
+            | (ToolGovernancePolicy.timeout_kind.isnot(None))
+            | (ToolGovernancePolicy.timeout_ms.isnot(None))
+            | (ToolGovernancePolicy.cancellation_supported.isnot(None))
+            | (ToolGovernancePolicy.max_concurrency.isnot(None))
+        )
+        by_name: dict[str, dict[str, Any]] = {}
+        by_id: dict[str, dict[str, Any]] = {}
+        for row in query.all():
+            entry = _serialize_overrides(row)
+            if any(value is not None for value in entry.values()):
+                by_id[str(row.tool_id)] = entry
+                name = str(row.tool_name or "").strip()
+                if name:
+                    by_name[name] = entry
+        return by_name, by_id
+    finally:
+        # 读路径必须收尾隐式事务（SQLAlchemy autobegin：SELECT 即 BEGIN）。
+        # 不收尾则连接停在 `idle in transaction`，生产实测（2026-11-30）：
+        # 3 个连接悬在此查询上最长 82 分钟，与 global_control_config 同源。
+        # 有 pending 写时不动事务（可能被会话流程中间调用），交给调用方。
+        _end_read_transaction()
+
+
+def _end_read_transaction() -> None:
+    """纯读场景结束隐式事务；有未提交写时不动（避免回滚别人的业务写）。"""
+    from internal.extension.database_extension import db
+
+    session = getattr(db, "session", None)
+    rollback = getattr(session, "rollback", None)
+    if not callable(rollback):
+        return
+    try:
+        has_pending_writes = any(
+            bool(getattr(session, attr, None))
+            for attr in ("new", "dirty", "deleted")
+        )
+    except Exception:
+        return
+    if has_pending_writes:
+        return
+    try:
+        rollback()
+    except Exception:
+        logger.debug("结束工具契约读事务失败（忽略）", exc_info=True)
 
 
 def get_tool_policy_overrides(tool_name: str) -> dict[str, Any] | None:

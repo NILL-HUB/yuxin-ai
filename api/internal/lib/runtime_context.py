@@ -115,6 +115,13 @@ def _exit_scope() -> None:
     「由本作用域创建」的判定很关键：若调用方（如 HTTP 请求线程、Celery 任务）
     在外层已经持有 session，说明生命周期由调用方负责，我们贸然 ``remove()``
     会回滚其尚未提交的事务，制造静默写丢失。
+
+    ⚠️ 但「不归还 session」不等于「什么都不做」：内层只读查询（SELECT）会让
+    SQLAlchemy autobegin 开启事务；若谁都不收尾，连接就停在
+    ``idle in transaction``。生产实测（2026-11-30）：Celery 侧 13 个连接
+    悬挂最长 73 分钟，把连接池与表锁占死（迁移的 ALTER TABLE 因此卡住）。
+    因此 pre_existing 场景下**只收尾空事务**（无 pending 写时 rollback），
+    绝不 remove、绝不动有 pending 写的事务。
     """
     depth = _scope_depth() - 1
     _thread_state.depth = max(depth, 0)
@@ -122,11 +129,41 @@ def _exit_scope() -> None:
         return
     pre_existing = getattr(_thread_state, "pre_existing", None)
     _thread_state.pre_existing = None
-    # pre_existing 为 True → 调用方原有 session，归还责任不归我们。
-    # pre_existing 为 None → 无法判定（替身/未初始化），沿用保守的归还行为。
+    # pre_existing 为 True → 调用方原有 session，归还责任不归我们；
+    # 但空读事务仍要收尾（否则 idle in transaction 累积）。
     if pre_existing is True:
+        _end_idle_read_transaction()
         return
+    # pre_existing 为 None → 无法判定（替身/未初始化），沿用保守的归还行为。
     _release_session()
+
+
+def _end_idle_read_transaction() -> None:
+    """收尾「只有读、没有写」的隐式事务；有 pending 写时不动。
+
+    安全边界（宁可漏收，不可错回滚）：
+    - ``session.new / dirty / deleted`` 任一非空 → 有未提交业务写，**什么都不做**；
+    - 无法判定（替身/异常）→ **什么都不做**；
+    - 仅当三者皆空时 rollback，丢弃这个由 SELECT 开启的空事务。
+    """
+    try:
+        from internal.extension.database_extension import db
+
+        session = getattr(db, "session", None)
+        rollback = getattr(session, "rollback", None)
+        if not callable(rollback):
+            return
+        try:
+            if any(
+                bool(getattr(session, attr, None))
+                for attr in ("new", "dirty", "deleted")
+            ):
+                return
+        except Exception:
+            return
+        rollback()
+    except Exception:
+        logger.debug("收尾空读事务失败（已忽略）", exc_info=True)
 
 
 @contextmanager
