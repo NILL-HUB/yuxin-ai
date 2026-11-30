@@ -64,6 +64,13 @@ class ExplicitDetectionConfig(BaseModel):
     decay_exemption_strong: float = 0.1
     # 衰减豁免系数：habit/goal/capability 类记忆衰减速率乘以此值
     decay_exemption_medium: float = 0.5
+    # ===== 三层漏斗（2026-12-01 架构调整）=====
+    # 第 1 层：排除式预筛（只排除寒暄/外部查询/极短句，其余全部放行给 LLM）。
+    # 关掉则所有消息都进 LLM 判定（更准但成本高）。
+    prescreen_enabled: bool = True
+    # 第 2 层：LLM 独立判定（**正则不命中时也调用**）。
+    # 这是「新表达无需改代码」的关键；关掉则退回旧行为（正则不命中即判非陈述）。
+    llm_judgement_enabled: bool = True
     # LLM 降级策略
     llm_fallback_enabled: bool = True
     # LLM 调用超时（秒）—— DeepSeek-V4-Flash 实际响应 5-15s，原 2s 过短导致频繁降级

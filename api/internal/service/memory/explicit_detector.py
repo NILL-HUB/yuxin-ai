@@ -142,8 +142,47 @@ _FALLBACK_REASON_PREFIX = "LLM降级：正则命中"
 # =========================================================
 
 
+# 纯任务指令的句首模式（2026-12-01）：这类句子不可能包含用户自我陈述。
+# 只在句首匹配——句中出现「帮我」不影响判断（如「我姓李，帮我记账」）。
+_TASK_COMMAND_RE = re.compile(
+    r"^\s*(?:"
+    r"帮我|帮忙|请你|麻烦你|给我|替我"
+    # 把字句：「把文件导出成 Excel」「把这个删了」——中文最常见的命令句式
+    r"|把(?:这|那|它|文件|内容|这个|那个)"
+    # 疑问代词的纯查询：「这个多少钱」「怎么弄」
+    r"|这个|那个|怎么|如何|为什么|是不是"
+    r"|导出|生成|创建|新建|删除|删掉|清空|修改|改成|翻译|总结|整理|分析|计算|算一下|统计"
+    r"|查一下|查询|搜索|搜一下|打开|关闭|发送|上传|下载|转换|格式|排版|重命名"
+    r"|设置|添加|新增|更新|同步|备份|恢复|导入"
+    r")"
+)
+
+# 「句含自我指涉 + 评价/属性谓词」的识别：这类句子即使句首像指令也不能跳。
+# 例：「这个我不太喜欢」「那个我讨厌」「这个我擅长」「怎么我不爱吃辣了」
+_SELF_PRONOUN_RE = re.compile(r"[我俺咱]")
+# 自我陈述的高信号谓词（含否定与程度副词变体）
+_STATEMENT_PREDICATE_RE = re.compile(
+    r"(?:"
+    r"喜欢|喜爱|爱(?:吃|喝|玩|看|听)?|讨厌|厌恶|反感|害怕|怕|擅长|精通|习惯|爱吃|爱喝"
+    r"|是(?:做|干|搞|搞装修)?|姓|叫|住|来自|过敏|受不了|不喜欢|不爱|不太|不擅长|不会"
+    r"|每天|每周|通常|一般|经常|总是|想|打算|计划|希望|目标|决心"
+    r")"
+)
+
+
+def _has_self_reference_predicate(text: str) -> bool:
+    """句子是否含「我/俺/咱」+ 评价性/属性性谓词（= 用户自我陈述信号）。
+
+    用于给「任务指令预筛」加保护：句首像指令、但实质是自述的句子不能跳过。
+    """
+    return bool(_SELF_PRONOUN_RE.search(text)) and bool(
+        _STATEMENT_PREDICATE_RE.search(text)
+    )
 @inject
 @dataclass
+
+
+
 class ExplicitStatementDetector:
     """显式陈述检测器。
 
@@ -157,47 +196,114 @@ class ExplicitStatementDetector:
     # ----------------------------------------------------------
 
     def detect(self, event: MemoryEvent) -> ExplicitDetectionResult:
-        """检测事件是否为显式陈述。
+        """检测事件是否为显式陈述（三层漏斗，2026-12-01 架构调整）。
 
-        流程:
-            1. 配置开关检查：disabled 直接返回非显式
-            2. 正则预筛：遍历 7 类模式，记录命中类别
-            3. 无命中：返回非显式
-            4. LLM 确认（带超时与降级）：语义判定 + 三元组提取
-            5. LLM 降级：纯正则结果（confidence=0.6, fallback_used=True）
+        ## 为什么改（用户质疑）
 
-        Args:
-            event: 原始记忆事件
+        > 「你不能只依靠正则兜底，用户的词汇变化多端，如何确保以后不会出现
+        > 同类型的问题？」
 
-        Returns:
-            ExplicitDetectionResult 检测结果
+        原实现的流程是「正则不命中 → 直接判非显式」，**LLM 永远没有判定机会**。
+        实测「我很爱吃辣」「我姓李，做装修的」全部漏检——正则成了唯一决策者，
+        每出现新表达就要补一条正则，这是结构性死路。
+
+        ## 现在的三层
+
+        1. **排除式预筛**（零成本）：只排除「明显不是自我陈述」的
+           （寒暄/外部事实查询/极短句），其余**全部放行**；
+        2. **LLM 判定**（真正决策者）：正则命中就作为 hint 传进去，
+           **不命中也不再短路**，让 LLM 独立判断；
+        3. **正则兜底**：仅当 LLM 不可用/超时，才用正则结果（confidence=0.6）。
+
+        关键语义变化：正则从「闸门（gate）」降为「提示（hint）」。
         """
         cfg = settings.explicit_detection
         if not cfg.enabled:
             return self._build_not_explicit(event, reason="显式检测已禁用")
 
-        # 1. 正则预筛
+        # ===== 第 1 层：排除式预筛（只排除明显不是的）=====
+        if getattr(cfg, "prescreen_enabled", True):
+            skip_reason = self._should_skip_detection(event)
+            if skip_reason:
+                MetricsCollector.record_explicit_detection(
+                    category="none", stage=f"skip:{skip_reason}"
+                )
+                return self._build_not_explicit(event, reason=skip_reason)
+
+        # ===== 正则预筛：结果只作为 hint =====
         regex_hits = self._regex_prescan(event.content)
-        if not regex_hits:
-            return self._build_not_explicit(event, reason="正则未命中")
+        hint_category = regex_hits[0][0] if regex_hits else None
+        if hint_category is not None:
+            MetricsCollector.record_explicit_detection(
+                category=hint_category.value, stage="regex_hit"
+            )
 
-        # 取命中次数最多的类别作为候选（多类命中时取首个）
-        primary_category, primary_polarity = regex_hits[0]
-        MetricsCollector.record_explicit_detection(
-            category=primary_category.value, stage="regex_hit"
-        )
+        # ===== 第 2 层：LLM 判定（不管正则是否命中都调用）=====
+        llm_enabled = bool(getattr(cfg, "llm_judgement_enabled", True))
+        if llm_enabled:
+            llm_result = self._llm_confirm(event, hint_category)
+            if llm_result is not None:
+                return self._build_llm_result(event, llm_result)
+            # LLM 不可用 → 落到第 3 层
 
-        # 2. LLM 确认（带降级）
-        llm_result = self._llm_confirm(event, primary_category)
-
-        if llm_result is None:
-            # LLM 降级：纯正则结果
+        # ===== 第 3 层：正则兜底（仅 LLM 不可用时）=====
+        if regex_hits:
+            primary_category, primary_polarity = regex_hits[0]
             return self._build_fallback_result(
                 event, primary_category, primary_polarity
             )
+        return self._build_not_explicit(event, reason="正则未命中且 LLM 不可用")
 
-        # 3. 组装 LLM 确认结果
-        return self._build_llm_result(event, llm_result)
+    # ----------------------------------------------------------
+    # 第 1 层：排除式预筛
+    # ----------------------------------------------------------
+
+    @staticmethod
+    def _should_skip_detection(event: MemoryEvent) -> str:
+        """判断是否可以「零成本跳过」检测。
+
+        **只用排除法**（明显不是自我陈述的才跳），绝不用「命中法」——
+        后者会重新变成「正则闸门」，回到要不断补规则的老路。
+
+        返回跳过原因（空串 = 继续检测）。三类理由：
+        - `greeting`：纯寒暄/确认（「你好」「谢谢」「好的」）
+        - `external_fact_query`：纯外部事实查询（「今天天气」「多少钱」）
+        - `too_short`：去掉标点后不足 4 字（「嗯」「好」）
+        """
+        text = str(getattr(event, "content", "") or "").strip()
+        if not text:
+            return "empty"
+
+        # 1) 寒暄/纯外部查询：复用记忆侧的规则判定（单一权威，不另写一套）
+        try:
+            from internal.service.memory.recall_gate import rule_need
+
+            ruled = rule_need(text)
+            if ruled is not None and getattr(ruled, "skip", False):
+                reason = str(getattr(ruled, "reason", "") or "")
+                if "寒暄" in reason or "礼貌" in reason or "确认" in reason:
+                    return "greeting"
+                # 时间/天气这类外部事实问题也不可能是「用户自述」
+                return "external_fact_query"
+        except Exception:
+            # 规则判定失败不影响检测（继续走 LLM）
+            pass
+
+        # 2) 纯任务指令：以动词/把字句/疑问代词开头的命令句。
+        #    ⚠️ **必须排除句含自我指涉 + 评价谓词的情况**——实测发现
+        #    「这个我不太喜欢」「那个我讨厌」这类开头是「这个/那个」但实质是
+        #    用户自述，若按句首直接跳就会漏检（与旧正则闸门犯同一个错）。
+        if _TASK_COMMAND_RE.match(text) and not _has_self_reference_predicate(text):
+            return "task_command"
+
+        # 3) 极短句：去掉标点/空白后不足 4 字。
+        #    ⚠️ 阈值不能太低——「我姓李」(3 字) 是最典型的身份陈述，
+        #    第一版用 <4 把这类全部误跳（实测），改为 <3 且必须**无自我指涉**。
+        core = re.sub(r"[\s\W_]+", "", text)
+        if len(core) < 3 and not re.search(r"[我俺咱]", core):
+            return "too_short"
+
+        return ""
 
     # ----------------------------------------------------------
     # 正则预筛
@@ -224,7 +330,7 @@ class ExplicitStatementDetector:
     # ----------------------------------------------------------
 
     def _llm_confirm(
-        self, event: MemoryEvent, hint_category: ExplicitCategory
+        self, event: MemoryEvent, hint_category: Optional[ExplicitCategory] = None
     ) -> Optional[_ExplicitLLMResult]:
         """调用 LLM 进行语义确认与三元组提取。
 
@@ -310,9 +416,13 @@ class ExplicitStatementDetector:
             logger.debug("_record_llm_tokens: 提取 token 失败", exc_info=True)
 
     def _build_prompt(
-        self, event: MemoryEvent, hint_category: ExplicitCategory
+        self, event: MemoryEvent, hint_category: Optional[ExplicitCategory] = None
     ) -> str:
-        """构造 LLM 确认 prompt。"""
+        """构造 LLM 判定 prompt。
+
+        ``hint_category`` 为空时（正则未命中），提示 LLM「请独立判断」而不是
+        给一个假候选——否则模型可能被无效 hint 带偏。
+        """
         from internal.service.system_prompt_library_service import SystemPromptLibraryService
 
         recent_context = "\n".join(event.context_messages[-3:]) or "(无上下文)"
@@ -320,7 +430,11 @@ class ExplicitStatementDetector:
             "memory_explicit_detection_prompt"
         )
         return template.format(
-            hint_category=hint_category.value,
+            hint_category=(
+                hint_category.value
+                if hint_category is not None
+                else "（正则未命中，请独立判断；不要因为没给候选就默认判非陈述）"
+            ),
             event_content=event.content,
             recent_context=recent_context,
         )
