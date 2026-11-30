@@ -914,6 +914,16 @@ class MemoryRetriever:
         intent = str(getattr(plan, "intent", "") or "")
         if intent in ("greeting", "meta", "reflection"):
             return {}
+        # 任务执行类（action）不走记忆澄清：这类短句是**对上一轮任务的继续修改**，
+        # 指代对象在对话上下文里（"第二种""大概要多少""再短一点"），
+        # 而本方法的候选只能来自**记忆召回结果**——两者不同源，必然给不出对得上的选项。
+        # 实测（2026-11-30 生产 run 6fbca9fa）：用户前一轮收到"瓷砖和乳胶漆"清单，
+        # 接着说"第二种多算点损耗"，被弹澄清卡，选项是「用户姓李，从事装修行业…」
+        # 和「先出通用框架…」——完全无关，用户原话「这不是拿我寻开心吗」。
+        # 同一句话在有对话上下文的干净会话里能正确解成"乳胶漆"，证明能力没问题，
+        # 是这里的层级错配：记忆层无权判断「任务内的指代」是否模糊。
+        if intent == "action":
+            return {}
         text = str(query or "").strip()
         if not text or len(text) > 24:
             return {}

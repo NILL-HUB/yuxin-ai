@@ -88,3 +88,47 @@ def test_outcome_clarify_payload_shape():
         "options": [{"id": "A", "label": "x"}],
     }
     assert MemoryRecallOutcome().needs_clarify is False
+
+
+def test_action_intent_never_triggers_clarify():
+    """任务执行类短句（"第二种多算点损耗"）不得走记忆澄清。
+
+    ## 真实故障（2026-11-30 生产 run 6fbca9fa）
+
+    用户上一轮收到「瓷砖和乳胶漆」清单，接着说「第二种多算点损耗」→
+    被弹澄清卡，选项是「用户姓李，从事装修行业…」/「先出通用框架…」，
+    与本句毫无关系。用户原话：「这不是拿我寻开心吗？」
+
+    根因是层级错配：`_detect_clarify` 的候选只能来自**记忆召回结果**，
+    而任务内指代（"第二种"）的指代对象在**对话上下文**里。同源才有意义。
+
+    同一句话在有上下文的干净会话里能正确解成「乳胶漆」——能力没问题，
+    是这里无权判断任务内指代。
+    """
+    r = MemoryRetriever(neo4j_driver=None, db=None)
+    results = [
+        _result("用户：我姓李，从事装修行业，带5个人", 0.0001),
+        _result("用户问过：先出通用框架", 0.0001),
+    ]
+
+    class _ActionPlan:
+        intent = "action"
+
+    out = r._detect_clarify("第二种多算点损耗", results, _ActionPlan())
+    assert out == {}, "任务执行类不得触发记忆澄清"
+
+
+def test_non_action_short_query_still_can_clarify():
+    """回归守卫：排除 action 后，其它意图的短模糊句仍能正常澄清。"""
+    r = MemoryRetriever(neo4j_driver=None, db=None)
+    results = [
+        _result("用户：支付宝密码忘了得去银行重置", 0.0001),
+        _result("用户：家里的猫抓沙发", 0.0001),
+    ]
+
+    class _FactualPlan:
+        intent = "factual"
+
+    out = r._detect_clarify("这样搭配着行吗", results, _FactualPlan())
+    assert out["reason"] == "ambiguous_query"
+    assert len(out["options"]) == 2
