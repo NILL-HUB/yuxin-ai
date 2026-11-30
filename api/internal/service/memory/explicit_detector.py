@@ -72,18 +72,33 @@ class _ExplicitLLMResult(BaseModel):
 _EXPLICIT_PATTERNS: dict[ExplicitCategory, list[tuple[re.Pattern, ExplicitPolarity]]] = {
     ExplicitCategory.PREFERENCE: [
         # 正向偏好
-        (re.compile(r"我(?:喜欢|喜爱|爱|偏好|钟爱|偏爱|中意|看好|最爱|挺喜欢|比较喜欢|超喜欢|特别喜欢)"), ExplicitPolarity.POSITIVE),
+        # 允许「我」与谓词之间插入程度副词（2026-12-01 实测漏检）：
+        # 「我很爱吃辣」「我很喜欢吃辣」「我特别爱喝咖啡」——原正则要求紧邻，
+        # 这类最典型的偏好陈述全部漏检，导致画像库拿不到偏好数据。
+        (re.compile(
+            r"我(?:很|挺|特|超|非常|特别|比较|相当|十分|尤其|最|真的|确实|一向|一直|也|都|就)?"
+            r"(?:喜欢|喜爱|爱|偏好|钟爱|偏爱|中意|看好|爱吃|爱喝|爱玩|爱看|爱听)"
+        ), ExplicitPolarity.POSITIVE),
         (re.compile(r"我(?:的偏好|的喜好|的爱好|的口味|的喜爱)(?:是|为|偏向)"), ExplicitPolarity.POSITIVE),
         # 负向偏好
-        (re.compile(r"我(?:不喜欢|不爱|反感|没感觉|不感冒|不感兴趣|不太喜欢|不是很喜欢)"), ExplicitPolarity.NEGATIVE),
+        (re.compile(
+            r"我(?:很|挺|特|超|非常|特别|比较|相当|十分|真的|确实)?"
+            r"(?:不喜欢|不爱|反感|没感觉|不感冒|不感兴趣|不太喜欢|不是很喜欢)"
+        ), ExplicitPolarity.NEGATIVE),
     ],
     ExplicitCategory.HABIT: [
-        (re.compile(r"我(?:习惯|通常|经常|总是|一般|常常|惯常|习惯性|一向|向来|历来|往常|平日|大抵|多半)"), ExplicitPolarity.NEUTRAL),
+        (re.compile(
+            r"我(?:很|挺|特|超|非常|特别|比较|相当|也|都|一般|通常|平时)?"
+            r"(?:习惯|通常|经常|总是|一般|常常|惯常|习惯性|一向|向来|历来|往常|平日|大抵|多半)"
+        ), ExplicitPolarity.NEUTRAL),
         (re.compile(r"我(?:每天|每周|每月|每年|每次|每逢|每天)(?:都|会)?"), ExplicitPolarity.NEUTRAL),
         (re.compile(r"我(?:习惯于|习惯性地)"), ExplicitPolarity.NEUTRAL),
     ],
     ExplicitCategory.IDENTITY: [
         (re.compile(r"我(?:是|叫|名为|名叫|身为|作为)"), ExplicitPolarity.NEUTRAL),
+        # 2026-12-01 实测漏检：「我姓李」「我做装修的」「我干装修的」——
+        # 中文自我介绍最常用的三种句式，原正则一个都没覆盖。
+        (re.compile(r"我(?:姓|做|干|搞|从事|经营|开)(?:着|的)?[一-鿿]"), ExplicitPolarity.NEUTRAL),
         (re.compile(r"我(?:的身份|职业|角色|岗位|职位|工作|专业|籍贯|性别)(?:是|为)"), ExplicitPolarity.NEUTRAL),
     ],
     ExplicitCategory.AVERSION: [
