@@ -323,6 +323,53 @@ PRODUCER_LOW_MEMORY_MODE: 'false'   # 关掉过度保守的降级，走 beginfra
 > **代价**：进程内 fan-out 到 2 个 Chromium，CPU 占用翻倍——**必须配合任务级串行（并发=1）**，
 > 否则多任务叠加会打爆内存。
 
+### 3.1.1 对话/记忆 worker 必须用线程池，不能用 prefork（2026-11-30 实测）
+
+**这是 4C4G 上并发能力的关键配置。** 对话 worker（`llmops-celery`）与记忆
+worker（`llmops-celery-memory`）上的任务**全是 IO 密集**——等外部 LLM/搜索/
+embedding API 返回，没有本地重计算。prefork 的代价在这里毫无收益：
+
+| 模式 | 并发 | 内存 | 每并发内存 |
+| --- | --- | --- | --- |
+| `prefork -c 4`（旧） | 4 | **814MB** | 204MB |
+| `threads -c 8`（现） | **8** | **418MB** | **52MB** |
+
+记忆 worker 更极端：`prefork -c 2` 的子进程会累积到 **460–508MB/个**
+（进程级回收不到位），切 `threads -c 4` 后为 **72MB**。
+
+**12 并发真实对话实测对比**（6 账号 × 2 会话）：
+
+| 指标 | prefork | threads |
+| --- | --- | --- |
+| 成功 | 10/12（**2 个 502**，worker 被内存压力杀） | 全通过 |
+| 中位耗时 | 121.4s | **69.7s（-43%）** |
+| 提交耗时 | 23.0s（抢 4 个进程） | **0.8s** |
+| 可用内存 | 277MB | **1212MB** |
+
+配置（已在 `docker/docker-compose.yaml` 落地）：
+
+```yaml
+llmops-celery:
+  environment:
+    CELERY_WORKER_CLASS: threads   # 关键：线程池
+    CELERY_WORKER_AMOUNT: '8'
+llmops-celery-memory:
+  environment:
+    CELERY_WORKER_CLASS: threads
+    CELERY_WORKER_AMOUNT: '4'
+```
+
+**边界与风险**：
+- **render worker 必须保持 prefork + 并发=1**：渲染是 CPU 密集，线程池下
+  多个渲染会互相拖慢（GIL）；且渲染内存大，不宜并发。
+- **不要给这些 worker 塞 CPU 密集任务**（视频转码、大批量计算）——线程池下
+  它们会与对话任务抢 GIL。此类任务走 render 队列或独立 worker。
+- `--max-tasks-per-child` 是**进程级**机制，线程池下不适用；实测并发中内存
+  430→570MB 后回落且不累积，无需该机制。
+- `-P threads` 依赖镜像内 `entrypoint.sh` 支持 `CELERY_WORKER_CLASS`（已有）。
+  **改 `entrypoint.sh` 必须重建镜像才生效**——镜像内 `/entrypoint.sh` 是构建时
+  COPY 的副本，与仓库 `api/docker/entrypoint.sh` 是两份独立文件。
+
 ### 3.2 建议配额
 
 ```yaml

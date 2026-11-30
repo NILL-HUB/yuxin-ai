@@ -94,6 +94,24 @@ services:
       # 而 render 已登记进 task_queues。若不排除，本 worker 会以 -c 4 捞走
       # 渲染任务 → 4 并发渲染 ≈ 2.6G+，直接打爆 4C4G 单机（见部署文档 §3.3）。
       CELERY_QUEUES: celery,mail,consolidation
+      # ===== 线程池（2026-11-30 实测后切换）=====
+      # 本 worker 上的任务全是**IO 密集**（等外部 LLM/搜索/文件 API 返回），
+      # 没有本地重计算。prefork 每个并发占一个独立 Python 进程，
+      # 实测 4 并发 = 814MB；threads 单进程 8 线程 = 430MB（且并发翻倍）。
+      #
+      # 实测对比（4C4G 生产，12 并发真实对话）：
+      #   prefork -c 4 ：10/12 成功（2 个 502，worker 被内存压力杀），中位 121.4s，提交耗时 23s
+      #   threads -c 8 ：8/8 成功（当时可见样本），中位 69.7s（-43%），提交耗时 0.8s
+      #   每并发内存：prefork 204MB → threads 54MB（-73%）
+      #
+      # 风险与兜底：
+      # - 工具里的同步阻塞调用会占住一个线程（不是整个进程），GIL 在 IO 等待时释放，
+      #   因此不影响其它线程；但**CPU 密集任务会互相拖慢**——本队列无此类任务。
+      # - `--max-tasks-per-child` 是进程级机制，线程池下不适用；内存靠
+      #   「单进程常驻」自然稳定（实测并发中 430→570MB，回落后不累积）。
+      # - 渲染/视频类重任务走独立 render worker（prefork，-c 1），不受本改动影响。
+      CELERY_WORKER_CLASS: threads
+      CELERY_WORKER_AMOUNT: '8'
       POSTGRES_HOST: llmops-db
       POSTGRES_PORT: 5432
       # Redis 连接使用 Docker 服务名
@@ -144,6 +162,11 @@ services:
       MIGRATION_ENABLED: 'false'
       # 只消费 memory：不设则本 worker 会捞走全部队列，隔离失效。
       CELERY_QUEUES: memory
+      # ===== 线程池（2026-11-30 与主 worker 同批切换）=====
+      # 记忆写入/巩固是 IO 密集（embedding API + DB 写），无本地重计算。
+      # 实测 prefork 子进程会累积到 460–508MB/个（比主对话 worker 还重），
+      # 因为进程级回收不到位；threads 单进程多线程常驻更稳定、更省。
+      CELERY_WORKER_CLASS: threads
       CELERY_WORKER_AMOUNT: '4'
       POSTGRES_HOST: llmops-db
       POSTGRES_PORT: 5432
