@@ -59,7 +59,11 @@ class TestSingleAgentExecutor:
 
         assert sse.startswith(f"event: {QueueEvent.AGENT_THOUGHT.value}")
         payload = _parse_payload(sse)
-        assert "执行中" in payload["thought"]
+        # 心跳文案必须是用户能看懂的动作描述，不能是「系统自动化任务执行中」
+        # 这类内部黑话（2026-11-30 用户实测：28 次循环该文案 = 判定卡死）。
+        # 无工具动作时（纯推理阶段）说「正在整理思路」。
+        assert "正在整理思路" in payload["thought"]
+        assert "系统自动化任务" not in payload["thought"]
         assert payload["conversation_id"] == conversation_id
         assert payload["message_id"] == message_id
 

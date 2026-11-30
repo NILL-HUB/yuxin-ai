@@ -27,6 +27,73 @@ _RESULT_MARKER = "__single_agent_result__"
 _ERROR_MARKER = "__single_agent_error__"
 _SENTINEL = "__single_agent_stop__"
 
+# 工具名 → 用户能看懂的动作描述（心跳播报用）。
+# 只收录「耗时长且用户会等」的工具；未命中的工具回退为通用描述，
+# 不要把内部工具名直接抛给用户（对齐「禁止把内部术语抛给用户」规范）。
+_ACTIVITY_LABELS = {
+    "text_to_image": "正在生成图片",
+    "qwen_image_text_to_image": "正在生成图片",
+    "qwen_image_edit": "正在处理图片",
+    "qwen_image_edit_2509": "正在处理图片",
+    "vision_analyze": "正在看图",
+    "render_video": "正在渲染视频",
+    "create_talking_video": "正在生成口播视频",
+    "video_finish": "正在精修成片",
+    "video_trim": "正在剪辑视频",
+    "video_concat": "正在拼接视频",
+    "video_subtitle": "正在加字幕",
+    "export_document": "正在生成文件",
+    "read_document": "正在读文件",
+    "edit_document": "正在改文件",
+    "web_search": "正在联网检索",
+    "search_knowledge_base": "正在查知识库",
+    "browser_action": "正在操作浏览器",
+    "computer_action": "正在操作电脑",
+    "execute_code": "正在运行代码",
+    "os_file_task": "正在处理本机文件",
+    "transcribe": "正在转写音频",
+    "tts_speak": "正在合成语音",
+}
+
+
+def _remember_activity(activity: dict, thought, event_name: str) -> None:
+    """记录最近一次「耗时的工具动作」，供心跳播报。
+
+    只在工具有名字且能映射到可读描述时更新，避免把内部工具名暴露给用户；
+    起始时间随动作切换重置，心跳据此算出「已等多久」。
+    """
+    if event_name not in (
+        QueueEvent.AGENT_ACTION.value,
+        QueueEvent.AGENT_PROGRESS.value,
+        QueueEvent.AGENT_THOUGHT.value,
+    ):
+        return
+    tool_name = str(getattr(thought, "tool", "") or "").strip()
+    if not tool_name:
+        return
+    label = _ACTIVITY_LABELS.get(tool_name)
+    if not label:
+        return
+    if activity.get("label") != label:
+        activity["label"] = label
+        activity["since"] = time.monotonic()
+
+
+def _format_activity(activity: dict) -> str:
+    """把当前动作渲染成一句可读进度（无动作时返回空串）。"""
+    label = str(activity.get("label") or "")
+    if not label:
+        return ""
+    # 注意：since 允许为 0（time.monotonic() 起点），不能用 truthiness 判断
+    since = activity.get("since")
+    waited = int(time.monotonic() - float(since)) if since is not None else 0
+    if waited < 60:
+        return f"{label}，请稍等…"
+    minutes, seconds = divmod(waited, 60)
+    if minutes < 10:
+        return f"{label}，已等 {minutes} 分 {seconds:02d} 秒（这类任务通常要 1-3 分钟）"
+    return f"{label}，已等 {minutes} 分钟，还在跑，可以继续等或点停止"
+
 
 @dataclass
 class SingleAgentExecutor:
@@ -107,6 +174,13 @@ class SingleAgentExecutor:
             # 跟踪是否已通过流式发送了 answer（避免 _message_sse 重复累加）
             stream_state = {"has_streamed_answer": False}
 
+            # 跟踪「当前在做什么」，供长任务心跳播报可读进度。
+            # 实测（2026-11-30 生产）：生图任务 135s 期间首屏只有空白 +
+            # 「系统自动化任务执行中」这种内部黑话，用户不知道还要等多久、
+            # 也不知道在等什么。记下最近一次工具动作与起始时间，心跳就能
+            # 播报「正在生成图片，已等 1 分 20 秒」。
+            activity = {"label": "", "since": 0.0}
+
             def _event_emitter(thought: AgentThought) -> None:
                 """AgentTaskExecutor 的实时回调：把 thought 转 SSE 并放入队列。"""
                 try:
@@ -121,6 +195,7 @@ class SingleAgentExecutor:
                         and getattr(thought, "answer", "")
                     ):
                         stream_state["has_streamed_answer"] = True
+                    _remember_activity(activity, thought, event_name)
                     sse = self._thought_to_realtime_sse(thought, conversation_id, message_id)
                     if sse:
                         sse_queue.put(sse)
@@ -188,7 +263,9 @@ class SingleAgentExecutor:
                     now = time.monotonic()
                     if now - last_keepalive_at >= 15:
                         last_keepalive_at = now
-                        yield self._keepalive_sse(conversation_id, message_id)
+                        yield self._keepalive_sse(
+                            conversation_id, message_id, activity=activity
+                        )
                     continue
                 if item is _SENTINEL:
                     break
@@ -260,12 +337,28 @@ class SingleAgentExecutor:
             yield self._agent_end_sse(conversation_id, message_id)
 
     @staticmethod
-    def _keepalive_sse(conversation_id: str, message_id: str) -> str:
-        """长任务执行期间的进度心跳，让前端知道任务仍在运行。"""
+    def _keepalive_sse(
+        conversation_id: str,
+        message_id: str,
+        activity: dict | None = None,
+    ) -> str:
+        """长任务执行期间的进度心跳，让前端知道任务仍在运行、还在等什么。
+
+        ``activity`` 承载最近一次耗时工具的**可读描述**（见 ``_ACTIVITY_LABELS``）。
+        实测（2026-11-30 生产）：生图任务 135 秒里首屏只显示「系统自动化任务
+        执行中」这类内部黑话，用户既不知道在等什么、也不知道还要多久，
+        只能猜测是不是卡死。有具体动作时播报「正在生成图片，已等 1 分 20 秒」，
+        用户才敢继续等。
+        """
+        text = _format_activity(activity or {})
+        if not text:
+            # 没有任何工具动作可播报（纯模型推理阶段）：说明还在思考，
+            # 不用内部术语。
+            text = "正在整理思路，马上开始动手…"
         payload = {
             "id": message_id,
             "event": QueueEvent.AGENT_THOUGHT.value,
-            "thought": "系统自动化任务执行中，请稍候，我会持续更新状态。",
+            "thought": text,
             "observation": "",
             "tool": "",
             "tool_input": {},
