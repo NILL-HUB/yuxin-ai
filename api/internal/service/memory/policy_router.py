@@ -96,7 +96,15 @@ PREDEFINED_VIEWS: dict[str, ViewProfile] = {
         view_name="profile",
         description="用户画像视图（落库的 User/Trait/Preference + Episode 上的画像类型）",
         node_labels=["User", "Trait", "Preference"],
-        pg_memory_types=["preference", "habit", "identity", "goal", "capability", "aversion"],
+        # 2026-12-01 补 health/relationship/constraint：新增三类后**必须同步这里**，
+        # 否则即使 `explicit_category` 写对、`memory_type` 升级对，FACTUAL 类提问
+        # （占比 ~90%，默认视图 = profile + knowledge）依然**结构上召回不到**——
+        # 数据在库里、分类正确，但检索视图把它们过滤掉了。
+        # 这类「新增分类但漏了视图白名单」的缺陷没有任何报错，只能实测发现。
+        pg_memory_types=[
+            "preference", "habit", "identity", "goal", "capability", "aversion",
+            "health", "relationship", "constraint",
+        ],
         episode_memory_types=[
             "preference",
             "habit",
@@ -104,6 +112,9 @@ PREDEFINED_VIEWS: dict[str, ViewProfile] = {
             "goal",
             "capability",
             "aversion",
+            "health",
+            "relationship",
+            "constraint",
         ],
     ),
     "episodes": ViewProfile(
@@ -127,9 +138,17 @@ PREDEFINED_VIEWS: dict[str, ViewProfile] = {
     ),
     "relations": ViewProfile(
         view_name="relations",
-        description="关系网络视图（Entity 及其共现/归属边）",
-        node_labels=["Entity"],
-        pg_memory_types=["entity"],
+        description="关系网络视图（Entity 及其共现/归属边 + relationship 类记忆）",
+        node_labels=["Entity", "Episode"],
+        # 2026-12-01 修复：「我团队几个人？」被判 RELATIONAL 意图 → 只查本视图，
+        # 而本视图此前只认 memory_type='entity'（图上的实体节点），不认
+        # `relationship` 类记忆（「手底下带六个人」）→ 结构上永远召回不到，
+        # Agent 只能回答「查不到你团队的记录」。
+        #
+        # relationship 类记忆落在 Episode 标签上（`episode_memory_types` 声明），
+        # 与 profile 视图同机制。
+        pg_memory_types=["entity", "relationship"],
+        episode_memory_types=["relationship"],
     ),
     "knowledge": ViewProfile(
         view_name="knowledge",
@@ -267,7 +286,7 @@ class PolicyRouter:
             # 「你固定哪天出门采买」被判成 temporal（「哪天」），答案是习惯记忆
             # 「我每周六早上去镇上赶集」——只查 diary/episodes 会结构上不可召回。
             ConversationIntent.TEMPORAL: ["diary", "episodes", "profile"],
-            ConversationIntent.RELATIONAL: ["relations"],
+            ConversationIntent.RELATIONAL: ["relations", "profile"],
             ConversationIntent.ACTION: ["profile", "skills"],
             # REFLECTION（自省/总结）额外纳入 themes：回顾类提问需要主题层聚合证据
             # （2026-10-04 扩展；原设计写于 Community 层落地之前）。

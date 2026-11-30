@@ -369,3 +369,79 @@ class TestIdentityDoesNotSwallowOtherCategories:
     def test_open_ended_verb_phrases_not_identity(self, text):
         """「我在考虑」「我做完了」这类不是身份陈述。"""
         assert _first_category(text) != "identity", f"「{text}」不是身份陈述"
+
+
+# ============================================================
+# 接线点：检索视图白名单必须包含新类别（漏了永远召回不到）
+# ============================================================
+
+
+class TestRetrievalViewsIncludeNewCategories:
+    """新增类别必须进检索视图白名单——否则**数据在库里也召回不到**。
+
+    ## 真实缺陷（生产实测，qaclean5）
+
+    `relationship` 记忆写入正确（`user_message | relationship | 手底下带六个人`），
+    但问「我团队几个人」时 Agent 回答「查不到你团队的记录」。
+
+    根因：`PolicyRouter` 把这类问题判成 `RELATIONAL` → 只选 `relations` 视图 →
+    该视图此前只认 `memory_type='entity'`（图上的实体节点），不认 `relationship`
+    类记忆。同时 `profile` 视图（FACTUAL 类提问的默认视图，占比 ~90%）
+    的 `pg_memory_types` 也没把三类加进去。
+
+    这类缺陷**没有任何报错**：数据在、分类对、就是检索视图把它们过滤掉了。
+    """
+
+    def test_profile_view_includes_all_new(self):
+        from internal.service.memory.policy_router import PREDEFINED_VIEWS
+
+        profile = PREDEFINED_VIEWS["profile"]
+        for category in _NEW:
+            assert category in profile.pg_memory_types, (
+                f"{category} 必须进 profile.pg_memory_types——"
+                "FACTUAL 类提问（~90%）默认只查 profile，漏了永远召回不到"
+            )
+            assert category in profile.episode_memory_types, (
+                f"{category} 必须进 profile.episode_memory_types（图分支口径）"
+            )
+
+    def test_relations_view_includes_relationship(self):
+        """「我团队几个人」判成 RELATIONAL → 只查 relations 视图。"""
+        from internal.service.memory.policy_router import PREDEFINED_VIEWS
+
+        relations = PREDEFINED_VIEWS["relations"]
+        assert "relationship" in relations.pg_memory_types
+        assert "relationship" in relations.episode_memory_types
+
+    def test_relational_intent_also_reads_profile(self):
+        """RELATIONAL 意图也要查 profile——人际信息也在画像里。"""
+        from internal.service.memory.policy_router import (
+            PREDEFINED_VIEWS,
+            ConversationIntent,
+            PolicyRouter,
+        )
+
+        router = PolicyRouter.__new__(PolicyRouter)
+        from types import SimpleNamespace
+
+        views = router.select_views(
+            SimpleNamespace(intent=ConversationIntent.RELATIONAL, confidence=0.9), "u"
+        )
+        assert "relations" in views and "profile" in views
+        assert all(v in PREDEFINED_VIEWS for v in views)
+
+    def test_every_profile_type_covered_by_some_view(self):
+        """所有画像类型必须至少被一个视图收录（防后续再加类别时漏掉）。"""
+        from internal.service.memory.policy_router import PREDEFINED_VIEWS
+
+        all_types: set[str] = set()
+        for view in PREDEFINED_VIEWS.values():
+            all_types.update(view.pg_memory_types)
+            all_types.update(view.episode_memory_types)
+
+        expected = {
+            "preference", "habit", "identity", "goal", "capability", "aversion",
+            "health", "relationship", "constraint",
+        }
+        missing = expected - all_types
+        assert not missing, f"这些类型没有任何视图收录，永远召回不到: {missing}"
