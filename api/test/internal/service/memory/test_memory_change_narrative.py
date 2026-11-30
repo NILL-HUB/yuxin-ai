@@ -359,3 +359,183 @@ class TestChronologicalOrderIsStrict:
         assert [r["text"] for r in ordered] == ["A", "B"], (
             "同一时刻保持原始顺序，不得按 salience 重排（会臆测新旧）"
         )
+
+
+# ============================================================
+# 正负偏好必须在同一组内合并（2026-12-01 修复）
+# ============================================================
+
+
+class TestPolarityMustNotSplitGroups:
+    """同 category 的正负偏好必须进同一组，否则变化叙事永远无法成立。
+
+    ## 真实缺陷
+
+    `_render_explicit_profile` 原实现：
+
+    ```python
+    if category == "preference" and polarity == "negative":
+        groups["厌恶"].append(item)     # 负向偏好 → 厌恶组
+    elif category == "preference":
+        groups["偏好"].append(item)     # 正向偏好 → 偏好组
+    ```
+
+    而变化叙事只在**组内**聚类 → 「爱吃辣」(偏好组) 与「不吃辣了」(厌恶组)
+    永远无法合并。用户原话要求的「我记得你以前很爱吃辣，但是最近不爱吃了」
+    因此无法实现——**即使 polarity 判对了也不行**。
+    """
+
+    @staticmethod
+    def _render(records):
+        from internal.service.memory.digest_manager import DigestManager
+
+        manager = DigestManager.__new__(DigestManager)
+        return manager._render_explicit_profile(records)
+
+    def test_positive_and_negative_preference_merge(self):
+        out = self._render(
+            [
+                {
+                    "category": "preference",
+                    "polarity": "negative",
+                    "content": "不爱吃辣了，因为肠胃炎",
+                    "created_at": "2026-12-01T03:00:00+00:00",
+                },
+                {
+                    "category": "preference",
+                    "polarity": "positive",
+                    "content": "爱吃辣",
+                    "created_at": "2026-11-20T03:00:00+00:00",
+                },
+            ]
+        )
+        assert out.count("**偏好**") == 1, "正负偏好必须同组（否则无法合并变化叙事）"
+        assert "厌恶" not in out, "负向偏好不得被塞进厌恶组"
+        assert "现在：" in out and "此前：" in out, "必须渲染成变化叙事"
+
+    def test_aversion_still_separate_group(self):
+        """aversion 是独立类别（「讨厌被推销」≠「爱吃辣」），仍单独成组。"""
+        out = self._render(
+            [
+                {
+                    "category": "aversion",
+                    "polarity": "negative",
+                    "content": "讨厌一上来就推销的销售",
+                    "created_at": "2026-12-01T03:00:00+00:00",
+                },
+                {
+                    "category": "preference",
+                    "polarity": "positive",
+                    "content": "爱吃辣",
+                    "created_at": "2026-12-01T02:00:00+00:00",
+                },
+            ]
+        )
+        assert "**厌恶**" in out, "aversion 必须单独成组"
+        assert "**偏好**" in out
+
+
+class TestPolarityFlipIsAnnotated:
+    """极性翻转时必须显式标注方向，模型无需自行推理。"""
+
+    def test_flip_renders_direction(self):
+        out = _render_with_change_narrative(
+            [
+                _item("不爱吃辣了，因为肠胃炎", "2026-12-01", "negative"),
+                _item("爱吃辣", "2026-11-20", "positive"),
+            ]
+        )
+        rendered = out[0]
+        assert "偏好变化" in rendered, "极性翻转必须显式标注方向"
+        assert "喜欢/保持" in rendered and "不喜欢/已停止" in rendered, (
+            "方向必须用中文语义表达，不能暴露 positive/negative 英文枚举"
+        )
+
+    def test_no_annotation_when_polarity_same(self):
+        out = _render_with_change_narrative(
+            [
+                _item("每天六点半起床去工地", "2026-12-01", "neutral"),
+                _item("每天六点起床", "2026-11-20", "neutral"),
+            ]
+        )
+        assert "偏好变化" not in out[0], "极性未变时不该标注方向"
+
+    def test_polarity_cn_covers_unknown(self):
+        """未知极性值原样返回（不崩、不吞）。"""
+        from internal.service.memory.digest_manager import _polarity_cn
+
+        assert _polarity_cn("weird_value") == "weird_value"
+        assert _polarity_cn("") == ""
+
+
+# ============================================================
+# 长综述 vs 短记忆：必须判同主题（2026-12-01 生产实测缺陷）
+# ============================================================
+
+
+class TestLongSummaryVersusShortMemory:
+    """「短记忆」与「长综述」必须判为同主题。
+
+    ## 真实缺陷（生产实测数据）
+
+    ```
+    A（长综述，59 tokens）:
+      「2026年10月（上个月）查出胃炎，医生要求戒辣，目前已基本不碰辣；
+        曾是无辣不欢的重口味。相关建议（餐饮推荐、菜品、厨房配置）
+        不再往辣上靠，改为清淡、养胃方向。」
+    B（短记忆，14 tokens）:
+      「用户极爱吃辣，无辣不欢，口味偏重辣」
+
+    交集 = {无辣, 辣不, 不欢, 口味} = 4
+    覆盖率 = 4/14 = 0.286 < 0.5  →  判为「不同主题」✗
+    ```
+
+    但两者显然讲同一件事（吃辣偏好），导致变化叙事**无法合并**，
+    模型只能看到两条孤立事实。
+
+    ## 根因
+
+    bigram 在短句里产生**跨词噪音**：B 切出 `户极`(用户+极爱)、
+    `欢口`(不欢+口味)、`辣无`(无辣+无辣不欢) 等组合，它们在长综述里
+    不可能出现——13 个「区分度词」里 9 个天然缺失，任何 bigram 判据都失效。
+
+    ## 修法
+
+    长度差距明显（短 ≤ 长的一半）时，改用**实义单字覆盖**判断：
+    「同主题」的本质是讲同一样东西，共享的是字而非 bigram 边界。
+    仍要求覆盖 ≥ 2 个不同实义字且覆盖率 ≥ 30%，防止单字误并。
+    """
+
+    LONG = (
+        "2026年10月（上个月）查出胃炎，医生要求戒辣，目前已基本不碰辣；"
+        "曾是无辣不欢的重口味。相关建议（餐饮推荐、菜品、厨房配置）"
+        "不再往辣上靠，改为清淡、养胃方向。"
+    )
+    SHORT = "用户极爱吃辣，无辣不欢，口味偏重辣"
+
+    def test_production_case_now_merges(self):
+        assert _same_topic(self.LONG, self.SHORT) is True, (
+            "生产实测的长综述/短记忆必须判同主题，否则变化叙事永远无法合并"
+        )
+
+    def test_production_case_renders_change_narrative(self):
+        out = _render_with_change_narrative(
+            [
+                _item(self.LONG, "2026-12-01", "positive"),
+                _item(self.SHORT, "2026-12-01", "positive"),
+            ]
+        )
+        # 极性相同 → 不标注方向，但必须合并成一条「现在/此前」
+        assert len(out) == 1, "必须合并成一条"
+        assert "现在：" in out[0] and "此前：" in out[0]
+
+    def test_long_summary_other_topic_still_separate(self):
+        """长综述与无关主题仍必须分开（补充判据不能放宽成误并）。"""
+        assert _same_topic(self.LONG, "我在杭州开面馆做了八年") is False
+
+    def test_length_similar_uses_coverage_not_char_rule(self):
+        """长度接近时不走字符补充判据（避免放宽误并）。"""
+        assert _same_topic("爱吃辣", "爱喝咖啡") is False
+
+    def test_unrelated_short_pairs_stay_separate(self):
+        assert _same_topic("主要接二手房翻新，用立邦乳胶漆", "爱吃辣无辣不欢") is False

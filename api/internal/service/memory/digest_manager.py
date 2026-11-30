@@ -467,9 +467,23 @@ class DigestManager:
                 "category": category,
                 "polarity": polarity,
             }
-            if category == "preference" and polarity == "negative":
-                groups["厌恶"].append(item)
-            elif category == "aversion":
+            # 分组必须按 **category**，不能按 polarity 拆（2026-12-01 修复）。
+            #
+            # ## 缺陷（生产实测）
+            #
+            # 原实现把「preference + negative」放进「厌恶」组、正向偏好放进
+            # 「偏好」组。而变化叙事只在**组内**聚类 → 「爱吃辣」(偏好组) 与
+            # 「不吃辣了」(厌恶组) 永远无法合并，模型只能看到两条孤立事实。
+            #
+            # 用户原话要求的「我记得你以前很爱吃辣，但是最近不爱吃了」因此
+            # 无法实现——即使 polarity 判对了也不行。
+            #
+            # ## 修法
+            #
+            # 同 category 归同组（preference 与 aversion 仍分开，因为
+            # 「讨厌被推销」和「爱吃辣」是两件不同的事）；polarity 交给
+            # 变化叙事判断谁是现在、谁是此前（时间序 + 语义都具备）。
+            if category == "aversion":
                 groups["厌恶"].append(item)
             elif category == "preference":
                 groups["偏好"].append(item)
@@ -1190,27 +1204,110 @@ def _topic_tokens(text: str) -> set[str]:
 def _same_topic(a: str, b: str, *, threshold: float = 0.5) -> bool:
     """两条记忆是否讲同一件事。
 
-    用**覆盖率**（交集 / 较短一侧的 token 数）而非 Jaccard：
-    短句「爱吃辣」应当被长句「不爱吃辣了，因为肠胃炎」覆盖并判为同主题，
-    而 Jaccard 会因长句多出的「因为/肠胃炎」把分母撑大（实测 0.22 < 0.34
-    导致漏判）。
+    ## 主判据：覆盖率（交集 / 较短一侧的 token 数）
+
+    用覆盖率而非 Jaccard：短句「爱吃辣」应当被长句「不爱吃辣了，因为肠胃炎」
+    覆盖并判为同主题，而 Jaccard 会因长句多出的「因为/肠胃炎」把分母撑大
+    （实测 0.22 < 0.34 导致漏判）。
 
     实测标定（threshold=0.5）：
     - 「爱吃辣」vs「不爱吃辣了，因为肠胃炎」→ 覆盖 2/2 = 1.00 → 同主题 ✓
     - 「不爱吃辣了」vs「超级爱吃辣」→ 覆盖 2/4 = 0.50 → 同主题 ✓（同一偏好）
     - 「爱吃辣」vs「爱喝咖啡」→ 覆盖 0/2 = 0.00 → 不同 ✓
     - 「爱喝咖啡」vs「爱喝茶」→ 覆盖 1/2 = 0.50 → 同主题（都属饮料偏好，合并合理）
+
+    ## 补充判据：短句核心词被长句包含（2026-12-01 生产实测缺陷）
+
+    覆盖率对「**短记忆 vs 长综述**」失效。生产实测：
+
+    ```
+    A: 「2026年10月（上个月）查出胃炎，医生要求戒辣，目前已基本不碰辣；
+        曾是无辣不欢的重口味。相关建议（餐饮推荐、菜品、厨房配置）不再往辣上靠…」
+        → 59 tokens
+    B: 「用户极爱吃辣，无辣不欢，口味偏重辣」→ 14 tokens
+    交集: {无辣, 辣不, 不欢, 口味} = 4
+    覆盖率: 4/14 = 0.286 < 0.5 → 判为「不同主题」✗
+    ```
+
+    但两者显然讲同一件事（都是「吃辣」偏好）。覆盖率失败的原因：B 的 14 个
+    token 里有大量「用户/口味/偏重」这类**无区分度的通用词**，它们拉低了分母。
+
+    补充判据：**当一方明显更短（≤ 1/2）时，看它的「高区分度词」是否被长句
+    完整覆盖**。高区分度 = 该词在长句里出现，且不是通用词。这样
+    「无辣/辣不/不欢」全部命中 → 判同主题。
+
+    通用词清单只放**跨主题都会出现的描述性词**（用户/内容/相关/建议等），
+    不放具体名词——具体名词正是主题信号。
     """
     ta, tb = _topic_tokens(a), _topic_tokens(b)
     if not ta or not tb:
         return False
-    inter = len(ta & tb)
-    if inter == 0:
+    inter = ta & tb
+    if not inter:
         return False
-    shorter = min(len(ta), len(tb))
-    if shorter == 0:
+    shorter_tokens = ta if len(ta) <= len(tb) else tb
+    longer_tokens = tb if shorter_tokens is ta else ta
+    coverage = len(inter) / len(shorter_tokens)
+    if coverage >= threshold:
+        return True
+
+    # 补充判据：短侧的「核心字」是否被长侧完整覆盖（2026-12-01）。
+    #
+    # ## 为什么不能用 bigram 做补充判据
+    #
+    # bigram 在短句里会产生**跨词噪音**：B「用户极爱吃辣，无辣不欢，口味偏重辣」
+    # 切出 `户极`(用户+极爱)、`欢口`(不欢+口味)、`辣无`(无辣+无辣不欢) 等
+    # 跨词组合，它们在长综述里根本不可能出现——13 个「区分度词」里 9 个天然缺失，
+    # 判据永远不成立。
+    #
+    # ## 改用字符级覆盖
+    #
+    # 「同主题」的本质是**讲的是同一样东西**——「无辣不欢」与「无辣不欢的重口味」
+    # 共享的是字，不是 bigram 边界。用单字集合判断覆盖，对长 vs 短稳健得多。
+    #
+    # 为避免「辣」这种单字把「爱吃辣」和「爱吃辣条」误并，仍要求：
+    # 1) 短侧至少有 2 个不同的实义字被覆盖；
+    # 2) 短侧长度 ≤ 长侧一半（长度接近时覆盖率已足够可靠）。
+    if len(shorter_tokens) * 2 > len(longer_tokens):
         return False
-    return (inter / shorter) >= threshold
+    short_chars = _topic_chars(a if shorter_tokens is ta else b)
+    long_chars = _topic_chars(b if shorter_tokens is ta else a)
+    if not short_chars:
+        return False
+    covered = short_chars & long_chars
+    # 至少覆盖 30% 的实义字，且不少于 2 个（单字重合不构成同主题证据）
+    return len(covered) >= 2 and len(covered) / len(short_chars) >= 0.3
+
+
+# 跨主题都会出现的「描述性通用词」——不承载主题信息。
+# 注意：这里**只放**「用户/相关/内容/建议」这类元描述，不放具体名词
+# （具体名词如「辣」「装修」正是主题信号，必须参与判断）。
+_GENERIC_DESCRIPTOR_TOKENS = frozenset(
+    {
+        "用户", "相关", "内容", "建议", "涉及", "方面", "情况", "方向", "配置",
+        "推荐", "需要", "注意", "尽量", "避免", "不要", "可以", "如果", "因为",
+        "所以", "但是", "而且", "已经", "目前", "基本", "包括", "例如", "比如",
+    }
+)
+
+
+# 实义字：排除高频虚词与数字。单字级判据只用于「长 vs 短」补充判据，
+# 不替代 bigram 覆盖率主判据。
+_TOPIC_CHAR_STOPWORDS = frozenset(
+    set("我的了是在有和就都也很还不要会能可以你我他她它们"
+        "这那哪个什怎为何以便于对于把被从到向与及其之而且但却"
+        "0123456789")
+)
+
+
+def _topic_chars(text: str) -> set[str]:
+    """提取实义单字（用于「长 vs 短」同主题补充判据）。
+
+    与 `_topic_tokens`（bigram）互补：bigram 抓词组边界、字符抓主题实质。
+    长综述与短记忆共享的是「讲的是哪个东西」，用字级集合判断更稳健。
+    """
+    han = re.findall(r"[一-鿿]", str(text or ""))
+    return {ch for ch in han if ch not in _TOPIC_CHAR_STOPWORDS}
 
 
 def _render_with_change_narrative(items: list[dict]) -> list[str]:
@@ -1270,5 +1367,29 @@ def _render_with_change_narrative(items: list[dict]) -> list[str]:
         # 最多回溯 2 条历史（再多对回答没帮助，只占 token）
         for prev in older[:2]:
             parts.append(f"此前：{_with_date(prev)}")
-        rendered.append("；".join(parts))
+        narrative = "；".join(parts)
+
+        # 极性翻转时补一句变化方向（2026-12-01）。
+        #
+        # 只靠「现在/此前」两条并列，模型仍可能读错方向（实测把
+        # 「以前爱吃 → 现在不吃」复述成「一直爱吃」）。目前后极性不同时
+        # 显式写出方向，模型无需自行推理：
+        #   ``偏好变化：正向 → 负向（已不再如此）``
+        prev_polarity = str(older[0].get("polarity") or "")
+        latest_polarity = str(latest.get("polarity") or "")
+        if (
+            latest_polarity
+            and prev_polarity
+            and latest_polarity != prev_polarity
+            and "neutral" not in (latest_polarity, prev_polarity)
+        ):
+            direction = f"偏好变化：{_polarity_cn(prev_polarity)} → {_polarity_cn(latest_polarity)}"
+            narrative = f"{narrative}（{direction}）"
+
+        rendered.append(narrative)
     return rendered
+
+
+def _polarity_cn(polarity: str) -> str:
+    """极性枚举 → 中文语义（面向模型与用户，不暴露英文枚举）。"""
+    return {"positive": "喜欢/保持", "negative": "不喜欢/已停止"}.get(polarity, polarity)
