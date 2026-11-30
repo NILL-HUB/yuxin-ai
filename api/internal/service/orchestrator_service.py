@@ -615,6 +615,30 @@ class OrchestratorService:
         # 同时产出「近失候选」与「能力域目录」：两者随子集一起回传，由入口拼进系统提示词，
         # 让 Agent 知道"平台还有什么、怎么拿"（否则缺能力时只会用通用工具绕远路）。
         near_miss: list[dict] = []
+        # ⚠️ 寒暄/纯社交查询直接跳过工具选择：这类查询不可能用到工具，
+        # 而选择器的「关键词完全未命中」分支会**调一次 LLM 做语义选择**（实测 4–9s）。
+        # 实测（2026-11-30 生产）：「你好，用一句话介绍你自己」总耗时 58.3s，
+        # 其中 build_tool_subset 占 9.17s，是纯浪费——用户只是打个招呼。
+        # 复用记忆侧的规则判定（单一权威），不另写一套寒暄识别。
+        social_only = False
+        try:
+            from internal.service.memory.recall_gate import rule_need as _rule_need
+
+            _ruled = _rule_need(query)
+            # 用 skip 语义而非 reason 文案匹配：rule_need 对「纯确认/寒暄/礼貌收尾/
+            # 时间天气」等都判 need=none（skip=True），这些查询同样不可能用到工具，
+            # 都应跳过工具语义选择。不要匹配 reason 字符串——那是会变的展示文案
+            # （实测：reason 写的是「确认/礼貌收尾，无新信息」，不含「寒暄」二字）。
+            social_only = bool(_ruled is not None and getattr(_ruled, "skip", False))
+        except Exception:
+            logger.debug("寒暄判定失败，按需继续工具选择", exc_info=True)
+        if social_only:
+            logger.info("寒暄/纯社交查询，跳过工具语义选择（省一次 LLM 调用）query=%s", query[:40])
+            subset = self.tool_subset_builder.build_ranked_subset(
+                candidates, max_tool_count=effective_max
+            )
+            return self._attach_tool_awareness(subset, candidates, near_miss)
+
         if query and self.tool_selector_service is not None and candidates:
             try:
                 ranked = self.tool_selector_service.select_tools_with_ranking(

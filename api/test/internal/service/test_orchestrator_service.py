@@ -7,6 +7,8 @@
 - 保留的两个全局安全开关（多 Agent / 自动深度思考）仍然生效。
 """
 from types import SimpleNamespace
+from unittest.mock import MagicMock
+from uuid import uuid4
 
 from internal.entity.orchestrator_entity import ExecutionMode, RoutingDecision
 from internal.service.orchestrator_service import OrchestratorService
@@ -375,3 +377,84 @@ def test_routing_decision_dumps_stable_dict():
 
     assert payload["execution_mode"] == ExecutionMode.DIRECT_ANSWER.value
     assert payload["reasoning_effort"] == "medium"
+
+
+class TestSocialQuerySkipsToolSelectionLlm:
+    """寒暄/纯社交查询必须跳过工具语义选择（省一次 LLM 调用）。
+
+    ## 实测数据（2026-11-30 生产）
+
+    「你好，用一句话介绍你自己」总耗时 **58.3s**，逐段插桩发现：
+    - `build_tool_subset` = **9.17s**（关键词完全未命中 → 走 LLM 语义选择）
+    - LLM 本身只需 2.6s
+
+    用户只是打个招呼，不该为「选工具」付 9 秒。
+    根因：`select_tools_with_ranking` 的「完全未命中」分支必调 LLM，
+    而寒暄必然完全未命中（没有工具会匹配「你好」）。
+
+    注意口径：只有**纯社交**（`rule_need.skip = True`）才跳过。
+    「你好，用一句话介绍你自己」含实际请求，rule_need 判 None，仍走正常选择——
+    这是正确的，不能一刀切。
+
+    ## 修复的口径
+
+    复用记忆侧 `recall_gate.rule_need`（单一权威），判定 `need=none` 且
+    原因是寒暄 → 直接用默认排序，不调 LLM。
+    """
+
+    def _service(self, monkeypatch):
+        from internal.service.orchestrator_service import OrchestratorService
+
+        service = OrchestratorService.__new__(OrchestratorService)
+        service.db = None
+        service.feature_flag_service = None
+        service.tool_subset_builder = MagicMock()
+        service.tool_subset_builder.build.return_value = {"candidates": [{"id": "t1"}]}
+        service.tool_subset_builder.build_ranked_subset.return_value = {
+            "selected_tools": [{"name": "t1"}],
+            "backup_tools": [],
+            "filtered_out_tools": [],
+        }
+        service._attach_tool_awareness = lambda subset, candidates, near_miss: subset
+        return service
+
+    def test_greeting_does_not_call_tool_selector(self):
+        service = self._service(None)
+        selector = MagicMock()
+        selector.select_tools_with_ranking.return_value = {"selected": [], "near_miss": []}
+        service.tool_selector_service = selector
+
+        # 用「纯寒暄」而非「你好，介绍一下你自己」：后者含实际请求
+        # （rule_need 判 None），仍应正常走工具选择——那是正确的，不能跳过。
+        service.build_tool_subset(account_id=uuid4(), query="你好")
+
+        selector.select_tools_with_ranking.assert_not_called()
+
+    def test_thanks_does_not_call_tool_selector(self):
+        service = self._service(None)
+        selector = MagicMock()
+        selector.select_tools_with_ranking.return_value = {"selected": [], "near_miss": []}
+        service.tool_selector_service = selector
+
+        service.build_tool_subset(account_id=uuid4(), query="谢谢")
+
+        selector.select_tools_with_ranking.assert_not_called()
+
+    def test_real_task_still_calls_tool_selector(self):
+        """真实任务不能被误跳过（保证修复没有一刀切）。"""
+        service = self._service(None)
+        selector = MagicMock()
+        selector.select_tools_with_ranking.return_value = {
+            "selected": [{"source_type": "builtin", "provider_id": "p", "tool_name": "t1"}],
+            "near_miss": [],
+        }
+        service.tool_selector_service = selector
+        service._merge_llm_selection_with_ranked = (
+            lambda candidates, selected, max_tools: {"selected_tools": selected}
+        )
+
+        service.build_tool_subset(
+            account_id=uuid4(), query="帮我算一下80平米刷漆要多少漆"
+        )
+
+        selector.select_tools_with_ranking.assert_called_once()
