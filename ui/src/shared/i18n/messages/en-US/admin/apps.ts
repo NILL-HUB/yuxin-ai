@@ -3,6 +3,10 @@ export default  {
       description:
         'View backend app list and basic info. Pool governance fields are maintained in Agent Pool config.',
       searchPlaceholder: 'Search app name',
+      debugAccount: {
+        label: 'Debug execution account',
+        placeholder: 'Pick an account as the execution identity',
+      },
       emptyTitle: 'No apps',
       empty: 'No app resources',
       emptyFiltered: 'No apps match the filters',

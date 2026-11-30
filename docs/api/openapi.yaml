@@ -4449,6 +4449,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: debug_account_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: image_urls
         in: body
         schema:
@@ -4471,6 +4476,8 @@ paths:
               type: object
               properties:
                 query:
+                  x-type: unknown
+                debug_account_id:
                   x-type: unknown
                 conversation_id:
                   x-type: unknown
@@ -4715,6 +4722,11 @@ paths:
           type: string
           format: uuid
         required: true
+      - name: debug_account_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: image_urls
         in: body
         schema:
@@ -4737,6 +4749,8 @@ paths:
               type: object
               properties:
                 query:
+                  x-type: unknown
+                debug_account_id:
                   x-type: unknown
                 image_urls:
                   x-type: unknown
@@ -18828,6 +18842,11 @@ paths:
         schema:
           type: integer
           x-inferred-type: true
+        x-required: unknown
+      - name: search
+        in: query
+        schema:
+          x-type: unknown
         x-required: unknown
       - name: status
         in: query
@@ -45252,6 +45271,10 @@ components:
           type: string
         agent_metadata:
           type: object
+        account_id:
+          type: string
+          format: uuid
+          nullable: true
         draft_updated_at:
           type: integer
         updated_at:

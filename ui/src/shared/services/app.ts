@@ -72,6 +72,11 @@ export const updateDebugConversationSummary = (app_id: string, summary: string, 
 }
 
 // 应用调试对话，该接口为流式事件输出
+//
+// admin=true 且目标是**平台级 App**（account_id 为 NULL，如审批/自进化产出的 App）时，
+// 必须传 debug_account_id 作为执行账号，否则后端返回
+// 「该应用为平台级资源（无归属账号），调试对话请指定 debug_account_id」。
+// 历史实现从不传该字段，管理员在 UI 点调试永远拿不到回复（2026-11-30 实测）。
 export const debugChat = (
   app_id: string,
   query: string,
@@ -79,11 +84,20 @@ export const debugChat = (
   conversation_id: string = '',
   onData: (event_response: Record<string, unknown>) => void,
   admin = false,
+  debug_account_id = '',
 ) => {
   const prefix = admin ? '/admin' : ''
   return ssePost(
     `${prefix}/apps/${app_id}/conversations`,
-    { body: { query, image_urls, conversation_id } },
+    {
+      body: {
+        query,
+        image_urls,
+        conversation_id,
+        // 仅管理员调试平台级 App 时需要；为空时不下发该字段，保持既有行为
+        ...(admin && debug_account_id ? { debug_account_id } : {}),
+      },
+    },
     onData,
   )
 }

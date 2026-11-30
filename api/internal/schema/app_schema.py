@@ -105,6 +105,10 @@ class GetAppResp(Schema):
     is_public = fields.Boolean(dump_default=False)
     category = fields.String(dump_default="general")
     agent_metadata = fields.Dict(dump_default={})
+    # 归属账号（平台级 App 为 None）。前端据此判断调试时是否需要让管理员
+    # 指定「调试执行账号」——平台级 App 无归属账号，不指定则后端直接拒绝
+    # （2026-11-30 实测：UI 点调试永远拿不到回复，根因就是这个字段没下发）。
+    account_id = fields.UUID(dump_default=None, allow_none=True)
     draft_updated_at = fields.Integer(dump_default=0)
     updated_at = fields.Integer(dump_default=0)
     created_at = fields.Integer(dump_default=0)
@@ -121,6 +125,9 @@ class GetAppResp(Schema):
             "is_public": data.is_public,
             "category": "general",
             "agent_metadata": normalize_agent_metadata(getattr(data, "agent_metadata", None)),
+            # 平台级 App 的 account_id 为 None —— 前端据此决定是否显示
+            # 「调试执行账号」选择器（不显示就等于调试必失败）。
+            "account_id": data.account_id,
             "draft_updated_at": datetime_to_timestamp(data.draft_app_config.updated_at),
             "updated_at": datetime_to_timestamp(data.updated_at),
             "created_at": datetime_to_timestamp(data.created_at),

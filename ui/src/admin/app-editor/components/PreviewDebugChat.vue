@@ -204,6 +204,31 @@ const {
 } = chatQueue
 let userStopped = false
 const activeRunId = ref('')
+// 平台级 App（props.app.account_id 为空）在管理端调试时必须指定执行账号，
+// 否则后端拒绝（「该应用为平台级资源（无归属账号），调试对话请指定
+// debug_account_id」）。历史实现没有这个入口，管理员点了调试永远拿不到回复。
+const debugAccountId = ref('')
+const debugAccountOptions = ref<Array<{ label: string; value: string }>>([])
+const isPlatformApp = computed(
+  () => props.adminMode && !String((props.app as Record<string, unknown>)?.account_id || ''),
+)
+onMounted(async () => {
+  if (!isPlatformApp.value) return
+  try {
+    const { listCustomerUsers } = await import('@/admin/services/admin-customer-users')
+    const res = await listCustomerUsers({ current_page: 1, page_size: 50 })
+    debugAccountOptions.value = ((res as { list?: Array<Record<string, unknown>> })?.list || []).map(
+      (item) => ({
+        label:
+          [item.name, item.email].filter(Boolean).join(' · ') ||
+          String(item.username || item.id || ''),
+        value: String(item.id || ''),
+      }),
+    )
+  } catch {
+    debugAccountOptions.value = []
+  }
+})
 const { suggested_questions, handleGenerateSuggestedQuestions } = useGenerateSuggestedQuestions()
 const { loading: audioToTextLoading, text, handleAudioToText } = useAudioToText()
 const { startAudioStream, stopAudioStream } = useAudioPlayer()
@@ -674,6 +699,7 @@ const handleSubmit = async () => {
       humanImageUrls,
       selectedConversationId.value,
       handleStreamEvent,
+      debugAccountId.value,
     )
   } catch {
     if (activeRunId.value && !userStopped) {
@@ -1176,6 +1202,21 @@ onUnmounted(() => {
             @cancel="handleCancelTool"
             @dismiss="handleDismissToolConfirmation"
           />
+          </div>
+          <!-- 调试执行账号：仅平台级 App 需要（无归属账号，不指定后端直接拒绝） -->
+          <div
+            v-if="isPlatformApp"
+            class="px-6 pb-2 flex items-center gap-2 text-xs text-muted"
+          >
+            <span class="shrink-0">{{ t('admin.apps.debugAccount.label') }}</span>
+            <a-select
+              v-model="debugAccountId"
+              :options="debugAccountOptions"
+              size="mini"
+              allow-search
+              :placeholder="t('admin.apps.debugAccount.placeholder')"
+              class="w-[260px]"
+            />
           </div>
           <!-- 顶部输入框 -->
           <div class="px-6">

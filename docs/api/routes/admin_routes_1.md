@@ -30,12 +30,12 @@
 | GET | `/admin/apps/{app_id}` | admin(rbac) | path(app_id:str!) | AdminAppResp | — |
 | PATCH | `/admin/apps/{app_id}` | admin(rbac) | path(app_id:str!); body(status:?, is_public:?, agent_metadata:?) | AdminAppResp | — |
 | GET | `/admin/apps/{app_id}/analysis` | admin(rbac) | path(app_id:str!) | unknown | — |
-| POST | `/admin/apps/{app_id}/conversations` | admin(rbac) | path(app_id:str!); body(query:?, conversation_id:?, image_urls:?, reasoning_effort:?) | SSE | — |
+| POST | `/admin/apps/{app_id}/conversations` | admin(rbac) | path(app_id:str!); body(query:?, debug_account_id:?, conversation_id:?, image_urls:?, reasoning_effort:?) | SSE | — |
 | POST | `/admin/apps/{app_id}/conversations/delete-debug-conversation` | admin(rbac) | path(app_id:str!) | null | — |
 | GET | `/admin/apps/{app_id}/conversations/messages` | admin(rbac) | path(app_id:str!); query(current_page:int, page_size:int, created_at:int, conversation_id:?) | {list, paginator} | — |
 | POST | `/admin/apps/{app_id}/conversations/tasks/{task_id}/stop` | admin(rbac) | path(app_id:str!, task_id:str!) | null | — |
 | GET | `/admin/apps/{app_id}/conversations/{conversation_id}/queue` | admin(rbac) | path(app_id:str!, conversation_id:str!) | {active_frame_count, active_message_id, active_run_id, items, paused, running} | — |
-| POST | `/admin/apps/{app_id}/conversations/{conversation_id}/queue` | admin(rbac) | path(app_id:str!, conversation_id:str!); body(query:?, image_urls:?, reasoning_effort:?) | {item} | — |
+| POST | `/admin/apps/{app_id}/conversations/{conversation_id}/queue` | admin(rbac) | path(app_id:str!, conversation_id:str!); body(query:?, debug_account_id:?, image_urls:?, reasoning_effort:?) | {item} | — |
 | POST | `/admin/apps/{app_id}/conversations/{conversation_id}/queue/ack` | admin(rbac) | path(app_id:str!, conversation_id:str!); body(item_id:?, claim_token:?) | {acknowledged} | — |
 | POST | `/admin/apps/{app_id}/conversations/{conversation_id}/queue/claim` | admin(rbac) | path(app_id:str!, conversation_id:str!) | unknown | — |
 | POST | `/admin/apps/{app_id}/conversations/{conversation_id}/queue/pause` | admin(rbac) | path(app_id:str!, conversation_id:str!); body(paused:bool) | {paused} | — |

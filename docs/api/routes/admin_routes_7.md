@@ -72,7 +72,7 @@
 | GET | `/admin/sub-pool-definitions/{def_id}` | admin(rbac) | path(def_id:str!) | unknown | — |
 | PATCH | `/admin/sub-pool-definitions/{def_id}` | admin(rbac) | path(def_id:str!) | unknown | — |
 | POST | `/admin/sub-pool-definitions/{def_id}/status` | admin(rbac) | path(def_id:str!); body(enabled:str) | unknown | — |
-| GET | `/admin/users` | admin(rbac) | query(current_page:int, page_size:int, keyword:?, status:?) | AdminCustomerUserPageResp | — |
+| GET | `/admin/users` | admin(rbac) | query(current_page:int, page_size:int, keyword:?, search:?, status:?) | AdminCustomerUserPageResp | — |
 | POST | `/admin/users` | admin(rbac) | body(email:?, name:?, password:?, username:?, phone:?) | AdminCustomerUserResp | — |
 | GET | `/admin/users/{account_id}` | admin(rbac) | path(account_id:str!) | AdminCustomerUserResp | — |
 | PATCH | `/admin/users/{account_id}` | admin(rbac) | path(account_id:str!); body(name:?, email:?, phone:?, password:?) | AdminCustomerUserResp | — |

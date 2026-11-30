@@ -446,16 +446,30 @@ export const useDebugChat = (options?: { admin?: boolean }) => {
   const admin = Boolean(options?.admin)
 
   // 2.定义调试会话处理器
+  //
+  // debugAccountId：平台级 App（account_id 为 NULL，如审批/自进化产出）没有归属账号，
+  // 后端要求管理员调试时显式指定执行账号，否则返回
+  // 「该应用为平台级资源（无归属账号），调试对话请指定 debug_account_id」。
+  // 历史实现不透传该字段，管理员在 UI 点调试永远拿不到回复（2026-11-30 实测）。
   const handleDebugChat = async (
     app_id: string,
     query: string,
     image_urls: string[] = [],
     conversation_id: string = '',
     onData: (event_response: Record<string, unknown>) => void,
+    debugAccountId: string = '',
   ) => {
     try {
       loading.value = true
-      await debugChat(app_id, query, image_urls, conversation_id, onData, admin)
+      await debugChat(
+        app_id,
+        query,
+        image_urls,
+        conversation_id,
+        onData,
+        admin,
+        debugAccountId,
+      )
     } finally {
       loading.value = false
     }

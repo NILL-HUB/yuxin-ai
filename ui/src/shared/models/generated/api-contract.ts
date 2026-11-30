@@ -2421,6 +2421,7 @@ export interface GetAppResp {
   is_public: boolean;
   category: string;
   agent_metadata: Record<string, unknown>;
+  account_id: string | null;
   draft_updated_at: number;
   updated_at: number;
   created_at: number;

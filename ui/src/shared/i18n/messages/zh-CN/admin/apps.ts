@@ -2,6 +2,10 @@ export default  {
       title: '应用编排',
       description: '查看后台应用列表与基本信息，池治理字段请在 Agent 池配置中维护。',
       searchPlaceholder: '搜索应用名称',
+      debugAccount: {
+        label: '调试执行账号',
+        placeholder: '选一个账号作为执行身份',
+      },
       emptyTitle: '暂无应用',
       empty: '暂无应用资源',
       emptyFiltered: '没有符合筛选条件的应用',
