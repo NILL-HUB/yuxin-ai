@@ -159,3 +159,60 @@ async def test_prune_failure_does_not_raise():
 
     result = await prune_thread_checkpoints(_BoomSaver(), "conv:x")
     assert "error" in result
+
+
+def test_classify_handles_real_langchain_message_objects():
+    """生产实测形态：alist 返回的是**已反序列化的 LangChain 对象**，不是 dict。
+
+    第一版只处理 dict，导致生产上全部判 unknown、永不裁剪（实测发现）。
+    这条测试锁住「对象形态」必须能正确分类。
+    """
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from internal.core.agent.checkpoint_prune import classify_checkpoint
+
+    def _payload_with(msg):
+        return {"checkpoint": {"channel_values": {"messages": [HumanMessage(content="hi"), msg]}}}
+
+    # ToolMessage → 小
+    assert classify_checkpoint(_payload_with(ToolMessage(content="r", tool_call_id="c1"))) == "step"
+    # AIMessage 无 tool_calls → 大
+    assert classify_checkpoint(_payload_with(AIMessage(content="done"))) == "round"
+    # AIMessage 有 tool_calls → 小
+    ai_with = AIMessage(
+        content="",
+        tool_calls=[{"name": "x", "args": {}, "id": "c1"}],
+    )
+    assert classify_checkpoint(_payload_with(ai_with)) == "step"
+
+
+def test_classify_object_and_dict_forms_agree():
+    """同一语义的「对象形态」与「dict 形态」必须得到相同分类。"""
+    from langchain_core.messages import ToolMessage
+
+    from internal.core.agent.checkpoint_prune import classify_checkpoint
+
+    obj_payload = {
+        "checkpoint": {
+            "channel_values": {"messages": [ToolMessage(content="r", tool_call_id="c1")]}
+        }
+    }
+    dict_payload = _ckpt("ToolMessage")
+    assert classify_checkpoint(obj_payload) == classify_checkpoint(dict_payload) == "step"
+
+
+def test_classify_accepts_inner_checkpoint_dict():
+    """生产实测形态：传进来的是 `it.checkpoint`（**内层** dict，直接含 channel_values）。
+
+    第一版只处理「整体 JSON（含外层 checkpoint 键）」，而 alist 返回的是内层
+    → 全部判 unknown、永不裁剪（生产实测发现）。这条锁住内层形态。
+    """
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from internal.core.agent.checkpoint_prune import classify_checkpoint
+
+    inner_tool = {"channel_values": {"messages": [ToolMessage(content="r", tool_call_id="c1")]}}
+    inner_ai = {"channel_values": {"messages": [AIMessage(content="done")]}}
+
+    assert classify_checkpoint(inner_tool) == "step"
+    assert classify_checkpoint(inner_ai) == "round"

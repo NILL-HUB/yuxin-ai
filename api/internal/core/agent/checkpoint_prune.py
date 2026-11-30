@@ -79,8 +79,42 @@ def _resolve_limits() -> tuple[int, int]:
     return rounds, steps
 
 
+def _message_type_name(message: Any) -> str:
+    """取消息的类名，兼容三种形态：
+
+    1. **已反序列化的 LangChain 对象**（`alist` 生产实际返回，类名即
+       `AIMessage` / `ToolMessage`）；
+    2. `{"id": ["langchain","schema","messages","AIMessage"], "kwargs": {...}}`
+       这种序列化 dict（Redis 原始 JSON）；
+    3. 直接是字符串类名。
+    """
+    if message is None:
+        return ""
+    # 形态 1：对象
+    type_name = type(message).__name__
+    if type_name in ("AIMessage", "ToolMessage", "HumanMessage", "SystemMessage"):
+        return type_name
+    # 形态 2/3：dict 或 str
+    if isinstance(message, str):
+        return message
+    if isinstance(message, dict):
+        lc_id = message.get("id")
+        if isinstance(lc_id, list) and lc_id:
+            return str(lc_id[-1])
+        if isinstance(lc_id, str):
+            return lc_id
+        return str(message.get("type") or "")
+    return ""
+
+
 def classify_checkpoint(payload: dict | None) -> str:
     """按 checkpoint 内容的最后一条消息类型，判定「大」还是「小」存档点。
+
+    ⚠️ 生产实测（2026-11-30）：`saver.alist()` 返回的 `checkpoint` 里
+    `channel_values.messages` 是**已反序列化的 LangChain 消息对象**
+    （`AIMessage` / `ToolMessage` 实例），不是 dict。
+    第一版只处理 dict 形态，导致生产上全部判为 unknown、永不裁剪——
+    已修（`_message_type_name` 兼容对象/dict/str 三种形态）。
 
     Returns:
         ``"round"``（一轮结束，大）｜``"step"``（工具调用后，小）｜``"unknown"``
@@ -88,25 +122,29 @@ def classify_checkpoint(payload: dict | None) -> str:
     if not isinstance(payload, dict):
         return "unknown"
     try:
-        channel_values = ((payload.get("checkpoint") or {}).get("channel_values")) or {}
+        # 两种入参形态都要兼容（生产实测踩过）：
+        #   1. `it.checkpoint`（alist 返回的对象属性）——**本身就是内层 dict**，
+        #      直接含 channel_values；
+        #   2. Redis 原始 JSON 的整体（`{"thread_id":..,"checkpoint":{...}}`）——
+        #      需要先取 ["checkpoint"]。
+        # 第一版只处理形态 2，而生产传的是形态 1 → 全部判 unknown、永不裁剪。
+        if "channel_values" in payload:
+            channel_values = payload.get("channel_values") or {}
+        else:
+            channel_values = ((payload.get("checkpoint") or {}).get("channel_values")) or {}
         messages = channel_values.get("messages") or []
         if not messages:
             return "unknown"
         last = messages[-1]
-        if not isinstance(last, dict):
-            return "unknown"
-        lc_id = last.get("id")
-        type_name = ""
-        if isinstance(lc_id, list) and lc_id:
-            type_name = str(lc_id[-1])
-        elif isinstance(lc_id, str):
-            type_name = lc_id
-        kwargs = last.get("kwargs") or {}
+        type_name = _message_type_name(last)
         if type_name == "ToolMessage":
             return "step"
         if type_name == "AIMessage":
             # 有 tool_calls → 工具即将执行（中间态，按小计）
-            if kwargs.get("tool_calls"):
+            tool_calls = getattr(last, "tool_calls", None)
+            if tool_calls is None and isinstance(last, dict):
+                tool_calls = (last.get("kwargs") or {}).get("tool_calls")
+            if tool_calls:
                 return "step"
             return "round"
         return "unknown"
@@ -190,32 +228,60 @@ async def prune_thread_checkpoints(
 
 
 async def _delete_checkpoint_keys(saver: Any, thread_id: str, checkpoint_ids: list[str]) -> int:
-    """删除指定 checkpoint 的 Redis key（含 write 与 latest 索引）。
+    """删除指定 checkpoint 的 Redis key（含 write 索引）。
 
-    key 命名（与 langgraph-checkpoint-redis 一致，实测确认）：
+    key 命名（与 langgraph-checkpoint-redis 一致，生产实测确认）：
         ``checkpoint:<thread_id>:<ns>:<checkpoint_id>``
         ``checkpoint_write:<thread_id>:<ns>:<checkpoint_id>:<idx>``
-        ``checkpoint_latest:<thread_id>:<ns>``（需更新，不能直接删）
+        ``checkpoint_latest:<thread_id>:<ns>``（latest 指针，**不删**——
+            它指向最新那个，被删的不会是最新）
+
+    ⚠️ 踩过两个坑（生产实测）：
+    1. ``saver._redis`` 在异步 saver 里是 **redis.asyncio** 客户端，
+       ``scan_iter`` 返回**异步生成器**，必须 ``async for``；
+       但在 sync 客户端上是普通生成器。两种都兼容（用 hasattr 探测）。
+    2. ``delete`` 在 asyncio 客户端上要 ``await``，sync 上不要。
     """
     redis_client = getattr(saver, "_redis", None)
     if redis_client is None:
         return 0
+
+    is_async = hasattr(redis_client, "__aenter__") or (
+        "asyncio" in type(redis_client).__module__
+    )
+
+    async def _scan(pattern: str) -> list[str]:
+        keys: list[str] = []
+        result = redis_client.scan_iter(match=pattern, count=200)
+        if is_async or hasattr(result, "__aiter__"):
+            async for key in result:
+                keys.append(key.decode() if isinstance(key, bytes) else str(key))
+        else:
+            for key in result:
+                keys.append(key.decode() if isinstance(key, bytes) else str(key))
+        return keys
+
+    async def _del(keys: list[str]) -> None:
+        result = redis_client.delete(*keys)
+        if hasattr(result, "__await__"):
+            await result
+
     deleted = 0
     for cid in checkpoint_ids:
         try:
-            # 用 SCAN 匹配（ns 不确定，可能是 __empty__ 或子图名）
-            pattern = f"checkpoint:*:{cid}"
-            keys: list[str] = []
-            async for key in redis_client.scan_iter(match=pattern, count=200):
-                keys.append(key.decode() if isinstance(key, bytes) else str(key))
-            # 补 write 键（格式 checkpoint_write:<thread>:<ns>:<cid>:<idx>）
-            async for key in redis_client.scan_iter(
-                match=f"checkpoint_write:*:{cid}:*", count=200
-            ):
-                keys.append(key.decode() if isinstance(key, bytes) else str(key))
+            keys = await _scan(f"checkpoint:*:{cid}")
+            keys += await _scan(f"checkpoint_write:*:{cid}:*")
+            # 去重
+            keys = list(dict.fromkeys(keys))
             if keys:
-                await redis_client.delete(*keys)
+                await _del(keys)
                 deleted += 1
+                logger.info(
+                    "已删除 checkpoint cid=%s keys=%d thread=%s",
+                    cid[:12],
+                    len(keys),
+                    thread_id[:40],
+                )
         except Exception:
-            logger.debug("删除 checkpoint 失败 cid=%s", cid[:12], exc_info=True)
+            logger.warning("删除 checkpoint 失败 cid=%s", cid[:12], exc_info=True)
     return deleted
