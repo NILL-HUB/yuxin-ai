@@ -57,6 +57,9 @@ def _profile_weight(record, *, now=None) -> float:
     weight = (0.5 + salience) / (1 + age_days / 180)
     - 90 天前的条目权重约为近期的一半；
     - 高显著事件在同等年龄下更靠前。
+
+    ⚠️ **只用于截断候选，不用于决定变化叙事的新旧顺序**（2026-12-01 修复）。
+    见 `_profile_sort_key`。
     """
     from datetime import UTC, datetime
 
@@ -78,6 +81,46 @@ def _profile_weight(record, *, now=None) -> float:
     except (TypeError, ValueError):
         salience = 0.0
     return (0.5 + salience) / (1.0 + age_days / 180.0)
+
+
+def _profile_sort_key(record, *, now=None) -> float:
+    """画像条目排序键：**严格时间序**（变化叙事判定「现在/此前」的唯一依据）。
+
+    ## 为什么不能只用 `_profile_weight`（2026-12-01 生产实测缺陷）
+
+    `_profile_weight = (0.5 + salience) / (1 + age_days/180)` 把显著性与时间
+    揉成一个浮点数。同一天写入的多条记忆 age_days 完全相同，权重差异只来自
+    salience——于是「特别爱吃辣」（显式快路径 salience=1.0）会排在
+    「现在基本不吃辣了」**之前**。
+
+    变化叙事据此把前者当「现在」、后者当「此前」，输出：
+    ```
+    现在：特别爱吃辣、无辣不欢
+    此前：原本特别爱吃辣，但因胃不好目前基本不吃辣了
+    ```
+    ——**时序完全颠倒**。用户原话要求的正是「不然模型分不清先爱吃辣还是先不爱吃辣」。
+
+    ## 为什么 tiebreak 也不用 salience
+
+    同一时刻的两条记忆，谁更新？**数据里没有答案**——用 salience 猜会让
+    「情感强烈的旧事实」冒充「现在」。因此 tiebreak 交给 Python 稳定排序：
+    保持 Cypher `ORDER BY created_at DESC` 的原始顺序，可复现、不臆测。
+    """
+    from datetime import UTC, datetime
+
+    if now is None:
+        now = datetime.now(UTC)
+    created = record.get("created_at")
+    try:
+        if isinstance(created, str):
+            created = datetime.fromisoformat(created.replace("Z", "+00:00"))
+        if created is not None:
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=UTC)
+            return created.timestamp()
+    except (TypeError, ValueError):
+        pass
+    return 0.0
 
 # Digest 输出格式版本：参与 Redis 缓存键。
 # 模板/精炼 prompt 的输出格式变更时递增，旧格式缓存自然 miss 重建；
@@ -373,7 +416,12 @@ class DigestManager:
                 return ""
 
             records.sort(key=lambda record: _profile_weight(record), reverse=True)
-            return self._render_explicit_profile(records[:limit])
+            # 截断用「近期 + 显著性」加权（避免三年前的旧偏好挤走当前偏好），
+            # 但**渲染前必须按严格时间序重排**——变化叙事的「现在/此前」判定
+            # 依赖真实先后，不能被显著性干扰（2026-12-01 生产实测时序颠倒）。
+            kept = records[:limit]
+            kept.sort(key=_profile_sort_key, reverse=True)
+            return self._render_explicit_profile(kept)
         except Exception:
             logger.warning("_fetch_explicit_memories: 查询失败", exc_info=True)
             return ""

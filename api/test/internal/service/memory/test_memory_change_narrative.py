@@ -276,3 +276,86 @@ class TestExplicitChannelTakesPrecedence:
         )
         out = manager._fetch_profile("u1")
         assert "喜欢简洁的回答" in out
+
+
+# ============================================================
+# 时序必须严格（2026-12-01 生产实测：新旧写反）
+# ============================================================
+
+
+class TestChronologicalOrderIsStrict:
+    """变化叙事判定「现在/此前」必须依据真实时间，不能被显著性干扰。
+
+    ## 真实缺陷（生产实测输出）
+
+    ```
+    现在：用户表示自己特别爱吃辣、无辣不欢（记录于 2026-12-01）
+    此前：陈师傅口味：原本特别爱吃辣，但因胃不好…目前基本不吃辣了（记录于 2026-12-01）
+    ```
+
+    **时序完全颠倒**：真实是「以前爱吃 → 现在不吃」，输出却说「现在爱吃」。
+
+    ## 根因
+
+    `_profile_weight = (0.5 + salience) / (1 + age_days/180)` 把显著性与时间
+    揉成一个浮点数。同一天写入的条目 age_days 完全相同，权重差异只来自
+    salience——「特别爱吃辣」走显式快路径 salience=1.0，于是排在
+    「现在基本不吃辣了」之前。
+
+    用户原话正是：「不然模型分不清先爱吃辣还是先不爱吃辣」。
+    """
+
+    def test_chronological_sort_ignores_salience(self):
+        """同一天的两条：即使旧事实 salience 更高，也必须在后面。"""
+        from internal.service.memory.digest_manager import _profile_sort_key
+
+        high_salience_old = {
+            "text": "爱吃辣",
+            "created_at": "2026-12-01T02:00:00+00:00",
+            "salience_score": 1.0,
+        }
+        low_salience_new = {
+            "text": "现在不吃辣了",
+            "created_at": "2026-12-01T03:00:00+00:00",
+            "salience_score": 0.3,
+        }
+        ordered = sorted(
+            [high_salience_old, low_salience_new],
+            key=_profile_sort_key,
+            reverse=True,
+        )
+        assert ordered[0]["text"] == "现在不吃辣了", (
+            "严格时间序：更晚写入的必须是「现在」，salience 不得干扰"
+        )
+
+    def test_render_puts_latest_first(self):
+        """端到端：时间更新的条目渲染为「现在」。"""
+        out = _render_with_change_narrative(
+            [
+                _item("不爱吃辣了，因为肠胃炎", "2026-12-01", "negative"),
+                _item("爱吃辣", "2026-11-20", "positive"),
+            ]
+        )
+        assert out[0].startswith("现在：不爱吃辣了"), "最新的必须是「现在」"
+        assert "此前：爱吃辣" in out[0]
+
+    def test_missing_timestamp_sorts_last(self):
+        """无时间戳的条目排在最后（不臆测它的时间）。"""
+        from internal.service.memory.digest_manager import _profile_sort_key
+
+        with_ts = {"created_at": "2026-12-01T00:00:00+00:00", "salience_score": 0.1}
+        without_ts = {"created_at": None, "salience_score": 1.0}
+
+        assert _profile_sort_key(with_ts) > _profile_sort_key(without_ts)
+
+    def test_sort_is_stable_for_identical_timestamps(self):
+        """同一时刻的两条保持原顺序（不臆测谁更新）。"""
+        from internal.service.memory.digest_manager import _profile_sort_key
+
+        a = {"text": "A", "created_at": "2026-12-01T00:00:00+00:00", "salience_score": 0.1}
+        b = {"text": "B", "created_at": "2026-12-01T00:00:00+00:00", "salience_score": 0.9}
+
+        ordered = sorted([a, b], key=_profile_sort_key, reverse=True)
+        assert [r["text"] for r in ordered] == ["A", "B"], (
+            "同一时刻保持原始顺序，不得按 salience 重排（会臆测新旧）"
+        )
