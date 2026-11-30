@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from langchain_core.tools import StructuredTool
@@ -23,6 +24,37 @@ class _ClarificationArgs(BaseModel):
     )
 
 
+# 「一个问题」的硬上限：实测模型会把 5 条问题塞进 question 字段
+# （2026-11-30 生产：用户说「帮我做一张海报」，模型回了 5 条待确认清单，
+# 小白用户面对长清单会直接放弃）。这里按分条编号切分，只保留第一条，
+# 其余转成「其余细节我用默认值先做」。
+_MAX_QUESTION_CHARS = 180
+_NUMBERED_SPLIT_RE = re.compile(r"\n\s*(?:[1-9１-９][）).、]|[①②③④⑤⑥⑦⑧⑨]|-\s)")
+
+
+def _collapse_to_single_question(question: str) -> str:
+    """把多问题清单收敛成一个最关键的问题。
+
+    只在「明显是清单」时才动手（至少 2 个编号条目），避免把
+    一句带标点的正常提问误切。
+
+    切分后第一段常常是引导句（如「做海报没问题，但有几项想先确认：」），
+    真正的第一个问题是第二段。因此判断：第一段不以问号结尾时，
+    把它并入第二段一起保留。
+    """
+    parts = [p.strip() for p in _NUMBERED_SPLIT_RE.split(question) if p.strip()]
+    if len(parts) < 2:
+        return question
+    head = parts[0]
+    if not head:
+        return question
+    if not head.endswith(("？", "?")) and len(parts) >= 2:
+        # 引导句 + 第一个问题合并，作为要问的那一个
+        head = f"{head}{parts[1]}"
+    collapsed = f"{head}（其它细节我先按常规处理，你想改再告诉我）"
+    return collapsed[:_MAX_QUESTION_CHARS]
+
+
 def build_clarification_tool() -> StructuredTool:
     """构造 ``request_clarification`` 元工具。"""
 
@@ -33,6 +65,8 @@ def build_clarification_tool() -> StructuredTool:
                 {"ok": False, "error": "question 不能为空"},
                 ensure_ascii=False,
             )
+        # 把「5 条待确认清单」收敛成 1 个最关键的问题（防小白用户被长清单劝退）
+        normalized_question = _collapse_to_single_question(normalized_question)
         normalized_options = [
             str(item).strip()
             for item in (options or [])
