@@ -75,8 +75,13 @@ def test_render_keeps_unrelated_items_separate():
 
 
 def test_render_single_item_unchanged():
+    """单条主题不包装成「现在/此前」，但**带记录日期**（时间轴锚点）。
+
+    日期挂载是 `_render_with_change_narrative` 的唯一职责（2026-12-01 修复）：
+    调用方只传 `recorded` 字段，不再预拼进 text（否则日期出现两次）。
+    """
     items = [_item("爱吃辣", "2026-11-20")]
-    assert _render_with_change_narrative(items) == ["爱吃辣"]
+    assert _render_with_change_narrative(items) == ["爱吃辣（记录于 2026-11-20）"]
 
 
 def test_render_caps_history_at_two():
@@ -158,3 +163,116 @@ def test_digest_manager_class_is_not_split():
     assert len(method_names) >= 18, (
         f"DigestManager 方法数异常偏少（{len(method_names)}），检查是否有方法落到模块级"
     )
+
+
+# ============================================================
+# 日期只挂一次（2026-12-01 生产实测缺陷）
+# ============================================================
+
+
+class TestDateRenderedExactlyOnce:
+    """日期必须只出现一次——生产实测出现「（记录于 X）（记录于 X）」嵌套。
+
+    ## 缺陷链
+
+    调用方把 `recorded` 拼进 `text`：
+        `summary = f"{summary}（记录于 {recorded}）"`
+    渲染函数又按 `recorded` 追加一次：
+        `suffix = f"（记录于 {recorded}）"`
+    → 输出 `…（记录于 2026-12-01）（记录于 2026-12-01）`
+
+    修复：日期挂载收敛到 `_render_with_change_narrative` 的 `_with_date` 一处，
+    调用方只传 `recorded` 字段、不拼进 text。
+    """
+
+    def test_single_item_has_one_date(self):
+        out = _render_with_change_narrative([_item("我特别爱吃辣", "2026-12-01")])
+        assert out == ["我特别爱吃辣（记录于 2026-12-01）"]
+        assert out[0].count("记录于") == 1, "日期只能出现一次"
+
+    def test_change_narrative_has_one_date_each(self):
+        out = _render_with_change_narrative(
+            [
+                _item("不爱吃辣了，因为肠胃炎", "2026-12-01", "negative"),
+                _item("爱吃辣", "2026-11-20", "positive"),
+            ]
+        )
+        assert len(out) == 1, "同主题必须合并成一条变化叙事"
+        rendered = out[0]
+        assert rendered.count("记录于") == 2, "现在 1 次 + 此前 1 次，共两次"
+        assert "（记录于 2026-12-01）（记录于" not in rendered, "不得嵌套叠加"
+
+    def test_no_date_when_recorded_missing(self):
+        out = _render_with_change_narrative([_item("我特别爱吃辣", "")])
+        assert "记录于" not in out[0]
+
+
+# ============================================================
+# 显式通道优先于落库通道（2026-12-01 修复）
+# ============================================================
+
+
+class TestExplicitChannelTakesPrecedence:
+    """有显式陈述时必须用带时间轴的通道，不能被落库通道短路。
+
+    ## 缺陷
+
+    `_fetch_profile` 原实现「落库非空就 return」，而落库通道
+    （`get_profile_text` 读 Trait/Preference 节点）**没有时间轴**——
+    生产实测画像退化成同主题三条并列，模型无法判断「先爱吃辣还是先不爱吃」。
+    """
+
+    @staticmethod
+    def _digest_with(monkeypatch, *, explicit_text, stored_text):
+        from internal.service.memory import digest_manager as dm_mod
+
+        store: dict = {}
+
+        class _FakeProfileService:
+            def __init__(self, neo4j_driver=None):
+                pass
+
+            def sync_from_explicit_episodes(self, owner_key):
+                store["synced"] = True
+
+            def get_profile_text(self, owner_key):
+                return stored_text
+
+        import internal.service.memory.profile_graph as pg_mod
+
+        monkeypatch.setattr(pg_mod, "ProfileGraphService", _FakeProfileService)
+        monkeypatch.setattr(dm_mod.settings.consolidation, "profile_enabled", True)
+
+        manager = dm_mod.DigestManager.__new__(dm_mod.DigestManager)
+        monkeypatch.setattr(
+            manager, "_fetch_explicit_memories", lambda k: explicit_text, raising=False
+        )
+        monkeypatch.setattr(
+            manager, "_fetch_entity_profile", lambda k: "暂无用户画像数据", raising=False
+        )
+        monkeypatch.setattr(
+            manager, "_get_driver", lambda: object(), raising=False
+        )
+        return manager, store
+
+    def test_explicit_channel_wins_over_stored(self, monkeypatch):
+        manager, store = self._digest_with(
+            monkeypatch,
+            explicit_text="- **偏好**：现在：不太能吃辣（记录于 2026-12-01）；此前：爱吃辣（记录于 2026-11-20）",
+            stored_text="- **偏好**：爱吃辣、不爱吃辣、特别爱吃辣",
+        )
+        out = manager._fetch_profile("u1")
+
+        assert "此前" in out, "必须用带时间轴的显式通道"
+        assert "特别爱吃辣、不爱吃辣" not in out, "落库的无时间轴版本不得覆盖显式版本"
+        assert store.get("synced") is True, "落库同步仍要执行（维护 Trait/Preference 供其它读路径）"
+
+    def test_stored_used_when_explicit_empty(self, monkeypatch):
+        """显式通道为空时（如只有 Agent 写入的画像）回退落库通道。"""
+        manager, _ = self._digest_with(
+            monkeypatch,
+            explicit_text="",
+            stored_text="- **偏好**：喜欢简洁的回答",
+        )
+        out = manager._fetch_profile("u1")
+        assert "喜欢简洁的回答" in out

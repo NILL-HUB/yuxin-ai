@@ -272,15 +272,32 @@ class DigestManager:
     # =========================================================
 
     def _fetch_profile(self, owner_key: str) -> str:
-        """查用户画像（Profile 落库节点优先，回退显式陈述分组 + Entity 画像）。
-
-        Profile 落库（User/Trait/Preference）由 ProfileGraphService 维护；
-        **每次重建都先同步**显式陈述 Episode，再读取落库渲染结果——只读存量画像
-        会让新陈述永远进不了画像（2026-10-21 修复画像冻结）。
+        """查用户画像（显式陈述通道优先，落库画像兜底）。
 
         无数据返回 "暂无用户画像数据"。
+
+        ## 为什么显式陈述通道优先（2026-12-01 修复）
+
+        两条通道能力不同：
+
+        | 通道 | 数据源 | 时间轴 | 变化叙事 |
+        |---|---|---|---|
+        | 显式陈述（`_fetch_explicit_memories`） | `Episode.explicit_*` 属性 | ✅ 有 `created_at` | ✅ 「现在：B；此前：A（记录于…）」 |
+        | 落库画像（`get_profile_text`） | `Trait`/`Preference` 节点 | ❌ 无时间 | ❌ 同主题并列 |
+
+        原实现「落库非空就直接 return」让落库通道**短路**了显式通道，生产实测
+        画像退化成同主题三条并列（「特别爱吃辣」「原本爱吃辣但胃不好」「用户表示
+        自己特别爱吃辣」），模型无法判断先后——正是用户明确指出的缺陷：
+        「不然模型分不清先爱吃辣还是先不爱吃辣」。
+
+        改为显式通道优先后：有显式陈述就用带时间轴的版本；显式通道为空
+        （如只有 Agent 写入的画像）才回退落库通道。
+
+        落库同步（`sync_from_explicit_episodes`）仍然执行——它维护
+        `Trait`/`Preference` 节点供 `ProfileGraphService` 的其它读路径使用，
+        与「用哪条通道渲染 digest」是两件事。
         """
-        # 1. Profile 落库读取（每次重建先同步，避免画像冻结）
+        stored = ""
         if settings.consolidation.profile_enabled:
             try:
                 from internal.service.memory.profile_graph import ProfileGraphService
@@ -290,21 +307,23 @@ class DigestManager:
                 # Digest 有 Redis 缓存 + 变更失效，重建频率可控。
                 profile_service.sync_from_explicit_episodes(owner_key)
                 stored = profile_service.get_profile_text(owner_key)
-                if stored:
-                    return stored
             except Exception:
                 logger.warning(
-                    "_fetch_profile: Profile 落库读取失败，回退扫描", exc_info=True
+                    "_fetch_profile: Profile 落库同步失败，继续走显式通道", exc_info=True
                 )
 
         parts = []
 
-        # 1. 显式陈述分组渲染（记忆写入优化 §5.8）
+        # 1. 显式陈述分组渲染（带时间轴 + 变化叙事，优先）
         explicit_profile = self._fetch_explicit_memories(owner_key)
         if explicit_profile:
             parts.append(explicit_profile)
 
-        # 2. Entity 画像补充
+        # 2. 落库画像兜底：仅当显式通道为空时使用（它没有时间轴）
+        if not explicit_profile and stored:
+            parts.append(stored)
+
+        # 3. Entity 画像补充
         entity_profile = self._fetch_entity_profile(owner_key)
         if entity_profile and entity_profile != "暂无用户画像数据":
             parts.append(entity_profile)
@@ -384,9 +403,12 @@ class DigestManager:
                 continue
             # 记录日期锚点（2026-11-24 I-001）：条目里的「后天/下周一」只有在
             # 知道「哪一天记的」时才能换算；否则模型会自己算出错误日期。
+            #
+            # 2026-12-01 修复：日期**不再拼进 text**，而是作为独立字段交给
+            # `_render_with_change_narrative` 统一挂载。此前把日期拼进 text、
+            # 渲染时又按 `recorded` 追加一次，生产实测输出
+            # 「…（记录于 2026-12-01）（记录于 2026-12-01）」嵌套重复。
             recorded = business_date_text(record.get("created_at"))
-            if recorded:
-                summary = f"{summary}（记录于 {recorded}）"
 
             # 收集「结构化的条目」而不是直接拼字符串：后面要按主题归并成
             # 「以前 A → 后来 B」的变化叙事（2026-11-30 用户要求）。
@@ -1156,12 +1178,24 @@ def _render_with_change_narrative(items: list[dict]) -> list[str]:
     ``_profile_weight``）。因此同主题的第一条 = 最新状态，其后 = 历史状态。
 
     输出：
-    - 单条主题 → 原样输出（带记录日期）
+    - 单条主题 → ``「A（记录于 11-30）」``（日期由本函数统一挂载）
     - 多条同主题 → ``「现在：B（记录于 11-30）；此前：A（记录于 11-20）」``
       这样模型既知道「现在是什么」，也知道「以前是什么、什么时候变的」。
+
+    ## 日期挂载是**本函数的唯一职责**（2026-12-01 修复）
+
+    调用方（`_fetch_explicit_memories`）只负责把 `recorded` 作为独立字段传进来，
+    **不再预先把日期拼进 text**。此前两处都加，生产实测输出
+    「…（记录于 2026-12-01）（记录于 2026-12-01）」嵌套重复。
     """
     if not items:
         return []
+
+    def _with_date(item: dict) -> str:
+        """文本 + 记录日期（无日期时原样返回）。"""
+        text = str(item.get("text") or "")
+        recorded = str(item.get("recorded") or "").strip()
+        return f"{text}（记录于 {recorded}）" if recorded else text
 
     # 按主题聚类（顺序保持「最新在前」）
     clusters: list[list[dict]] = []
@@ -1180,15 +1214,13 @@ def _render_with_change_narrative(items: list[dict]) -> list[str]:
     rendered: list[str] = []
     for cluster in clusters:
         if len(cluster) == 1:
-            rendered.append(str(cluster[0].get("text") or ""))
+            rendered.append(_with_date(cluster[0]))
             continue
         latest = cluster[0]
         older = cluster[1:]
-        parts = [f"现在：{latest.get('text') or ''}"]
+        parts = [f"现在：{_with_date(latest)}"]
         # 最多回溯 2 条历史（再多对回答没帮助，只占 token）
         for prev in older[:2]:
-            recorded = str(prev.get("recorded") or "").strip()
-            suffix = f"（记录于 {recorded}）" if recorded else ""
-            parts.append(f"此前：{prev.get('text') or ''}{suffix}")
+            parts.append(f"此前：{_with_date(prev)}")
         rendered.append("；".join(parts))
     return rendered
