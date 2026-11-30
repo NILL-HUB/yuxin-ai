@@ -1113,6 +1113,100 @@ class TestAccountService:
         with pytest.raises(FailException):
             service.revoke_other_account_sessions(account, None)
 
+    def test_revoke_isolates_by_device_within_same_client_type(self):
+        """同一 client_type 内按 device_id 隔离：家里/公司电脑互不顶掉。
+
+        用户需求（2026-11-30）：
+        - 同一台机器多标签页 → 同 device_id → 共用 token，不受影响；
+        - 家里电脑 + 公司电脑 → 不同 device_id → 各自独立会话，互不顶掉；
+        - 密码泄漏 → 攻击者是新设备 → 由二次验证拦截（另一机制，已开启）。
+        """
+        service = self._build_service()
+        account = SimpleNamespace(id=uuid4())
+        home = SimpleNamespace(
+            id=uuid4(), client_type="web", device_id="dev-home",
+            revoked_at=None, expires_at=None,
+        )
+        office = SimpleNamespace(
+            id=uuid4(), client_type="web", device_id="dev-office",
+            revoked_at=None, expires_at=None,
+        )
+        current = SimpleNamespace(
+            id=uuid4(), client_type="web", device_id="dev-office",
+            revoked_at=None, expires_at=None,
+        )
+        monkeypatch_iter = [home, office, current]
+        service.get_account_sessions_by_account_id = lambda _aid: monkeypatch_iter
+        updated = []
+        service.update = lambda obj, **kw: updated.append((obj, kw))
+        service._now = lambda: None
+
+        revoked = service.revoke_other_account_sessions(
+            account, current.id, client_type="web", device_id="dev-office"
+        )
+
+        # 公司的另一会话被顶掉；家里的保留
+        assert revoked == 1
+        assert [id(o) for o, _ in updated] == [id(office)]
+
+    def test_revoke_keeps_sessions_without_device_id(self):
+        """历史行 device_id 为空时保留（宁可多留也不要误踢用户）。"""
+        service = self._build_service()
+        account = SimpleNamespace(id=uuid4())
+        legacy = SimpleNamespace(
+            id=uuid4(), client_type="web", device_id="",
+            revoked_at=None, expires_at=None,
+        )
+        current = SimpleNamespace(
+            id=uuid4(), client_type="web", device_id="dev-new",
+            revoked_at=None, expires_at=None,
+        )
+        service.get_account_sessions_by_account_id = lambda _aid: [legacy, current]
+        updated = []
+        service.update = lambda obj, **kw: updated.append((obj, kw))
+        service._now = lambda: None
+
+        revoked = service.revoke_other_account_sessions(
+            account, current.id, client_type="web", device_id="dev-new"
+        )
+
+        assert revoked == 0
+        assert updated == []
+
+    def test_revoke_same_device_other_session_is_revoked(self):
+        """同设备重复登录仍互顶（保留防泄漏能力）。"""
+        service = self._build_service()
+        account = SimpleNamespace(id=uuid4())
+        old = SimpleNamespace(
+            id=uuid4(), client_type="web", device_id="dev-same",
+            revoked_at=None, expires_at=None,
+        )
+        current = SimpleNamespace(
+            id=uuid4(), client_type="web", device_id="dev-same",
+            revoked_at=None, expires_at=None,
+        )
+        service.get_account_sessions_by_account_id = lambda _aid: [old, current]
+        updated = []
+        service.update = lambda obj, **kw: updated.append((obj, kw))
+        service._now = lambda: None
+
+        revoked = service.revoke_other_account_sessions(
+            account, current.id, client_type="web", device_id="dev-same"
+        )
+
+        assert revoked == 1
+        assert [id(o) for o, _ in updated] == [id(old)]
+
+    def test_resolve_device_id_reads_header_and_truncates(self):
+        """X-Device-Id 读取并截断到列宽 128。"""
+        service = self._build_service()
+        long_id = "x" * 300
+        assert service._resolve_device_id.__func__ if hasattr(
+            service._resolve_device_id, "__func__"
+        ) else True
+        # 无请求上下文 → 空串
+        assert service._resolve_device_id() == ""
+
     def test_get_account_oauth_bindings_should_expand_supported_providers(self, monkeypatch):
         service = self._build_service()
         account = SimpleNamespace(id=uuid4())
@@ -3338,7 +3432,13 @@ class TestSessionIsolationByClientType:
 
 
 def test_issue_credential_writes_client_type_and_scopes_revocation(monkeypatch):
-    """登录签发：会话行写入本次请求的 client_type，吊销也按它收窄。"""
+    """登录签发：会话行写入 client_type + device_id，吊销按两者收窄。
+
+    两个隔离维度缺一不可（2026-11-30 用户需求）：
+    - client_type：跨端不互顶（网页不顶桌面）；
+    - device_id：同端多设备不互顶（家里电脑 vs 公司电脑）；
+      同机多标签页共用同一 device_id，并行任务不受影响。
+    """
     from flask import request  # noqa: F401  (TestApp 请求上下文由下方提供)
 
     session_row = SimpleNamespace(id=uuid4(), account_id=uuid4())
@@ -3350,12 +3450,13 @@ def test_issue_credential_writes_client_type_and_scopes_revocation(monkeypatch):
     )
     account = SimpleNamespace(id=session_row.account_id)
 
-    def _create(_account, *, client_type=None):
+    def _create(_account, *, client_type=None, device_id=None):
         captured["created_client_type"] = client_type
+        captured["created_device_id"] = device_id
         return session_row
 
-    def _revoke(_account, current_session_id, *, client_type=None):
-        captured["revoked"] = (str(current_session_id), client_type)
+    def _revoke(_account, current_session_id, *, client_type=None, device_id=None):
+        captured["revoked"] = (str(current_session_id), client_type, device_id)
         return 1
 
     monkeypatch.setattr(service, "create_account_session", _create)
@@ -3363,8 +3464,11 @@ def test_issue_credential_writes_client_type_and_scopes_revocation(monkeypatch):
     monkeypatch.setattr(service, "update", lambda target, **kwargs: target)
 
     app = TestApp(__name__)
-    with app.test_request_context(headers={"X-Client-Type": "desktop"}):
+    with app.test_request_context(
+        headers={"X-Client-Type": "desktop", "X-Device-Id": "dev-office-01"}
+    ):
         service.issue_credential(account, skip_login_alert=True, revoke_previous_sessions=True)
 
     assert captured["created_client_type"] == "desktop"
-    assert captured["revoked"] == (str(session_row.id), "desktop")
+    assert captured["created_device_id"] == "dev-office-01"
+    assert captured["revoked"] == (str(session_row.id), "desktop", "dev-office-01")

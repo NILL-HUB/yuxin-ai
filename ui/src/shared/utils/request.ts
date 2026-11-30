@@ -1,4 +1,4 @@
-import { apiPrefix, httpCode, getDesktopDeviceId } from '@/shared/config'
+import { apiPrefix, httpCode, getStableDeviceId } from '@/shared/config'
 import { getActivePinia } from 'pinia'
 import router from '@/router'
 import { useCredentialStore } from '@/shared/stores/credential'
@@ -259,7 +259,7 @@ const baseFetch = async <T>(url: string, fetchOptions: FetchOptionType): Promise
     options.headers.set('Authorization', `Bearer ${accessToken}`)
     {
       // 本机设备身份：本地知识库=设备私有可见性（桌面端专属；web/手机无此头）
-      const deviceId = getDesktopDeviceId()
+      const deviceId = getStableDeviceId()
       if (deviceId) options.headers.set('X-Device-Id', deviceId)
     }
   }
@@ -511,7 +511,7 @@ export const ssePost = async <TData = unknown, TResponse = unknown>(
     options.headers.set('Authorization', `Bearer ${accessToken}`)
     {
       // 本机设备身份：本地知识库=设备私有可见性（桌面端专属；web/手机无此头）
-      const deviceId = getDesktopDeviceId()
+      const deviceId = getStableDeviceId()
       if (deviceId) options.headers.set('X-Device-Id', deviceId)
     }
   }
@@ -571,7 +571,7 @@ export const sseGet = async <TData = unknown, TResponse = unknown>(
   const { accessToken, clearCredential } = resolveCredentialContext(url)
   if (accessToken) {
     options.headers.set('Authorization', `Bearer ${accessToken}`)
-    const deviceId = getDesktopDeviceId()
+    const deviceId = getStableDeviceId()
     if (deviceId) options.headers.set('X-Device-Id', deviceId)
   }
 
@@ -696,7 +696,7 @@ export const upload = <T>(url: string, options: UploadOptions = {}): Promise<T> 
     mergedOptions.headers.Authorization = `Bearer ${accessToken}`
     {
       // 本机设备身份：本地知识库=设备私有可见性（桌面端专属）
-      const deviceId = getDesktopDeviceId()
+      const deviceId = getStableDeviceId()
       if (deviceId) mergedOptions.headers['X-Device-Id'] = deviceId
     }
   }

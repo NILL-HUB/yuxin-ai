@@ -232,6 +232,26 @@ class AccountService(BaseService):
         return "web"
 
     @classmethod
+    def _resolve_device_id(cls) -> str:
+        """解析本次请求的设备标识（`X-Device-Id`，长度截断到列宽 128）。
+
+        用途：登录吊销的**第二隔离维度**——同一 `client_type` 内按设备隔离，
+        让「家里电脑 + 公司电脑」各自独立会话互不顶掉；同一台机器开多个标签页
+        共用同一个 device_id（前端 localStorage 持久化），因此并行任务不受影响。
+
+        为空（未上报）时退化为「同 client_type 单会话」的既有行为，
+        不阻断登录——兼容尚未升级的客户端。
+        """
+        raw = ""
+        try:
+            if has_request_context():
+                raw = str(request.headers.get("X-Device-Id") or "").strip()
+        except Exception:
+            raw = ""
+        # 列宽 128：超长直接截断（device_id 由客户端生成，不应超长；防御恶意长串）
+        return raw[:128]
+
+    @classmethod
     def _resolve_local_ip_location(cls, client_ip: str) -> str:
         try:
             ip = ipaddress.ip_address(client_ip)
@@ -786,9 +806,17 @@ class AccountService(BaseService):
         return self.create(Account, **kwargs)
 
     def create_account_session(
-        self, account: Account, *, client_type: str | None = None
+        self,
+        account: Account,
+        *,
+        client_type: str | None = None,
+        device_id: str | None = None,
     ) -> AccountSession:
-        """创建新的账号登录会话（client_type 决定它与哪些会话互斥，见 _resolve_client_type）。"""
+        """创建新的账号登录会话。
+
+        吊销隔离看两个维度（见 `revoke_other_account_sessions`）：
+        `client_type`（跨端）+ `device_id`（同端多设备）。
+        """
         now = self._now()
         return self.create(
             AccountSession,
@@ -796,6 +824,7 @@ class AccountService(BaseService):
             account_id=account.id,
             user_agent=self._resolve_user_agent(),
             client_type=client_type or self._resolve_client_type(),
+            device_id=(device_id if device_id is not None else self._resolve_device_id()),
             last_login_ip=self._resolve_client_ip(),
             last_active_at=now,
             expires_at=now + timedelta(days=self.SESSION_EXPIRE_DAYS),
@@ -886,11 +915,14 @@ class AccountService(BaseService):
         client_ip = self._resolve_client_ip()
         user_agent = self._resolve_user_agent()
         client_type = self._resolve_client_type()
+        device_id = self._resolve_device_id()
         is_new_session = session is None
 
         if session is None:
             try:
-                session = self.create_account_session(account, client_type=client_type)
+                session = self.create_account_session(
+                    account, client_type=client_type, device_id=device_id
+                )
             except SQLAlchemyError as e:
                 self._log_session_storage_warning("创建", e)
                 session = None
@@ -901,6 +933,7 @@ class AccountService(BaseService):
                     session,
                     user_agent=user_agent,
                     client_type=client_type,
+                    device_id=device_id,
                     last_login_ip=client_ip,
                     last_active_at=now,
                     expires_at=expire_at_dt,
@@ -910,9 +943,10 @@ class AccountService(BaseService):
                 self._log_session_storage_warning("刷新", e)
                 session = None
             if session is not None and revoke_previous_sessions:
-                # 按客户端类型隔离吊销：网页登录只顶掉其它网页会话，不影响桌面端/手机端
+                # 双层隔离吊销：同 client_type **且** 同 device_id 才算「同一环境」。
+                # 家里电脑 / 公司电脑各自独立会话互不顶掉；同机器多标签页共享 token 无影响。
                 self.revoke_other_account_sessions(
-                    account, session.id, client_type=client_type
+                    account, session.id, client_type=client_type, device_id=device_id
                 )
 
         expire_at = int(expire_at_dt.replace(tzinfo=UTC).timestamp())
@@ -1230,16 +1264,28 @@ class AccountService(BaseService):
         current_session_id: UUID | str | None,
         *,
         client_type: str | None = None,
+        device_id: str | None = None,
     ) -> int:
         """撤销当前账号除当前会话外的有效会话。
 
-        `client_type` 非空时**只撤销同类型的会话**（登录路径传入，实现 web/desktop/mobile
-        分环境隔离——网页登录不再把桌面端顶下线）；为空时撤销全部（设备管理页「退出其它
-        设备」的显式语义，保持既有行为）。
+        **两个隔离维度，缺一不可**：
+
+        - `client_type`（web / desktop / mobile）：跨端不互顶。
+          网页登录不该把桌面端顶下线（否则桌面端设备注册 401、本机能力整条不可用）。
+        - `device_id`：同一 `client_type` 内按设备隔离。
+          「家里电脑 + 公司电脑」都是 web，但设备不同 → 各自独立会话、互不顶掉。
+          同一台机器开多个标签页共用同一 device_id（同一 token）→ 并行任务不受影响。
+
+        两者都为空时撤销全部（设备管理页「退出其它设备」的显式语义）。
+
+        兼容：传入 `device_id` 但会话行里 `device_id` 为空（历史数据/客户端未上报）时，
+        该行视为「同类型不同设备」→ **不顶掉**。宁可多留一个旧会话（有过期时间兜底），
+        也不要因为一处 DID 缺失而误踢用户（这类误踢极难自查）。
         """
         if not current_session_id:
             raise FailException("当前登录凭证较旧，请重新登录后再管理设备")
 
+        normalized_device = str(device_id or "").strip()
         revoked_count = 0
         for account_session in self.get_account_sessions_by_account_id(account.id):
             if str(account_session.id) == str(current_session_id):
@@ -1250,6 +1296,11 @@ class AccountService(BaseService):
                 continue
             if client_type and str(getattr(account_session, "client_type", "") or "") != client_type:
                 continue
+            if normalized_device:
+                existing_device = str(getattr(account_session, "device_id", "") or "").strip()
+                if existing_device != normalized_device:
+                    # 设备不同（或旧行无 device_id）→ 保留，不顶掉
+                    continue
             self.update(account_session, revoked_at=self._now())
             revoked_count += 1
 

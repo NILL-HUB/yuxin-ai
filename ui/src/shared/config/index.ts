@@ -105,6 +105,46 @@ export const getDesktopDeviceId = (): string => {
   return String(cfg?.deviceId || '').trim()
 }
 
+/**
+ * 当前设备的稳定标识（所有端统一入口）。
+ *
+ * 优先级：
+ * 1. 桌面端：Electron 注入的 `__DESKTOP_CONFIG__.deviceId`（与设备注册同一 ID）；
+ * 2. 移动端/Web：localStorage 持久化的随机 UUID（首次访问生成一次）。
+ *
+ * 用途（服务端据此做登录会话隔离）：
+ * - 同一台机器开多个标签页 → 同一 device_id → 共用同一 token，**并行任务不受影响**；
+ * - 家里电脑 / 公司电脑 → 不同 device_id → 各自独立会话，**互不顶掉**。
+ *
+ * 为什么不按 IP：同一 NAT 下（公司/家里多台机器）IP 相同，无法区分；IP 变化
+ * （手机切网）又会误判为新设备。设备标识必须落在浏览器侧持久化。
+ */
+const WEB_DEVICE_ID_STORAGE_KEY = 'yujianwo-web-device-id'
+
+export const getStableDeviceId = (): string => {
+  // 桌面端优先用 Electron 注入的 ID（与 desktop_device 表一致）
+  const desktopId = getDesktopDeviceId()
+  if (desktopId) return desktopId
+  if (typeof window === 'undefined' || !window.localStorage) return ''
+  try {
+    const cached = String(
+      window.localStorage.getItem(WEB_DEVICE_ID_STORAGE_KEY) || '',
+    ).trim()
+    if (cached) return cached
+    // 生成随机 UUID（crypto.randomUUID 在安全的 https 环境可用；
+    // 非 https 的本地调试退化为时间戳+随机串，仍保证同机稳定）
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+    window.localStorage.setItem(WEB_DEVICE_ID_STORAGE_KEY, generated)
+    return generated
+  } catch {
+    // localStorage 不可用（隐私模式/被禁用）→ 返回空，服务端退化为按 client_type 隔离
+    return ''
+  }
+}
+
 const resolveDesktopOverride = (): DesktopRuntimeConfig | null => {
   if (typeof window === 'undefined') return null
   const cfg = (window as unknown as { __DESKTOP_CONFIG__?: DesktopRuntimeConfig }).__DESKTOP_CONFIG__

@@ -170,6 +170,14 @@ class AccountSession(Base):
     client_type = Column(
         String(32), nullable=False, server_default=text("'web'::character varying")
     )
+    # 设备标识（Web 端由前端生成并持久化在 localStorage；桌面/移动由客户端注入）。
+    # 登录吊销的第二维度：**同一 client_type 内按 device_id 隔离**——
+    # 「家里电脑 + 公司电脑」各自独立会话、互不顶掉；同一台机器开多个标签页
+    # 共用同一 device_id（同一 token），并行任务完全不受影响。
+    # 为空表示旧会话/客户端未上报，退化为「同 client_type 单会话」的既有行为。
+    device_id = Column(
+        String(128), nullable=False, server_default=text("''::character varying")
+    )
     last_login_ip = Column(String(255), nullable=False, server_default=text("''::character varying"))
     last_active_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))
     expires_at = Column(DateTime, nullable=False)
