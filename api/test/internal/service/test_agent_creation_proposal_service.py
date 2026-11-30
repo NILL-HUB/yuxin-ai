@@ -353,3 +353,56 @@ def test_approve_forwards_full_extra_config(monkeypatch):
     assert extra["long_term_memory"] == {"enable": True}
     assert "preset_prompt" not in extra
     assert "tools" not in extra
+
+
+def test_approve_derives_name_from_requirement_when_draft_has_no_name(monkeypatch):
+    """draft_config 无 name 时用 requirement 派生，而不是落「未命名 Agent」。
+
+    真实故障（2026-11-30 生产实测，超管 E 报告）：提案 ee216d14 的 draft_config
+    只有 prompt/tools/model_config/description，没有 name → 兜底成「未命名 Agent」
+    → 该 App 已 published 进路由池，但管理端列表里一排「未命名 Agent」无法分辨。
+
+    模型生成的 draft 常常不带 name，占位符对管理员毫无信息量；用「用户原始诉求」
+    截断派生虽然不完美，但至少能看出这是什么 App。
+    """
+    proposal = _proposal(
+        draft_config={"preset_prompt": "你是报表专家"},  # 故意不带 name
+        requirement="每周帮我把客户名单整理成可发给财务的报表并导出 Excel",
+    )
+    service = _service([_QueryStub(first=proposal)])
+    created = {}
+
+    class _AppService:
+        def create_and_publish_platform_agent(self, **kwargs):
+            created.update(kwargs)
+            return SimpleNamespace(id=uuid4())
+
+    monkeypatch.setattr(service, "_app_service", lambda: _AppService())
+    _restore_audit(monkeypatch)
+
+    service.approve(proposal.id, admin_user_id=uuid4(), comment="ok")
+
+    assert created["name"] != "未命名 Agent", "不得落占位符名"
+    assert created["name"].startswith("每周帮我把客户名单整理成"), (
+        f"应从 requirement 派生，实际：{created['name']}"
+    )
+    assert len(created["name"]) <= 255
+
+
+def test_approve_keeps_explicit_draft_name(monkeypatch):
+    """draft 里有 name 时原样使用（不覆盖模型的命名）。"""
+    proposal = _proposal(draft_config={"name": "客户报表助手", "preset_prompt": "x"})
+    service = _service([_QueryStub(first=proposal)])
+    created = {}
+
+    class _AppService:
+        def create_and_publish_platform_agent(self, **kwargs):
+            created.update(kwargs)
+            return SimpleNamespace(id=uuid4())
+
+    monkeypatch.setattr(service, "_app_service", lambda: _AppService())
+    _restore_audit(monkeypatch)
+
+    service.approve(proposal.id, admin_user_id=uuid4(), comment="ok")
+
+    assert created["name"] == "客户报表助手"

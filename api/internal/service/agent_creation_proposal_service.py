@@ -232,9 +232,17 @@ class AgentCreationProposalService(BaseService):
             for key in EVOLVABLE_APP_CONFIG_FIELDS
             if key in draft and key not in explicit
         }
+        # 名称兜底：提案 draft_config 可能不带 name（模型生成的 draft 常常只有
+        # preset_prompt / description）。直接落「未命名 Agent」会让这个 App 已发布
+        # 进路由池却看不出是干什么的——管理端列表一排「未命名 Agent」无法分辨。
+        # 退而用 requirement（用户原始诉求）截断派生，比占位符有用得多。
+        raw_name = str(draft.get("name") or "").strip()
+        if not raw_name:
+            derived = str(proposal.requirement or "").strip().replace("\n", " ")
+            raw_name = derived[:24] or "未命名 Agent"
         try:
             app = self._app_service().create_and_publish_platform_agent(
-                name=str(draft.get("name") or "未命名 Agent")[:255],
+                name=raw_name[:255],
                 description=str(draft.get("description") or proposal.requirement)[:1024],
                 preset_prompt=str(draft.get("preset_prompt") or ""),
                 model_config=draft.get("model_config") or {},
