@@ -436,6 +436,7 @@ const {
   choiceVisible: chatQueueChoiceVisible,
   activeRunId: chatQueueActiveRunId,
   activeMessageId: chatQueueActiveMessageId,
+  activeQueueQuery: chatQueueActiveQuery,
 } = chatQueue
 let offRealtimeSignal: (() => void) | null = null
 const {
@@ -2867,6 +2868,7 @@ onUnmounted(() => {
               :queue-paused="chatQueuePaused"
               :queue-claiming="chatQueueClaiming"
               :queue-active="Boolean(chatQueueActiveRunId)"
+              :queued-active-query="chatQueueActiveQuery"
               :clear-title="t('home.messages.clearConversation')"
               :placeholder="t('home.messages.sendPlaceholder')"
               @stop="() => handleStop()"

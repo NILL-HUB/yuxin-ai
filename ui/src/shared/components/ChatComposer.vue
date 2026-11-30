@@ -74,6 +74,8 @@ const props = defineProps({
   queueClaiming: { type: Boolean, default: false },
   /** 会话有执行中的 run（即使队列已空也展示队列条状态） */
   queueActive: { type: Boolean, default: false },
+  /** 正在执行的那条排队消息文本（跨端一致展示） */
+  queuedActiveQuery: { type: String, default: '' },
 })
 
 const emit = defineEmits([
@@ -263,6 +265,7 @@ const handleBlur = (event: FocusEvent) => {
         :paused="queuePaused"
         :claiming="queueClaiming"
         :active="queueActive"
+        :active-query="queuedActiveQuery"
         @remove="$emit('remove-queued', $event)"
         @resume="$emit('resume-queue')"
       />

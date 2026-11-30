@@ -201,6 +201,7 @@ const {
   choiceVisible: chatQueueChoiceVisible,
   activeRunId: chatQueueActiveRunId,
   activeMessageId: chatQueueActiveMessageId,
+  activeQueueQuery: chatQueueActiveQuery,
 } = chatQueue
 let userStopped = false
 const activeRunId = ref('')
@@ -1246,6 +1247,7 @@ onUnmounted(() => {
               :queue-paused="chatQueuePaused"
               :queue-claiming="chatQueueClaiming"
               :queue-active="Boolean(chatQueueActiveRunId)"
+              :queued-active-query="chatQueueActiveQuery"
               :clear-title="t('appStudio.debug.clearSession')"
               :placeholder="t('appStudio.debug.placeholder')"
               @clear="handleClearConversation"

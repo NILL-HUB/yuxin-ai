@@ -16,8 +16,10 @@ withDefaults(
     claiming?: boolean
     /** 会话有执行中的 run（服务端派发/外部 run） */
     active?: boolean
+    /** 正在被执行的那条排队消息的文本（跨端共享；空表示无可展示项） */
+    activeQuery?: string
   }>(),
-  { paused: false, claiming: false, active: false },
+  { paused: false, claiming: false, active: false, activeQuery: '' },
 )
 
 const emit = defineEmits<{
@@ -66,6 +68,19 @@ const { t } = useI18n()
       </AppButton>
     </div>
 
+    <!-- 正在执行的那条：出队后由 run 承接，让其他端看到「第 1 条已消费」 -->
+    <div
+      v-if="active && activeQuery"
+      class="chat-queue__item chat-queue__item--running"
+      data-test="chat-queue-active-item"
+    >
+      <span class="chat-queue__index chat-queue__index--running">
+        <span class="chat-queue__dot" aria-hidden="true" />
+      </span>
+      <span class="chat-queue__text" :title="activeQuery">{{ activeQuery }}</span>
+      <span class="chat-queue__running-label">{{ t('chat.queue.runningNow') }}</span>
+    </div>
+
     <ul class="chat-queue__list">
       <li v-for="(item, index) in items" :key="item.id" class="chat-queue__item">
         <span class="chat-queue__index">{{ index + 1 }}</span>
@@ -97,6 +112,42 @@ const { t } = useI18n()
   border: 1px dashed var(--aicss-border-strong);
   border-radius: var(--aicss-radius-sm);
   background: var(--aicss-bg-subtle);
+}
+
+.chat-queue__item--running {
+  border-radius: var(--aicss-radius-sm);
+  background: var(--aicss-accent-soft);
+}
+
+.chat-queue__index--running {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chat-queue__dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--aicss-accent);
+  animation: chat-queue-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes chat-queue-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.chat-queue__running-label {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--aicss-accent);
 }
 
 .chat-queue__header {

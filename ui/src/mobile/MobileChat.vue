@@ -102,6 +102,7 @@
         :queue-paused="chatQueuePaused"
         :queue-claiming="chatQueueClaiming"
         :queue-active="Boolean(chatQueueActiveRunId)"
+        :queued-active-query="chatQueueActiveQuery"
         size="default"
         @submit="send"
         @stop="() => stop()"
@@ -226,6 +227,7 @@ const {
   choiceVisible: chatQueueChoiceVisible,
   activeRunId: chatQueueActiveRunId,
   activeMessageId: chatQueueActiveMessageId,
+  activeQueueQuery: chatQueueActiveQuery,
 } = chatQueue
 // 图片附件：与桌面 HomeView 共用 useChatImageUpload / uploadImage
 const imageUrls = ref<string[]>([])

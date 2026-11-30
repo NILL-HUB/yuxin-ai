@@ -47,6 +47,7 @@ export default  {
       titleGeneric: '排队任务',
       paused: '已暂停',
       running: '执行中',
+      runningNow: '正在执行',
       resume: '继续发送',
       remove: '删除排队消息',
       claiming: '正在发送…',

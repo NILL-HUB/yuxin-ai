@@ -23790,6 +23790,8 @@ paths:
                       properties:
                         active_frame_count: {}
                         active_message_id: {}
+                        active_queue_item_id: {}
+                        active_queue_query: {}
                         active_run_id: {}
                         items: {}
                         paused: {}

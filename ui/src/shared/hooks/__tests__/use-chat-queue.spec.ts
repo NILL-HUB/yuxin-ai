@@ -88,6 +88,28 @@ describe('useChatQueue', () => {
     expect(queue.serverRunning.value).toBe(true)
   })
 
+  it('refresh 暴露「正在执行的那条排队消息」（跨端一致）', async () => {
+    // 另一端已消费第一条：服务端快照里 items 只剩 2 条，active_queue_item_id
+    // 指向被消费的那条。本端据此展示「第 1 条正在执行」而不是凭空少一条。
+    serviceMocks.api.get.mockResolvedValue({
+      data: {
+        items: [queueItem('q2', '第二条'), queueItem('q3', '第三条')],
+        paused: false,
+        running: true,
+        active_run_id: 'run-1',
+        active_queue_item_id: 'q1',
+        active_queue_query: '第一条',
+      },
+    })
+    const { queue } = createHarness()
+
+    await queue.refresh()
+
+    expect(queue.items.value.map((item) => item.id)).toEqual(['q2', 'q3'])
+    expect(queue.activeQueueItemId.value).toBe('q1')
+    expect(queue.activeQueueQuery.value).toBe('第一条')
+  })
+
   it('enqueue 成功后刷新，队列准备中给出提示', async () => {
     const { queue, options } = createHarness({ getConversationId: () => '' })
     const ok = await queue.enqueue({ query: '任务' })
@@ -100,6 +122,8 @@ describe('useChatQueue', () => {
     expect(serviceMocks.api.enqueue).toHaveBeenCalledWith('conv-1', {
       query: '任务',
       image_urls: [],
+      audio_urls: [],
+      video_urls: [],
       device_id: null,
     })
     expect(second.queue.items.value).toHaveLength(1)

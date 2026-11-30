@@ -60,6 +60,9 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
   const paused = ref(false)
   const serverRunning = ref(false)
   const activeRunId = ref('')
+  /** 正在执行的排队项（跨端共享，用于队列条展示「已消费」） */
+  const activeQueueItemId = ref('')
+  const activeQueueQuery = ref('')
   const activeMessageId = ref('')
   const activeFrameCount = ref(0)
   const refreshing = ref(false)
@@ -124,6 +127,8 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
       paused.value = Boolean(data?.paused)
       serverRunning.value = Boolean(data?.running)
       activeRunId.value = String(data?.active_run_id || '')
+      activeQueueItemId.value = String(data?.active_queue_item_id || '')
+      activeQueueQuery.value = String(data?.active_queue_query || '')
       activeMessageId.value = String(data?.active_message_id || '')
       activeFrameCount.value = intOrZero(data?.active_frame_count)
       changed =
@@ -313,6 +318,8 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
     paused,
     serverRunning,
     activeRunId,
+    activeQueueItemId,
+    activeQueueQuery,
     activeMessageId,
     activeFrameCount,
     refreshing,

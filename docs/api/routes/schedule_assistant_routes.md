@@ -25,7 +25,7 @@
 | POST | `/assistant-agent/chat/{task_id}/stop` | user | path(task_id:str!) | null | async 停止与辅助智能体的对话聊天 |
 | GET | `/assistant-agent/conversations` | user | query(limit:int) | GetAssistantAgentConversationsResp | async 获取与辅助智能体的最近会话列表 |
 | GET | `/assistant-agent/conversations/{conversation_id}/active-run` | user | path(conversation_id:str!) | {run} | 查询该会话当前进行中的 run（跨端/重新进入会话时恢复工作步骤） |
-| GET | `/assistant-agent/conversations/{conversation_id}/queue` | user | path(conversation_id:str!) | {active_frame_count, active_message_id, active_run_id, items, paused, running} | 读取会话排队：items（FIFO）、paused、running、执行中的 run |
+| GET | `/assistant-agent/conversations/{conversation_id}/queue` | user | path(conversation_id:str!) | {active_frame_count, active_message_id, active_queue_item_id, active_queue_query, active_run_id, items, paused, running} | 读取会话排队：items（FIFO）、paused、running、执行中的 run |
 | POST | `/assistant-agent/conversations/{conversation_id}/queue` | user | path(conversation_id:str!); body(query:?, image_urls:?, audio_urls:?, video_urls:?, reasoning_effort:?) | {item} | 追加一条排队消息（当前任务结束后由服务端自动发送） |
 | POST | `/assistant-agent/conversations/{conversation_id}/queue/ack` | user | path(conversation_id:str!); body(item_id:?, claim_token:?) | {acknowledged} | 确认认领项已成功发起（从 processing 移除并释放 active 锁） |
 | POST | `/assistant-agent/conversations/{conversation_id}/queue/claim` | user | path(conversation_id:str!) | unknown | 原子认领队首。多端同时触发时只有一端能拿到（active 锁） |

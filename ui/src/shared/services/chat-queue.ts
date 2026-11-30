@@ -24,6 +24,13 @@ export interface ChatQueueSnapshot {
   active_run_id?: string
   active_message_id?: string
   active_frame_count?: number
+  /**
+   * 正在被执行的那条排队消息（出队后由 run 承接）。
+   * 跨端一致：任何设备打开的会话都能看到「第 1 条已消费并在执行」，
+   * 而不是发现列表凭空少一条。
+   */
+  active_queue_item_id?: string
+  active_queue_query?: string
 }
 
 export interface ChatQueueClaimResult {
@@ -34,6 +41,8 @@ export interface ChatQueueClaimResult {
 export interface EnqueueChatQueuePayload {
   query: string
   image_urls?: string[]
+  audio_urls?: string[]
+  video_urls?: string[]
   device_id?: string | null
   reasoning_effort?: string
 }

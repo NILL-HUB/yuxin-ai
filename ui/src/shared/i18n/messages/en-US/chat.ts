@@ -47,6 +47,7 @@ export default  {
       titleGeneric: 'Queued task',
       paused: 'Paused',
       running: 'Running',
+      runningNow: 'Running now',
       resume: 'Resume queue',
       remove: 'Remove queued message',
       claiming: 'Sending…',

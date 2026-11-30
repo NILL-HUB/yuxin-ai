@@ -796,6 +796,10 @@ def register_routes(quart_app):
         paused = await _to_thread(service.is_paused, conversation_key)
         running = await _conversation_is_running(conversation_key)
         active = await _to_thread(_active_run_for_conversation, conversation_key)
+        # 「正在执行的那条排队消息」：队列项出队后由 run 承接，只有 run 里还留着
+        # queue_item_id。把它一并返回，其他端才能看到「第 1 条已消费并在执行」，
+        # 而不是凭空少一条（2026-11-30 多端一致性优化）。
+        active_item_id = str((active or {}).get("queue_item_id") or "")
         return _ok(
             {
                 "items": items,
@@ -804,6 +808,11 @@ def register_routes(quart_app):
                 "active_run_id": str((active or {}).get("run_id") or ""),
                 "active_message_id": str((active or {}).get("message_id") or ""),
                 "active_frame_count": int((active or {}).get("frame_count") or 0),
+                # 正在被消费的排队项（跨端共享，用于「已消费」展示）
+                "active_queue_item_id": active_item_id,
+                "active_queue_query": (
+                    str((active or {}).get("query") or "") if active_item_id else ""
+                ),
             }
         )
 

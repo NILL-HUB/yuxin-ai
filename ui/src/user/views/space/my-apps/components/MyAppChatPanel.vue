@@ -105,6 +105,7 @@ const {
   choiceVisible: chatQueueChoiceVisible,
   activeRunId: chatQueueActiveRunId,
   activeMessageId: chatQueueActiveMessageId,
+  activeQueueQuery: chatQueueActiveQuery,
 } = chatQueue
 let offRealtimeSignal: (() => void) | null = null
 // 本轮 run_id（由流帧回写；停止优先走 run stop）
@@ -585,6 +586,7 @@ onUnmounted(() => {
           :queue-paused="chatQueuePaused"
           :queue-claiming="chatQueueClaiming"
           :queue-active="Boolean(chatQueueActiveRunId)"
+          :queued-active-query="chatQueueActiveQuery"
           :clear-title="t('myApps.clearSession')"
           :placeholder="t('myApps.inputPlaceholder')"
           @clear="resetConversation"
