@@ -59,6 +59,18 @@ def _fake_redis():
     client.zremrangebyscore.side_effect = zremrangebyscore
     client.zrank.side_effect = zrank
     client.expire.return_value = True
+
+    def eval_script(_script, _numkeys, key, now, expire_at, limit, member, _ttl):
+        """模拟 acquire 的 Lua 逻辑（原子：本替身单线程执行）。"""
+        bucket = store.setdefault(key, {})
+        for m in [m for m, sc in bucket.items() if sc <= float(now)]:
+            bucket.pop(m, None)
+        if len(bucket) < int(limit):
+            bucket[member] = float(expire_at)
+            return 1
+        return 0
+
+    client.eval.side_effect = eval_script
     return client
 
 
@@ -172,3 +184,70 @@ def test_allows_at_least_four_concurrent_conversations():
             "acct-abcd", f"run-{i}", limit=svc.DEFAULT_ACCOUNT_LIMIT, redis_client=client
         )
         assert ok is True, f"第 {i + 1} 个并发对话被拒绝了，并行能力被砍"
+
+
+def test_acquire_is_atomic_under_concurrency():
+    """并发抢名额必须原子，不能超额（回归 2026-11-30 生产实测 bug）。
+
+    ## 真实 bug
+
+    单账号 15 并发请求 → 接受 13 个（上限 12）。根因是 `zcard` 检查与 `zadd`
+    写入是两条独立 Redis 命令：15 个请求同时读到 `active=11 < 12`，
+    然后一起写入 → 超额。
+
+    ## 修复
+
+    改用 Lua 脚本在 Redis 端原子执行「清理过期 → 计数 → 条件写入」。
+    本测试用真实 Redis 语义的替身验证：并发下接受数**永不超过 limit**。
+    """
+    import threading
+
+    lock = threading.Lock()
+    store: dict[str, dict[str, float]] = {}
+
+    class _AtomicRedis:
+        """模拟 Redis：eval 里的 Lua 逻辑用 Python 实现，整体加锁（原子）。"""
+
+        def eval(self, _script, _numkeys, key, now, expire_at, limit, member, _ttl):
+            with lock:
+                bucket = store.setdefault(key, {})
+                for m in [m for m, s in bucket.items() if s <= now]:
+                    bucket.pop(m, None)
+                if len(bucket) < int(limit):
+                    bucket[member] = expire_at
+                    return 1
+                return 0
+
+        def zadd(self, *_a, **_kw):
+            return 1
+
+        def expire(self, *_a, **_kw):
+            return True
+
+        def zremrangebyscore(self, *_a, **_kw):
+            return 0
+
+        def zrank(self, *_a, **_kw):
+            return 0
+
+    client = _AtomicRedis()
+    accepted: list[str] = []
+    accepted_lock = threading.Lock()
+
+    def fire(i: int) -> None:
+        ok, _ = svc.acquire_slot(
+            "acct-race", f"run-{i}", limit=12, redis_client=client
+        )
+        if ok:
+            with accepted_lock:
+                accepted.append(f"run-{i}")
+
+    threads = [threading.Thread(target=fire, args=(i,)) for i in range(15)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(accepted) == 12, (
+        f"并发下接受了 {len(accepted)} 个，应为 12（上限）——原子性失效"
+    )

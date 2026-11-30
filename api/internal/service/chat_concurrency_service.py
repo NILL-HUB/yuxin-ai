@@ -103,14 +103,30 @@ def acquire_slot(
     effective_limit = int(limit if limit and limit > 0 else _limit_from_config())
     key = f"{ACCOUNT_ACTIVE_KEY_PREFIX}{aid}"
     now = time.time()
+    ttl = max(int(ttl_seconds), 60)
 
     try:
-        # 清理已过期租约（进程崩溃/异常退出留下的）
-        client.zremrangebyscore(key, 0, now)
-        active = int(client.zcard(key) or 0)
-        if active < effective_limit:
-            client.zadd(key, {rid: now + max(int(ttl_seconds), 60)})
-            client.expire(key, max(int(ttl_seconds), 60) + 60)
+        # ⚠️ 必须原子：`zcard` 检查 + `zadd` 写入若分两条命令，并发请求会同时通过
+        # 检查再一起写入 → 超额。实测（2026-11-30）：单账号 15 并发时接受了 13 个
+        # （上限 12），正是这个竞态。
+        # 用 Lua 在 Redis 端一次性完成「清理过期 → 计数 → 条件写入」。
+        _ACQUIRE_LUA = """
+        local key = KEYS[1]
+        local now = tonumber(ARGV[1])
+        local expire_at = tonumber(ARGV[2])
+        local limit = tonumber(ARGV[3])
+        local member = ARGV[4]
+        redis.call('ZREMRANGEBYSCORE', key, 0, now)
+        local active = redis.call('ZCARD', key)
+        if active < limit then
+            redis.call('ZADD', key, expire_at, member)
+            redis.call('EXPIRE', key, ARGV[5])
+            return 1
+        end
+        return 0
+        """
+        acquired = client.eval(_ACQUIRE_LUA, 1, key, now, now + ttl, effective_limit, rid, ttl + 60)
+        if int(acquired or 0) == 1:
             return True, 0
 
         # 名额满：把等待者登记到全局等待 zset，返回位次
