@@ -115,7 +115,14 @@ class TestAdminCustomerUserService:
         assert query.offset_value == 10
         assert query.limit_value == 10
         assert len(query.filters) == 2
-        assert result["list"] == [{
+        # 列表项必须带 overview（与详情一致）。历史实现只有详情带，
+        # 列表一律 overview={}，调用方会误判为「该用户没有额度/设备数据」。
+        assert len(result["list"]) == 1
+        row = dict(result["list"][0])
+        overview = row.pop("overview", None)
+        assert overview is not None, "列表项缺少 overview 字段"
+        assert set(overview.keys()) >= {"balance", "credit", "membership", "devices"}
+        assert row == {
             "id": str(account.id),
             "username": "",
             "user_no": "",
@@ -133,7 +140,7 @@ class TestAdminCustomerUserService:
             "last_login_ip": "127.0.0.1",
             "created_at": 1861920000,
             "is_online": False,
-        }]
+        }
         assert result["paginator"] == {
             "total_record": 1,
             "total_page": 1,

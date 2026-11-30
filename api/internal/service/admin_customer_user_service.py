@@ -93,8 +93,19 @@ class AdminCustomerUserService:
             query = query.filter(~Account.status.in_(("deleted", "recycled")))
         total = query.count()
         accounts = query.order_by(Account.created_at.desc()).offset((current_page - 1) * page_size).limit(page_size).all()
+        # 列表也带 overview：详情有、列表没有会让前端（与调用方）误判为
+        # 「这个用户没有额度/会员/设备数据」，而不是「列表没查」。
+        # 实测（2026-11-30）：7 条列表记录 overview 全是 {}，详情却有完整
+        # balance/credit/devices/conversations，契约不一致。
+        # 成本：_build_user_overview 对每行做 3-4 次聚合查询；默认 page_size
+        # 上限 50，接受该开销（管理员页不是高频路径）。若未来放宽上限需改批量聚合。
+        rows = []
+        for account in accounts:
+            item = self._serialize_account(account)
+            item["overview"] = self._build_user_overview(account.id)
+            rows.append(item)
         return {
-            "list": [self._serialize_account(account) for account in accounts],
+            "list": rows,
             "paginator": {
                 "total_record": total,
                 "total_page": math.ceil(total / page_size) if total else 0,

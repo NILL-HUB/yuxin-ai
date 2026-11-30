@@ -1483,7 +1483,9 @@ def register_routes(quart_app):
 
         result = await a._to_thread(
             a._get_service(AdminCustomerUserService).list_customer_users,
-            keyword=request.args.get("keyword") or "",
+            # keyword 是权威参数名；search 是常见直觉称谓，一并接受，
+            # 避免管理员按直觉传 search 时被静默忽略（实测：?search=qa1 返回全部 7 条）。
+            keyword=request.args.get("keyword") or request.args.get("search") or "",
             status=request.args.get("status") or "",
             current_page=_int_arg("current_page", 1),
             page_size=_int_arg("page_size", 20),
