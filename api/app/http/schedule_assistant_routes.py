@@ -50,6 +50,48 @@ async def _create_chat_run(account, payload: dict):
         # 用户显式新建会话：后端据此强制建新会话，而不是复用账号当前会话。
         "new_conversation": bool(payload.get("new_conversation")),
     }
+
+    # 账号级并发限流：防止一个账号刷爆全部 worker（如开 10 个标签页同时对话），
+    # 并在超限时给出**可读的排队位次**——此前超载时用户只看到转圈，
+    # 不知道要等多久（2026-11-30 实测：用户「中途都想关页面了」）。
+    #
+    # 只在本入口限流：外部入口（app_debug / web_app）走 run_external_chat，
+    # 那是管理端/应用调试场景，量小且不属于终端用户的容量池。
+    try:
+        from internal.service.chat_concurrency_service import (
+            acquire_slot,
+            GLOBAL_WAITING_KEY,
+        )
+
+        acquired, waiting_ahead = await _to_thread(
+            acquire_slot, str(account.id), str(run["run_id"])
+        )
+        if not acquired:
+            # 名额满：立刻返回 429 + 位次，不阻塞 HTTP 连接（阻塞会拖垮服务端）。
+            # run 已创建但未投递：标记取消，避免留下无人消费的僵尸 run。
+            try:
+                await _to_thread(
+                    run_service.finish, run["run_id"], "cancelled",
+                    error="排队中：当前并发已满",
+                )
+            except Exception:
+                logger.warning("限流拒绝后收口 run 失败 run=%s", run["run_id"], exc_info=True)
+            return None, run_service, _json_resp(
+                code="too_many_running",
+                message=(
+                    f"当前同时进行的对话已达上限，前面还有 {max(waiting_ahead, 1)} 个请求在等。"
+                    "请等当前对话结束后再发送，或稍后重试。"
+                ),
+                data={
+                    "waiting_ahead": max(waiting_ahead, 1),
+                    "retry_after_seconds": 30,
+                },
+                status=429,
+            )
+    except Exception:
+        # 限流是附加能力：自身故障绝不能阻断正常对话
+        logger.warning("并发限流检查异常，放行（fail-open）", exc_info=True)
+
     # 记录原始请求：断点续跑需要会话定位与原始目标（不依赖前端内存）。
     try:
         await _to_thread(

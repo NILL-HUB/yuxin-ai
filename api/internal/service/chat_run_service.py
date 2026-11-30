@@ -417,6 +417,15 @@ class ChatRunService:
             self.redis_client.zrem(ACTIVE_RUNS_KEY, run_id)
         except Exception:
             logger.warning("移除活动 run 失败: %s", run_id, exc_info=True)
+        # 释放账号级并发名额：finish 是**所有终态的单一收口点**
+        # （正常完成/失败/取消/超时/看门狗强制收口都走这里），
+        # 因此名额释放挂在这里，不需要在每个调用方各写一遍。
+        try:
+            from internal.service.chat_concurrency_service import release_slot
+
+            release_slot(str(status.get("account_id") or ""), run_id)
+        except Exception:
+            logger.debug("释放并发名额失败（TTL 兜底回收）: %s", run_id, exc_info=True)
         try:
             self.redis_client.expire(self._events_key(run_id), DEFAULT_TTL_SECONDS)
         except Exception:

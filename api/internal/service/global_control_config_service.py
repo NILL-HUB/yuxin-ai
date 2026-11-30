@@ -89,6 +89,15 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         # 无进展提醒阈值（秒，默认 15 分钟）：只提醒、不终止任务。
         # 进展 = 新的模型请求/回复或工具开始/结束；等待审批不算停滞。
         "agent_stall_warning_seconds": 900,
+        # 单账号同时进行的对话数上限（默认 12）。
+        #
+        # ⚠️ 这个值必须**明显高于用户的正常并行数**：产品明确支持「同时干 ABCD
+        # 四件事」（多会话并行是核心能力，2026-11-30 用户明确要求），
+        # 设成 2 会把并行能力砍掉。这里限的是「防刷爆」，不是「限制正常使用」。
+        # 容量核算：单轮 30s、4 worker → 全局 0.13 req/s；12 个并发约等于
+        # 一个账号占满 3 个 worker 的排队深度，属于「重度用户但不影响他人」。
+        # 真正的保护来自全局队列深度告警与前端排队位次，不靠压低单账号额度。
+        "chat_account_concurrency": 12,
         # 进程重启/中断后，是否自动从子会话恢复无主（lost）子任务。
         # 默认关闭：自动重跑可能重复工具副作用（写文件/发消息/扣费），
         # 由管理员显式开启；关闭时任务坞仍可手动「继续」。
@@ -287,6 +296,7 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "agent_max_iterations_limit": int,
         "agent_hard_runtime_seconds": int,
         "agent_stall_warning_seconds": int,
+        "chat_account_concurrency": int,
         "auto_resume_lost_subtasks": bool,
         "tool_confirmation_wait_seconds": int,
         "midturn_redirect_ttl_seconds": int,
