@@ -173,7 +173,10 @@ class UserMemory(Base):
     # 管理员主体（owner_type='admin' 时非空；与知识库 owner_admin_user_id 同义）
     owner_admin_user_id = Column(UUID, ForeignKey("admin_user.id"), nullable=True)
     # Agent 主体（设计 §3 L1：admin_user_id + agent_id 两级隔离）
-    owner_agent_id = Column(UUID, ForeignKey("admin_agent.id"), nullable=True)
+    # SET NULL：Agent 注销后记忆/资产保留可追溯（2026-11-30 修「Agent 删不掉变僵尸」）
+    owner_agent_id = Column(
+        UUID, ForeignKey("admin_agent.id", ondelete="SET NULL"), nullable=True
+    )
     memory_type = Column(String(64), nullable=False, server_default=text("'preference'::character varying"))
     content = Column(Text, nullable=False, server_default=text("''::text"))
     confidence = Column(Integer, nullable=False, server_default=text("0"))
@@ -239,7 +242,10 @@ class MemoryMediaAsset(Base):
         String(16), nullable=False, server_default=text("'user'::character varying")
     )
     owner_admin_user_id = Column(UUID, ForeignKey("admin_user.id"), nullable=True)
-    owner_agent_id = Column(UUID, ForeignKey("admin_agent.id"), nullable=True)
+    # SET NULL：Agent 注销后记忆/资产保留可追溯（2026-11-30 修「Agent 删不掉变僵尸」）
+    owner_agent_id = Column(
+        UUID, ForeignKey("admin_agent.id", ondelete="SET NULL"), nullable=True
+    )
     # 关联的记忆行（写入完成后回填；记忆被删时置空，资产保留可追溯）
     memory_id = Column(UUID, ForeignKey("user_memory.id", ondelete="SET NULL"), nullable=True)
     # image / audio / video

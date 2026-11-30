@@ -32,7 +32,12 @@ class ScheduleTask(Base):
     # task_type=admin_agent_execution 时按 input_params 的 {board, action, payload} 周期执行板块动作
     admin_agent_id = Column(
         UUID,
-        ForeignKey("admin_agent.id", name="fk_schedule_task_admin_agent_id_admin_agent"),
+        ForeignKey(
+            "admin_agent.id",
+            name="fk_schedule_task_admin_agent_id_admin_agent",
+            # CASCADE：Agent 注销后其定时任务无人执行，一并清除（2026-11-30）
+            ondelete="CASCADE",
+        ),
         nullable=True,
     )
     # 任务类型：app_execution=绑定应用执行 / assistant_chat=通用助手对话
@@ -91,7 +96,11 @@ class ScheduleTaskRun(Base):
     # 绑定的管理端 Agent（ADMIN-P4 T3，可空）：透传 schedule_task.admin_agent_id
     admin_agent_id = Column(
         UUID,
-        ForeignKey("admin_agent.id", name="fk_schedule_task_run_admin_agent_id_admin_agent"),
+        ForeignKey(
+            "admin_agent.id",
+            name="fk_schedule_task_run_admin_agent_id_admin_agent",
+            ondelete="CASCADE",
+        ),
         nullable=True,
     )
     trigger_source = Column(String(32), nullable=False, server_default=text("'schedule'::character varying"))
