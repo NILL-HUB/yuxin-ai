@@ -485,6 +485,25 @@ class ToolSelectorService:
             return candidates
         if len(candidates) <= top_k:
             return candidates
+        # ⚠️ 缩窄幅度太小就别做：向量缩窄的成本是**全量候选的 embedding 计算**
+        # （实测 83 个候选 = 6.27s），若只砍掉寥寥几个候选，纯属净亏损。
+        # 实测（2026-11-30 生产）：候选 83、top_k=80 → 花 6.27s 只从 83 筛到 80，
+        # 而后续 LLM 选择也就 7.76s——等于白扔一半时间。
+        # top_k=80 是「候选 285 个」时代按 golden 集曲线定的（见 DEFAULT_CONFIGS 注释），
+        # 候选数下降后这个阈值就不再有缩窄意义了。
+        #
+        # 判据：能砍掉的比例 ≥ 20% 才值得做（按比例而非绝对数——绝对值下限会让
+        # 小规模候选集永远跳过，但那恰恰是 embedding 最便宜、也没必要做的时候；
+        # 反过来 5 个里砍 3 个这种高比例场景仍应执行）。
+        removable = len(candidates) - top_k
+        if removable < len(candidates) * 0.2:
+            logger.info(
+                "ToolSelector 跳过向量缩窄（收益不足）：candidates=%d top_k=%d 仅可砍 %d 个",
+                len(candidates),
+                top_k,
+                removable,
+            )
+            return candidates
 
         embeddings = self._get_cached_embeddings()
         if embeddings is None:

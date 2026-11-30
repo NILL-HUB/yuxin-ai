@@ -1067,3 +1067,75 @@ def test_explicit_knowledge_query_keeps_knowledge_tool():
     )
     names = {item["tool_name"] for item in selected}
     assert "抄经素材库" in names
+
+
+class TestVectorNarrowSkipWhenLowBenefit:
+    """缩窄收益不足时必须跳过（向量缩窄要对全量候选算 embedding，很贵）。
+
+    ## 实测数据（2026-11-30 生产）
+
+    | 阶段 | 耗时 |
+    |---|---|
+    | 候选收集 | 0.16s（83 个） |
+    | **向量缩窄** | **6.27s**（83 → 80，只砍 3 个！） |
+    | LLM 选择 | 7.76s |
+
+    `top_k=80` 是「候选 285 个」时代按 golden 集曲线定的；候选降到 83 后，
+    缩窄只砍 3 个却要花 6.27s，是纯亏损。
+    """
+
+    @staticmethod
+    def _service(monkeypatch, *, enabled=True, top_k=80):
+        from internal.service.tool_selector_service import ToolSelectorService
+
+        service = ToolSelectorService.__new__(ToolSelectorService)
+        service.embeddings_service = None
+        monkeypatch.setattr(
+            "internal.service.tool_selector_service._get_vector_recall_settings",
+            lambda: (enabled, top_k),
+        )
+        # 记录是否真的调了 embedding
+        calls = {"embed": 0}
+
+        class _FakeEmbeddings:
+            def embed_documents(self, texts):
+                calls["embed"] += 1
+                return [[0.1, 0.2] for _ in texts]
+
+            def embed_query(self, _q):
+                calls["embed"] += 1
+                return [0.1, 0.2]
+
+        monkeypatch.setattr(
+            service, "_get_cached_embeddings", lambda: _FakeEmbeddings()
+        )
+        return service, calls
+
+    def test_skips_when_only_few_candidates_removed(self, monkeypatch):
+        """83 个候选 / top_k=80 → 只砍 3 个，应跳过（不调 embedding）。"""
+        service, calls = self._service(monkeypatch, top_k=80)
+        candidates = [{"name": f"t{i}"} for i in range(83)]
+
+        result = service._narrow_candidates_by_vector("任意查询", candidates)
+
+        assert calls["embed"] == 0, "收益不足时不该算 embedding（实测要 6.27s）"
+        assert len(result) == 83, "应原样返回全部候选"
+
+    def test_narrows_when_benefit_is_significant(self, monkeypatch):
+        """285 个候选 / top_k=80 → 砍 205 个，收益足够，应执行缩窄。"""
+        service, calls = self._service(monkeypatch, top_k=80)
+        candidates = [{"name": f"t{i}"} for i in range(285)]
+
+        result = service._narrow_candidates_by_vector("任意查询", candidates)
+
+        assert calls["embed"] > 0, "收益足够时应执行缩窄"
+        assert len(result) == 80
+
+    def test_disabled_returns_all(self, monkeypatch):
+        service, calls = self._service(monkeypatch, enabled=False)
+        candidates = [{"name": f"t{i}"} for i in range(285)]
+
+        result = service._narrow_candidates_by_vector("q", candidates)
+
+        assert calls["embed"] == 0
+        assert len(result) == 285
