@@ -4120,3 +4120,76 @@ class TestAdminPlatformAppResources:
 
         assert result == "token"
         assert len(calls) == 1
+
+
+class TestAppServiceModelParametersWithoutWhitelist:
+    """模型元数据没有 parameters 白名单时，必须保留用户提交值。
+
+    ## 真实故障（2026-11-30 生产实测，超管 E 报告）
+
+    对 DeepSeek-V4.1-Flash-1017 提交
+    ``{"temperature":0.35,"max_tokens":2048,"top_p":0.9}``
+    → 接口返回 200「更新应用草稿配置成功」→ 回读 ``parameters:{}`` 全空。
+
+    根因：历史实现无条件用 ``for parameter in model_entity.parameters``
+    重建参数；该模型元数据里 ``parameters`` 是 ``null``，循环零次执行，
+    用户提交值被整体丢弃且无任何提示。
+
+    没有白名单 = 无法校验；此时「原样保留」远好于「静默清空」。
+    """
+
+    @staticmethod
+    def _service_without_parameter_whitelist():
+        service = _build_service()
+        service.db = SimpleNamespace(session=_ValidationSession())
+        service.builtin_provider_manager = SimpleNamespace(get_tool=lambda *_: None)
+        model_entity = SimpleNamespace(parameters=None)
+        provider = SimpleNamespace(get_model_entity=lambda _name: model_entity)
+
+        def _raise_not_found(*_args, **_kwargs):
+            raise NotFoundException()
+
+        service.language_model_manager = SimpleNamespace(
+            get_or_load_provider=lambda name: provider
+            if name == "provider-a"
+            else _raise_not_found(),
+            get_or_load_model_entity=lambda p, m: model_entity
+            if (p, m) == ("provider-a", "model-a")
+            else _raise_not_found(),
+        )
+        return service
+
+    def test_parameters_are_preserved_when_whitelist_is_none(self):
+        service = self._service_without_parameter_whitelist()
+        submitted = {"temperature": 0.35, "max_tokens": 2048, "top_p": 0.9}
+        payload = {
+            "model_config": {
+                "provider": "provider-a",
+                "model": "model-a",
+                "parameters": dict(submitted),
+            }
+        }
+
+        validated = service._validate_draft_app_config(payload, SimpleNamespace(id=uuid4()))
+
+        assert validated["model_config"]["parameters"] == submitted, (
+            "白名单为空时不能清空用户提交的模型参数（历史 bug：静默返回 {}）"
+        )
+
+    def test_parameters_are_preserved_when_whitelist_is_empty_list(self):
+        """空列表与 None 同语义：都无法校验，都不应清空。"""
+        service = self._service_without_parameter_whitelist()
+        service.language_model_manager.get_or_load_model_entity = (
+            lambda p, m: SimpleNamespace(parameters=[])
+        )
+        payload = {
+            "model_config": {
+                "provider": "provider-a",
+                "model": "model-a",
+                "parameters": {"temperature": 0.2},
+            }
+        }
+
+        validated = service._validate_draft_app_config(payload, SimpleNamespace(id=uuid4()))
+
+        assert validated["model_config"]["parameters"] == {"temperature": 0.2}

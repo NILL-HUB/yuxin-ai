@@ -1521,45 +1521,58 @@ class AppService(BaseService):
                 raise ValidateErrorException("该模型服务提供商下不存在该模型,请核实后重试")
 
             # 3.5 判断传递的parameters是否正确 如果不正确则设置为默认值 并剔除多余字段 补全未传递的字段
-            parameters = {}
-            for parameter in model_entity.parameters:
-                # 3.6 从model_config中获取参数值，如果不存在则设置为默认值
-                parameter_value = model_config["parameters"].get(parameter.name, parameter.default)
+            #
+            # ⚠️ 白名单为空时必须**保留用户提交值**，不能清空。
+            # 历史实现无条件重建 parameters：模型元数据里 parameters 为 None 的
+            # 供应商（实测 DeepSeek-V4.1-Flash / 部分中转模型）会让循环零次执行，
+            # 于是用户提交的 temperature/top_p/max_tokens 被整体丢弃，接口却返回
+            # 200「更新应用草稿配置成功」——静默清空用户配置（2026-11-30 生产实测）。
+            # 没有白名单就无法校验，此时「原样保留」比「清空」安全得多。
+            declared_parameters = list(model_entity.parameters or [])
+            submitted_parameters = dict(model_config.get("parameters") or {})
+            if not declared_parameters:
+                model_config["parameters"] = submitted_parameters
+                draft_app_config["model_config"] = model_config
+            else:
+                parameters = {}
+                for parameter in declared_parameters:
+                    # 3.6 从model_config中获取参数值，如果不存在则设置为默认值
+                    parameter_value = submitted_parameters.get(parameter.name, parameter.default)
 
-                # 3.7 判断参数是否必填
-                if parameter.required:
-                    # 3.8 参数必填，则值不允许为None，如果为None则设置默认值
-                    if parameter_value is None:
-                        parameter_value = parameter.default
+                    # 3.7 判断参数是否必填
+                    if parameter.required:
+                        # 3.8 参数必填，则值不允许为None，如果为None则设置默认值
+                        if parameter_value is None:
+                            parameter_value = parameter.default
+                        else:
+                            # 3.9 值非空则校验数据类型是否正确，不正确则设置默认值
+                            if get_value_type(parameter_value) != parameter.type.value:
+                                parameter_value = parameter.default
                     else:
-                        # 3.9 值非空则校验数据类型是否正确，不正确则设置默认值
-                        if get_value_type(parameter_value) != parameter.type.value:
-                            parameter_value = parameter.default
-                else:
-                    # 3.10 参数非必填，数据非空的情况下需要校验
-                    if parameter_value is not None:
-                        if get_value_type(parameter_value) != parameter.type.value:
-                            parameter_value = parameter.default
+                        # 3.10 参数非必填，数据非空的情况下需要校验
+                        if parameter_value is not None:
+                            if get_value_type(parameter_value) != parameter.type.value:
+                                parameter_value = parameter.default
 
-                # 3.11 判断参数是否存在options，如果存在则数值必须在options中选择
-                if parameter.options and parameter_value not in parameter.options:
-                    parameter_value = parameter.default
-
-                # 3.12 参数类型为int/float，如果存在min/max时候需要校验
-                if parameter.type in [ModelParameterType.INT.value,
-                                      ModelParameterType.FLOAT.value] and parameter_value is not None:
-                    # 3.13 校验数值的min/max
-                    if (
-                            (parameter.min and parameter_value < parameter.min)
-                            or (parameter.max and parameter_value > parameter.max)
-                    ):
+                    # 3.11 判断参数是否存在options，如果存在则数值必须在options中选择
+                    if parameter.options and parameter_value not in parameter.options:
                         parameter_value = parameter.default
 
-                parameters[parameter.name] = parameter_value
+                    # 3.12 参数类型为int/float，如果存在min/max时候需要校验
+                    if parameter.type in [ModelParameterType.INT.value,
+                                          ModelParameterType.FLOAT.value] and parameter_value is not None:
+                        # 3.13 校验数值的min/max
+                        if (
+                                (parameter.min and parameter_value < parameter.min)
+                                or (parameter.max and parameter_value > parameter.max)
+                        ):
+                            parameter_value = parameter.default
 
-            # 3.13 覆盖Agent配置中的模型配置
-            model_config["parameters"] = parameters
-            draft_app_config["model_config"] = model_config
+                    parameters[parameter.name] = parameter_value
+
+                # 3.13 覆盖Agent配置中的模型配置
+                model_config["parameters"] = parameters
+                draft_app_config["model_config"] = model_config
 
         # 4.校验dialog_round上下文轮数，校验数据类型以及范围
         if "dialog_round" in draft_app_config:
