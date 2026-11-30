@@ -439,9 +439,16 @@ class CosService:
 
         url = cls.build_anonymous_url(key)
 
+        # 默认 24 小时（2026-11-30 用户决定）：原默认 3600s 太短——
+        # 用户在会话里点开文件正常，但「手动复制链接、1 小时后再点」会撞上
+        # `AccessDenied` 原始 XML 错误页（实测 P2-9）。
+        # 安全性权衡：链接泄漏窗口从 1 小时延长到 24 小时；但正常读路径有
+        # `asset_url_resolver` 每次返回消息时重签，本就长期有效——这里的
+        # 24h 只是让「被复制出去的裸链接」不至于立刻失效。
+        # 需要更短窗口的部署用 env 覆盖即可（minimum=0 = 完全关闭预签名，走匿名 URL）。
         presigned_expires = cls._get_int_env(
             "COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS",
-            3600,
+            86400,
             minimum=0,
         )
         if presigned_expires <= 0:

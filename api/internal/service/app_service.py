@@ -1127,7 +1127,33 @@ class AppService(BaseService):
         """把草稿配置发布为运行时配置（唯一发布实现，调用方负责归属/草稿校验）。
 
         `account=None` 的平台级应用与普通应用共用本实现，避免出现第二套发布逻辑。
+
+        ## 发布前必须校验（2026-11-30 实测缺陷）
+
+        草稿期允许留空（用户可以先建壳子、后填人设），但**发布出来就是给终端
+        用户用的**——`preset_prompt=""` + `model_config={}` 的 App 发出去后，
+        用户点进去只会得到「无回复」，而创建者当时看不到任何错误提示。
+
+        两处硬校验：
+        1. `preset_prompt` 不能为空（模型需要人设/职责，否则行为随机）；
+        2. `model_config` 必须能解析出 provider + model（否则根本无法推理）。
         """
+        # 发布前校验：空人设 / 空模型配置不允许发布
+        preset_prompt = str(draft_app_config.get("preset_prompt") or "").strip()
+        if not preset_prompt:
+            raise ValidateErrorException(
+                "发布前请先填写「人设与回复逻辑」：发布后的应用会给终端用户使用，"
+                "空人设会导致回答行为随机、无法预期。"
+            )
+        model_config = draft_app_config.get("model_config") or {}
+        if not isinstance(model_config, dict) or not (
+            str(model_config.get("provider") or "").strip()
+            and str(model_config.get("model") or "").strip()
+        ):
+            raise ValidateErrorException(
+                "发布前请先选择模型（provider + model）："
+                "未配置模型的应用无法推理，用户点进去只会看到报错。"
+            )
         # 2026-10-28 产品决策：工作流不再作为独立应用类型对外提供，只允许作为
         # 组件被 App/Agent 以工具方式调用（绑定在 app_config.workflows）。
         if str(getattr(app, "app_type", "") or "") == AppType.WORKFLOW.value:
