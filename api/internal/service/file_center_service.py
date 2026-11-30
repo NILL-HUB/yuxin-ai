@@ -666,17 +666,10 @@ class FileCenterService:
         )
         parent_id = ensure_path(account_id, [asset_folder])
         try:
-            entry = self.import_upload_file(
+            entry = self._upsert_artifact_entry(
                 account_id,
-                upload_file_id=upload_file.id,
                 parent_id=parent_id,
-                # 生成的产物天然会重名（同一脚本反复跑、同一工具反复出片）。上传路径走
-                # _dedupe_name，Agent 产物路径此前漏了它——同级同名直接抛错并被下面
-                # 的 except 吞成 warning，产物在「产物/」里**静默消失**（2026-10-19 验收
-                # 实测：e2e_report.txt 第二次运行即命中）。产物使用 _versioned_name：
-                # `(1)` 只多一个括号，用户分不清哪份新；`_v2` 明确表达「第二版」。
-                name=self._versioned_name(account_id, parent_id, upload_file.name),
-                source="artifact",
+                upload_file=upload_file,
             )
         except Exception:
             # 入树失败不影响产物本身返回（对象与记录已落库，可在「全部文件」中导入）
@@ -975,6 +968,73 @@ class FileCenterService:
             if not occupied(candidate):
                 return candidate
         raise ValidateErrorException("同名产物过多，请先整理产物目录")
+
+    def _upsert_artifact_entry(self, account_id, *, parent_id, upload_file):
+        """生成产物入文件中心（方案 B：标记最新 + 旧版折叠到 original 快照）。
+
+        ## 用户决定（2026-12-01）
+
+        > 「文件方案用 B」（B = 标记最新 + 折叠旧版）
+
+        原实现用 `_versioned_name` 无脑追加 `_v2`/`_v3`…，同一需求反复生成时
+        文件中心堆 13 个近似名，用户分不清哪个是最终版（2026-11-30 用户 A 实测）。
+
+        ## 策略
+
+        同级已有**同名产物**（`source='artifact'`）→ 复用该条目：
+        - `upload_file_id` 指向新文件（内容 = 最新版，用户点开就是最新）；
+        - 原 `upload_file_id` 记入 `original_upload_file_id`（旧版仍可回退）；
+        - `name` 不变 → 文件中心始终只有一条，用户不会看花眼。
+
+        复用「编辑保存」已有的双快照字段，**不新增列、不写迁移**。
+
+        **只对产物生效**：用户手动上传的同名文件走 `_dedupe_name`
+        （`name(1).ext`）——那是用户自己传的不同文件，覆盖会丢他数据。
+        """
+        from internal.model.file_center_entry import FileCenterEntry
+
+        base = self._validate_name(upload_file.name)
+
+        def _find_same_name():
+            query = db.session.query(FileCenterEntry).filter(
+                FileCenterEntry.account_id == account_id,
+                FileCenterEntry.name == base,
+                FileCenterEntry.is_folder.is_(False),
+            )
+            if parent_id is None:
+                query = query.filter(FileCenterEntry.parent_id.is_(None))
+            else:
+                query = query.filter(FileCenterEntry.parent_id == parent_id)
+            return query.one_or_none()
+
+        existing = _find_same_name()
+        if existing is not None and str(getattr(existing, "source", "") or "") == "artifact":
+            # 复用条目：旧版进 original 快照，当前版指向新文件
+            existing.original_upload_file_id = existing.upload_file_id
+            existing.upload_file_id = upload_file.id
+            from datetime import UTC, datetime
+
+            existing.updated_at = datetime.now(UTC).replace(tzinfo=None)
+            db.session.add(existing)
+            db.session.commit()
+            logger.info(
+                "产物同名覆盖 name=%s（旧版保留在 original 快照，可回退）", base
+            )
+            return existing
+
+        # 无同名产物（或被用户上传的同名文件占用）→ 新建，必要时加 _vN 后缀
+        name = (
+            base
+            if existing is None
+            else self._versioned_name(account_id, parent_id, base)
+        )
+        return self.import_upload_file(
+            account_id,
+            upload_file_id=upload_file.id,
+            parent_id=parent_id,
+            name=name,
+            source="artifact",
+        )
 
     def _assert_not_cycle(self, entry: FileCenterEntry, new_parent_id) -> None:
         """沿 new_parent_id 向上回溯，若遇到 entry 自身即为成环。"""

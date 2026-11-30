@@ -426,3 +426,101 @@ def test_versioned_name_marks_artifact_versions(env):
 
     svc.mkdir(acc, parent_id=parent.id, name="周报_v2.pdf")
     assert svc._versioned_name(acc, parent.id, "周报.pdf") == "周报_v3.pdf"
+
+
+def test_upsert_artifact_reuses_same_name_and_keeps_original_snapshot(env):
+    """方案 B：同名产物复用同一条目（标记最新），旧版进 original 快照。
+
+    用户决定（2026-12-01）：「文件方案用 B」（B = 标记最新 + 折叠旧版）。
+
+    修复前：每次生成都 `_versioned_name` 追加 `_v2/_v3…`，同一需求反复生成会堆
+    13 个近似名，用户分不清哪个是最终版（2026-11-30 用户 A 实测）。
+    """
+    acc = uuid.uuid4()
+    env.append(acc)
+    svc = _svc()
+    folder = svc.mkdir(acc, parent_id=None, name="产物")
+
+    first = _make_upload_file(acc, name="报价表.xlsx")
+    entry_v1 = svc.import_upload_file(
+        acc, upload_file_id=first.id, parent_id=folder.id,
+        name="报价表.xlsx", source="artifact",
+    )
+
+    # 第二次生成同名产物 → 应复用条目（不是新建 _v2）
+    second = _make_upload_file(acc, name="报价表.xlsx")
+    entry_v2 = svc._upsert_artifact_entry(
+        acc, parent_id=folder.id, upload_file=second
+    )
+
+    assert str(entry_v2.id) == str(entry_v1.id), "应复用同一条目，而不是新建 _v2"
+    assert entry_v2.name == "报价表.xlsx", "名字保持不变（用户不会看花眼）"
+    assert str(entry_v2.upload_file_id) == str(second.id), "当前版指向最新文件"
+    assert str(entry_v2.original_upload_file_id) == str(first.id), (
+        "旧版进 original 快照（可回退）"
+    )
+
+    # 文件中心该目录下只有一条同名条目
+    rows = (
+        db.session.query(FileCenterEntry)
+        .filter(
+            FileCenterEntry.account_id == acc,
+            FileCenterEntry.parent_id == folder.id,
+            FileCenterEntry.name == "报价表.xlsx",
+        )
+        .all()
+    )
+    assert len(rows) == 1
+
+
+def test_upsert_artifact_does_not_overwrite_user_upload(env):
+    """同名但来源是用户上传 → 不能覆盖，走 _vN 后缀（保护用户数据）。"""
+    acc = uuid.uuid4()
+    env.append(acc)
+    svc = _svc()
+    folder = svc.mkdir(acc, parent_id=None, name="产物")
+
+    user_file = _make_upload_file(acc, name="清单.xlsx")
+    user_entry = svc.import_upload_file(
+        acc, upload_file_id=user_file.id, parent_id=folder.id,
+        name="清单.xlsx", source="upload",   # 用户手动上传
+    )
+
+    artifact = _make_upload_file(acc, name="清单.xlsx")
+    artifact_entry = svc._upsert_artifact_entry(
+        acc, parent_id=folder.id, upload_file=artifact
+    )
+
+    assert str(artifact_entry.id) != str(user_entry.id), "不能复用用户上传的条目"
+    assert artifact_entry.name != "清单.xlsx", "应加版本后缀避免覆盖"
+    # 用户那条原封不动
+    db.session.refresh(user_entry)
+    assert str(user_entry.upload_file_id) == str(user_file.id)
+
+
+def test_upsert_artifact_twice_keeps_only_latest_and_one_original(env):
+    """连续三次生成：始终只有 1 条，original 保留「上一版」，当前=最新。"""
+    acc = uuid.uuid4()
+    env.append(acc)
+    svc = _svc()
+    folder = svc.mkdir(acc, parent_id=None, name="产物")
+
+    files = []
+    for _ in range(3):
+        f = _make_upload_file(acc, name="报告.docx")
+        files.append(f)
+        entry = svc._upsert_artifact_entry(acc, parent_id=folder.id, upload_file=f)
+
+    assert str(entry.upload_file_id) == str(files[2].id), "当前版 = 第三次"
+    assert str(entry.original_upload_file_id) == str(files[1].id), "original = 第二次"
+
+    rows = (
+        db.session.query(FileCenterEntry)
+        .filter(
+            FileCenterEntry.account_id == acc,
+            FileCenterEntry.parent_id == folder.id,
+            FileCenterEntry.name == "报告.docx",
+        )
+        .all()
+    )
+    assert len(rows) == 1, "无论生成几次，文件中心只有一条"
