@@ -1696,7 +1696,7 @@ class LedgerWriter:
                     "SELECT id FROM user_memory "
                     f"WHERE {where_fragment} AND memory_type = :memory_type "
                     "AND status = 'active' "
-                    "AND regexp_replace(content, '\s+', ' ', 'g') = :content LIMIT 1"
+                    r"AND regexp_replace(content, '\s+', ' ', 'g') = :content LIMIT 1"
                 ),
                 {
                     **bind_params,

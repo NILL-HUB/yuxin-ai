@@ -62,12 +62,17 @@ class ViewProfile(BaseModel):
     ``MemoryRetriever`` 用后者把视图限制下推到 Neo4j 标签谓词与 pgvector
     ``user_memory.memory_type`` 过滤（四个召回分支——TKG 全文 / 向量 / Community
     主题 / 图扩展——全部受同一约束，不允许有分支绕过）。
+
+    2026-12-01：删除 ``edge_types`` 字段。它为 6 个视图声明了边白名单，但**全仓
+    零消费点**（``_resolve_view_filter`` 只取标签与类型，``SpreadActivation`` 从不
+    读取它），属于「看起来在约束、实际毫无作用」的死配置。图扩散的边界由
+    ``owner_predicate``（不跨主体扩散）保证，不需要再按视图切边类型——人脑联想
+    本就跨类型（想起「立邦」会带到「装修」与「报价」，不会因类型不同而断开）。
     """
 
     view_name: str
     description: str
     node_labels: list[str]
-    edge_types: list[str]
     score_boost: float = 1.0
     # pgvector 侧：user_memory.memory_type 的允许取值；空列表 = 该视图没有向量行
     # （如 skills / knowledge / themes 只存在于图内），向量分支直接返回空。
@@ -91,7 +96,6 @@ PREDEFINED_VIEWS: dict[str, ViewProfile] = {
         view_name="profile",
         description="用户画像视图（落库的 User/Trait/Preference + Episode 上的画像类型）",
         node_labels=["User", "Trait", "Preference"],
-        edge_types=["HAS_TRAIT", "HAS_PREFERENCE", "HAS_EXPLICIT_MEMORY"],
         pg_memory_types=["preference", "habit", "identity", "goal", "capability", "aversion"],
         episode_memory_types=[
             "preference",
@@ -106,7 +110,6 @@ PREDEFINED_VIEWS: dict[str, ViewProfile] = {
         view_name="episodes",
         description="事件记忆视图（Episode，含 Episode:MemoryNode）",
         node_labels=["Episode"],
-        edge_types=["CONTAINS", "IS_ABSTRACTION_OF", "SUPERSEDED_BY"],
         score_boost=1.2,
         pg_memory_types=["episode"],
     ),
@@ -114,7 +117,6 @@ PREDEFINED_VIEWS: dict[str, ViewProfile] = {
         view_name="diary",
         description="用户活动日记（今天/最近做了什么）——按时间记录，不参与常规事实召回",
         node_labels=["Diary"],
-        edge_types=[],
         # pg 侧同类型：Diary 行 memory_type='diary'（与图节点同名，2026-10-19 统一口径）
         pg_memory_types=["diary"],
     ),
@@ -122,20 +124,17 @@ PREDEFINED_VIEWS: dict[str, ViewProfile] = {
         view_name="skills",
         description="技能视图（Skill；只存图内，无向量行）",
         node_labels=["Skill"],
-        edge_types=["MEMBER_OF"],
     ),
     "relations": ViewProfile(
         view_name="relations",
         description="关系网络视图（Entity 及其共现/归属边）",
         node_labels=["Entity"],
-        edge_types=["CO_OCCUR_WITH", "CONTAINS", "MEMBER_OF"],
         pg_memory_types=["entity"],
     ),
     "knowledge": ViewProfile(
         view_name="knowledge",
         description="知识视图（巩固产出的 SemanticMemory；图节点 + PG 投影都要能召回）",
         node_labels=["SemanticMemory"],
-        edge_types=["IS_ABSTRACTION_OF", "MERGED_INTO", "TOPIC_OF"],
         # 2026-11-28 修复：主题聚合体会同时写 PG 投影（memory_type='semantic'），
         # 但此前没有任何视图包含它 → 向量/词面/问法三通道全过滤掉，而原 Episode
         # 已被归档，聚合在运行时等于「删记忆」。这里必须显式纳入。
@@ -145,7 +144,6 @@ PREDEFINED_VIEWS: dict[str, ViewProfile] = {
         view_name="themes",
         description="主题视图（Community 高层主题聚合，P5 新皮层层）",
         node_labels=["Community"],
-        edge_types=["TOPIC_OF", "MEMBER_OF", "EVOLVED_INTO", "MERGED_INTO"],
     ),
 }
 

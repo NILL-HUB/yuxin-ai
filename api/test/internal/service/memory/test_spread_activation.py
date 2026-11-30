@@ -98,3 +98,85 @@ class TestSpreadActivationOwnerScope:
         assert "admin_user_id = $admin_user_id" in cypher
         assert params["admin_user_id"] == admin_id
         assert params["agent_id"] == "__admin_level__"
+
+
+class TestSpreadDirectionIsUndirected:
+    """扩散激活的关系方向必须**无向**（2026-12-01 生产缺陷）。
+
+    ## 真实缺陷
+
+    第 1 跳原本写 `MATCH (s)-[r]->(t)`（仅出边），第 2 跳起却是 `-[r*hop]-`（无向）。
+    生产图的边大多是「指向被记住的东西」而非「由它指出」：
+
+    ```
+    (User)-[:HAS_MEMORY]->(Diary)        ← 从 Diary 侧出发，出边 = 0
+    (Episode)-[:CONTAINS]->(Entity)      ← 从 Entity 侧出发，出边 = 0
+    ```
+
+    实测后果：`SpreadActivation.activate()` 对真实记忆节点恒返回 0 条，
+    人脑式联想召回（图扩散）在生产上**完全失效**，却没有任何报错——静默失效。
+
+    联想在语义上本就无向：想起「立邦」会带到「装修」，反之亦然。
+    """
+
+    @staticmethod
+    def _capture(monkeypatch, method="cypher"):
+        from internal.service.memory.spread_activation import SpreadActivation
+
+        spread = SpreadActivation(neo4j_driver=None)
+        captured: list[str] = []
+
+        if method == "cypher":
+            class _Session:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def run(self, cypher, parameters=None, **binds):
+                    captured.append(cypher)
+                    return iter([])
+
+            class _Driver:
+                def session(self):
+                    return _Session()
+
+            spread._cypher_multi_hop(_Driver(), [str(uuid4())], 5)
+        else:
+            class _Session:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def run(self, cypher, parameters=None, **binds):
+                    captured.append(cypher)
+                    return iter([])
+
+            class _Driver:
+                def session(self):
+                    return _Session()
+
+            spread._query_neighbors(_Driver(), str(uuid4()), set())
+        return captured
+
+    def test_cypher_hop1_uses_undirected_relationship(self):
+        cypher = self._capture(None)[0]
+        # 第 1 跳必须是无向 -(t)，不能是出边 ->(t)
+        assert ")-[r]-(t)" in cypher, "第 1 跳必须无向（出边会让『指向我』的边全部失效）"
+        assert ")-[r]->(t)" not in cypher, "第 1 跳不得保留有向出边"
+
+    def test_all_hops_share_undirected_semantics(self):
+        """第 1 跳与后续跳必须同一口径——历史缺陷正是两者不一致。"""
+        cypher = self._capture(None)[0]
+        assert ")-[r*2]-(t)" in cypher or "r*2" in cypher
+        # 全文不含任何有向扩展
+        assert "]->(t)" not in cypher
+
+    def test_query_neighbors_is_undirected(self):
+        """回退遍历与主路径同语义，否则降级时联想又会消失。"""
+        cypher = self._capture(None, method="neighbors")[0]
+        assert ")-[r]-(t)" in cypher, "回退遍历的邻居查询也必须无向"
+        assert ")->(t)" not in cypher

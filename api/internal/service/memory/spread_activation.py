@@ -112,13 +112,22 @@ class SpreadActivation:
             hop_decay = decay ** hop
             # 第 1 跳从 start_nodes 出发
             if hop == 1:
+                # 第 1 跳必须用**无向**关系（2026-12-01 缺陷修复）。
+                #
+                # 原标题写作 `-[r]->`（仅出边），与第 2 跳起的 `-[r*hop]-`（无向）
+                # 不一致。后果：当记忆节点的边是「指向它」而非「由它指出」时
+                # （`(User)-[:HAS_MEMORY]->(Diary)`、`(Episode)-[:CONTAINS]->(Entity)`
+                # 从 Entity 侧出发），第 1 跳直接返回 0，扩散根本没开始。
+                #
+                # 联想在语义上本就无向：「想到立邦 → 想到装修」与「想到装修 →
+                # 想到立邦」是同一次激活。统一为无向后，第 1 跳与后续跳口径一致。
                 query = f"""
                 UNWIND $start_nodes AS start_id
-                MATCH (s {{node_id: start_id}})-[r]->(t)
+                MATCH (s {{node_id: start_id}})-[r]-(t)
                 WHERE t.node_id <> start_id
                   AND {owner_predicate.format(node="s")}
                   AND {owner_predicate.format(node="t")}
-                WITH t.node_id AS node_id, {hop_decay} * coalesce(r.weight, 1.0) AS activation
+                WITH t.node_id AS node_id, max({hop_decay} * coalesce(r.weight, 1.0)) AS activation
                 WHERE activation >= {min_activation}
                 RETURN node_id, activation
                 """
@@ -232,17 +241,21 @@ class SpreadActivation:
         visited: set[str],
         owner_key: str = "",
     ) -> list[tuple[str, float]]:
-        """查询单个节点的出边邻居（同步 Neo4j session）。
+        """查询单个节点的邻居（同步 Neo4j session）。**无向**，与 Cypher 多跳路径一致。
+
+        历史实现只查 ``-[r]->``（出边），导致「边指向该节点」的情形（
+        ``(User)-[:HAS_MEMORY]->(Diary)``、从 Entity 侧起扩时的 ``CONTAINS``）
+        第 1 跳恒空。联想在语义上无向，故与主路径统一（2026-12-01）。
 
         ADMIN-P3c-4（缺口一）：传 ``owner_key`` 时邻居按主体谓词约束。
         """
         owner_predicate = self._owner_predicate(owner_key)
         owner_binds = self._owner_binds(owner_key)
         cypher = f"""
-        MATCH (s {{node_id: $node_id}})-[r]->(t)
+        MATCH (s {{node_id: $node_id}})-[r]-(t)
         WHERE t.node_id IS NOT NULL AND t.node_id <> $node_id
           AND {owner_predicate.format(node="t")}
-        RETURN t.node_id AS neighbor_id, coalesce(r.weight, 1.0) AS weight
+        RETURN DISTINCT t.node_id AS neighbor_id, coalesce(r.weight, 1.0) AS weight
         """
         with driver.session() as session:
             result = session.run(cypher, {"node_id": node_id, **owner_binds})
