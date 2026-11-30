@@ -823,9 +823,13 @@ def _admin_route_permission(method: str, path: str) -> str | None:
             return "app:create"
         return None
 
-    # 自进化概览（只读）
+    # 自进化概览（只读）+ 手动补跑（POST /run 触发一次扫描）。
+    # `run` 是「每日巩固之外唯一的手动补跑入口」——原先 else 分支返回 None，
+    # 而 asgi_app 的门禁对 None 是 fail-closed → 超管点「补跑」永远 403，
+    # 文案还是「无权限访问该管理接口」，看着像权限问题，实为映射漏写。
+    # 两者都只读 app 数据 / 触发分析，归到 app:read / app:update。
     if _admin_match(segments, ("admin", "agent-evolution")):
-        return "app:read" if method == "GET" else None
+        return "app:read" if method == "GET" else "app:update"
 
     # 合伙人分身：审核/下架/能力包目录沿用应用资源权限（不新增权限点）。
     if _admin_match(segments, ("admin", "personas")):
