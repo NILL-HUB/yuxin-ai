@@ -627,6 +627,7 @@ class GlobalControlConfigService:
         cls._model_routing_cache.clear()
 
     def _row(self) -> GlobalControlConfig:
+        """写路径专用：行不存在时补建（会产生写事务，调用方负责 commit）。"""
         row = self.session.query(GlobalControlConfig).filter(GlobalControlConfig.id == 1).one_or_none()
         if row is None:
             row = GlobalControlConfig(id=1, configs={})
@@ -634,14 +635,34 @@ class GlobalControlConfigService:
             self.session.flush()
         return row
 
+    def _readonly_row(self) -> GlobalControlConfig | None:
+        """读路径专用：只查不建，返回 None 时由调用方回退默认值。
+
+        ⚠️ 为什么读路径不能复用 `_row()`：它行不存在时会 add+flush，制造一个
+        **未提交的写事务**；调用方是纯读（如 get_config），没人 commit/rollback，
+        连接就一直挂在 `idle in transaction`。生产实测（2026-11-30）：
+        36 个连接里 **13 个 idle in transaction**，最长 70 分钟，全部卡在这个
+        SELECT 上 —— 后果是连接池逐步耗尽、`ALTER TABLE` 拿不到排他锁（迁移挂住）、
+        工具候选收集 30s 超时（连接抢不到）。
+
+        正常读不到只可能是首次启动的极短窗口（`ensure_default_config()` 会建行），
+        此时回退内置默认值完全可接受。
+        """
+        return (
+            self.session.query(GlobalControlConfig)
+            .filter(GlobalControlConfig.id == 1)
+            .one_or_none()
+        )
+
     def get_config(self, section: str) -> dict:
         """读取指定 section 的配置，未知 section 或字段缺失时回退默认值。"""
         defaults = DEFAULT_CONFIGS.get(section)
         if defaults is None:
             return {}
         cfg = dict(defaults)
-        row = self._row()
-        if row.configs and isinstance(row.configs, dict):
+        # 读路径必须用 _readonly_row：不得 add/flush（见其 docstring）
+        row = self._readonly_row()
+        if row is not None and row.configs and isinstance(row.configs, dict):
             raw = row.configs.get(section)
             if isinstance(raw, dict):
                 cfg.update({k: v for k, v in raw.items() if k in defaults})
