@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/admin_routes_7.py`
-- 路由数：67
-- 鉴权分布：admin(rbac) 49、admin(agent_pool:read) 10、admin(agent_pool:manage) 8
+- 路由数：68
+- 鉴权分布：admin(rbac) 50、admin(agent_pool:read) 10、admin(agent_pool:manage) 8
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -76,6 +76,7 @@
 | POST | `/admin/users` | admin(rbac) | body(email:?, name:?, password:?, username:?, phone:?) | AdminCustomerUserResp | — |
 | GET | `/admin/users/{account_id}` | admin(rbac) | path(account_id:str!) | AdminCustomerUserResp | — |
 | PATCH | `/admin/users/{account_id}` | admin(rbac) | path(account_id:str!); body(name:?, email:?, phone:?, password:?) | AdminCustomerUserResp | — |
+| POST | `/admin/users/{account_id}/credits/adjust` | admin(rbac) | path(account_id:str!); body(amount:?, reason:?, request_id:?) | unknown | 运营手动调整用户算力（补偿 / 追缴） |
 | POST | `/admin/users/{account_id}/delete` | admin(rbac) | path(account_id:str!); body(retention_days:?, reason:?) | AdminCustomerUserResp | — |
 | POST | `/admin/users/{account_id}/disable` | admin(rbac) | path(account_id:str!); body(reason:?) | AdminCustomerUserResp | — |
 | POST | `/admin/users/{account_id}/enable` | admin(rbac) | path(account_id:str!) | AdminCustomerUserResp | — |

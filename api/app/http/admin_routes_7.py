@@ -1565,6 +1565,52 @@ def register_routes(quart_app):
         resp = AdminCustomerUserResp()
         return a._ok(resp.dump(result))
 
+    @quart_app.post("/admin/users/<uuid:account_id>/credits/adjust")
+    async def admin_customer_user_credit_adjust(account_id):
+        """运营手动调整用户算力（补偿 / 追缴）。
+
+        body:
+            ``amount``（整数，正=加/负=减，不能为 0）
+            ``reason``（必填，写入审计与交易记录）
+            ``request_id``（可选 UUID，幂等键：重复提交只执行一次）
+
+        允许扣成负数（追缴语义）：负数账户会被余额门槛拦住，充值补足后才能继续用。
+        """
+        from app.http import asgi_app as a
+        from internal.extension.database_extension import db as _db
+        from internal.service.admin_credit_adjust_service import (
+            AdminCreditAdjustService,
+        )
+        from internal.service.audit_log_service import AuditLogService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        operator_id, _ip, _user_agent = await _operator_context()
+
+        raw_amount = payload.get("amount")
+        try:
+            amount = int(raw_amount)
+        except (TypeError, ValueError):
+            return a._json_resp(
+                code="validate_error",
+                message="调整数量必须是整数",
+                data={"amount": ["调整数量必须是整数"]},
+                status=400,
+            )
+
+        service = AdminCreditAdjustService(
+            db=_db,
+            audit_log_service=a._get_service(AuditLogService),
+        )
+        result = await a._to_thread(
+            service.adjust_credits,
+            account_id,
+            amount,
+            reason=str(payload.get("reason") or ""),
+            operator_admin_id=operator_id,
+            request_id=str(payload.get("request_id") or ""),
+        )
+        return a._ok(result)
+
     @quart_app.post("/admin/users/<uuid:account_id>/delete")
     async def admin_customer_user_delete(account_id):
         from app.http import asgi_app as a

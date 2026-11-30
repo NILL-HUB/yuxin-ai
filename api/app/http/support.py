@@ -652,6 +652,10 @@ def _admin_route_permission(method: str, path: str) -> str | None:
         if len(segments) == 2 and method == "POST":
             # 集合级 POST /admin/users → 创建用户
             return "user:create"
+        # 算力调整是「钱」相关操作，必须显式要求财务域权限，
+        # 不能落到下面的兜底 user:update（否则任何能改用户资料的角色都能加减算力）。
+        if "credits" in segments:
+            return "plan:update"
         if "disable" in segments:
             return "user:disable"
         if "delete" in segments:

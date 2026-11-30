@@ -19060,6 +19060,66 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/users/{account_id}/credits/adjust:
+    post:
+      tags:
+      - admin_routes_7
+      operationId: admin_customer_user_credit_adjust
+      summary: 运营手动调整用户算力（补偿 / 追缴）
+      x-auth: admin
+      x-handler: admin_customer_user_credit_adjust
+      x-source: app/http/admin_routes_7.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: account_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: amount
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: reason
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: request_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount:
+                  x-type: unknown
+                reason:
+                  x-type: unknown
+                request_id:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /admin/users/{account_id}/delete:
     post:
       tags:

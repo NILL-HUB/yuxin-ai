@@ -597,6 +597,7 @@ export type ApiRoute =
   | 'POST /admin/tool-proposals/{proposal_id}/rollback'
   | 'POST /admin/upload-files/image'
   | 'POST /admin/users'
+  | 'POST /admin/users/{account_id}/credits/adjust'
   | 'POST /admin/users/{account_id}/delete'
   | 'POST /admin/users/{account_id}/disable'
   | 'POST /admin/users/{account_id}/enable'
