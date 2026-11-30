@@ -1,0 +1,42 @@
+name: revoke_approval
+label: 取消自动授权（以后每次都问我）
+description: 用户说「以后每次都问我」「把自动通过取消掉」时调用：撤销此前设置的永久自动授权，恢复每次确认。这是收紧权限，无越权风险。
+params:
+- name: scope
+  label: 撤销范围
+  type: select
+  required: false
+  options:
+  - value: all
+    label: 全部自动授权
+  - value: tool
+    label: 某一类操作
+  - value: consequence
+    label: 某一整类后果
+- name: tool_name
+  label: 操作代码
+  type: string
+  required: false
+  description: scope=tool 时填要撤销的工具代码
+- name: consequence
+  label: 后果类型
+  type: select
+  required: false
+  options:
+  - value: read
+    label: 读取
+  - value: write_local
+    label: 保存修改
+  - value: external_send
+    label: 对外发送
+  - value: delete
+    label: 删除
+task_keywords:
+- 以后每次都问我
+- 每次都问
+- 取消自动
+- 取消授权
+- 不要自动执行
+- 撤回授权
+- 恢复确认
+- 不要直接做
