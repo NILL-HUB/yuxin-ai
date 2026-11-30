@@ -16,6 +16,7 @@ import { subscribeRealtimeSignal } from '@/shared/services/realtime-signal'
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
 import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
+import { probeConversationActiveRun } from '@/shared/utils/active-run'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
 import {
   useDeleteConversation,
@@ -594,7 +595,7 @@ const handleQueueInterrupt = async () => {
 // 服务端派发的排队任务：逐字接管。
 let externalRunConversationId = ''
 
-useExternalRunStream({
+const externalRunStream = useExternalRunStream({
   getConversationId: () => {
     const current = String(selectedConversation.value || '')
     return current === 'new_conversation' ? '' : current
@@ -602,6 +603,7 @@ useExternalRunStream({
   isOwnStreaming: () => webAppChatLoading.value,
   activeRunId: chatQueueActiveRunId,
   activeMessageId: chatQueueActiveMessageId,
+  probeActiveRun: probeConversationActiveRun,
   ensureMessage: async ({ runId: externalRunId, messageId }) => {
     const cid = String(selectedConversation.value || '').trim()
     if (!cid || cid === 'new_conversation') return null
@@ -638,7 +640,9 @@ useExternalRunStream({
     externalRunConversationId = cid
     messages.value.unshift(placeholder as never)
     await nextTick(() => scroller.value?.scrollToBottom?.())
-    return placeholder as unknown as Record<string, unknown>
+    // **必须返回数组里的那个对象**：messages 是响应式数组，unshift 后元素被包成 Proxy；
+    // 返回原始对象会让后续帧改到未托管对象上（帧收到但界面不更新，2026-12-01 实测）。
+    return (messages.value[0] ?? placeholder) as unknown as Record<string, unknown>
   },
   onEvent: (event, message, state) => {
     const streamResult = applyChatStreamEvent(
@@ -761,6 +765,9 @@ watch(
       messages.value = []
     } else if (newValue !== '') {
       await loadConversationMessagesWithPage(newValue, true)
+      // 历史落定后再探测该会话是否有进行中的 run：换端/刷新进入时队列快照
+      // 发现不了本端没有内存流引用的任务，不探测就只剩空助手卡。
+      await externalRunStream.refreshProbe()
       await nextTick(() => {
         // 15.4 确保在视图更新完成后执行滚动操作
         scroller.value?.scrollToBottom?.()
@@ -1014,7 +1021,11 @@ onUnmounted(() => {
                         ? suggested_questions
                         : []
                   "
-                  :loading="item.id === message_id && webAppChatLoading"
+                  :loading="
+                    (item.id === message_id && webAppChatLoading) ||
+                    (Boolean(externalRunStream.attachedMessageId.value) &&
+                      item.id === externalRunStream.attachedMessageId.value)
+                  "
                   :stopped="String(item.status || '') === 'stop' || Boolean(item.stopped)"
                   :latency="0"
                   :total_token_count="0"

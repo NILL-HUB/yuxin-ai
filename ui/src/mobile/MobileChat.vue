@@ -57,7 +57,11 @@
           :artifacts="item.artifacts || []"
           :latency="item.latency || 0"
           :total_token_count="item.total_token_count || 0"
-          :loading="Boolean(item.loading)"
+          :loading="
+            Boolean(item.loading) ||
+            (Boolean(externalRunStream.attachedMessageId.value) &&
+              String(item.id) === externalRunStream.attachedMessageId.value)
+          "
           :stopped="String(item.status || '') === 'stop' || Boolean(item.stopped)"
           :show_feedback="feedbackKeyOf(item) === latestFeedbackKey"
           :feedback="item.feedback || null"
@@ -759,7 +763,9 @@ const externalRunStream = useExternalRunStream({
     externalRunConversationId = cid
     messages.value = [placeholder as never, ...(messages.value as never[])]
     await scrollToBottom()
-    return placeholder as unknown as Record<string, unknown>
+    // **必须返回数组里的那个对象**：messages 是响应式数组，unshift 后元素被包成 Proxy；
+    // 返回原始对象会让后续帧改到未托管对象上（帧收到但界面不更新）。
+    return (messages.value[0] ?? placeholder) as unknown as Record<string, unknown>
   },
   onEvent: (event, message, state) => {
     const result = applyChatStreamEvent(message as never, event as never, state)

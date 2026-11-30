@@ -2043,7 +2043,11 @@ const externalRunStream = useExternalRunStream({
     await nextTick()
     startAutoScrollTicker()
     scheduleScrollToBottom()
-    return placeholder as unknown as Record<string, unknown>
+    // **必须返回数组里的那个对象**：`messages.value` 是响应式数组，unshift 后
+    // 元素会被包成 Proxy；返回原始 `placeholder` 会让后续 applyChatStreamEvent
+    // 改到未托管的对象上——帧收到了（stream 200）但界面永不更新
+    // （2026-12-01 实测：换端打开同一会话，界面 5 秒内 html 长度零变化）。
+    return (messages.value[0] ?? placeholder) as unknown as Record<string, unknown>
   },
   onEvent: (event, message, state) => {
     const streamResult = applyChatStreamEvent(
@@ -2642,7 +2646,11 @@ onUnmounted(() => {
                     ? suggested_questions
                     : []
               "
-              :loading="item.id === message_id && assistantAgentChatLoading"
+              :loading="
+                (item.id === message_id && assistantAgentChatLoading) ||
+                (Boolean(externalRunStream.attachedMessageId.value) &&
+                  item.id === externalRunStream.attachedMessageId.value)
+              "
               :stopped="String(item.status || '') === 'stop' || Boolean(item.stopped)"
               :latency="item.latency"
               :total_token_count="item.total_token_count"

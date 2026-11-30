@@ -62,6 +62,10 @@ const readValue = <T,>(source: Ref<T> | (() => T)): T => {
 
 export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
   const attachedRunId = ref('')
+  /** 正在接管的消息 id（供入口判断「这条消息是否由本端接管渲染」）。
+   * 必须暴露：入口的 loading 条件通常是 `item.id === message_id`，而换端后
+   * message_id 是本端发送变量、恒为空 → 外部 run 永远被判成「已完成」。 */
+  const attachedMessageId = ref('')
   let controller: AbortController | null = null
   // 探测到的「该会话进行中 run」：与队列快照合并且以队列优先（队列项有服务端派发语义）。
   // 探测时机由入口控制（loadHistory 之后调用 refreshProbe）：若探测早于历史加载，
@@ -129,6 +133,17 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
 
     detach()
     attachedRunId.value = runId
+    attachedMessageId.value = String(
+      (message as Record<string, unknown>).id || messageId || '',
+    )
+    // 外部 run 接管期间视为「本端正在流式」：进度卡/秒表/loading 语义与
+    // 自己发起的轮次一致。否则卡片会显示「已完成」而任务坞仍显示运行中
+    // （2026-12-01 实测：换端接管时 run 实际 running，界面却已完成）。
+    try {
+      (message as Record<string, unknown>).loading = true
+    } catch {
+      /* 只读对象忽略 */
+    }
     const current = new AbortController()
     controller = current
     let state: StreamState = {
@@ -159,10 +174,17 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
     } catch {
       // 主动 detach/网络断开：由 finally 统一收尾
     } finally {
+      // 订阅结束（终态/被接管）：清掉 loading，避免卡片一直转圈。
+      try {
+        (message as Record<string, unknown>).loading = false
+      } catch {
+        /* 只读对象忽略 */
+      }
       // 本次订阅已结束（终态或被更新的 run 接管）：都不该再自动回到这个 run。
       finishedRunIds.add(runId)
       if (attachedRunId.value === runId) {
         attachedRunId.value = ''
+        attachedMessageId.value = ''
         controller = null
         // 该 run 已收口：清掉探测值，避免后续新 run 被旧值遮蔽（等入口重新 probe）。
         // 只在「收口的正是当前探测值」时清：若探测已指向更新的 run（接管切换的
@@ -202,5 +224,5 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
     { immediate: true },
   )
 
-  return { attachedRunId, detach, refreshProbe }
+  return { attachedRunId, attachedMessageId, detach, refreshProbe }
 }

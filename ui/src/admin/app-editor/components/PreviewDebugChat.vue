@@ -832,7 +832,9 @@ const externalRunStream = useExternalRunStream({
     await nextTick()
     startAutoScrollTicker()
     scrollChatToBottom()
-    return placeholder as unknown as Record<string, unknown>
+    // **必须返回数组里的那个对象**：messages 是响应式数组，unshift 后元素被包成 Proxy；
+    // 返回原始对象会让后续帧改到未托管对象上（帧收到但界面不更新）。
+    return (messages.value[0] ?? placeholder) as unknown as Record<string, unknown>
   },
   onEvent: (event, message, state) => {
     const streamResult = applyChatStreamEvent(
@@ -1137,7 +1139,11 @@ onUnmounted(() => {
                           ? suggested_questions
                           : []
                     "
-                    :loading="item.id === message_id && debugChatLoading"
+                     :loading="
+                      (item.id === message_id && debugChatLoading) ||
+                      (Boolean(externalRunStream.attachedMessageId.value) &&
+                        item.id === externalRunStream.attachedMessageId.value)
+                    "
                     :latency="item.latency"
                     :total_token_count="item.total_token_count"
                     :show_technical_details="props.adminMode"

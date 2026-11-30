@@ -325,7 +325,7 @@ const handleQueueInterrupt = async () => {
 // 服务端派发的排队任务：逐字接管（应用对话面板无历史分页，保留占位作为最终内容）。
 let externalRunConversationId = ''
 
-useExternalRunStream({
+const externalRunStream = useExternalRunStream({
   getConversationId: () => conversationId.value,
   isOwnStreaming: () => loading.value,
   activeRunId: chatQueueActiveRunId,
@@ -373,8 +373,11 @@ useExternalRunStream({
     externalRunConversationId = cid
     messages.value.unshift(placeholder)
     await nextTick()
+    await nextTick()
     void timelineRef.value?.scrollToBottom?.()
-    return placeholder as unknown as Record<string, unknown>
+    // **必须返回数组里的那个对象**：messages 是响应式数组，unshift 后元素被包成 Proxy；
+    // 返回原始对象会让后续帧改到未托管对象上（帧收到但界面不更新）。
+    return (messages.value[0] ?? placeholder) as unknown as Record<string, unknown>
   },
   onEvent: (event, message, state) => {
     const streamResult = applyChatStreamEvent(
@@ -529,7 +532,7 @@ onUnmounted(() => {
           :messages="messages"
           :account="activeAccount"
           :app="props.app"
-          :loading="loading"
+          :loading="loading || Boolean(externalRunStream.attachedRunId)"
           :text-to-speech-enable="false"
           :conversation_id="conversationId"
           @select-suggested-question="handleSubmitQuestion"
