@@ -279,6 +279,9 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("account_tools", "account_change_password"),
     # 用户审批面：用户说「以后这种事直接做」时记住授权
     ("approval_tools", "remember_approval"),
+    # 反向：用户说「以后每次都问我」时撤销自动授权（收紧权限，无越权风险，
+    # 因此不设确认门；用户不用自己去设置页找入口）
+    ("approval_tools", "revoke_approval"),
 })
 
 
@@ -5359,11 +5362,19 @@ class AssistantAgentService(BaseService):
 
     @staticmethod
     def _prune_checkpoint_thread(thread_id: str) -> None:
-        """把单会话 checkpoint 裁剪到最近 N 个；失败不影响本轮对话。"""
-        try:
-            from internal.core.agent.checkpointer import prune_thread_checkpoints
+        """按「大/小存档点」分层裁剪单会话 checkpoint；失败不影响本轮对话。
 
-            prune_thread_checkpoints(thread_id, keep_last=50)
+        2026-11-30 用户要求：大存档点（每轮用户消息）保留 10 个，小存档点
+        （每次工具调用）保留 50 个 —— 把「单用户成本」固定住，不再随对话轮数
+        线性增长（实测单会话曾累积 1000+ 个）。
+        上限读 admin `context_budget.checkpoint_keep_rounds/keep_tool_steps`。
+        """
+        try:
+            from internal.core.agent.checkpointer import (
+                prune_thread_checkpoints_layered,
+            )
+
+            prune_thread_checkpoints_layered(thread_id)
         except Exception:
             logger.debug("裁剪 checkpoint 失败（不影响对话）", exc_info=True)
 

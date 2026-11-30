@@ -230,7 +230,11 @@ def _run_async_saver_call(coro_factory) -> bool:
 
 
 def prune_thread_checkpoints(thread_id: str, keep_last: int = 50) -> bool:
-    """每个 thread 只保留最近 N 个 checkpoint，避免超长会话线性增长。"""
+    """每个 thread 只保留最近 N 个 checkpoint，避免超长会话线性增长。
+
+    ⚠️ 这是**总量**上限（不区分大/小存档点）。需要分层裁剪时用
+    ``prune_thread_checkpoints_layered``（大 10 / 小 50，2026-11-30 用户要求）。
+    """
     thread_id = str(thread_id or "").strip()
     if not thread_id or keep_last <= 0:
         return False
@@ -239,6 +243,42 @@ def prune_thread_checkpoints(thread_id: str, keep_last: int = 50) -> bool:
         await saver.aprune(
             [thread_id], strategy="keep_latest", keep_last=keep_last
         )
+
+    return _run_async_saver_call(_prune)
+
+
+def prune_thread_checkpoints_layered(
+    thread_id: str,
+    *,
+    keep_rounds: int = 0,
+    keep_tool_steps: int = 0,
+) -> bool:
+    """按「大/小存档点」分层裁剪（大 = 每轮用户消息，小 = 每次工具调用）。
+
+    2026-11-30 用户要求：
+    > 「分大小存档点，小的精细化到每次工具调用，大的做到每次用户消息，
+    > 大的上限 10 轮，小的上限 50 次，这样区分应该就可以比较好管理存档点
+    > 的体积，单用户成本固定。」
+
+    分类依据见 ``checkpoint_prune.classify_checkpoint``（最后一条消息类型）。
+    ``keep_rounds`` / ``keep_tool_steps`` 传 0 表示读 admin 配置（默认 10 / 50）。
+
+    返回是否执行成功；裁剪失败绝不影响对话。
+    """
+    thread_id = str(thread_id or "").strip()
+    if not thread_id:
+        return False
+
+    async def _prune(saver: Any) -> None:
+        from internal.core.agent.checkpoint_prune import prune_thread_checkpoints
+
+        result = await prune_thread_checkpoints(
+            saver,
+            thread_id,
+            keep_rounds=keep_rounds or None,
+            keep_tool_steps=keep_tool_steps or None,
+        )
+        logger.info("checkpoint 分层裁剪 thread=%s result=%s", thread_id, result)
 
     return _run_async_saver_call(_prune)
 

@@ -223,6 +223,13 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "microcompact_min_token_savings": 256,
         "prompt_safety_ratio": 60,
         "checkpoint_ttl_minutes": 4320,
+        # checkpoint 分层裁剪（2026-11-30 用户决定）：
+        # 大存档点 = 每次用户消息（一轮推理结束）保留 N 轮；小存档点 = 每次工具调用保留 N 次。
+        # 这样把「单用户成本」固定住：10 × 一轮状态 + 50 × 单次工具状态，不随轮数增长。
+        "checkpoint_keep_rounds": 10,
+        "checkpoint_keep_tool_steps": 50,
+        # 已废弃：等价的旧字段（aprune 只按 namespace 分组，无法分层）。
+        # 保留仅为兼容 admin 页已有的键，实际生效的是上面两个。
         "checkpoint_keep_last": 50,
         # 单会话长期使用：分段触发 / 跨段召回 / 轮换（0 = 关闭该条件）
         "segment_close_max_messages": 60,
@@ -342,6 +349,8 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "microcompact_min_token_savings": int,
         "prompt_safety_ratio": int,
         "checkpoint_ttl_minutes": int,
+        "checkpoint_keep_rounds": int,
+        "checkpoint_keep_tool_steps": int,
         "checkpoint_keep_last": int,
         "segment_close_max_messages": int,
         "segment_close_max_tokens": int,
