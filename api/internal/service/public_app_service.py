@@ -17,7 +17,7 @@ from internal.entity.tag_entity import (
     get_tag_name,
     sort_tags_by_priority,
 )
-from internal.lib.helper import utc_now_naive, escape_like_pattern
+from internal.lib.helper import utc_now_naive, escape_like_pattern, naive_utc_epoch
 from internal.task.app_task import sync_public_app_registry
 from internal.service.tag_assignment_service import TagAssignmentService
 from internal.exception import NotFoundException, ForbiddenException, ValidateErrorException, FailException
@@ -430,8 +430,8 @@ class PublicAppService(BaseService):
                 "tags": resolved_tags,
                 "creator_name": creator_name,  # 添加发布者名称
                 "creator_avatar": refresh_asset_url(creator_avatar) or "",  # 添加发布者头像
-                "published_at": int(app.published_at.timestamp()) if app.published_at else 0,
-                "created_at": int(app.created_at.timestamp()),
+                "published_at": naive_utc_epoch(app.published_at),
+                "created_at": naive_utc_epoch(app.created_at),
                 "is_forked": False,  # 是否已fork
                 "is_persona": False,
                 "persona_id": "",
@@ -639,8 +639,8 @@ class PublicAppService(BaseService):
             "is_public": app.is_public,
             "creator_name": creator_name,
             "creator_avatar": creator_avatar,
-            "published_at": int(app.published_at.timestamp()) if app.published_at else 0,
-            "created_at": int(app.created_at.timestamp()),
+            "published_at": naive_utc_epoch(app.published_at),
+            "created_at": naive_utc_epoch(app.created_at),
             "is_forked": False,  # 是否已fork
             "is_persona": False,
             "persona_id": "",

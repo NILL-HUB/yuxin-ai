@@ -24,6 +24,7 @@ from sqlalchemy import desc
 
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
+from internal.lib.helper import naive_utc_epoch
 
 logger = logging.getLogger(__name__)
 
@@ -401,7 +402,7 @@ class HomeSessionRouter(BaseService):
         conversations = sorted(
             merged.values(),
             key=lambda item: (
-                item.updated_at.timestamp() if getattr(item, "updated_at", None) else 0
+                naive_utc_epoch(getattr(item, "updated_at", None))
             ),
             reverse=True,
         )
@@ -478,7 +479,7 @@ class HomeSessionRouter(BaseService):
                     "title": conversation.name or "",
                     "recent_text": recent_text,
                     "summary": summary_map.get(conversation.id, ""),
-                    "updated_at": updated_at.timestamp() if updated_at else 0,
+                    "updated_at": naive_utc_epoch(updated_at),
                 }
             )
         return sessions

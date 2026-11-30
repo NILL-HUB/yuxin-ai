@@ -161,7 +161,12 @@ class TestAuditLogService:
         assert result["list"][0]["admin_user_id"] == str(admin_user_id)
         assert result["list"][0]["admin_user_name"] == "root"
         assert result["list"][0]["resource_name"] == "Root"
-        assert result["list"][0]["created_at"] == int(audit_log.created_at.timestamp())
+        # created_at 必须按 UTC 解释 naive datetime。原断言用 .timestamp()，
+        # 在东八区会把 2030-01-01 00:00 当成 CST 解释，比真实 epoch 小 8 小时
+        # （2026-11-30 生产实测：审计日志整体早 8 小时）。
+        from internal.lib.helper import naive_utc_epoch
+
+        assert result["list"][0]["created_at"] == naive_utc_epoch(audit_log.created_at)
         assert result["paginator"] == {
             "total_record": 1,
             "total_page": 1,

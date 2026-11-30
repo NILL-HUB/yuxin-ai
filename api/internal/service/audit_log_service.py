@@ -3,6 +3,7 @@ import uuid as uuid_lib
 from importlib import import_module
 
 from internal.extension.database_extension import db
+from internal.lib.helper import naive_utc_epoch
 from internal.model.admin import AuditLog
 from internal.service.audit_labels import (
     TOOL_NAME_LABELS,
@@ -663,5 +664,5 @@ class AuditLogService:
             # 拉 20 条可达数百 MB（实测 OOM）。截断后返回摘要预览。
             "before_data": _clamp_audit_payload(audit_log.before_data),
             "after_data": _clamp_audit_payload(audit_log.after_data),
-            "created_at": int(audit_log.created_at.timestamp()) if audit_log.created_at else 0,
+            "created_at": naive_utc_epoch(audit_log.created_at),
         }

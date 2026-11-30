@@ -143,6 +143,32 @@ def utc_midnight_naive(reference: datetime | None = None) -> datetime:
     return datetime.combine(normalized.date(), dt_time.min)
 
 
+def naive_utc_epoch(value: datetime | None, default: int | None = 0) -> int | None:
+    """把数据库里的 datetime 转成 epoch 秒，**按 UTC 解释无时区值**。
+
+    项目所有 ``Column(DateTime)``（无 timezone）配合
+    ``server_default=CURRENT_TIMESTAMP`` 存的是 **naive UTC**。
+    直接用 ``dt.timestamp()`` 会让 Python 按**本地时区**解释这个无时区值：
+    在东八区机器上，2026-11-30 02:04:26（UTC）会被当成 CST 02:04，
+    转出来的 epoch 比真实值小 8 小时——管理端的审计日志、提案审核时间
+    因此全部显示早 8 小时（2026-11-30 生产实测）。
+
+    这是「读侧时间口径」的单一权威入口：序列化 datetime 为 epoch 时一律走这里，
+    不要在各 service 里各写一次 ``int(x.timestamp())``。
+
+    ``default`` 允许传 None（部分接口用 null 表达「无值」而非 0）。
+    """
+    if value is None:
+        return default
+    try:
+        if value.tzinfo is None:
+            # naive：按 UTC 解释（与写入侧 CURRENT_TIMESTAMP 语义一致）
+            return int(value.replace(tzinfo=UTC).timestamp())
+        return int(value.timestamp())
+    except Exception:
+        return default
+
+
 def combine_documents(documents: list[Document]) -> str:
     """将对应的文档列表使用换行符进行合并"""
     return "\n\n".join(document.page_content for document in documents)

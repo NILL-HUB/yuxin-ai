@@ -20,6 +20,7 @@ from internal.exception import NotFoundException, ValidateErrorException
 from internal.model import AgentCreationProposal, App, TaskEpisode
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
+from internal.lib.helper import naive_utc_epoch
 
 logger = logging.getLogger(__name__)
 
@@ -376,9 +377,9 @@ class AgentCreationProposalService(BaseService):
             "created_app_id": str(item.created_app_id) if item.created_app_id else "",
             "reviewed_by": str(item.reviewed_by) if item.reviewed_by else "",
             "review_comment": str(item.review_comment or ""),
-            "reviewed_at": int(item.reviewed_at.timestamp()) if item.reviewed_at else 0,
+            "reviewed_at": naive_utc_epoch(item.reviewed_at),
             "failure_reason": str(item.failure_reason or ""),
-            "created_at": int(item.created_at.timestamp()) if item.created_at else 0,
+            "created_at": naive_utc_epoch(item.created_at),
         }
 
     @staticmethod

@@ -4,6 +4,7 @@ from internal.extension.database_extension import db
 from internal.model.distribution import PaymentProviderConfig
 from internal.service import tool_credential_encryptor
 from internal.service.payment.gateway_base import normalize_provider
+from internal.lib.helper import naive_utc_epoch
 
 SUPPORTED_PROVIDERS = ("wechat", "alipay")
 
@@ -200,5 +201,5 @@ class PaymentConfigService:
             "name": config.name,
             "enabled": bool(config.enabled),
             "configs": sanitized,
-            "updated_at": config.updated_at.timestamp() if config.updated_at else None,
+            "updated_at": naive_utc_epoch(config.updated_at, default=None),
         }

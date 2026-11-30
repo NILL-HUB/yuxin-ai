@@ -18,6 +18,7 @@ from internal.model import MessageFeedback, TaskEpisode
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 from .routing_log_service import RoutingLogService
+from internal.lib.helper import naive_utc_epoch
 
 # 维度白名单：禁止把任意列名拼进 group by
 _DISTRIBUTION_COLUMNS = {
@@ -224,7 +225,7 @@ class QualityInsightService(BaseService):
                     "rating": str(item.rating or ""),
                     "reason": str(item.reason or ""),
                     "comment": str(item.comment or "")[:500],
-                    "created_at": int(item.created_at.timestamp()) if item.created_at else 0,
+                    "created_at": naive_utc_epoch(item.created_at),
                 }
                 for item in rows
             ],
@@ -315,5 +316,5 @@ class QualityInsightService(BaseService):
             "total_token_count": int(item.total_token_count or 0),
             "total_price": float(item.total_price or 0),
             "user_reaction": item.user_reaction or {},
-            "created_at": int(item.created_at.timestamp()) if item.created_at else 0,
+            "created_at": naive_utc_epoch(item.created_at),
         }
