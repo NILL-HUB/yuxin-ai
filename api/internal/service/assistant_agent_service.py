@@ -4000,6 +4000,16 @@ class AssistantAgentService(BaseService):
             message_id=str(message.id),
         )
         history = bundle.recent_messages
+        # 历史消息里的图片是 1 小时有效的预签名 URL，过期后上游供应商取图拿到
+        # 403 就会**拒绝整个请求**（2026-11-30 生产 run 9f917fdb：用户一小时前
+        # 传过图，之后问任何与图无关的问题都 400）。出口处统一按对象 key 重签，
+        # 与文本侧 refresh_asset_urls_in_text 同属单一权威入口。
+        try:
+            from internal.lib.asset_url_resolver import refresh_history_asset_urls
+
+            history = refresh_history_asset_urls(history)
+        except Exception:
+            logger.warning("刷新历史图片 URL 失败，使用原历史", exc_info=True)
         distant_summary = bundle.distant_summary
         # 规则判定 none（纯确认/寒暄/时间天气）时连历史摘要也不注入：
         # 否则 agent 的记忆节点仍会用摘要发出「翻了翻之前的记录」，

@@ -92,3 +92,70 @@ def refresh_asset_urls_in_text(text: str | None) -> str:
     if not value:
         return value
     return _URL_PATTERN.sub(lambda match: refresh_asset_url(match.group(0)), value)
+
+
+def refresh_history_asset_urls(messages: list | None) -> list:
+    """刷新历史消息里的图片 URL（结构化 ``image_url`` 块 + 文本里的链接）。
+
+    ## 为什么需要（2026-11-30 生产故障，run 9f917fdb）
+
+    用户在会话里传过图，历史消息里留下 `get_file_url()` 返回的**1 小时**预签名
+    URL。一小时后回来问任何问题（哪怕与图无关），上游模型供应商会去取那张图，
+    拿到 HTTP 403 就直接拒绝**整个请求**：
+
+        messages[1].content[1]: The image URL answered HTTP 403.
+        Send a public https image URL, or the image inline as a base64 data URL
+
+    用户看到的是「什么都没做，整个对话突然不能用了」，只能换新会话绕开。
+
+    这是文本侧 `refresh_asset_urls_in_text` 的同类洞：那条只处理纯文本，
+    而对话历史里的图片是 LangChain 的 ``image_url`` 内容块。两者都收在
+    本模块（**URL 刷新的单一权威入口**），不另起第二套实现。
+
+    设计约束：
+    - 不修改原消息对象（LangGraph checkpoint 会比对消息，原地改会污染状态）；
+    - 认不出的 URL（公网直链、data URI）原样保留，交给上游自己处理；
+    - 单条刷新失败不影响其它消息（尽力而为，宁可保留旧 URL 也不要抛错）。
+    """
+    if not messages:
+        return messages or []
+
+    from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+
+    def _refresh_block(block):
+        if not isinstance(block, dict):
+            return block
+        image = block.get("image_url")
+        if isinstance(image, str):
+            return {**block, "image_url": refresh_asset_url(image)}
+        if isinstance(image, dict):
+            url = image.get("url")
+            if isinstance(url, str) and url:
+                return {**block, "image_url": {**image, "url": refresh_asset_url(url)}}
+        return block
+
+    refreshed: list = []
+    for message in messages:
+        try:
+            content = getattr(message, "content", None)
+            if isinstance(content, str):
+                new_content = refresh_asset_urls_in_text(content)
+            elif isinstance(content, list):
+                new_content = [_refresh_block(block) for block in content]
+            else:
+                refreshed.append(message)
+                continue
+            if new_content == content:
+                refreshed.append(message)
+                continue
+            if not isinstance(message, BaseMessage):
+                refreshed.append(message)
+                continue
+            # model_copy 产生新对象，避免改动 checkpoint 中的原始消息
+            refreshed.append(message.model_copy(update={"content": new_content}))
+        except Exception:
+            logger.warning(
+                "刷新历史消息图片 URL 失败，保留原消息", exc_info=True
+            )
+            refreshed.append(message)
+    return refreshed
