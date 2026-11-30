@@ -199,3 +199,104 @@ def test_explicit_statement_with_internal_id_still_goes_to_diary():
 
     assert decision.write_path == WritePath.DIARY
     assert decision.reason == "execution_instruction_only_diary"
+
+
+# ============================================================
+# 画像类显式陈述必须落 FULL（2026-12-01 生产实测缺陷）
+# ============================================================
+
+
+class TestProfileExplicitForcesFull:
+    """显式画像陈述不许被显著性打分降级为日记。
+
+    ## 真实缺陷（生产 DB 实测）
+
+    | memory_type | 条数 | 占比 |
+    |---|---|---|
+    | `diary` | 525 | **96%** |
+    | `identity` | 7 | 1.3% |
+    | `preference` | 4 | 0.7% |
+    | `habit` / `goal` | 各 1 | 0.2% |
+
+    ## 缺陷链
+
+    ```
+    「我很爱吃辣」→ LLM 判定 explicit=True 但 confidence=0.9（< 0.85 快路径? 否）
+      → 走 SalienceScorer：情感中性、结果无关 → 低分 → DIARY
+      → _upgrade_to_profile_type 只在 FULL 路径调用 → 从未执行
+      → memory_type 永停 diary → profile 视图空 → 图扩散无原料
+    ```
+
+    注：上述 0.9 已过 0.85 阈值；**真正漏掉的是 confidence 0.5~0.85 区间**——
+    正则兜底的 0.6、LLM 判定的中等置信度全落这一档，全部被降级。
+    """
+
+    def test_low_confidence_preference_still_goes_full(self):
+        """中等置信度（正则兜底 0.6）的偏好陈述也必须 FULL。"""
+        scorer = _FakeScorer(_result(0.1, WritePath.DIARY))
+        policy = EncodingPolicy(scorer)
+
+        decision = policy.assess(
+            _event("我很爱吃辣"),
+            _detection(explicit=True, confidence=0.6, category=ExplicitCategory.PREFERENCE),
+        )
+
+        assert decision.write_path == WritePath.FULL, (
+            "画像类显式陈述不能因显著性低而降级为日记——否则 memory_type 永为 diary"
+        )
+        assert "profile_explicit_force_full" in decision.salience_reasons
+
+    def test_low_confidence_habit_still_goes_full(self):
+        scorer = _FakeScorer(_result(0.2, WritePath.DIARY))
+        policy = EncodingPolicy(scorer)
+
+        decision = policy.assess(
+            _event("我每天早上六点半起床"),
+            _detection(explicit=True, confidence=0.7, category=ExplicitCategory.HABIT),
+        )
+
+        assert decision.write_path == WritePath.FULL
+
+    def test_non_profile_explicit_category_can_still_be_diary(self):
+        """非画像类（如纯事件型陈述）仍按显著性判定，不被强制 FULL。"""
+        scorer = _FakeScorer(_result(0.1, WritePath.DIARY))
+        policy = EncodingPolicy(scorer)
+
+        decision = policy.assess(
+            _event("今天去了趟工地"),
+            _detection(
+                explicit=True,
+                confidence=0.6,
+                category=SimpleNamespace(value="unknown_category"),
+            ),
+        )
+
+        assert decision.write_path == WritePath.DIARY, "非画像类不该被强制 FULL"
+
+    def test_non_explicit_event_unaffected(self):
+        """非显式事件完全不受影响（仍由显著性决定）。"""
+        scorer = _FakeScorer(_result(0.1, WritePath.DIARY))
+        policy = EncodingPolicy(scorer)
+
+        decision = policy.assess(
+            _event("今天有点累"),
+            _detection(explicit=False),
+        )
+
+        assert decision.write_path == WritePath.DIARY
+
+    def test_profile_categories_matches_write_service(self):
+        """两处常量必须同源：策略侧决定「值不值得 FULL」，服务侧决定「升不升级」。
+
+        分裂会导致「升级了但没数据」（策略不给 FULL）或「有数据但没升级」
+        （服务侧不含该类型）。
+        """
+        from internal.service.memory.encoding_policy import _PROFILE_EXPLICIT_CATEGORIES
+        from internal.service.memory.memory_write_service import MemoryWriteService
+
+        assert set(_PROFILE_EXPLICIT_CATEGORIES) == set(
+            MemoryWriteService._PROFILE_TYPES
+        ), (
+            "encoding_policy._PROFILE_EXPLICIT_CATEGORIES 与 "
+            "MemoryWriteService._PROFILE_TYPES 必须完全一致"
+        )

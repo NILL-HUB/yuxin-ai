@@ -79,6 +79,23 @@ _EXPLICIT_MILESTONE_CATEGORIES = {
     ExplicitCategory.AVERSION.value,
 }
 
+# 画像类显式陈述：必须落 FULL（进而由 `_upgrade_to_profile_type` 提升 memory_type）。
+#
+# **与 `MemoryWriteService._PROFILE_TYPES` 必须同源**——后者决定「哪些类型会被
+# 升级为画像 memory_type」，这里决定「哪些类型值得走 FULL」。两处分裂会导致
+# 「升级了但没数据」或「有数据但没升级」。守卫见
+# `test_encoding_policy.py::test_profile_categories_matches_write_service`。
+_PROFILE_EXPLICIT_CATEGORIES = frozenset(
+    {
+        ExplicitCategory.PREFERENCE.value,
+        ExplicitCategory.HABIT.value,
+        ExplicitCategory.IDENTITY.value,
+        ExplicitCategory.GOAL.value,
+        ExplicitCategory.AVERSION.value,
+        ExplicitCategory.CAPABILITY.value,
+    }
+)
+
 
 @dataclass(frozen=True)
 class EncodingDecision:
@@ -155,6 +172,33 @@ class EncodingPolicy:
 
     def _assess_explicit(self, event: MemoryEvent, detection) -> EncodingDecision:
         cfg = settings.explicit_detection
+        category = getattr(getattr(detection, "category", None), "value", None)
+        # 画像类显式陈述（preference/habit/identity/goal/aversion/capability）
+        # 不许被显著性打分降级为日记（2026-12-01 生产实测缺陷）。
+        #
+        # ## 缺陷链
+        #
+        # 原逻辑只在 `confidence >= fast_path_threshold (0.85)` 时给 FULL，
+        # 否则交给 SalienceScorer 决定——而它按「情绪强度/结果影响」打分，
+        # 「我很爱吃辣」「我姓李」这类陈述情感中性、结果无关，分数低 → DIARY。
+        #
+        # 后果：`_upgrade_to_profile_type` 只在 FULL 路径调用，画像类型永不落地。
+        # 生产实测：`user_memory` 里 diary 525 条(96%)、preference 仅 4 条、
+        # habit/goal 各 1 条 → profile 视图长期几乎为空 → 图扩散无原料可扩。
+        #
+        # ## 为什么在策略层修而不是在 diary 路径补调用
+        #
+        # 「显式画像陈述是否值得长期记忆」是编码决策，属本策略的唯一职责。
+        # 在 `_write_diary` 里补 `_upgrade_to_profile_type` 属于在下游打补丁：
+        # 既违背「日记不参与常规召回」的既定语义（见 policy_router），
+        # 又会让任何新写入路径继续漏掉升级。收敛在策略层后，下游无需知晓。
+        #
+        # 语义边界：只提升**显式画像陈述**。非显式事件、任务指令、后台事件
+        # 仍然照旧走 SalienceScorer / 直接 DIARY，不受影响。
+        profile_explicit = bool(
+            getattr(detection, "is_explicit", False)
+            and category in _PROFILE_EXPLICIT_CATEGORIES
+        )
         if detection.confidence >= cfg.fast_path_threshold:
             score = 1.0
             reasons = "explicit_fast_path"
@@ -163,9 +207,12 @@ class EncodingPolicy:
             result = self._scorer.score(event, explicitness=0.8, explicit=True)
             score = float(result.total_score)
             reasons = result.reasoning
-            write_path = result.write_path
+            write_path = (
+                WritePath.FULL if profile_explicit else result.write_path
+            )
+            if profile_explicit and result.write_path != WritePath.FULL:
+                reasons = f"{reasons}; profile_explicit_force_full"
 
-        category = getattr(getattr(detection, "category", None), "value", None)
         milestone = bool(
             category in _EXPLICIT_MILESTONE_CATEGORIES
             and score >= settings.encoding.explicit_milestone_threshold
