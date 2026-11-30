@@ -106,3 +106,62 @@ def test_identity_pattern_does_not_swallow_questions():
     result = detector.detect(event)
     # LLM 确认层应否掉这种非陈述（若 LLM 不可用则退化为正则，属可接受降级）
     assert isinstance(result.is_explicit, bool)
+
+
+# ============================================================
+# 分类语义边界：「不吃辣」是 preference 不是 habit（2026-12-01）
+# ============================================================
+
+_PROMPT_YAML = "internal/core/prompts/system_prompts.yaml"
+
+
+def _explicit_detection_prompt() -> str:
+    """读取生效的显式检测提示词（YAML seed 版本）。"""
+    import yaml
+
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[4]
+    data = yaml.safe_load((root / _PROMPT_YAML).read_text(encoding="utf-8"))
+    for entry in data.get("prompts") or []:
+        if entry.get("key") == "memory_explicit_detection_prompt":
+            return str(entry.get("content") or "")
+    raise AssertionError("memory_explicit_detection_prompt 未在 YAML 中登记")
+
+
+def test_prompt_defines_preference_as_taste_not_keyword():
+    """提示词必须说明「没有『喜欢』字样也算 preference」。
+
+    ## 真实缺陷（生产实测）
+
+    用户第二条消息「不过最近胃不太好，医生让我少吃辣，现在基本不吃了」被
+    助手提炼成「用户最近胃不太好，医生让少吃辣，用户现在基本不吃辣了」，
+    LLM 据此判成 **habit**（因为「最近…现在…」像状态描述）。
+
+    后果：它进了「习惯」分组、「爱吃辣」在「偏好」分组 →
+    **两者永远无法合并成变化叙事**，模型分不清先后。
+
+    提示词原文只有「preference: 偏好（我喜欢/不喜欢...）」，LLM 看不到
+    「吃不吃」也算偏好，于是按最像的 habit 归类。
+    """
+    prompt = _explicit_detection_prompt()
+    assert "即使句中没有「喜欢」二字" in prompt, (
+        "必须明确「吃不吃/要不要」也算 preference——否则 LLM 会把偏好变化判成 habit"
+    )
+    assert "不吃辣" in prompt, "必须给出「不吃辣」这个具体反例"
+
+
+def test_prompt_separates_habit_by_time_test():
+    """habit 必须靠「能否被几点/多久一次描述」区分，而不是「听起来像状态」。"""
+    prompt = _explicit_detection_prompt()
+    assert "能被「几点/多久一次」描述" in prompt, (
+        "habit 判据必须是时间/频率可描述性，否则状态型偏好会被误归 habit"
+    )
+
+
+def test_prompt_handles_change_statements():
+    """变化陈述按**当前状态**分类——这是变化叙事能成立的前提。"""
+    prompt = _explicit_detection_prompt()
+    assert "变化陈述的处理" in prompt
+    assert "按 **B（当前状态）** 分类" in prompt, "必须明确按当前状态分类"
+    assert "polarity=negative" in prompt, "必须给出变化后的极性示例"
