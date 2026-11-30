@@ -1073,6 +1073,7 @@ onUnmounted(() => {
         <div class="px-4 sm:px-6">
           <chat-composer
             v-model="query"
+            draft-key="web-app"
             :textarea-ref-setter="setQueryTextareaRef"
             :file-input-ref-setter="setFileInputRef"
             :image-urls="image_urls"

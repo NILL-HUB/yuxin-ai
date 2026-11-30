@@ -78,6 +78,7 @@
       <TaskDock v-if="conversationId" :conversation-id="conversationId" />
       <ChatComposer
         v-model="query"
+        draft-key="widget"
         :placeholder="t('widget.chat.placeholder')"
         :streaming="streaming || chatLoading || routing"
         :show-clear-button="false"

@@ -393,6 +393,7 @@ watch(
         <div class="px-6 pt-4">
           <chat-composer
             v-model="query"
+            draft-key="public-preview"
             size="compact"
             :textarea-ref-setter="setQueryTextareaRef"
             :file-input-ref-setter="setFileInputRef"

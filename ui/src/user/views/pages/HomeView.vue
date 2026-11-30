@@ -2841,6 +2841,7 @@ onUnmounted(() => {
             <chat-composer
               v-if="!voiceMode"
               v-model="query"
+              draft-key="home"
               :textarea-ref-setter="setQueryTextareaRef"
               :file-input-ref-setter="setFileInputRef"
               :image-urls="image_urls"

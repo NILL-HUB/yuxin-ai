@@ -1223,6 +1223,7 @@ onUnmounted(() => {
           <div class="px-6">
             <chat-composer
               v-model="query"
+              :draft-key="`admin-debug:${props.app?.id || 'new'}`"
               size="compact"
               :textarea-ref-setter="setQueryTextareaRef"
               :file-input-ref-setter="setFileInputRef"

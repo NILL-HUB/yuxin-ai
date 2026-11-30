@@ -6,8 +6,13 @@
  * （左：上传 / 语音 / 清空；右：发送，流式中变停止）。
  * 视觉一律走主题 token（--aicss-*），无玻璃/渐变/硬编码色值。
  */
-import { computed, ref, watch, type PropType } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
+import {
+  clearDraft,
+  createDraftWriter,
+  readDraft,
+} from '@/shared/hooks/use-chat-draft'
 import ChatQueueBar from '@/shared/components/ChatQueueBar.vue'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
 
@@ -76,6 +81,17 @@ const props = defineProps({
   queueActive: { type: Boolean, default: false },
   /** 正在执行的那条排队消息文本（跨端一致展示） */
   queuedActiveQuery: { type: String, default: '' },
+  /**
+   * 草稿本地持久化的槽位 key（不传则不启用草稿持久化）。
+   *
+   * 传了之后：挂载时自动从 localStorage 恢复未发送的草稿，输入时防抖写入，
+   * 页面卸载前强制落盘。**刷新/关闭 App 后回来内容还在**（2026-12-01 用户反馈）。
+   *
+   * 每个入口传自己的 key（如 `home` / `conv:<id>` / `app:<id>`），互不覆盖。
+   */
+  draftKey: { type: String, default: '' },
+  /** 草稿归属的会话 id（仅用于记录，便于排查） */
+  draftConversationId: { type: String, default: '' },
 })
 
 const emit = defineEmits([
@@ -232,10 +248,87 @@ const handleDrop = (event: DragEvent) => {
   emit('file-change', buildSyntheticFileChangeEvent(file))
 }
 
-const handleInput = (event: Event) => {
-  emit('update:modelValue', (event.target as HTMLTextAreaElement).value)
-  emit('input', event)
+// ---------- 草稿本地持久化（2026-12-01 用户反馈）----------
+// 刷新/关闭 App 后未发送内容不丢。所有入口共用本组件，故在此统一实现；
+// 入口只需传 draftKey（见 use-chat-draft.ts 的设计说明）。
+/** 内部维护「待写草稿」writer 实例。用 let 而非 computed：
+ *  computed 每次求值都会重建 writer，防抖计时器随之丢失，草稿写不进去。 */
+let activeWriter: ReturnType<typeof createDraftWriter> | null = null
+watch(
+  () => props.draftKey,
+  (key) => {
+    // 切换草稿槽位（如切到另一个会话）：先把旧槽位的待写内容落盘
+    if (activeWriter) {
+      activeWriter.flush()
+      activeWriter = null
+    }
+    activeWriter = key ? createDraftWriter(key, () => props.draftConversationId || undefined) : null
+  },
+  { immediate: true },
+)
+
+onMounted(() => {
+  // 恢复：仅当父组件当前值为空时才注入，避免覆盖外部已设置的内容
+  if (!props.draftKey || props.modelValue) return
+  const restored = readDraft(props.draftKey)
+  if (restored) emit('update:modelValue', restored)
+})
+
+// 页面刷新/关闭前强制落盘：防抖窗口内的最后几个字也不丢
+const flushDraftOnUnload = () => {
+  activeWriter?.flush()
 }
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', flushDraftOnUnload)
+  window.addEventListener('pagehide', flushDraftOnUnload)
+}
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('beforeunload', flushDraftOnUnload)
+    window.removeEventListener('pagehide', flushDraftOnUnload)
+  }
+  // 卸载时落盘（路由切换不丢）
+  activeWriter?.flush()
+})
+
+const handleInput = (event: Event) => {
+  const value = (event.target as HTMLTextAreaElement).value
+  emit('update:modelValue', value)
+  emit('input', event)
+  activeWriter?.schedule(value)
+}
+
+/**
+ * 父组件把内容清空时（发送成功 / 点清空按钮）同步清掉本地草稿。
+ *
+ * 为什么放在组件内而不是让 7 个入口各自调 `discardDraft`：
+ * 各入口的清空点分散（HomeView 两处、MyAppChatPanel 三处…），漏一处就会
+ * 出现「已发出的内容还留在草稿里，刷新后又变回输入框」的幽灵输入。
+ * 在这里统一监听 `modelValue → ''` 是唯一可靠收敛点。
+ */
+watch(
+  () => props.modelValue,
+  (value) => {
+    if (!activeWriter) return
+    if (String(value ?? '').trim()) return
+    // 变空：取消待写任务并清槽，防止防抖回调把旧内容写回来
+    activeWriter.cancel()
+    clearDraft(props.draftKey)
+  },
+)
+
+/**
+ * 发送成功后清空草稿（供父组件在消息真正发出后调用）。
+ *
+ * 为什么必须单独暴露：`handleInput` 的防抖写入可能还在路上，
+ * 若直接 `clearDraft` 会被延迟写入又写回来（草稿复活）。所以先 `cancel` 再清。
+ */
+const discardDraft = () => {
+  if (!activeWriter) return
+  activeWriter.cancel()
+  clearDraft(props.draftKey)
+}
+defineExpose({ discardDraft, flushDraft: () => activeWriter?.flush() })
 
 const handleFocus = (event: FocusEvent) => {
   isFocused.value = true

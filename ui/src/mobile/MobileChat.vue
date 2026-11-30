@@ -80,6 +80,7 @@
     <div class="m-chat__composer">
       <ChatComposer
         v-model="query"
+        draft-key="mobile-chat"
         :placeholder="t('mobile.chat.placeholder')"
         :streaming="busy"
         :show-clear-button="false"
