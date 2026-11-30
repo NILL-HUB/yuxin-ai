@@ -18,9 +18,14 @@ docker compose \
   -f "$SCRIPT_DIR/docker-compose.api-dev.yaml" \
   up -d "${SERVICES[@]}"
 
-# API 容器重建后 IP 会变化：UI 生产镜像内部 nginx 缓存旧上游，不重启 UI 会
-# 让 3000 端口的 /api 返回 502（2026-11-14 实测）。重启 UI 只刷新代理，不重建镜像。
+# API 容器重建后 IP 会变化，这条链上有**两层**代理各自缓存上游，两层都要刷：
+# 1) UI 生产镜像内部 nginx（llmops-ui）——缓存 llmops-api:5001，
+#    不刷新则 3000 端口的 /api 返回 502（2026-11-14 实测）；
+# 2) 外层 llmops-nginx——缓存 llmops-ui 与 API 上游，不刷新则
+#    https://<域名>/api 返回 502（2026-11-30 实测）。
+# 两个容器都只重启、不重建镜像。
 docker restart llmops-ui >/dev/null 2>&1 || true
+docker restart llmops-nginx >/dev/null 2>&1 || true
 
 echo ""
 echo "后端开发模式已启动（DEV_RELOAD=1）："
