@@ -6,6 +6,10 @@ const mocks = vi.hoisted(() => ({
   stop: vi.fn(async () => {}),
   loadMessages: vi.fn(async () => {}),
   messages: [] as unknown[],
+  // 换端接管：会话 active-run 探测、run 状态（query 回填依赖它）、run 流回放
+  activeRun: vi.fn(async (): Promise<{ runId: string; messageId: string } | null> => null),
+  runStatus: vi.fn(async () => ({ data: { query: '' } })),
+  runStream: vi.fn(async () => {}),
 }))
 
 vi.mock('@/shared/hooks/use-assistant-agent', () => ({
@@ -19,6 +23,21 @@ vi.mock('@/shared/hooks/use-conversation', () => ({
     messages: ref(mocks.messages),
     loadConversationMessagesWithPage: mocks.loadMessages,
   }),
+}))
+
+// 接管链路的外部依赖替身化：只验组件自己组装的消息内容
+vi.mock('@/shared/utils/active-run', () => ({
+  probeConversationActiveRun: mocks.activeRun,
+}))
+
+vi.mock('@/shared/utils/run-stream', () => ({
+  connectRunStream: mocks.runStream,
+}))
+
+vi.mock('@/shared/services/assistant-agent', () => ({
+  getConversationActiveRun: vi.fn(),
+  getChatRunStatus: mocks.runStatus,
+  stopChatRun: vi.fn(),
 }))
 
 import { useWidgetChat } from '@/widget/use-widget-chat'
@@ -61,5 +80,70 @@ describe('useWidgetChat.send', () => {
     expect(args[2]).toBe('conv-1')
     expect(args[5]).toBeUndefined()
     expect(args[6]).toBe(false)
+  })
+})
+
+describe('useWidgetChat 换端接管进行中的 run', () => {
+  // 用挂起的 run 流：真实场景里流会一直开着直到 run 结束，若立即 resolve，
+  // finally 会把 loading 复位、并 loadHistory 覆盖占位，测不到「接管中」的形态。
+  let releaseStream: (() => void) | null = null
+
+  beforeEach(() => {
+    mocks.messages = []
+    mocks.loadMessages.mockImplementation(async () => {})
+    mocks.activeRun.mockReset()
+    mocks.runStatus.mockReset()
+    mocks.runStream.mockReset()
+    releaseStream = null
+    mocks.runStream.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseStream = resolve
+        }),
+    )
+  })
+
+  it('历史里没有这条消息时，新建占位并补回用户原始提问', async () => {
+    mocks.activeRun.mockImplementation(async () => ({ runId: 'run-1', messageId: 'msg-1' }))
+    mocks.runStatus.mockImplementation(async () => ({ data: { query: '帮我处理周报' } }))
+
+    const chat = useWidgetChat()
+    await chat.loadHistory('conv-1')
+    await vi.waitFor(() => {
+      expect(mocks.runStream).toHaveBeenCalled()
+    })
+    // 等 query 回填这个 await 完成
+    await vi.waitFor(() => {
+      const hit = chat.displayMessages.value.find((item) => String(item.id) === 'msg-1')
+      expect(hit?.query).toBe('帮我处理周报')
+    })
+
+    const target = chat.displayMessages.value.find((item) => String(item.id) === 'msg-1')
+    expect(target).toBeTruthy()
+    // 回归守卫：这里曾恒为空串，组件里只剩一条没有提问的助手卡
+    expect(target?.query).toBe('帮我处理周报')
+    expect(target?.loading).toBe(true)
+    // 回放从 0 开始（本端没消费过任何帧）
+    expect(mocks.runStream.mock.calls[0][0]).toMatchObject({ runId: 'run-1', after: 0 })
+    releaseStream?.()
+  })
+
+  it('历史里已有这条消息时清空旧进度并复用该条（不新建占位）', async () => {
+    mocks.messages = [{ id: 'msg-1', query: '已有提问', answer: '已落库片段', agent_thoughts: [{ id: 'old' }] }]
+    mocks.activeRun.mockImplementation(async () => ({ runId: 'run-1', messageId: 'msg-1' }))
+
+    const chat = useWidgetChat()
+    await chat.loadHistory('conv-1')
+    await vi.waitFor(() => {
+      expect(mocks.runStream).toHaveBeenCalled()
+    })
+
+    const rows = chat.displayMessages.value.filter((item) => String(item.id) === 'msg-1')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].agent_thoughts).toEqual([])
+    expect(rows[0].loading).toBe(true)
+    // 已有消息不重复请求 run 状态（提问已在历史里）
+    expect(mocks.runStatus).not.toHaveBeenCalled()
+    releaseStream?.()
   })
 })

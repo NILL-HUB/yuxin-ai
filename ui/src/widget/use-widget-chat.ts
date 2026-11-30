@@ -18,7 +18,11 @@ import type { StreamState } from '@/shared/views/chat-stream'
 import { connectRunStream } from '@/shared/utils/run-stream'
 import { probeConversationActiveRun } from '@/shared/utils/active-run'
 import { getConversationCredits } from '@/shared/services/conversation'
-import { getConversationActiveRun, stopChatRun } from '@/shared/services/assistant-agent'
+import {
+  getChatRunStatus,
+  getConversationActiveRun,
+  stopChatRun,
+} from '@/shared/services/assistant-agent'
 
 /**
  * 组件侧 progress 兜底：确保 agent_progress 进入 message.agent_thoughts。
@@ -144,10 +148,23 @@ export const useWidgetChat = () => {
       target.loading = true
       streamingMessage.value = null
     } else {
+      // 换端换入口时历史里常常还没有这条消息（本轮还没落库）：新建占位。
+      // **必须补回用户原始提问**，否则组件里只显示一条没有提问的助手卡，
+      // 用户看不出「这是在回答什么」（2026-12-01 代码核对发现；其余入口
+      // MyAppChatPanel / web-apps IndexView 均已用 getChatRunStatus 回填）。
+      let queryText = ''
+      try {
+        const status = (await getChatRunStatus(found.runId)).data as
+          | { query?: string }
+          | undefined
+        queryText = String(status?.query || '')
+      } catch {
+        // 取不到原始目标时留空占位（不阻塞进度回放）
+      }
       target = reactive({
         id: found.messageId,
         conversation_id: id,
-        query: '',
+        query: queryText,
         image_urls: [],
         answer: '',
         answer_parts: [],
