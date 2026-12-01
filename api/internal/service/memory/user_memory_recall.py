@@ -241,30 +241,21 @@ def start_user_memory_recall(
                         owner_key=owner_key,
                         max_chars=char_budget,
                     )
-                    # 画像档为空时**不能直接返回空**（2026-12-01 生产实测）。
+                    # 画像档为空时**不回退深检**——那会破坏 profile 档的语义
+                    # （「只注入画像、不跑多通道检索」，用户 2026-11-15 明确要求；
+                    # 「帮我写个快速排序」会因此召回一堆无关历史片段）。
                     #
-                    # `_profile_only_outcome` 读 Digest 缓存用 `allow_rebuild=False`
-                    # （重建要 14–21s，不能阻塞召回）。但记忆刚写入时缓存被
-                    # `invalidate()` 清空、Celery 还没重建完，此时画像档拿到空串
-                    # → 本轮记忆注入为 0 → Agent 回答「我这边没有记录」，
-                    # 而记忆明明已落库。
-                    #
-                    # 深检线程本来就在并行跑（f_recall），此时不该浪费：
-                    # 画像为空就改为等深检结果，多花的只是本来就已消耗的等待。
-                    if str(profile_outcome.text or "").strip():
-                        box["outcome"] = profile_outcome
-                        f_recall.cancel()
-                        return
-                    logger.info(
-                        "画像档缓存为空（写入后重建尚未完成），回退深检 query=%r",
-                        str(query or "")[:30],
-                    )
-                    box["outcome"] = _with_source_trace(
-                        f_recall.result(),
-                        plan=plan,
-                        owner_key=owner_key,
-                        max_chars=char_budget,
-                    )
+                    # 缓存真空（写入后 invalidate 已清、Celery 重建未完成）由写入侧
+                    # 解决：`DigestManager.invalidate()` 派发 `refresh_memory_digest`
+                    # 异步重建（秒级），见 `test_digest_refresh_dispatch.py`。
+                    # 这里只记日志，便于区分「新用户无画像」与「缓存真空」。
+                    if not str(profile_outcome.text or "").strip():
+                        logger.info(
+                            "画像档为空（新用户或缓存重建中）query=%r",
+                            str(query or "")[:30],
+                        )
+                    box["outcome"] = profile_outcome
+                    f_recall.cancel()
                     return
                 box["outcome"] = _with_source_trace(
                     f_recall.result(),

@@ -168,42 +168,39 @@ class TestRefreshLockRelease:
         manager.release_refresh_lock("owner-8")  # 不应抛
 
 
-class TestProfileEmptyFallsBackToDeepSearch:
-    """画像档缓存为空时必须回退深检，不能直接返回空。
+class TestProfileDoesNotFallBackToDeepSearch:
+    """画像档为空时**不回退深检**——那是 profile 档的核心语义。
 
-    ## 真实缺陷（2026-12-01 生产实测）
+    ## 为什么不能回退（2026-11-15 用户明确要求）
 
-    `_profile_only_outcome` 读 Digest 用 `allow_rebuild=False`（重建 14–21s，
-    不能阻塞召回）。但记忆刚写入时缓存被 `invalidate()` 清空、Celery 还没重建完
-    （实测窗口约 48s），此时画像档拿到空串 → 本轮记忆注入为 0 → Agent 回答
-    「我这边没有记录」，而记忆明明已落库。
+    profile 档的语义是「只注入画像，不做多通道检索」：
+    「帮我写个快速排序」若跑完整检索，会召回一堆无关历史片段，正文却用不上。
 
-    深检线程（`f_recall`）本来就在并行跑，画像为空时不该 cancel 它——
-    改为等它的结果，多花的只是本来就已消耗的等待。
+    2026-12-01 排查缓存真空时曾试过「画像空就等深检」，但那会破坏这条语义
+    （既有测试 `test_profile_without_digest_injects_empty` 立刻失败）。
+    正确做法是在**写入侧**解决：`invalidate()` 派发异步重建，让缓存真空窗口
+    从无限期缩短到秒级（见 `TestInvalidateDispatchesRefresh`）。
     """
 
-    def test_falls_back_when_profile_empty(self):
-        """画像空 + 深检有内容 → 用深检。"""
-        from internal.service.memory import user_memory_recall as mod
-
-        assert hasattr(mod, "_profile_only_outcome")
-        # 结构断言：源码里 profile 分支必须包含回退分支
+    def test_profile_empty_returns_empty_not_deep(self):
         import inspect
 
+        from internal.service.memory import user_memory_recall as mod
+
         src = inspect.getsource(mod.start_user_memory_recall)
-        assert "画像档缓存为空" in src, "必须有画像为空时的回退日志"
-        # 回退分支必须真的调用 f_recall.result()，不是返回空
-        assert src.count("f_recall.result()") >= 2, (
-            "画像分支与 full 分支都应能取深检结果"
+        # profile 分支里不得出现 f_recall.result()（那会跑深检）
+        profile_start = src.index("if need.need == NEED_PROFILE:")
+        profile_end = src.index("box[\"outcome\"] = _with_source_trace(", profile_start)
+        profile_block = src[profile_start:profile_end]
+        assert "f_recall.result()" not in profile_block, (
+            "profile 档不得回退深检——破坏「只注入画像」语义"
         )
 
-    def test_profile_still_preferred_when_non_empty(self):
-        """画像有内容时仍优先用画像（不回退，避免引入无关片段）。"""
+    def test_profile_cancels_deep_search(self):
+        """profile 档必须取消并行深检，避免浪费查询。"""
         import inspect
 
         from internal.service.memory import user_memory_recall as mod
 
         src = inspect.getsource(mod.start_user_memory_recall)
-        # 顺序：先判非空并返回，再回退
-        non_empty_idx = src.find("if str(profile_outcome.text or \"\").strip():")
-        assert non_empty_idx > 0, "必须先判画像非空"
+        assert "f_recall.cancel()" in src
