@@ -319,6 +319,37 @@ class ExplicitStatementDetector:
             return self._build_fallback_result(
                 event, primary_category, primary_polarity
             )
+
+        # ===== 第 3b 层：LLM 全失败 + 正则不命中 → 保守判为画像陈述 =====
+        #
+        # 为什么不再直接判「非陈述」（2026-12-02 生产实测缺陷）：
+        # 这里 `return not_explicit` 等于**静默降级成日记**，用户说了却记不住。
+        # 而正则覆盖天然有限——「我开车是个老捷达，开了九年了」一条都不中
+        # （「我」与「是」之间插了「开车」）。并发压测复现：同一句话单独发判
+        # identity、6 条并发时因 LLM 抖动落进这里 → diary。
+        #
+        # 判据：原话里有自我指涉代词（我/俺/咱）且长度足够（≥6 字），就当作
+        # 「可能是画像陈述」——用最低置信度落 FULL。多记一条的成本远低于
+        # 「用户说了但系统当没听见」。
+        #
+        # 安全性：`confidence=0.5` 低于 `fast_path_threshold(0.85)`，编码策略
+        # 会走显著性评分；分数不够仍会落日记，因此不会把闲聊硬塞进画像。
+        statement = self._user_statement(event)
+        if _SELF_PRONOUN_RE.search(statement) and len(statement.strip()) >= 6:
+            MetricsCollector.record_explicit_detection(
+                category="unknown", stage="llm_unavailable_conservative"
+            )
+            return ExplicitDetectionResult(
+                is_explicit=True,
+                category=ExplicitCategory.IDENTITY,
+                polarity=ExplicitPolarity.NEUTRAL,
+                confidence=0.5,
+                subject=None,
+                predicate=None,
+                object=None,
+                reasoning="LLM 不可用且正则未命中；原话含自我指涉，保守按身份陈述处理（不静默丢弃）",
+                fallback_used=True,
+            )
         return self._build_not_explicit(event, reason="正则未命中且 LLM 不可用")
 
     @staticmethod
@@ -461,22 +492,48 @@ class ExplicitStatementDetector:
 
         prompt = self._build_prompt(event, hint_category)
 
-        try:
-            # 使用 LLMActivityProbe 探针包装，检测模型活性
-            # 探针每 60s 检测一次，模型仍在产出 token 就继续等待，死机才终止
-            return self._call_llm_structured(prompt, _ExplicitLLMResult)
-        except LLMActivityTimeoutError as exc:
-            logger.warning(
-                "explicit_detector: LLM 探针检测到死机，终止写入（不写垃圾）: %s",
-                exc,
-            )
-            return None
-        except Exception:
-            logger.warning(
-                "explicit_detector: LLM 确认异常，降级为纯正则",
-                exc_info=True,
-            )
-            return None
+        # 两次尝试（2026-12-02 生产实测缺陷）。
+        #
+        # ## 缺陷
+        #
+        # 原实现失败一次就 `return None` → 落到第 3 层正则兜底。但正则覆盖
+        # 有限，很多真实自述根本不命中（实测「我开车是个老捷达，开了九年了」
+        # 一条都不中——「我」与「是」之间插了「开车」）。于是**只要 LLM 抖一次，
+        # 这条信息就从长期记忆变成日记**，表现为「用户说了但它不记得」。
+        #
+        # 并发压测复现：同一句「我开车是个老捷达」，
+        #   单独发 → identity（LLM 正常）
+        #   6 条并发 → diary（LLM 抖动，正则又不命中）
+        #
+        # ## 为什么只重试一次
+        #
+        # 判定是异步后台任务，多花 1–2s 可接受；但重试太多会在模型故障时
+        # 放大队列压力。一次重试即能覆盖绝大多数瞬时抖动（429/连接重置）。
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                # 使用 LLMActivityProbe 探针包装，检测模型活性
+                # 探针每 60s 检测一次，模型仍在产出 token 就继续等待，死机才终止
+                return self._call_llm_structured(prompt, _ExplicitLLMResult)
+            except LLMActivityTimeoutError as exc:
+                # 探针判定死机：模型确实卡死，重试无意义
+                logger.warning(
+                    "explicit_detector: LLM 探针检测到死机，终止判定（不写垃圾）: %s",
+                    exc,
+                )
+                return None
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0:
+                    logger.warning(
+                        "explicit_detector: LLM 确认异常，重试一次: %s",
+                        str(exc)[:120],
+                    )
+                    continue
+        logger.warning(
+            "explicit_detector: LLM 两次均失败，降级为纯正则", exc_info=last_exc
+        )
+        return None
 
     def _call_llm_structured(
         self, prompt: str, response_model: type

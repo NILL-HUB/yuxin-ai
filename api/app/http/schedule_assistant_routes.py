@@ -156,14 +156,26 @@ async def _create_chat_run(account, payload: dict):
         task_payload["work_item_id"] = ""
 
     try:
-        from internal.task.assistant_agent_tasks import run_assistant_agent_chat
+        # 用 `celery_app.send_task` 显式投递（2026-12-02 生产实测缺陷）。
+        #
+        # `run_assistant_agent_chat.delay()` 依赖 `@shared_task` 的 Proxy 绑定：
+        # 未绑定到当前 Celery app 时 `.delay()` **静默不发送、也不抛异常**，
+        # 下面的 `except` 因此不会触发（run 既没执行、也没被标记 failed，
+        # 永远停在 queued）。
+        #
+        # 实测依据：并发 6~10 条对话时多条 run 卡在 queued；而直接调
+        # `_write_memory_impl` 并发 6 条**全部成功（full）**——证明写入链路
+        # 可靠，丢单只发生在派发环节。
+        from app.http.celery_app import celery_app
 
-        await _to_thread(
-            run_assistant_agent_chat.delay,
-            run["run_id"],
-            str(account.id),
-            task_payload,
+        sent = await _to_thread(
+            celery_app.send_task,
+            "internal.task.assistant_agent_tasks.run_assistant_agent_chat",
+            args=[run["run_id"], str(account.id), task_payload],
+            queue="celery",
         )
+        if sent is None or not getattr(sent, "id", None):
+            raise RuntimeError("send_task 未返回 task_id（投递未确认）")
     except Exception as exc:
         logger.exception("投递对话 run 失败 run_id=%s", run["run_id"])
         try:

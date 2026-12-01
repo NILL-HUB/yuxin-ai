@@ -129,13 +129,24 @@ class MemoryWriteDispatcher:
                 kwargs=payload,
                 queue="memory",
             )
-            logger.info(
-                "记忆写入已派发: subject=%s task_id=%s",
+            task_id = getattr(sent, "id", None)
+            # WARNING 级别：项目 root logger 是 WARNING，INFO 在生产不可见。
+            # 这条是「派发是否真的发生」的唯一可靠证据，必须可见。
+            logger.warning(
+                "记忆写入已派发: subject=%s task_id=%s query=%s",
                 payload.get("subject"),
-                getattr(sent, "id", "?"),
+                task_id or "?",
+                str(payload.get("query") or "")[:24],
             )
-            return getattr(sent, "id", None)
+            # 计数留痕（2026-12-02）：项目 root logger 是 WARNING，`logger.info`
+            # 在生产看不到——排查「派发成功率」时无法区分「没调用」与「调用失败」。
+            # 用一个 24h 过期的 Redis 计数作为**可对照的事实**：
+            #   memory:dispatch:stat:{dispatched|failed}:{YYYY-MM-DD}
+            # 排查方式：`GET memory:dispatch:stat:dispatched:<date>` 对比 DB 写入数。
+            cls._bump_stat("dispatched")
+            return task_id
         except Exception:
+            cls._bump_stat("failed")
             logger.error(
                 "记忆写入任务投递失败（broker 不可用），降级为本地执行: subject=%s",
                 payload.get("subject"),
@@ -146,6 +157,36 @@ class MemoryWriteDispatcher:
             except Exception:
                 logger.error("记忆写入本地降级执行失败（本条记忆丢失）", exc_info=True)
             return None
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _bump_stat(kind: str) -> None:
+        """派发计数留痕（`kind` 为 `dispatched` / `failed`）。
+
+        为什么用 Redis 而非日志：项目 root logger 级别是 **WARNING**，代码里的
+        `logger.info` 在生产**完全不可见**。排查「并发 10 条只写入 5 条」时，
+        既无法确认派发了多少次，也无法排除「派发失败静默降级」——只能靠猜。
+
+        键：`memory:dispatch:stat:{kind}:{YYYY-MM-DD}`，TTL 3 天。
+        对照方式：`dispatched` 计数 vs `user_memory` 当日新增行数。
+        差值持续存在 = 派发成功但任务没执行；计数本身偏低 = 派发点没走到。
+        """
+        try:
+            from datetime import UTC, datetime
+
+            from internal.context import current_app
+
+            redis_client = current_app.extensions.get("redis")
+            if redis_client is None:
+                return
+            day = datetime.now(UTC).strftime("%Y-%m-%d")
+            key = f"memory:dispatch:stat:{kind}:{day}"
+            pipe = redis_client.pipeline()
+            pipe.incr(key)
+            pipe.expire(key, 3 * 86400)
+            pipe.execute()
+        except Exception:
+            logger.debug("派发计数失败（忽略）", exc_info=True)
 
     # ------------------------------------------------------------------
     @classmethod
