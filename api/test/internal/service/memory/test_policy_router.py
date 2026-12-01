@@ -144,16 +144,21 @@ class TestPredefinedViews:
         assert PREDEFINED_VIEWS["profile"].node_labels == ["User", "Trait", "Preference"]
         assert PREDEFINED_VIEWS["episodes"].node_labels == ["Episode"]
         assert PREDEFINED_VIEWS["skills"].node_labels == ["Skill"]
-        assert PREDEFINED_VIEWS["relations"].node_labels == ["Entity"]
+        # 2026-12-01：relations 也要覆盖 Episode 标签——relationship 类记忆落在
+        # Episode:MemoryNode 上（与 profile 视图同机制）
+        assert PREDEFINED_VIEWS["relations"].node_labels == ["Entity", "Episode"]
         assert PREDEFINED_VIEWS["knowledge"].node_labels == ["SemanticMemory"]
         assert PREDEFINED_VIEWS["themes"].node_labels == ["Community"]
 
     def test_pg_memory_types_declared(self):
         """pgvector 侧过滤取值：只有存在于 user_memory 的视图才声明类型。"""
         assert PREDEFINED_VIEWS["episodes"].pg_memory_types == ["episode"]
-        assert PREDEFINED_VIEWS["relations"].pg_memory_types == ["entity"]
+        # 2026-12-01：relations 也要认 relationship 类记忆
+        # （否则「我团队几个人」判 RELATIONAL 时召回不到）
+        assert PREDEFINED_VIEWS["relations"].pg_memory_types == ["entity", "relationship"]
         assert set(PREDEFINED_VIEWS["profile"].pg_memory_types) == {
-            "preference", "habit", "identity", "goal", "capability", "aversion"
+            "preference", "habit", "identity", "goal", "capability", "aversion",
+            "health", "relationship", "constraint"
         }
         assert PREDEFINED_VIEWS["skills"].pg_memory_types == []
         # knowledge 必须纳入 semantic：主题聚合体写 PG 投影后原 Episode 已归档，

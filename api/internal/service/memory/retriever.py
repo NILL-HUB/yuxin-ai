@@ -159,6 +159,42 @@ def digest_has_substance(text: str) -> bool:
     return False
 
 
+#: 纯问句日记前缀（与 `MemoryWriteService._diary_summary` 同源）
+_QUESTION_DIARY_PREFIXES = ("用户问过：", "用户问过:", "用户问：")
+
+
+def _is_pure_question_diary(content: str) -> bool:
+    """判断一条日记是否只是「用户问过 X」的纯问句流水。
+
+    ## 为什么必须排除（2026-12-01 生产实测）
+
+    日记把用户提问原样存成向量化记忆（`用户问过：我团队几个人？`）。用户
+    重复问同一件事时，旧问句与查询**几乎同字面**，向量/词面得分接近 1.0，
+    必然排第一，占满召回名额；而真正能回答的画像记忆（`relationship`：
+    「手底下带了六个人」）字面不同、排名靠后。
+
+    生产实测（qaclean5）：「团队」相关日记 5 条 vs relationship 记忆 1 条，
+    召回第一条就是 `用户问过：我团队几个人？靠谱吗？`，Agent 据此回答
+    「查不到你团队的记录」——**记忆明明在库里**。
+
+    ## 判据
+
+    以「用户问过：」开头且**没有**图片/语音/视频附注。带附注的日记必须保留：
+    那是用户发来的真实内容（「这张图里是什么」+ 图片描述），换说法还要召回。
+    历史缺陷（2026-11-28）正是这类带图日记被误删导致图片信息丢失。
+    """
+    text = str(content or "").strip()
+    if not text:
+        return False
+    if not any(text.startswith(prefix) for prefix in _QUESTION_DIARY_PREFIXES):
+        return False
+    # 带媒体附注的是真实内容，必须保留
+    for marker in ("[图片]", "[语音]", "[视频]"):
+        if marker in text:
+            return False
+    return True
+
+
 class MemoryRetriever:
     """混合检索器 System 1/2 双路。
 
@@ -786,6 +822,10 @@ class MemoryRetriever:
             max_age_days=self._DIARY_SUPPLEMENT_DAYS,
             min_relative_ratio=self._DIARY_FACTUAL_RATIO if strict else None,
             judge_llm=strict and self._DIARY_JUDGE_ENABLED,
+            # strict（事实类提问）下排除纯问句日记：旧问句与查询字面几乎相同，
+            # 会挤满名额把真正能回答的画像记忆挡掉（2026-12-01 生产实测）。
+            # 回顾类查询（非 strict）**不排除**——它们要的就是日记流水。
+            strict=strict,
         )
 
     def _append_view_recall(
@@ -802,6 +842,7 @@ class MemoryRetriever:
         max_age_days: Optional[int] = None,
         min_relative_ratio: Optional[float] = None,
         judge_llm: bool = False,
+        strict: bool = False,
     ) -> list[RetrievalResult]:
         """补充召回的唯一实现（episode / diary 共用）。
 
@@ -872,6 +913,35 @@ class MemoryRetriever:
                 ts_aware = ts if ts.tzinfo else ts.replace(tzinfo=UTC)
                 if ts_aware < cutoff:
                     continue
+            # 纯问句日记不参与召回（2026-12-01 生产实测缺陷）。
+            #
+            # ## 缺陷
+            #
+            # 日记把「用户问过：我团队几个人？」原样存成一条向量化记忆。
+            # 用户重复问同一件事时，这条旧问句与查询**几乎同字面**，词面/向量
+            # 得分都接近 1.0，必然排在第一；而真正能回答它的画像记忆
+            # （`relationship`：「手底下带了六个人」）字面不同，排名靠后——
+            # 名额被自己的问句占满，Agent 于是回答「查不到你团队的记录」。
+            #
+            # 生产实测：qaclean5 上「团队」相关日记 5 条、relationship 记忆 1 条，
+            # 召回结果第一条就是 `用户问过：我团队几个人？靠谱吗？`
+            #
+            # ## 判据
+            #
+            # 只排除**纯问句**：以「用户问过：」开头且没有图片/语音/视频附注。
+            # 带附注的日记必须保留（那是用户发来的真实内容，换说法还要召回）。
+            #
+            # ⚠️ **只在 strict（事实类提问）下排除**（2026-12-01）。
+            # 回顾类查询（「我今天做了什么」「最近忙什么」）本来就要看日记流水，
+            # 问句流水正是它们要的内容——在非 strict 下排除会让这类查询**补不到
+            # 任何日记**（实测让 `test_reflection_query_supplements_diaries`
+            # 直接返回空）。
+            if (
+                strict
+                and view == "diary"
+                and _is_pure_question_diary(str(getattr(item, "content", "") or ""))
+            ):
+                continue
             item.metadata = {**(item.metadata or {}), "recall_segment": segment}
             picked.append(item)
             seen.add(item.memory_id)

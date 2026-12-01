@@ -113,7 +113,12 @@ class TestResolveViewFilter:
         """profile 的图分支必须认「Episode + 画像 memory_type」，与 pg 分支同口径。"""
         labels, pg, epi = MemoryRetriever._resolve_view_filter(["profile"])
         assert labels == {"User", "Trait", "Preference"}
-        assert epi == {"preference", "habit", "identity", "goal", "capability", "aversion"}
+        # 2026-12-01 补 health/relationship/constraint：新增三类必须同时进
+        # pg 与图两个白名单，否则分类写对也召回不到。
+        assert epi == {
+            "preference", "habit", "identity", "goal", "capability", "aversion",
+            "health", "relationship", "constraint",
+        }
         assert pg == epi
 
 
@@ -362,7 +367,8 @@ class TestRoutePolicy:
             ("你好", "greeting", ["profile"], False),
             # 2026-10-19 双维度：时间类问题先看日记（活动流水）
             ("上周我做了什么", "temporal", ["diary", "episodes", "profile"], True),
-            ("他是我认识的人吗", "relational", ["relations"], True),
+            # 2026-12-01：RELATIONAL 也查 profile（人际信息也在画像里）
+            ("他是我认识的人吗", "relational", ["relations", "profile"], True),
             ("帮我创建一个提醒", "action", ["profile", "skills"], False),
             (
                 "回顾一下我的偏好",

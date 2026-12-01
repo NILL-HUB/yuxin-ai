@@ -856,15 +856,27 @@ class DigestManager:
             owner = _Key.parse(owner_key)
             where, binds = owner.pg_sql_predicate("um")
             cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=3)
-            row = _db.session.execute(
+            # 排除纯问句日记（2026-12-01）：`用户问过：X` 是「我问过什么」的流水，
+            # 不是「我最近状态」。它们字面与查询高度相似，一旦作为「近况」注入，
+            # 模型会把它当成本轮已知事实复述（实测「我团队几个人」被答成
+            # 「你之前问过…」而不是「你带了六个人」）。
+            # 判据与 `MemoryRetriever._is_pure_question_diary` 同源（单一权威，
+            # 见 retriever._QUESTION_DIARY_PREFIXES），此处直接复用避免两套口径。
+            from internal.service.memory.retriever import _is_pure_question_diary
+
+            rows = _db.session.execute(
                 _sql(
                     f"""SELECT um.content, um.created_at FROM user_memory um
                         WHERE {where} AND um.status='active'
                           AND um.memory_type='diary' AND um.created_at >= :cutoff
-                        ORDER BY um.created_at DESC LIMIT 1"""
+                        ORDER BY um.created_at DESC LIMIT 5"""
                 ),
                 {**binds, "cutoff": cutoff},
-            ).fetchone()
+            ).fetchall()
+            row = next(
+                (r for r in rows if r[0] and not _is_pure_question_diary(str(r[0]))),
+                None,
+            )
             if row and row[0]:
                 # 记录日期按业务时区（存储为 UTC naive），避免跨零点日期错一天
                 day = business_date_text(row[1]) or "近期"
