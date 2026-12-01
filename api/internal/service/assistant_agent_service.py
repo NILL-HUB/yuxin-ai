@@ -4406,6 +4406,38 @@ class AssistantAgentService(BaseService):
                     account, assistant_agent_id, conversation, message, reject_thoughts, routing_decision,
                     _chat_started_at, resolved_model_name=resolved_model_name,
                 )
+                # 澄清/拒绝分支也要写记忆（2026-12-02 生产实测缺陷）。
+                #
+                # 该分支此前**直接 return，完全不写记忆**。但用户的陈述是真实的：
+                #   「我徒弟小李刚来半年」→ 指挥官判 reject_or_confirm / 反问
+                #   → 回答「想让我帮你们做点什么？」→ **这条事实永久丢失**
+                # 并发实测：12 条里 2–3 条走这条路径，用户说了却一条都没记住。
+                #
+                # 只把用户原话当「query」交给写入链路，反问文本作为 answer 占位：
+                # `_write_diary` 会记成「用户问过：…」（流水无害），而长期记忆路径
+                # 正常提炼用户事实（identity/relationship 等）。
+                try:
+                    if not stopped and str(req.query.data or "").strip():
+                        clarify_q = str(
+                            ((routing_decision or {}).get("task_plan_summary") or {}).get(
+                                "clarification_question"
+                            )
+                            or ""
+                        ).strip()
+                        yield from self._write_memory_from_conversation(
+                            account,
+                            req.query.data,
+                            clarify_q or "（本轮为澄清反问，未给出实质回答）",
+                            conversation.id,
+                            (invoke_from or ""),
+                            str(message.id),
+                        )
+                except Exception:
+                    logger.warning(
+                        "澄清分支写记忆失败（不阻断对话） conv=%s",
+                        str(conversation.id)[:8],
+                        exc_info=True,
+                    )
                 return
 
         # 推理强度：由指挥官按任务决定（none/low/medium/high/max），缺失时回退 medium。
