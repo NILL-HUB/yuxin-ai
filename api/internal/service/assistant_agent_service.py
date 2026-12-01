@@ -4417,7 +4417,10 @@ class AssistantAgentService(BaseService):
                 # `_write_diary` 会记成「用户问过：…」（流水无害），而长期记忆路径
                 # 正常提炼用户事实（identity/relationship 等）。
                 try:
-                    if not stopped and str(req.query.data or "").strip():
+                    # 注意：`stopped` 是 `_stream_*` 系列的局部变量，此处不可用；
+                    # 本分支是在指挥官决策后立即收口，尚未进入执行器，因此不存在
+                    # 「用户中途停止」的情况，只需校验 query 非空。
+                    if str(req.query.data or "").strip():
                         clarify_q = str(
                             ((routing_decision or {}).get("task_plan_summary") or {}).get(
                                 "clarification_question"

@@ -48,13 +48,29 @@ class TestClarifyBranchWritesMemory:
         assert write_idx < return_idx, "写入必须在 return 之前"
 
     def test_guards_empty_query(self):
-        """空 query 不写入（避免无意义任务）。"""
+        """空 query 不写入（避免无意义任务）。
+
+        回归守卫：首版误用了 `stopped`——它是 `_stream_*` 系列的**局部变量**，
+        在 `chat()` 作用域不存在，运行时 `NameError` 导致写入恒失败
+        （生产实测：日志打出「澄清分支写记忆失败」+ NameError 堆栈）。
+        """
         from internal.service import assistant_agent_service as mod
 
         src = inspect.getsource(mod)
         idx = src.index("yield from self._stream_reject_or_confirm(")
         window = src[idx: idx + 3000]
         assert 'str(req.query.data or "").strip()' in window
+
+    def test_does_not_use_stopped_in_chat_scope(self):
+        """不得在 `chat()` 作用域引用 `stopped`（该变量只在 _stream_* 内部）。"""
+        from internal.service import assistant_agent_service as mod
+
+        src = inspect.getsource(mod)
+        idx = src.index("yield from self._stream_reject_or_confirm(")
+        window = src[idx: idx + 3000]
+        assert "if not stopped" not in window, (
+            "`stopped` 在 chat() 作用域未定义，会导致 NameError"
+        )
 
     def test_failure_is_silent(self):
         """写入失败不能阻断对话。"""
