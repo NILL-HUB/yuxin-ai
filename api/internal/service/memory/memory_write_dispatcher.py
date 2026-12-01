@@ -107,11 +107,34 @@ class MemoryWriteDispatcher:
         为什么允许这一条降级路径：记忆是用户资产，broker 抖动时直接丢弃等于
         「用户说的事没被记住」且无任何补偿。降级执行虽有进程退出丢的风险，
         但显著优于必然丢弃；同时记 error 便于运维发现 broker 故障。
-        """
-        from internal.task.memory_write_tasks import write_conversation_memory
 
+        ## 为什么用 `send_task` 而不是 `.delay()`（2026-12-01 生产实测）
+
+        `@shared_task` 在非 worker 进程里是 **Proxy**（惰性代理），未绑定到当前
+        Celery app 时 `.delay()` **静默不发送、也不抛异常** —— 降级分支因此不会
+        触发，记忆被无声丢弃。
+
+        实测：30 分钟内用户发起了多轮对话，worker 只收到 **1 次**
+        `write_conversation_memory`。一条 identity 陈述（GitHub 用户名）
+        因此完全没落库，而 Agent 对用户说「记下了」。
+
+        `celery_app.send_task(..., queue="memory")` 显式指定任务名与队列，
+        不依赖 Proxy 的绑定状态。
+        """
         try:
-            return write_conversation_memory.delay(**payload)
+            from app.http.celery_app import celery_app
+
+            sent = celery_app.send_task(
+                "internal.task.memory_write_tasks.write_conversation_memory",
+                kwargs=payload,
+                queue="memory",
+            )
+            logger.info(
+                "记忆写入已派发: subject=%s task_id=%s",
+                payload.get("subject"),
+                getattr(sent, "id", "?"),
+            )
+            return getattr(sent, "id", None)
         except Exception:
             logger.error(
                 "记忆写入任务投递失败（broker 不可用），降级为本地执行: subject=%s",

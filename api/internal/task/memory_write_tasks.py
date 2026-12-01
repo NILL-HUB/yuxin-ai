@@ -243,6 +243,24 @@ def refresh_memory_digest(self, owner_key: str) -> dict:
         text = manager.update_digest(owner_key)
         return {"ok": True, "chars": len(text or "")}
     except Exception as exc:
+        # 区分可重试与不可重试（2026-12-01 生产实测缺陷）。
+        #
+        # 原实现对**任何**异常都 `self.retry()`。实测后果：主体键非法（如
+        # `MemoryOwnerKeyError`）这类**输入错误永远不可能成功**，却被重试
+        # 2 次 × 指数退避——而 worker 是 `-P threads -c 4` 的小池子，
+        # 几条僵尸重试就能把池子占满，导致真正该刷新的任务排不上队
+        # （实测：错误 owner 的任务各重试 12 次，正常任务一直 PENDING）。
+        #
+        # 判据：`MemoryOwnerKeyError` / `ValueError` 属输入/契约错误，
+        # 重试无意义；其余（DB 抖动、超时）仍重试。
+        from internal.entity.memory_owner_entity import MemoryOwnerKeyError
+
+        if isinstance(exc, (MemoryOwnerKeyError, ValueError)):
+            logger.error(
+                "Digest 刷新的主体键非法，不重试（避免占满 worker 池）owner=%s",
+                str(owner_key)[:24],
+            )
+            return {"ok": False, "error": f"invalid_owner: {type(exc).__name__}"}
         logger.warning("Digest 刷新失败 owner=%s", str(owner_key)[:12], exc_info=True)
         raise self.retry(exc=exc)
     finally:

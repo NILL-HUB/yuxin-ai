@@ -1105,8 +1105,13 @@ class LedgerWriter:
         """
         node_id = str(uuid4())
         content = content_override if content_override is not None else event.content
-        # summary 取 content 前 200 字符
-        summary = content[:200] if content else ""
+        # summary 取 content 前 300 字符。
+        #
+        # 2026-12-01 从 200 提到 300：摘要提示词允许「对象多时超过 5 条」
+        # （如一口气说清五口人的情况，约 200–280 字）。若仍截断到 200，
+        # 最后一个对象的信息会被静默切掉——用户明明说了却记不住。
+        # 这里只影响图节点的 summary 展示字段，content 完整保留。
+        summary = content[:300] if content else ""
 
         # 显式陈述属性
         explicit_category = None

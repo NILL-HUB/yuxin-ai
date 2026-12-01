@@ -285,10 +285,17 @@ class DigestManager:
             # （日志里连 "received" 都没有）。改用 send_task 显式指定队列后正常。
             from app.http.celery_app import celery_app
 
-            celery_app.send_task(
+            # INFO 级必现日志：确认派发真的走到了（此前无法区分「没调用」
+            # 「调用失败」「投递成功但 worker 没执行」三种情况）。
+            sent = celery_app.send_task(
                 "internal.task.memory_write_tasks.refresh_memory_digest",
                 args=[str(owner_key)],
                 queue="memory",
+            )
+            logger.info(
+                "invalidate: 已派发 Digest 重建 owner=%s task_id=%s",
+                str(owner_key)[:12],
+                getattr(sent, "id", "?"),
             )
         except Exception:
             # broker 不可用/循环导入：静默降级为「下次显式重建」

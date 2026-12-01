@@ -23,28 +23,31 @@ from __future__ import annotations
 import pytest
 
 
-class _FakeTask:
-    """记录 delay() 调用的任务替身。"""
+class _FakeSendTask:
+    """记录 send_task 调用的替身（2026-12-01：派发改用 celery_app.send_task）。"""
 
     def __init__(self, boom: bool = False):
         self.calls: list[dict] = []
         self._boom = boom
 
-    def delay(self, **kwargs):
+    def __call__(self, name, *, kwargs=None, queue=None):
         if self._boom:
             raise RuntimeError("broker down")
-        self.calls.append(kwargs)
-        return "task-id-1"
+        self.calls.append(kwargs or {})
+        from types import SimpleNamespace
+        return SimpleNamespace(id="task-id-1")
 
 
 def test_enqueue_user_passes_full_contract(monkeypatch):
     """用户端：参数完整（account/query/answer/conversation/allow_long_term）。"""
     from internal.service.memory import memory_write_dispatcher as mod
-    from internal.task import memory_write_tasks as task_mod
+    from app.http.celery_app import celery_app
+    from app.http.celery_app import celery_app
 
-    fake = _FakeTask()
-    # dispatcher 内是懒 import（避免 service 层硬依赖 Celery），故 patch 任务模块属性
-    monkeypatch.setattr(task_mod, "write_conversation_memory", fake)
+    fake = _FakeSendTask()
+    monkeypatch.setattr(
+        celery_app, "send_task", fake, raising=False
+    )
 
     mod.MemoryWriteDispatcher.enqueue_user(
         account_id="acc-1",
@@ -76,10 +79,11 @@ def test_enqueue_user_passes_full_contract(monkeypatch):
 def test_enqueue_user_carries_invoke_from(monkeypatch):
     """定时任务来源必须随消息携带：执行期回查会话行可能因会话已清理而漏判。"""
     from internal.service.memory import memory_write_dispatcher as mod
-    from internal.task import memory_write_tasks as task_mod
+    from app.http.celery_app import celery_app
+    from app.http.celery_app import celery_app
 
-    fake = _FakeTask()
-    monkeypatch.setattr(task_mod, "write_conversation_memory", fake)
+    fake = _FakeSendTask()
+    monkeypatch.setattr(celery_app, "send_task", fake, raising=False)
 
     mod.MemoryWriteDispatcher.enqueue_user(
         account_id="acc-1",
@@ -129,11 +133,13 @@ def test_task_skips_schedule_source_without_conversation_lookup(monkeypatch):
 def test_enqueue_admin_passes_agent_and_admin_ids(monkeypatch):
     """管理端：必须带 admin_user_id + agent_id（两级主体隔离）。"""
     from internal.service.memory import memory_write_dispatcher as mod
-    from internal.task import memory_write_tasks as task_mod
+    from app.http.celery_app import celery_app
+    from app.http.celery_app import celery_app
 
-    fake = _FakeTask()
-    # dispatcher 内是懒 import（避免 service 层硬依赖 Celery），故 patch 任务模块属性
-    monkeypatch.setattr(task_mod, "write_conversation_memory", fake)
+    fake = _FakeSendTask()
+    monkeypatch.setattr(
+        celery_app, "send_task", fake, raising=False
+    )
 
     mod.MemoryWriteDispatcher.enqueue_admin(
         admin_user_id="admin-1",
@@ -158,9 +164,10 @@ def test_enqueue_admin_passes_agent_and_admin_ids(monkeypatch):
 def test_enqueue_falls_back_to_local_when_broker_down(monkeypatch):
     """broker 不可用 → 本地执行（绝不让记忆静默丢失），且只走这一条降级路径。"""
     from internal.service.memory import memory_write_dispatcher as mod
+    from app.http.celery_app import celery_app
     from internal.task import memory_write_tasks as task_mod
 
-    monkeypatch.setattr(task_mod, "write_conversation_memory", _FakeTask(boom=True))
+    monkeypatch.setattr(celery_app, "send_task", _FakeSendTask(boom=True), raising=False)
 
     ran: list[dict] = []
     monkeypatch.setattr(

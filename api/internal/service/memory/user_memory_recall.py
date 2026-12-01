@@ -263,6 +263,28 @@ def start_user_memory_recall(
                     owner_key=owner_key,
                     max_chars=char_budget,
                 )
+                # full 档也要带上**硬约束**（2026-12-01 生产实测缺陷）。
+                #
+                # 为什么：full 档走深检（向量/词面/图扩展），而 `constraint`
+                # 与 `health` 这两类**语义上「无论问什么都要遵守」**的事实，恰恰
+                # 最容易被字面不同挡在门外。实测：
+                #   记忆：「报价一律按平米算，不按天算」
+                #   问「我报价怎么算的？」→ 深检不命中 → Agent 答「没存过」
+                #   问「我报价按什么算」  → 命中 → 正确回答
+                # 同一件事，换个词就答不上——这不是检索问题，是**约束类记忆本不该
+                # 依赖相关性召回**（人脑也不会因为「正在想别的事」就忘记「我不能吃辣」）。
+                #
+                # 实现约束：
+                # - 只取 `constraint` / `health` 两类的**前若干条**（硬上限，
+                #   避免约束多时挤占上下文）；
+                # - 从已构建好的 Digest 里按段截取，不额外查 Neo4j（零成本）；
+                # - 失败静默（召回是增强项）。
+                hard_rules = _hard_rule_segment(owner_key, max_chars=420)
+                if hard_rules:
+                    box["outcome"] = MemoryRecallOutcome(
+                        text=(str(box["outcome"].text or "").rstrip()
+                              + "\n\n" + hard_rules).strip()
+                    )
         except Exception:
             logger.warning("对话记忆召回失败，静默降级（不影响主流程）", exc_info=True)
 
@@ -383,6 +405,79 @@ def recall_user_memory_for_chat(
         conversation_id=conversation_id,
         max_tokens=max_tokens,
     ).result(max_wait_seconds)
+
+
+def _hard_rule_segment(owner_key: str, max_chars: int = 420) -> str:
+    """从 Digest 里截出「硬约束」段（`约束` + `健康`），供 full 档常驻注入。
+
+    ## 为什么（2026-12-01 生产实测）
+
+    `constraint`（只接城西、只用立邦漆、报价按平米）与 `health`（胃炎忌辣、
+    海鲜过敏）这两类事实的语义是「**无论问什么都要遵守**」，但 full 档走深检
+    （向量/词面/图扩展），最容易被字面差异挡在门外。实测同一件事：
+
+    | 问法 | 结果 |
+    |---|---|
+    | 「我报价**怎么算**的？」 | 深检不命中 → 「没存过」 |
+    | 「我报价**按什么算**」 | 命中 → 正确 |
+
+    换个词就答不上，这不是检索调参能解决的——**约束类记忆本不该依赖相关性召回**
+    （人脑也不会因为正在想别的事就忘记「我不能吃辣」）。
+
+    ## 实现约束
+
+    - 只取 `- **约束**：` / `- **健康**：` 两行，各截前若干条（硬上限 `max_chars`）；
+    - 从**已渲染的 Digest** 里截取，不额外查 Neo4j（零成本，缓存命中即读）；
+    - 任何异常返回空串（召回是增强项，绝不阻断对话）。
+    """
+    try:
+        from app.http import asgi_app as a
+        from internal.service.memory.digest_manager import DigestManager
+
+        digest = a._get_service(DigestManager).get_digest(
+            owner_key, allow_rebuild=False
+        ) or ""
+        if not digest:
+            return ""
+        # 格式容忍（2026-12-01 实测）：Digest 可能有两种形态——
+        # 1. 模板拼接：`- **约束**：xxx`（带加粗）
+        # 2. LLM 精炼：`## 业务约束` 段 + `- xxx` 列表，或无加粗的 `- 约束：xxx`
+        # 只匹配第一种会**永远取不到**（实测：线上走的是 LLM 精炼版）。
+        import re
+
+        picked: list[str] = []
+        # 形态 A：单行带分组名（`- **约束**：xxx` / `- 约束：xxx`）
+        inline = re.compile(r"^[-*]\s*(?:\*\*)?(约束|健康)(?:\*\*)?[:：]\s*(.+)$")
+        # 形态 B：分组标题 + 后续列表（`## 业务约束` 后紧跟 `- xxx`）
+        heading = re.compile(r"^#{1,4}\s*(.*(?:约束|健康|限制).*)$")
+        section = ""
+        for raw in str(digest).split("\n"):
+            line = raw.strip()
+            if not line:
+                continue
+            m = inline.match(line)
+            if m:
+                label, body = m.group(1), m.group(2).strip()
+                picked.append(f"- **{label}**：{body}")
+                continue
+            h = heading.match(line)
+            if h:
+                section = h.group(1)
+                continue
+            if line.startswith("## ") or line.startswith("# "):
+                section = ""
+                continue
+            if section and line.startswith(("-", "*")):
+                body = re.sub(r"^[-*]\s*", "", line).strip()
+                if body:
+                    picked.append(f"- **{section}**：{body}")
+        if not picked:
+            return ""
+        text = "## 必须遵守的约束与健康限制\n\n" + "\n".join(picked)
+        return text[:max_chars]
+    except Exception:
+        logger.debug("_hard_rule_segment: 读取失败（忽略）", exc_info=True)
+        return ""
 
 
 def _profile_only_outcome(*, owner_key: str, max_chars: int) -> MemoryRecallOutcome:
