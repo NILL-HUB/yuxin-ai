@@ -214,20 +214,39 @@ class DigestManager:
             return ""
 
     def invalidate(self, owner_key: str, *, schedule_refresh: bool = True) -> None:
-        """主动失效用户 Digest 缓存（内容变更后调用），并投递后台刷新。
+        """主动失效用户 Digest 缓存（内容变更后调用），并**派发后台重建**。
 
-        2026-11-14：失效后**不再等下一次读取同步重建**（那会阻塞召回 14–21s），
-        改为投递 Celery 任务在 `memory` 队列刷新；broker 不可用时静默降级为
-        「下次显式重建」（`allow_rebuild=True` 的调用方仍可同步重建）。
-        
+        ## 为什么必须派发（2026-12-01 生产实测断链）
 
-        与长 TTL 兜底配合实现「变更驱动重建」：
-        - 记忆写入 / 编辑 / 删除 / 降权 / 巩固完成后调用本方法，
-          确保下次打开摘要页时读到的是最新内容；
-        - 未发生变更时缓存长期有效，避免每次打开页面都消耗 token 重建。
+        这个方法的注释从 2026-11-14 起就写着「改为投递 Celery 任务在 memory
+        队列刷新」，但**函数体只删缓存、从未派发**——`schedule_refresh` 参数
+        声明了却完全没用，`refresh_memory_digest` 任务注册了却没有任何调用方
+        （AGENTS.md 所说的典型「任务无派发点」断链）。
+
+        实测后果：
+
+        | 步骤 | Digest 长度 |
+        |---|---|
+        | invalidate 前 | 809 |
+        | **invalidate 后（allow_rebuild=False）** | **0** ← 召回链路实际拿到的 |
+        | 等 3 秒后 | **仍为 0**（无人补） |
+
+        即：**每写入一条记忆，画像缓存就被清空，且在用户下一次对话前不会自动
+        重建**。召回链路为了不阻塞 14–21s 必须传 `allow_rebuild=False`，于是
+        拿到空画像 → Agent 回答「我这边没有记录」。
+
+        ## 时序设计
+
+        1. 先删缓存（立即生效，避免读到旧内容）；
+        2. 再派发 Celery 任务重建（秒级完成，赶在用户下一轮提问前填好）。
+
+        派发失败**不影响删除**：下次 `allow_rebuild=True` 的调用方（如记忆
+        摘要页）仍会同步重建，只是退回改造前的行为。
 
         Args:
             owner_key: 记忆主体键（用户主体为裸 UUID，见 ``MemoryOwnerKey``）
+            schedule_refresh: 是否派发后台重建；批量操作（如全量巩固）传 False
+                可避免 N 次重建，由调用方在收尾时统一触发一次。
         """
         try:
             self.redis_client.delete(self._cache_key(owner_key))
@@ -235,6 +254,66 @@ class DigestManager:
             logger.warning(
                 "invalidate: Redis 缓存删除失败 owner=%s", owner_key, exc_info=True
             )
+
+        if not schedule_refresh:
+            return
+        # 去重：一轮对话可能写入多条记忆，每次都派发会让 worker 重复重建
+        # （重建要查 Neo4j 六段，14–21s）。用 Redis SETNX 保证同一用户在
+        # 短窗口内只排一次。
+        #
+        # 窗口取 30s：重建本身秒级（异步、不阻塞召回），30s 足够覆盖
+        # 「一轮对话的多次写入」，又不会让用户等太久才看到新画像。
+        try:
+            if not self.redis_client.set(
+                self._refresh_pending_key(owner_key), "1", nx=True, ex=30
+            ):
+                return
+        except Exception:
+            # Redis 不可用时不去重（宁可重复重建，也不要漏掉刷新）
+            logger.debug("invalidate: 刷新去重锁失败，继续派发", exc_info=True)
+
+        try:
+            # 用 `celery_app.send_task` 显式投递，**不用** `refresh_memory_digest.delay()`。
+            #
+            # 为什么（2026-12-01 生产实测）：`@shared_task` 在非 worker 进程里
+            # 创建的是 **Proxy**（惰性代理），只有绑定到「当前 Celery app」时
+            # `.delay()` 才会真正发送。API/Celery worker 通过 `imports` 加载本模块
+            # 时，Proxy 可能尚未绑定 → `.delay()` 静默不发送、不抛异常。
+            #
+            # 实测症状：`invalidate()` 调用成功、去重锁拿到、队列长度为 0、
+            # worker 侧 `inspect registered` 能看到任务，但任务永远不执行
+            # （日志里连 "received" 都没有）。改用 send_task 显式指定队列后正常。
+            from app.http.celery_app import celery_app
+
+            celery_app.send_task(
+                "internal.task.memory_write_tasks.refresh_memory_digest",
+                args=[str(owner_key)],
+                queue="memory",
+            )
+        except Exception:
+            # broker 不可用/循环导入：静默降级为「下次显式重建」
+            logger.warning(
+                "invalidate: 派发 Digest 重建任务失败 owner=%s（降级为下次显式重建）",
+                owner_key,
+                exc_info=True,
+            )
+
+    @staticmethod
+    def _refresh_pending_key(owner_key: str) -> str:
+        """去重锁的 Redis key（唯一权威：invalidate 与任务释放共用）。"""
+        return f"memory:digest:refresh_pending:{owner_key}"
+
+    def release_refresh_lock(self, owner_key: str) -> None:
+        """释放刷新去重锁（由 `refresh_memory_digest` 任务在 finally 调用）。
+
+        为什么要释放而不是等自然过期：重建完成后到来的新写入应能**立刻**再次
+        触发刷新；否则 30s 窗口内的写入会被静默吞掉，画像滞后。
+        失败也释放——下一次写入重新派发，比「静默不刷新」安全。
+        """
+        try:
+            self.redis_client.delete(self._refresh_pending_key(owner_key))
+        except Exception:
+            logger.debug("释放 Digest 刷新去重锁失败（锁会自然过期）", exc_info=True)
 
     def update_digest(self, owner_key: str) -> str:
         """从 Neo4j 查 4 部分 → 渲染 → 写 Redis。

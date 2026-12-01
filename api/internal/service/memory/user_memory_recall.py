@@ -233,7 +233,7 @@ def start_user_memory_recall(
                         str(query or "")[:30],
                         need.reason,
                     )
-                    box["outcome"] = _with_source_trace(
+                    profile_outcome = _with_source_trace(
                         _profile_only_outcome(
                             owner_key=owner_key, max_chars=char_budget
                         ),
@@ -241,7 +241,30 @@ def start_user_memory_recall(
                         owner_key=owner_key,
                         max_chars=char_budget,
                     )
-                    f_recall.cancel()
+                    # 画像档为空时**不能直接返回空**（2026-12-01 生产实测）。
+                    #
+                    # `_profile_only_outcome` 读 Digest 缓存用 `allow_rebuild=False`
+                    # （重建要 14–21s，不能阻塞召回）。但记忆刚写入时缓存被
+                    # `invalidate()` 清空、Celery 还没重建完，此时画像档拿到空串
+                    # → 本轮记忆注入为 0 → Agent 回答「我这边没有记录」，
+                    # 而记忆明明已落库。
+                    #
+                    # 深检线程本来就在并行跑（f_recall），此时不该浪费：
+                    # 画像为空就改为等深检结果，多花的只是本来就已消耗的等待。
+                    if str(profile_outcome.text or "").strip():
+                        box["outcome"] = profile_outcome
+                        f_recall.cancel()
+                        return
+                    logger.info(
+                        "画像档缓存为空（写入后重建尚未完成），回退深检 query=%r",
+                        str(query or "")[:30],
+                    )
+                    box["outcome"] = _with_source_trace(
+                        f_recall.result(),
+                        plan=plan,
+                        owner_key=owner_key,
+                        max_chars=char_budget,
+                    )
                     return
                 box["outcome"] = _with_source_trace(
                     f_recall.result(),

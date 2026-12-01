@@ -223,18 +223,36 @@ def write_conversation_memory(self, **payload) -> dict:
     default_retry_delay=15,
 )
 def refresh_memory_digest(self, owner_key: str) -> dict:
-    """后台刷新画像 Digest（编译层），供 `_system1_fast_path` 命中。
+    """后台刷新画像 Digest（编译层），供 System 1 快路径命中。
 
     为什么独立任务（2026-11-14 实测）：`get_digest` 缓存 miss 时同步重建要
-    14–21s，而它在召回主路径上——必须把重建移出请求链路。写入后 `invalidate`
-    投递本任务，下次查询即可命中（命中 0.3ms）。
+    14–21s，而它在召回主路径上——必须把重建移出请求链路。
+
+    2026-12-01 接线修复：`DigestManager.invalidate()` 此前**只删缓存不派发**
+    （`schedule_refresh` 参数声明未用），本任务注册了却没有任何调用方——典型
+    「任务无派发点」断链。实测：写入后缓存被清空且无人重建，召回链路
+    （`allow_rebuild=False`）读到空画像 → Agent 回答「我这边没有记录」。
+
+    现在由 `invalidate()` 派发本任务，秒级完成，赶在用户下一轮提问前填好缓存。
     """
     try:
         from app.http.app import injector
         from internal.service.memory.digest_manager import DigestManager
 
-        text = injector.get(DigestManager).update_digest(owner_key)
+        manager = injector.get(DigestManager)
+        text = manager.update_digest(owner_key)
         return {"ok": True, "chars": len(text or "")}
     except Exception as exc:
         logger.warning("Digest 刷新失败 owner=%s", str(owner_key)[:12], exc_info=True)
         raise self.retry(exc=exc)
+    finally:
+        # 无论成功失败都释放 `invalidate()` 的去重锁（key 与释放逻辑都收在
+        # DigestManager，单一权威）：重建完成后到来的新写入应能立刻再次触发
+        # 刷新，否则 30s 窗口内的写入会被静默吞掉、画像滞后。
+        try:
+            from app.http.app import injector as _injector
+            from internal.service.memory.digest_manager import DigestManager as _DM
+
+            _injector.get(_DM).release_refresh_lock(owner_key)
+        except Exception:
+            logger.debug("释放 Digest 刷新去重锁失败（锁会自然过期）", exc_info=True)
