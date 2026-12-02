@@ -154,3 +154,6 @@ deliverables/
 !docker/production/*.md
 # 桌面端发版说明：electron-builder 读它写 latest.yml 的 releaseNotes（构建必需）
 !desktop/release-notes.md
+
+# 生产同步工作目录（本地哈希清单/打包产物，勿入库）
+.sync/
