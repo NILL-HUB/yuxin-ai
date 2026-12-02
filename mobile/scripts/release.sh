@@ -47,7 +47,22 @@ echo "==> 发布版本: $VERSION"
 #    发布清单比较。历史事故（2026-11-29）：这段原来在构建**之后**执行，打出来的
 #    包 versionName 永远是上一版（甚至硬编码 1.0），更新提示因此永不触发。
 echo "==> [0/4] 写入版本号（必须在构建前）"
-python3 - "$MOBILE_DIR/package.json" "$VERSION" <<'PY_VERSION'
+# Python 解释器探测：Windows 上 `python3` 常是 Microsoft Store 的占位壳
+# （执行即提示"未安装 Python"并返回非零之外的静默失败），必须优先用 `python`。
+# 历史上这里直接写 `python3` 导致版本号没写进去、后续构建用旧 versionName（2026-12-03 实测）。
+PYTHON_BIN=""
+for candidate in python python3 py; do
+  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys' >/dev/null 2>&1; then
+    PYTHON_BIN="$candidate"
+    break
+  fi
+done
+if [[ -z "$PYTHON_BIN" ]]; then
+  echo "找不到可用的 Python 解释器（已尝试 python / python3 / py）" >&2
+  exit 1
+fi
+echo "    使用解释器: $PYTHON_BIN"
+"$PYTHON_BIN" - "$MOBILE_DIR/package.json" "$VERSION" <<'PY_VERSION'
 import json
 import sys
 from pathlib import Path
@@ -59,6 +74,15 @@ data["version"] = sys.argv[2]
 path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 print(f"mobile/package.json: {previous} -> {sys.argv[2]}")
 PY_VERSION
+
+# 严格校验：版本号必须真的写进去，否则打出来的包 versionName 仍是旧值，
+# App 内更新检查永远不会触发（这类"静默失效"必须在构建前拦住）。
+ACTUAL_VERSION=$("$PYTHON_BIN" -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8"))["version"])' "$MOBILE_DIR/package.json")
+if [[ "$ACTUAL_VERSION" != "$VERSION" ]]; then
+  echo "版本号写入失败：期望 $VERSION，实际 $ACTUAL_VERSION" >&2
+  exit 1
+fi
+echo "    校验通过: version=$ACTUAL_VERSION"
 
 # 1) 同步 Web 产物 + 构建
 if [[ "$SKIP_BUILD" != "--skip-build" ]]; then
@@ -78,8 +102,8 @@ fi
 
 # 2) 计算校验
 SIZE=$(wc -c < "$APK_PATH" | tr -d ' ')
-SHA256=$(python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$APK_PATH")
-echo "==> APK: $(python -c "print(f'{int($SIZE)/1048576:.1f} MB')")  sha256=$SHA256"
+SHA256=$("$PYTHON_BIN" -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$APK_PATH")
+echo "==> APK: $("$PYTHON_BIN" -c "print(f'{int($SIZE)/1048576:.1f} MB')")  sha256=$SHA256"
 
 # 3) 发布到固定 key + 写最新配置
 echo "==> [3/4] 上传到稳定路径并更新配置"
