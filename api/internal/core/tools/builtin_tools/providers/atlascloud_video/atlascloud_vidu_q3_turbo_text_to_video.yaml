@@ -1,6 +1,6 @@
 name: atlascloud_vidu_q3_turbo_text_to_video
 label: Vidu Q3 Turbo 文生视频
-description: 使用 Atlas Cloud 的 Vidu Q3 Turbo 生成高质量视频，支持分辨率、运动幅度和音频开关
+description: 使用 Atlas Cloud 的 Vidu Q3 Turbo 生成高质量视频，支持分辨率、运动幅度和音频开关。用途边界：**默认不走本工具**——常规视频生成请用 `video_generate`（自动按场景选模型）；本工具仅在用户**明确指定要 Vidu** 或需要其独有参数时使用。
 params:
 - name: prompt
   label: 视频描述
@@ -68,8 +68,4 @@ params:
   min: -1
   required: false
 task_keywords:
-- 视频生成
-- 文生视频
 - vidu
-- 视频
-- 生成视频

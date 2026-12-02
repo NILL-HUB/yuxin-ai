@@ -1,6 +1,6 @@
 name: atlascloud_kling_video_o3_std_text_to_video
 label: Kling O3 标准文生视频
-description: 使用 Atlas Cloud 的 Kling O3 标准版生成高质量视频
+description: 使用 Atlas Cloud 的 Kling O3 标准版生成高质量视频。用途边界：**默认不走本工具**——常规视频生成请用 `video_generate`（自动按场景选模型）；本工具仅在用户**明确指定要 Kling 可灵** 或需要其独有参数时使用。
 params:
 - name: prompt
   label: 视频描述
@@ -31,9 +31,5 @@ params:
   default: false
   required: false
 task_keywords:
-- 视频生成
-- 文生视频
 - kling
 - 可灵
-- 生成视频
-- 视频

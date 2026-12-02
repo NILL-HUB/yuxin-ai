@@ -1,0 +1,55 @@
+name: image_generate
+label: 图片生成/编辑
+description: 生成或编辑图片，自动按场景选择最合适的模型（文生图/改图/参考图/拆图层/透明背景/图内文字）
+params:
+- name: scene
+  label: 场景
+  type: select
+  default: text_to_image
+  required: false
+  options:
+  - value: text_to_image
+    label: 文生图（只给描述）
+  - value: image_edit
+    label: 改图/局部编辑（需要参考图）
+  - value: image_to_image
+    label: 参考图生成（需要参考图）
+  - value: layer_split
+    label: 拆图层/PSD 源文件（需要参考图）
+  - value: transparent
+    label: 透明背景
+  - value: text_render
+    label: 图内清晰中文文字（海报字）
+- name: size
+  label: 输出尺寸
+  type: string
+  required: false
+- name: extra_params
+  label: 模型专有参数（JSON）
+  type: string
+  required: false
+task_keywords:
+- 画图
+- 绘图
+- 文生图
+- 生成图片
+- 画一张
+- 画一个
+- 图片生成
+- 生成一张
+- 做一张图
+- 配图
+- 封面图
+- 插画
+- 海报
+- 改图
+- 修图
+- 编辑图片
+- 图片编辑
+- 换风格
+- 抠图
+- 透明背景
+- psd
+- 源文件
+- 图层
+- 分层

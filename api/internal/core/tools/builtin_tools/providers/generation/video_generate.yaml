@@ -1,0 +1,39 @@
+name: video_generate
+label: 视频生成
+description: 生成视频，自动按场景选择最合适的模型（文生视频/图生视频/多素材参考）
+params:
+- name: scene
+  label: 场景
+  type: select
+  default: text_to_video
+  required: false
+  options:
+  - value: text_to_video
+    label: 文生视频（只给描述）
+  - value: image_to_video
+    label: 图生视频（给首帧图）
+  - value: video_reference
+    label: 多素材参考生成
+- name: duration
+  label: 时长（秒）
+  type: number
+  default: 0
+  required: false
+- name: resolution
+  label: 分辨率
+  type: string
+  required: false
+- name: extra_params
+  label: 模型专有参数（JSON）
+  type: string
+  required: false
+task_keywords:
+- 视频生成
+- 生成视频
+- 文生视频
+- 图生视频
+- 图片转视频
+- 参考视频
+- 做视频
+- 做个视频
+- 视频

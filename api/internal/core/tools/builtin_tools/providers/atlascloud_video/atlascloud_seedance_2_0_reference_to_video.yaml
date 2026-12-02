@@ -1,6 +1,6 @@
 name: atlascloud_seedance_2_0_reference_to_video
 label: Seedance 2.0 参考视频
-description: 使用 Atlas Cloud 的 Seedance 2.0 结合图片、视频和音频参考生成多模态视频
+description: 使用 Atlas Cloud 的 Seedance 2.0 结合图片、视频和音频参考生成多模态视频。用途边界：**默认不走本工具**——常规视频生成请用 `video_generate`（自动按场景选模型）；本工具仅在用户**明确指定要 Seedance** 或需要其独有参数时使用。
 params:
 - name: prompt
   label: 视频描述
@@ -47,8 +47,5 @@ params:
   max: 60
   required: false
 task_keywords:
-- 视频生成
-- 参考视频
 - seedance
 - 字跳
-- 视频

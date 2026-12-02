@@ -101,6 +101,12 @@
   description: 阿里千问图像生成和编辑模型，支持文生图和图像编辑
   icon: "https://img.alicdn.com/imgextra/i1/O1CN01cOgO0228KfUaIUM9k_!!6000000007914-54-tps-150-150.apng"
   background: "#F3F4F6"
+
+- name: generation
+  label: 通用生成
+  description: 按能力场景自动选择模型的通用图片/视频/音频生成工具（多供应商接入）
+  icon: icon-image
+  background: "#F3F4F6"
   category: image
   created_at: 1740800000
 - name: atlascloud_image

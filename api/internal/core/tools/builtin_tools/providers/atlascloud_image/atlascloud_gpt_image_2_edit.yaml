@@ -1,6 +1,6 @@
 name: atlascloud_gpt_image_2_edit
 label: GPT Image 2 编辑
-description: 使用 Atlas Cloud 的 OpenAI GPT Image 2 对输入图片进行自然语言编辑
+description: 使用 Atlas Cloud 的 OpenAI GPT Image 2 对输入图片进行自然语言编辑。用途边界：**默认不走本工具**——常规图片生成/编辑请用 `image_generate`（自动按场景选模型）；本工具仅在用户**明确指定要 GPT Image 2** 或需要其独有参数时使用。
 params:
 - name: prompt
   label: 编辑描述
@@ -40,10 +40,7 @@ params:
   default: false
   required: false
 task_keywords:
-- 图片编辑
 - 图像编辑
 - gpt image
 - gpt-image
-- 改图
-- 编辑图片
 - 图片修改

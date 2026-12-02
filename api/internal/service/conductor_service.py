@@ -288,18 +288,59 @@ def _build_model_summary(top_k: int = 12) -> list[dict[str, Any]]:
 
     只暴露：model_id + model_name + capabilities + sub_pool + cost_tier + model_type
     不暴露完整 description，避免上下文爆炸。
+
+    ## 按 model_type 分组配额（2026-12-02 修复）
+
+    原实现是「按 tier 升序取全局前 ``top_k`` 个」——实测副作用：
+
+    | 问题 | 实测 |
+    |---|---|
+    | **生成模型被聊天模型挤占** | 26 个活跃模型只看到 12 个，`chat`/`embedding` 占了大半 |
+    | **高 tier 模型永久不可见** | Seedream-5.5（tier=2）、Seedance、Wan2.2（tier=3）从不出现在摘要里 |
+
+    后果：指挥官无法用 ``model_id_hint`` 指定生成模型（它压根不知道有这些模型），
+    生成类任务只能靠工具内部写死的模型——这正是「模型选择在 agent 上面」失效的根因。
+
+    现改为**每个 model_type 各自保留前 N 个**（按 tier 升序、同 tier 按创建时间），
+    保证每种能力都至少露出低成本档；``top_k`` 解释为「每个 model_type 的配额」。
     """
     try:
         from internal.extension.database_extension import db
         from internal.model.model_pool_entity import ModelPoolConfig
 
+        # 按 model_type 分组：只对「会被模型选择决策用到」的类型露出，
+        # embedding / rerank / api_tool / web_search 这类是系统内部资源，
+        # 露给指挥官没有决策价值，只会挤占上下文。
+        visible_types = (
+            "chat", "multimodal",
+            "image_generation", "video_generation", "tts",
+            "ocr", "asr", "digital_human",
+        )
         models = (
             db.session.query(ModelPoolConfig)
-            .filter(ModelPoolConfig.status == "active")
-            .order_by(ModelPoolConfig.tier.asc())
-            .limit(top_k)
+            .filter(
+                ModelPoolConfig.status == "active",
+                ModelPoolConfig.model_type.in_(visible_types),
+            )
+            .order_by(
+                ModelPoolConfig.model_type.asc(),
+                ModelPoolConfig.tier.asc(),
+                ModelPoolConfig.created_at.asc(),
+            )
             .all()
         )
+
+        # 每个 model_type 取前 top_k 个（配额），保证各能力都有代表
+        per_type: dict[str, int] = {}
+        picked: list[ModelPoolConfig] = []
+        for model in models:
+            mtype = str(model.model_type or "chat")
+            used = per_type.get(mtype, 0)
+            if used >= top_k:
+                continue
+            per_type[mtype] = used + 1
+            picked.append(model)
+
         return [
             {
                 "model_id": str(model.id),
@@ -309,7 +350,7 @@ def _build_model_summary(top_k: int = 12) -> list[dict[str, Any]]:
                 "cost_tier": model.tier or "2",
                 "model_type": model.model_type or "chat",
             }
-            for model in models
+            for model in picked
         ]
     except Exception:
         logger.warning("构建模型摘要失败，降级为空列表", exc_info=True)

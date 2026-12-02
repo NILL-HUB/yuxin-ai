@@ -1,6 +1,6 @@
 name: atlascloud_hailuo_2_3_i2v_standard
 label: Hailuo 2.3 图生视频标准
-description: 使用 Atlas Cloud 的 Hailuo 2.3 Standard 以单张参考图生成 1080p 视频，支持 6 秒或 10 秒时长
+description: 使用 Atlas Cloud 的 Hailuo 2.3 Standard 以单张参考图生成 1080p 视频，支持 6 秒或 10 秒时长。用途边界：**默认不走本工具**——常规视频生成请用 `video_generate`（自动按场景选模型）；本工具仅在用户**明确指定要 Hailuo 海螺** 或需要其独有参数时使用。
 params:
 - name: prompt
   label: 视频描述
@@ -42,9 +42,5 @@ params:
   max: 60
   required: false
 task_keywords:
-- 视频生成
-- 图生视频
 - hailuo
 - 海螺
-- 图片转视频
-- 视频

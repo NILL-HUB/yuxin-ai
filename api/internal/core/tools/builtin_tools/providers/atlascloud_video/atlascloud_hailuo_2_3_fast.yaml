@@ -1,6 +1,6 @@
 name: atlascloud_hailuo_2_3_fast
 label: Hailuo 2.3 极速版
-description: 使用 Atlas Cloud 的 Hailuo 2.3 Fast 快速生成 1080p 视频，可选参考图
+description: 使用 Atlas Cloud 的 Hailuo 2.3 Fast 快速生成 1080p 视频，可选参考图。用途边界：**默认不走本工具**——常规视频生成请用 `video_generate`（自动按场景选模型）；本工具仅在用户**明确指定要 Hailuo 海螺** 或需要其独有参数时使用。
 params:
 - name: prompt
   label: 视频描述
@@ -42,10 +42,5 @@ params:
   max: 60
   required: false
 task_keywords:
-- 视频生成
-- 生成视频
 - hailuo
 - 海螺
-- 文生视频
-- 做视频
-- 视频
