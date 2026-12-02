@@ -265,7 +265,7 @@ defineExpose({ refresh: () => load({ force: true }) })
   height: 36px;
   border-radius: 10px;
   border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface-2);
+  background: color-mix(in srgb, var(--aicss-surface-2) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-text);
   padding: 0 12px;
   font: inherit;
@@ -315,7 +315,7 @@ defineExpose({ refresh: () => load({ force: true }) })
   font-size: 9.5px;
   font-weight: 700;
   color: var(--aicss-warning);
-  background: var(--aicss-warning-soft);
+  background: color-mix(in srgb, var(--aicss-warning-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
   padding: 2px 7px;
   border-radius: 999px;
   text-transform: none;
@@ -329,16 +329,16 @@ defineExpose({ refresh: () => load({ force: true }) })
   cursor: pointer;
 }
 .ws-row:hover {
-  background: var(--aicss-surface-2);
+  background: color-mix(in srgb, var(--aicss-surface-2) calc(100% * var(--wv-bg-fill, 1)), transparent);
 }
 .ws-row.is-active {
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
 }
 .ws-ic {
   width: 26px;
   height: 26px;
   border-radius: 8px;
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
   flex: 0 0 auto;
 }
 .ws-ic.is-device {
@@ -400,7 +400,7 @@ defineExpose({ refresh: () => load({ force: true }) })
   height: 30px;
   border-radius: 8px;
   border: 1px solid var(--aicss-accent);
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-text);
   padding: 0 10px;
   font: inherit;
@@ -412,7 +412,7 @@ defineExpose({ refresh: () => load({ force: true }) })
   height: 26px;
   border-radius: 7px;
   border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-text-2);
   cursor: pointer;
   flex: 0 0 auto;

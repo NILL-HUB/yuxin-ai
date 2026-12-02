@@ -1305,7 +1305,7 @@ onUnmounted(() => {
   height: 34px;
   border-radius: 999px;
   border: 1px solid var(--aicss-danger);
-  background: color-mix(in srgb, var(--aicss-danger) 10%, var(--aicss-surface));
+  background: color-mix(in srgb, var(--aicss-danger) 10%, color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent));
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1376,7 +1376,7 @@ onUnmounted(() => {
   border-radius: 14px;
   border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 80%, transparent);
   /* 跟随主题：与胶囊同一层主题薄纱 + 表面色，不再用纯白 */
-  background: color-mix(in srgb, var(--aicss-accent) 10%, var(--aicss-surface));
+  background: color-mix(in srgb, var(--aicss-accent) 10%, color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent));
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--color-white) 55%, transparent),
     inset 0 -8px 14px -12px rgba(0, 0, 0, 0.18);
@@ -1417,7 +1417,7 @@ onUnmounted(() => {
 .wv-voice-pill:hover {
   border-color: var(--aicss-accent);
   /* 温和的主题高亮：accent-soft 在部分主题里接近实心蓝，文字对比不足 */
-  background: color-mix(in srgb, var(--aicss-accent) 16%, var(--aicss-surface));
+  background: color-mix(in srgb, var(--aicss-accent) 16%, color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent));
 }
 .wv-voice-pill-icon {
   font-size: 13px;
@@ -1432,7 +1432,7 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 .wv-icon.is-on {
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-accent-text);
 }
 
@@ -1470,13 +1470,13 @@ onUnmounted(() => {
 .wv-pin:hover {
   opacity: 1;
   color: var(--aicss-text);
-  background: color-mix(in srgb, var(--aicss-accent) 10%, var(--aicss-surface));
+  background: color-mix(in srgb, var(--aicss-accent) 10%, color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent));
 }
 .wv-pin.is-on {
   opacity: 1;
   color: var(--aicss-accent-text);
   border-color: color-mix(in srgb, var(--aicss-accent) 46%, transparent);
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
 }
 .wv-status-dot.is-live {
   background: var(--aicss-danger);
@@ -1520,7 +1520,7 @@ onUnmounted(() => {
   text-align: left;
 }
 .wv-peek-row:hover {
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
 }
 .wv-peek-dot {
   flex: 0 0 auto;
@@ -1577,7 +1577,7 @@ onUnmounted(() => {
   padding: 10px 12px 12px;
   border-radius: 16px;
   border: 1px solid var(--aicss-border-strong);
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
 }
 .wv-live-head {
   display: flex;
@@ -1663,7 +1663,7 @@ onUnmounted(() => {
   overflow: hidden;
   display: grid;
   place-items: center;
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-accent-text);
   font-size: 12px;
   font-weight: 800;
@@ -1802,7 +1802,7 @@ onUnmounted(() => {
   margin: 10px 12px 0;
   padding: 4px;
   border-radius: 999px;
-  background: var(--aicss-surface-2);
+  background: color-mix(in srgb, var(--aicss-surface-2) calc(100% * var(--wv-bg-fill, 1)), transparent);
 }
 .wv-tab {
   flex: 1;
@@ -1821,7 +1821,7 @@ onUnmounted(() => {
   cursor: pointer;
 }
 .wv-tab.on {
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-accent-text);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.07);
 }
@@ -1862,7 +1862,7 @@ onUnmounted(() => {
 .wv-choose {
   width: 100%;
   border-radius: 18px;
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   border: 1px solid var(--aicss-border);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.4);
   padding: 18px;
@@ -1887,19 +1887,19 @@ onUnmounted(() => {
   padding: 12px;
   border-radius: 13px;
   border: 1.5px solid var(--aicss-border);
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   text-align: left;
   cursor: pointer;
 }
 .wv-option.is-on {
   border-color: var(--aicss-accent);
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
 }
 .wv-option-ic {
   width: 36px;
   height: 36px;
   border-radius: 11px;
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   display: grid;
   place-items: center;
   color: var(--aicss-accent-text);
@@ -1945,7 +1945,7 @@ onUnmounted(() => {
 .wv-coach {
   width: 100%;
   border-radius: 16px;
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   border: 1px solid var(--aicss-border);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.4);
   padding: 16px 18px;
@@ -2006,5 +2006,35 @@ onUnmounted(() => {
 .wv-btn.main {
   background: var(--aicss-accent);
   color: var(--color-white);
+}
+
+/* ---------------- 背景填充联动（--wv-bg-fill） ----------------
+ *
+ * 「我的→外观」把背景填充调低时，壳内控件（输入框、附件的实色底）
+ * 若保持完全不透明，就会像一块块不透明色贴在一块玻璃上，观感杂乱
+ * （2026-12-03 用户反馈：「有些按钮和输入框之类的没有处理干净」）。
+ *
+ * 这里统一让**容器类填充**跟随滑条；**语义色不跟随**——
+ * accent（主按钮）、danger/warning/success（状态点、危险操作）保持原色，
+ * 它们是"信号"不是"填充"，淡化会让用户分不清状态。
+ *
+ * ChatComposer 是共用组件（Web/移动/管理端都用），不在它内部改，
+ * 而是由这里用 :deep 覆盖，避免污染其他端。
+ */
+:deep(.chat-composer__shell) {
+  background: color-mix(
+    in srgb,
+    var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)),
+    transparent
+  );
+}
+
+/* 输入区的附件缩略图底也跟随（否则背景透明后它们变成一排实心块） */
+:deep(.chat-composer__attachment) {
+  background: color-mix(
+    in srgb,
+    var(--aicss-surface-2) calc(100% * var(--wv-bg-fill, 1)),
+    transparent
+  );
 }
 </style>

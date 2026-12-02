@@ -232,7 +232,7 @@ onMounted(() => {
   height: 28px;
   border-radius: 9px;
   border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-text-2);
   font: inherit;
   font-size: 14px;
@@ -277,7 +277,7 @@ onMounted(() => {
 .wd-card {
   border: 1px solid var(--aicss-border-strong);
   border-radius: 14px;
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   padding: 12px;
 }
 .wd-main {
@@ -301,7 +301,7 @@ onMounted(() => {
   height: 32px;
   border-radius: 9px;
   border: 1px solid var(--aicss-border-strong);
-  background: var(--aicss-surface-2);
+  background: color-mix(in srgb, var(--aicss-surface-2) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-text);
   padding: 0 10px;
   font: inherit;

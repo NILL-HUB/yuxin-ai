@@ -353,7 +353,7 @@ onUnmounted(() => {
   max-width: 380px;
   border-radius: 18px;
   border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.12);
   padding: 20px;
 }
@@ -384,7 +384,7 @@ onUnmounted(() => {
   height: 40px;
   border-radius: 11px;
   border: 1px solid var(--aicss-border-strong);
-  background: var(--aicss-surface-2);
+  background: color-mix(in srgb, var(--aicss-surface-2) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-text);
   padding: 0 12px;
   font: inherit;
@@ -429,7 +429,7 @@ onUnmounted(() => {
   margin-top: 16px;
 }
 .wlg-btn.ghost {
-  background: var(--aicss-surface-2);
+  background: color-mix(in srgb, var(--aicss-surface-2) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-text-2);
   border: 1px solid var(--aicss-border-strong);
 }
@@ -437,7 +437,7 @@ onUnmounted(() => {
   margin-top: 14px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
   font-size: 11.5px;
   line-height: 1.6;
   color: var(--aicss-text-2);

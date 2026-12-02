@@ -255,7 +255,7 @@ onMounted(() => void load({ force: true }))
   gap: 11px;
   padding: 12px;
   border-radius: 14px;
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
   border: 1px solid var(--aicss-border);
 }
 .wm-ava {
@@ -298,7 +298,7 @@ onMounted(() => void load({ force: true }))
 .wm-card2 {
   border: 1px solid var(--aicss-border);
   border-radius: 14px;
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   overflow: hidden;
 }
 .wm-row {
@@ -348,7 +348,7 @@ onMounted(() => void load({ force: true }))
   padding: 0 12px;
   border-radius: 999px;
   border: 1px solid var(--aicss-border-strong);
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-text-2);
   font: inherit;
   font-size: 11px;
@@ -357,14 +357,14 @@ onMounted(() => void load({ force: true }))
 }
 .wm-chip.on {
   border-color: var(--aicss-accent);
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-accent-text);
 }
 .wm-full {
   width: 100%;
   border: 1px solid var(--aicss-border);
   border-radius: 12px;
-  background: var(--aicss-surface-2);
+  background: color-mix(in srgb, var(--aicss-surface-2) calc(100% * var(--wv-bg-fill, 1)), transparent);
   padding: 11px 12px;
   text-align: left;
   cursor: pointer;

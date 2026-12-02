@@ -518,7 +518,7 @@ onUnmounted(() => {
   padding: 12px;
   border-radius: 14px;
   border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -536,7 +536,7 @@ onUnmounted(() => {
   padding: 9px 10px;
   border-radius: 10px;
   border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface-2);
+  background: color-mix(in srgb, var(--aicss-surface-2) calc(100% * var(--wv-bg-fill, 1)), transparent);
   text-align: left;
   cursor: pointer;
   font: inherit;
@@ -622,12 +622,12 @@ onUnmounted(() => {
   padding: 3px 9px;
   border-radius: 999px;
   color: var(--aicss-text-2);
-  background: var(--aicss-surface-2);
+  background: color-mix(in srgb, var(--aicss-surface-2) calc(100% * var(--wv-bg-fill, 1)), transparent);
   border: 1px solid var(--aicss-border);
 }
 .wc-chip.brand {
   color: var(--aicss-accent-text);
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
   border-color: transparent;
 }
 .wc-meta-hint {

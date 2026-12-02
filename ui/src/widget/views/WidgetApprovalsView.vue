@@ -205,7 +205,7 @@ onMounted(() => void load({ force: true }))
   height: 32px;
   border-radius: 999px;
   border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
   color: var(--aicss-muted);
   font: inherit;
   font-size: 11.5px;
@@ -217,7 +217,7 @@ onMounted(() => void load({ force: true }))
   gap: 5px;
 }
 .wa-seg-item.on {
-  background: var(--aicss-accent-soft);
+  background: color-mix(in srgb, var(--aicss-accent-soft) calc(100% * var(--wv-bg-fill, 1)), transparent);
   border-color: transparent;
   color: var(--aicss-accent-text);
 }
@@ -246,7 +246,7 @@ onMounted(() => void load({ force: true }))
   border: 1px solid var(--aicss-border-strong);
   border-radius: 14px;
   padding: 12px;
-  background: var(--aicss-surface);
+  background: color-mix(in srgb, var(--aicss-surface) calc(100% * var(--wv-bg-fill, 1)), transparent);
 }
 .wa-title {
   font-size: 12.5px;
