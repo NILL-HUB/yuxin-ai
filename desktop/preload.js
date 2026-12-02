@@ -66,6 +66,8 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
   setWidgetExpanded: (expanded) => ipcRenderer.invoke('widget:set-expanded', expanded),
   /** 组件窗口置顶开关（右下角铆钉）；返回主进程落定后的状态。 */
   setWidgetPinned: (pinned) => ipcRenderer.invoke('widget:set-pinned', pinned),
+  /** 面板透明度（0.15–1，1=不透明）；返回主进程钳位后的落定值。 */
+  setWidgetOpacity: (opacity) => ipcRenderer.invoke('widget:set-opacity', opacity),
   /** 收起态状态栏悬停时临时加高窗口（0=恢复胶囊高度）。 */
   setWidgetStatusPeek: (height) => ipcRenderer.invoke('widget:set-status-peek', height),
   openInFullPanel: (target) => ipcRenderer.invoke('widget:open-in-full', target),

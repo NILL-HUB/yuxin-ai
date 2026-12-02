@@ -13,7 +13,7 @@
         <div class="wm-section-title">{{ t('widget.mine.appearance') }}</div>
         <div class="wm-card2">
           <div class="wm-row">
-            <span class="wm-row-label">色系</span>
+            <span class="wm-row-label">{{ t('widget.mine.themeScheme') }}</span>
             <div class="wm-chips">
               <button
                 v-for="scheme in THEME_SCHEMES"
@@ -28,7 +28,7 @@
             </div>
           </div>
           <div class="wm-row">
-            <span class="wm-row-label">明暗</span>
+            <span class="wm-row-label">{{ t('widget.mine.themeMode') }}</span>
             <div class="wm-chips">
               <button type="button" class="wm-chip" :class="{ on: !currentDark }" @click="pickDark(false)">
                 {{ t('settings.appearance.modes.light') }}
@@ -38,6 +38,27 @@
               </button>
             </div>
           </div>
+          <!--
+            面板透明度（2026-12-03）：从"看得见背后桌面"的玻璃态到完全不透明。
+            只在桌面客户端有点义（Web 没有组件形态），由宿主通过 opacityAdjustable 控制显隐。
+          -->
+          <template v-if="opacityAdjustable">
+            <div class="wm-row">
+              <span class="wm-row-label">{{ t('widget.mine.panelOpacity') }}</span>
+              <span class="wm-row-value">{{ Math.round(panelOpacity * 100) }}%</span>
+            </div>
+            <div class="wm-opacity">
+              <a-slider
+                :model-value="panelOpacity"
+                :min="0.15"
+                :max="1"
+                :step="0.05"
+                :show-tooltip="false"
+                @change="(value: number | [number, number]) => emit('opacityChange', Number(value))"
+              />
+              <p class="wm-opacity-hint">{{ t('widget.mine.panelOpacityHint') }}</p>
+            </div>
+          </template>
         </div>
       </div>
 
@@ -89,18 +110,33 @@ import { getCurrentUser } from '@/shared/services/account'
 import { logout } from '@/shared/services/auth'
 import { THEME_SCHEMES, THEME_OPTIONS, getThemeOption, useTheme } from '@/shared/theme'
 
-const props = withDefaults(defineProps<{ visible?: boolean }>(), { visible: true })
+const props = withDefaults(
+  defineProps<{
+    visible?: boolean
+    /** 是否显示「面板透明度」滑条（仅桌面客户端有组件形态，Web 端隐藏） */
+    opacityAdjustable?: boolean
+    /** 当前面板透明度（0.15–1，1=不透明） */
+    panelOpacity?: number
+  }>(),
+  { visible: true, opacityAdjustable: false, panelOpacity: 1 },
+)
 const emit = defineEmits<{
   (event: 'replay'): void
   (event: 'fullPanel'): void
   (event: 'devices'): void
   (event: 'loggedOut'): void
+  /** 面板透明度变化（0.15–1）；由宿主组件落盘到主进程 */
+  (event: 'opacityChange', value: number): void
 }>()
 
 const { t } = useI18n()
 const accountStore = useAccountStore()
 const credentialStore = useCredentialStore()
 const { themeId, setTheme } = useTheme()
+
+/** 模板里直接用的两个 props（避免每处都写 props.xxx） */
+const opacityAdjustable = computed(() => props.opacityAdjustable === true)
+const panelOpacity = computed(() => Number(props.panelOpacity ?? 1))
 
 const membershipLabel = ref('')
 const creditsLabel = ref('')
@@ -364,6 +400,18 @@ onMounted(() => void load({ force: true }))
   margin: 0;
   text-align: center;
   font-size: 10px;
+  color: var(--aicss-subtle);
+}
+
+/* 面板透明度滑条：与上面的“色系/明暗”行保持同一内边距节奏 */
+.wm-opacity {
+  padding: 2px 12px 10px;
+}
+
+.wm-opacity-hint {
+  margin: 2px 0 0;
+  font-size: 10px;
+  line-height: 1.4;
   color: var(--aicss-subtle);
 }
 </style>

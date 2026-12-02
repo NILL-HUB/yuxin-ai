@@ -120,6 +120,11 @@ export default {
     membership: 'Membership & credits',
     devices: 'Devices',
     appearance: 'Appearance',
+    themeScheme: 'Color',
+    themeMode: 'Light/Dark',
+    panelOpacity: 'Panel opacity',
+    panelOpacityHint:
+      'Lower is more transparent so the desktop shows through; the minimum still keeps an outline so you can find the widget again.',
     tutorial: 'Replay onboarding',
     fullPanel: 'Knowledge base / apps / workflows / bulk chat management',
     fullPanelAction: 'Open full panel',

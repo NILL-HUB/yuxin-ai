@@ -1,5 +1,19 @@
 <template>
-  <div class="wv-root" :class="{ 'is-expanded': expanded }">
+  <!--
+    面板透明度（「我的→外观」滑条）：作用于整个组件（展开态面板 + 收起态胶囊）。
+
+    为什么收起态也跟随（2026-12-03 用户反馈）：透明度是用户对**整个组件**的观感设置，
+    只在展开态生效会让"拖了滑条、收起来又变回不透明"显得没生效。安全性由下限保证：
+    主进程 sanitizeWidgetOpacity 钳在 0.15，胶囊轮廓始终可辨；真拖到看不见也能从
+    托盘「显示组件」找回。
+
+    用内联 style 而非 class：值来自用户连续调节，无法穷举成 class。
+  -->
+  <div
+    class="wv-root"
+    :class="{ 'is-expanded': expanded }"
+    :style="{ opacity: String(panelOpacity) }"
+  >
     <!-- 头部：收起=胶囊（任务状态栏 + 语音），展开=面板顶栏（主题色，切换零跳变） -->
     <div class="wv-head" style="-webkit-app-region: drag">
       <!-- 账号头像：收起态悬停浮出账号卡（窗口由主进程临时加高，鼠标事件必须出 drag 区） -->
@@ -286,10 +300,13 @@
             v-if="visited.mine"
             v-show="activeTab === 'mine' && mineView === 'root'"
             :visible="activeTab === 'mine' && mineView === 'root'"
+            :opacity-adjustable="isDesktopAppModeAvailable()"
+            :panel-opacity="panelOpacity"
             @replay="startTutorial"
             @full-panel="openFull"
             @devices="openDevices"
             @logged-out="onLoggedOut"
+            @opacity-change="setPanelOpacity"
           />
           <!-- 设备管理在组件内闭环：不回落完整面板 -->
           <WidgetDevicesView
@@ -393,6 +410,10 @@ import WidgetChatView from './views/WidgetChatView.vue'
 import WidgetSessionsView from './views/WidgetSessionsView.vue'
 import WidgetApprovalsView from './views/WidgetApprovalsView.vue'
 import WidgetMineView from './views/WidgetMineView.vue'
+import {
+  readLastWidgetConversation,
+  rememberWidgetConversation,
+} from './widget-session-memory'
 import WidgetDevicesView from './views/WidgetDevicesView.vue'
 import WidgetLoginView from './views/WidgetLoginView.vue'
 import { useWidgetProfile } from './use-widget-profile'
@@ -405,6 +426,12 @@ const bridge = getDesktopAppModeBridge()
 const expanded = ref(false)
 // 置顶铆钉：默认选中（与主进程 app-mode.json 的缺省一致）；主进程是唯一权威
 const pinned = ref(true)
+/**
+ * 面板透明度（1=不透明，越小越透）。主进程落盘、唯一权威。
+ * 只作用于**展开态面板**，收起态胶囊保持不透明——胶囊是"窗口还在"的唯一视觉锚点，
+ * 让它半透明会让用户以为组件消失了（组件没有任务栏图标可找回）。
+ */
+const panelOpacity = ref(1)
 const loggedIn = ref(Boolean(getStoredCredential()))
 const activeTab = ref<TabKey>('chat')
 const mineView = ref<'root' | 'devices'>('root')
@@ -559,6 +586,27 @@ const statusLabelOf = (status: string) => {
   const key = `taskDock.status.${status}`
   const label = t(key)
   return label === key ? t('taskDock.status.running') : label
+}
+
+/**
+ * 面板透明度（「我的→外观」滑条）：0.15–1，1=不透明。
+ *
+ * 本地先行 + 主进程落定回写：滑条拖动时立刻生效（不等 IPC 往返），
+ * 主进程返回钳位后的值再校正（例如用户拖到 0，会被钳到 0.15）。
+ * 桥接缺失（Web 端）时滑条不渲染，所以这里不需要额外兜底分支。
+ */
+const setPanelOpacity = (value: number) => {
+  const next = Math.min(1, Math.max(0.15, Math.round(value * 100) / 100))
+  panelOpacity.value = next
+  const apply = bridge?.setWidgetOpacity
+  if (!apply) return
+  void Promise.resolve(apply(next))
+    .then((result) => {
+      if (typeof result === 'number') panelOpacity.value = result
+    })
+    .catch(() => {
+      /* 主进程失败保留本地值：下次交互会再试 */
+    })
 }
 
 /** 会话默认名/哨兵统一走全端归一（真实标题 > 首条消息 > 「新对话」）。 */
@@ -747,6 +795,7 @@ const openSessionFromPeek = async (session: AccountRunningSession) => {
   switchTab('chat')
   await chatView.value?.openConversation(target)
   currentConversationId.value = target
+  rememberWidgetConversation(target)
 }
 
 /** 语音转写结果直接交给对话发送（收起态没有输入框可回填）。 */
@@ -841,6 +890,8 @@ const switchTab = (key: TabKey) => {
 
 const onChatSent = (conversationId: string) => {
   currentConversationId.value = conversationId
+  // 新会话建好后立刻记住：应用重启/渲染进程重载后能直接回到这个会话
+  rememberWidgetConversation(conversationId)
   // 新会话/新消息发出后**立刻**刷新运行任务与会话列表：
   // - 状态栏「工作中」原依赖轮询（收起 5s / 展开 15s），实测用户等 10 秒才看到；
   // - 会话列表在懒挂载（v-if）时尚未存在，refresh 会落空，切过去时要再拉一次。
@@ -852,12 +903,15 @@ const onChatSent = (conversationId: string) => {
 const openConversation = async (item: { id: string }) => {
   await chatView.value?.openConversation(item.id)
   currentConversationId.value = item.id
+  rememberWidgetConversation(item.id)
   switchTab('chat')
 }
 
 const startNewChat = () => {
   chatView.value?.startNew()
   currentConversationId.value = ''
+  // 用户主动新建 = 放弃上次那个会话，清掉记忆（否则下次打开又跳回去）
+  rememberWidgetConversation('')
   switchTab('chat')
 }
 
@@ -956,6 +1010,8 @@ const bootstrap = async () => {
   if (!state) return
   // 置顶状态以主进程为准（缺省视为选中，与「默认置顶」一致）
   pinned.value = state.pinned !== false
+  // 面板透明度同理：主进程落盘值，缺省 1（不透明）
+  if (typeof state.opacity === 'number') panelOpacity.value = state.opacity
   if (!state.chosen) {
     choosing.value = true
     return
@@ -1004,6 +1060,7 @@ onMounted(() => {
   offMode = bridge?.onAppModeChanged?.((payload) => {
     // 置顶状态与形态无关：主进程落定后同步铆钉（托盘/其它窗口改也一致）
     pinned.value = payload.pinned !== false
+    if (typeof payload.opacity === 'number') panelOpacity.value = payload.opacity
     if (payload.mode === 'widget') {
       void refreshPending()
       // 展开态以主进程为唯一权威（切回组件默认收起；手动展开/收起也会广播）
@@ -1015,6 +1072,38 @@ onMounted(() => {
     // 主窗口才会消费导航；组件窗口仅保持数据新鲜
     void refreshPending()
   }) || null
+
+  // 恢复上次打开的会话（2026-12-03）：应用重启 / 渲染进程重载后，
+  // 组件不该回到空白对话——用户上次正在看的会话直接接上，进度也会随之
+  // 由 use-widget-chat.resumeActiveRun 接管。
+  //
+  // 时机：挂载时登录态可能还没就绪（bootstrap 异步），所以这里**不判断一次**，
+  // 而是交给下面的 watch(loggedIn) 在登录态到位后恢复；已登录则立即恢复。
+  restoreLastConversation()
+})
+
+/**
+ * 恢复上次会话（只做一次）。
+ *
+ * 用 `restoredLastConversation` 而不是「每次都恢复」：用户在本进程内主动
+ * 新建/切换会话后，不该被重复拉回旧会话。
+ */
+let restoredLastConversation = false
+const restoreLastConversation = () => {
+  if (restoredLastConversation) return
+  const lastConversation = readLastWidgetConversation()
+  if (!lastConversation || !loggedIn.value) return
+  restoredLastConversation = true
+  void nextTick().then(async () => {
+    switchTab('chat')
+    await chatView.value?.openConversation(lastConversation)
+    currentConversationId.value = lastConversation
+  })
+}
+
+// 登录态就绪（bootstrap 完成 / 用户就地登录成功）后补一次恢复
+watch(loggedIn, (value) => {
+  if (value) restoreLastConversation()
 })
 
 onUnmounted(() => {
