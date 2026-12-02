@@ -197,6 +197,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # 避免把"未指定"误判为显式值、造成重复/多余参数注入。
     parser.add_argument("--host", default=None, help="监听地址（默认取各 worker 环境变量/常量）")
     parser.add_argument("--port", type=int, default=None, help="监听端口（默认取各 worker 环境变量/常量）")
+    # 按需提权（2026-12-03）：由父 worker 经 ShellExecuteW("runas") 拉起单次模式。
+    # **必须在这里声明并透传** —— 否则打包后的 exe 收到参数会以「unrecognized
+    # arguments」退出（argparse 默认行为），提权链路静默失效。
+    # 注意：不能依赖环境变量，`runas` 经 UAC 代理会重置子进程环境（实测）。
+    parser.add_argument(
+        "--elevated-once", action="store_true",
+        help="单次提权模式：执行 --elevated-payload 指定的一个 purpose 后退出",
+    )
+    parser.add_argument("--elevated-payload", default="", help="base64(JSON{purpose,payload})")
+    parser.add_argument("--elevated-result", default="", help="结果 JSON 写入路径")
     return parser.parse_args(argv)
 
 
@@ -223,6 +233,13 @@ def main(argv: list[str] | None = None) -> int:
             worker_argv += ["--host", args.host]
         if args.port:
             worker_argv += ["--port", str(args.port)]
+    # 提权三参数：仅 os 服务支持，且必须原样透传（打包后由 exe 直接接收）
+    if args.elevated_once and args.service == "os":
+        worker_argv.append("--elevated-once")
+        if args.elevated_payload:
+            worker_argv += ["--elevated-payload", args.elevated_payload]
+        if args.elevated_result:
+            worker_argv += ["--elevated-result", args.elevated_result]
     # 替换 sys.argv 后调用 worker main，使 worker 内 argparse 解析到正确参数
     module = importlib.import_module(module_name)
     entry = getattr(module, entry_name)
