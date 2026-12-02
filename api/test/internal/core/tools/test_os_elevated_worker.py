@@ -139,3 +139,38 @@ class TestRunElevatedChildValidation:
         result = worker._run_elevated_child(purpose="/defrag", payload={})
         assert result["status"] == "unsupported"
         assert result["error"] == "不支持"
+
+
+class TestDriveNormalization:
+    """盘符容错（2026-12-03 真机实测发现）：模型常传 `C` 而不是 `C:`。
+
+    旧实现只接受严格 `C:` 并回一句「drive 形如 C:」——模型无法自行纠正，
+    用户看到的是「这个功能一直失败」。这里锁住宽松归一。
+    """
+
+    @pytest.mark.parametrize(
+        "raw", ["C", "c:", "C:" + chr(92), "C:/", "D", "d:"]
+    )
+    def test_lenient_normalization(self, raw):
+        from scripts.os_disk_defrag import _validate_drive
+
+        result = _validate_drive(raw)
+        assert result["ok"] is True, f"{raw!r} 应被归一而非报错"
+        assert result["drive"].endswith(":")
+        assert len(result["drive"]) == 2
+
+    def test_path_is_rejected_with_actionable_hint(self):
+        """传路径而不是盘符时要给可读提示（告诉该怎么改），不是 `drive 形如 C:`。"""
+        from scripts.os_disk_defrag import _validate_drive
+
+        result = _validate_drive("C:" + chr(92) + "Windows")
+        assert result["ok"] is False
+        assert "无法识别盘符" in result["error"]
+        assert "不要传路径" in result["error"]
+
+    def test_empty_defaults_to_system_drive(self):
+        from scripts.os_disk_defrag import _validate_drive
+
+        result = _validate_drive("")
+        assert result["ok"] is True
+        assert result["drive"].endswith(":")

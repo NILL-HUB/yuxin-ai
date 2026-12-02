@@ -4065,22 +4065,25 @@ def _run_elevated_child(
     encoded = base64.b64encode(envelope.encode("utf-8")).decode("ascii")
 
     cmd_prefix = _worker_exe_command()
-    params = " ".join(f'"{part}"' for part in cmd_prefix[1:])
 
-    # 结果文件必须在拉起前确定并注入子进程环境
+    # 载荷与结果文件**必须走命令行参数**，不能靠环境变量。
+    # 2026-12-03 实测：ShellExecuteW("runas") 经 UAC 代理进程重启子进程，
+    # 调用方对 os.environ 的修改**不会被继承**——子进程读到空载荷，报
+    # 「缺少提权载荷」后立即退出，父进程只能等到超时。
     result_file = Path(tempfile.gettempdir()) / f"yujianwo-elevated-{uuid.uuid4().hex}.json"
+    params = " ".join(
+        [f'"{part}"' for part in cmd_prefix[1:]]
+        + [f'--elevated-payload "{encoded}"', f'--elevated-result "{result_file}"']
+    )
 
-    os.environ[ELEVATED_PAYLOAD_ENV] = encoded
-    os.environ[ELEVATED_RESULT_ENV] = str(result_file)
     try:
         rc = int(
             ctypes.windll.shell32.ShellExecuteW(
                 None, "runas", cmd_prefix[0], params, None, 0  # SW_HIDE
             )
         )
-    finally:
-        os.environ.pop(ELEVATED_PAYLOAD_ENV, None)
-        os.environ.pop(ELEVATED_RESULT_ENV, None)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "status": "failed", "error": f"拉起管理员进程异常：{exc}"}
 
     # ShellExecuteW 返回 >32 才是成功；<=32 是错误码（5 = 用户在 UAC 点了「否」）
     if rc <= 32:
@@ -4151,7 +4154,7 @@ def _execute_one_purpose(purpose: str, payload: dict[str, Any]) -> dict[str, Any
     return handler(payload)
 
 
-def _run_elevated_once() -> int:
+def _run_elevated_once(payload_arg: str = "", result_arg: str = "") -> int:
     """`--elevated-once` 入口：执行一个 purpose 后退出（不监听端口、不常驻）。
 
     子进程以管理员身份运行，因此这里**不做**额外的权限判断（父进程已校验白名单），
@@ -4161,9 +4164,12 @@ def _run_elevated_once() -> int:
     import base64 as _b64
     import sys
 
-    raw = os.environ.get(ELEVATED_PAYLOAD_ENV, "").strip()
+    # 载荷优先取命令行参数（可靠），环境变量仅作向后兼容/手工调试兜底。
+    # 为什么不用环境变量：ShellExecuteW("runas") 经 UAC 代理会重置子进程环境，
+    # 父进程对 os.environ 的修改传不进去（2026-12-03 实测：「缺少提权载荷」）。
+    raw = str(payload_arg or "").strip() or os.environ.get(ELEVATED_PAYLOAD_ENV, "").strip()
     if not raw:
-        print("缺少提权载荷（OS_AUTOMATION_ELEVATED_PAYLOAD）", file=sys.stderr)
+        print("缺少提权载荷（--elevated-payload）", file=sys.stderr)
         return 2
     try:
         envelope = json.loads(_b64.b64decode(raw).decode("utf-8"))
@@ -4184,7 +4190,7 @@ def _run_elevated_once() -> int:
         result = {"ok": False, "error": str(exc)}
 
     # 结果写父进程指定的文件；缺失则退回 stdout（便于手工排障）
-    result_path = os.environ.get(ELEVATED_RESULT_ENV, "").strip()
+    result_path = str(result_arg or "").strip() or os.environ.get(ELEVATED_RESULT_ENV, "").strip()
     body = json.dumps(result, ensure_ascii=False, default=str)
     if result_path:
         try:
@@ -4382,12 +4388,18 @@ def main() -> int:
     parser.add_argument(
         "--elevated-once",
         action="store_true",
-        help="单次提权模式：读取 OS_AUTOMATION_ELEVATED_PAYLOAD 执行一个 purpose 后退出",
+        help="单次提权模式：执行 --elevated-payload 指定的一个 purpose 后退出",
     )
+    # 载荷与结果路径走命令行：ShellExecuteW("runas") 不继承父进程环境变量
+    parser.add_argument("--elevated-payload", default="", help="base64(JSON{purpose,payload})")
+    parser.add_argument("--elevated-result", default="", help="结果 JSON 写入路径")
     args = parser.parse_args()
 
     if args.elevated_once:
-        return _run_elevated_once()
+        return _run_elevated_once(
+            payload_arg=str(args.elevated_payload or ""),
+            result_arg=str(args.elevated_result or ""),
+        )
 
     if not _env("OS_AUTOMATION_TOKEN"):
         print("OS_AUTOMATION_TOKEN 未配置，拒绝启动", file=__import__("sys").stderr)

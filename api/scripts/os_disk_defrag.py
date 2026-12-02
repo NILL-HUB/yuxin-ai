@@ -179,9 +179,31 @@ def list_volumes() -> dict[str, Any]:
 
 
 def _validate_drive(drive: str) -> dict[str, Any]:
-    drive = (drive or os.environ.get("SystemDrive", "C:")).strip().upper().rstrip("\\")
-    if not re.fullmatch(r"[A-Za-z]:", drive):
-        return {"ok": False, "error": "drive 形如 C:"}
+    """归一盘符并校验是固定本地盘。
+
+    **容错（2026-12-03 实测）**：模型/用户常传 `C`、`c:`、`C:\\`、`C:/`，
+    旧实现只接受严格 `C:` 并回一句 `drive 形如 C:` —— 模型无法自行纠正，
+    表现为「工具一直失败」。这里统一宽松归一，只在真正无法识别时报错。
+    """
+    raw = str(drive or "").strip()
+    # 宽松归一：C / c: / C:\ / C:/ / D: => C: / D:
+    normalized = raw.replace("/", "\\").rstrip("\\").strip().upper()
+    if len(normalized) == 1 and normalized.isalpha():
+        normalized = normalized + ":"
+    if not normalized:
+        normalized = os.environ.get("SystemDrive", "C:").strip().upper()
+        if not normalized.endswith(":"):
+            normalized = normalized.rstrip("\\") + ":"
+
+    if not re.fullmatch(r"[A-Za-z]:", normalized):
+        return {
+            "ok": False,
+            "error": (
+                f"无法识别盘符 {raw!r}。请传盘符本身（如 C: 或 C），"
+                "不要传路径（如 C:\\Windows）"
+            ),
+        }
+    drive = normalized
     if _is_windows() and _drive_type(drive + "\\") != 3:
         return {"ok": False, "error": f"{drive} 不是固定本地盘（不支持网络盘/光驱/可移动盘）"}
     if not _is_windows() and drive != "/":
