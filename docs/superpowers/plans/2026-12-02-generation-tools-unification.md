@@ -1,6 +1,16 @@
 # 生成类工具统一重构（通用工具 + 动态 schema）
 
-**状态：阶段 1–3 已完成（2026-12-02）｜方案 C**
+**状态：阶段 1–2 已完成（2026-12-02）｜方案 C｜视频异步化已落地**
+
+## 视频侧落地补充（2026-12-02 晚）
+
+| 事项 | 落地 |
+|---|---|
+| `video_generate` 执行模型 | **异步两段式**：工具只提交（秒级）→ `ai_video_job` 落库 → beat 每分钟轮询推进 → 成功下载入库并回填对话。同步等待必然被 120s 内联超时打断（视频要几分钟）。 |
+| 多通道支持 | `internal/service/video_job_channel.py`：`ark`（方舟 `contents/generations/tasks`）/ `siliconflow`（`video/submit`）走 HTTP；`bailian` 保持 CLI。**作业表与轮询器唯一**（`ai_video_job` + `poll_ai_video_jobs`）。 |
+| 新增提交任务 | `submit_video_job_task`（`bailian_video_tasks` 内，按 channel 分派，复用 acks_late + 同消息幂等 + outbox） |
+| 方舟 Seedance 2.5 | 模型池已注册 `doubao-seedance-2-5-260628`（售价 ¥3.02/秒、成本 1.51）与 `doubao-seedance-2-5-flash-261115`（¥1.98 / 0.99），覆盖 `text_to_video` / `image_to_video` / `video_reference`。**待方舟控制台开通**（否则 `ModelNotOpen`）。 |
+| 修掉的断链 | ① 工具用 `Tool(...)` 构造 → `invoke({...})` 抛 `Too many arguments`（`image_generate` 与 `video_generate` 双双不可用），改 `StructuredTool.from_function`；② 上下文从 `_run(**inner)` 取 `account_id` 恒为空（工厂期注入才有效），产物落不到用户文件中心；③ `neutral_asset_source` 未清洗路径分隔符 → 文件中心记录建不出来（`id` 为空）；④ `_decimal` 丢了 `@staticmethod` → admin 创建模型报 `conversion from NoneType`。 |
 
 ## 最终采用方案（用户 2026-12-02 决策）
 
@@ -10,8 +20,9 @@
 |---|---|
 | 通用工具（默认入口） | `image_generate` / `video_generate`（`audio_generate` 待建） |
 | 专用工具（模型选择性使用） | 15 个 AtlasCloud 工具**保留**，但移除重叠关键词 + 描述标注用途边界 |
-| 方言适配 | `generation/dialects.py` 单一权威（openai/ark/siliconflow/atlascloud/stability） |
+| 方言适配 | `generation/dialects.py` 单一权威（openai/ark/siliconflow/atlascloud/stability + 视频异步状态机） |
 | 场景路由 | `generation/scene_router.py`（复用模型池 `scene:*` 标签） |
+| 视频作业通道 | `internal/service/video_job_channel.py`（HTTP 通道提交/查询/下载分派） |
 | 模型可见性 | 修 `_build_model_summary`：按 model_type 分组配额（12 → 19 个可见） |
 
 ## 用户需求（原话）

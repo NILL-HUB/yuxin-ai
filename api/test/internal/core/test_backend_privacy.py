@@ -82,6 +82,24 @@ def test_asset_source_names_are_neutralized():
     assert neutral_asset_source("video-draft", "video") == "video-draft"
 
 
+def test_neutral_asset_source_strips_path_separators():
+    """带层级的来源串必须归一成安全文件名片段（2026-12-02 实测缺陷）。
+
+    通用生成工具传的 source 形如 ``image_generate/text_to_image``；直接拼进
+    文件名会被文件中心 `_validate_name` 判成「名称不能包含路径分隔符」——
+    产物对象已上传、但文件中心记录建不出来，用户在自己的「产物」目录看不到。
+    """
+    assert neutral_asset_source("image_generate/text_to_image", "image") == (
+        "image_generate-text_to_image"
+    )
+    assert neutral_asset_source("video_generate\\image_to_video", "video") == (
+        "video_generate-image_to_video"
+    )
+    for raw in ("image_generate/text_to_image", "a b/c", "x:y|z"):
+        cleaned = neutral_asset_source(raw, "image")
+        assert not any(ch in cleaned for ch in "/\\|:"), cleaned
+
+
 def test_historical_progress_payload_is_sanitized_on_read():
     payload = sanitize_progress_payload({
         "progress": {

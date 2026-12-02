@@ -20,6 +20,14 @@ params:
     label: 透明背景
   - value: text_render
     label: 图内清晰中文文字（海报字）
+- name: prompt
+  label: 画面描述
+  type: string
+  required: true
+- name: image_urls
+  label: 参考图地址
+  type: string
+  required: false
 - name: size
   label: 输出尺寸
   type: string

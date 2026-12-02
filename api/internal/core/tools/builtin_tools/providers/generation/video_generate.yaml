@@ -1,6 +1,6 @@
 name: video_generate
 label: 视频生成
-description: 生成视频，自动按场景选择最合适的模型（文生视频/图生视频/多素材参考）
+description: 生成视频，自动按场景选择最合适的模型（文生视频/图生视频/多素材参考），异步出片
 params:
 - name: scene
   label: 场景
@@ -18,9 +18,55 @@ params:
   label: 时长（秒）
   type: number
   default: 0
+  min: 0
+  max: 30
+  required: false
+- name: prompt
+  label: 画面描述
+  type: string
+  required: true
+- name: image_urls
+  label: 参考图地址
+  type: string
   required: false
 - name: resolution
   label: 分辨率
+  type: select
+  default: ''
+  required: false
+  options:
+  - value: ''
+    label: 默认（720p）
+  - value: 480p
+    label: 480p（更快更省）
+  - value: 720p
+    label: 720p
+  - value: 1080p
+    label: 1080p（更高清，更贵）
+  - value: 4k
+    label: 4K
+- name: ratio
+  label: 画面比例
+  type: select
+  default: ''
+  required: false
+  options:
+  - value: ''
+    label: 自适应
+  - value: '16:9'
+    label: 横屏 16:9
+  - value: '9:16'
+    label: 竖屏 9:16
+  - value: '1:1'
+    label: 方形 1:1
+  - value: '4:3'
+    label: 4:3
+  - value: '3:4'
+    label: 3:4
+  - value: '21:9'
+    label: 宽银幕 21:9
+- name: name
+  label: 成品名称
   type: string
   required: false
 - name: extra_params
@@ -36,4 +82,8 @@ task_keywords:
 - 参考视频
 - 做视频
 - 做个视频
-- 视频
+- 生成一段视频
+- 出个视频
+- AI视频
+- 视频创作
+- 动态视频

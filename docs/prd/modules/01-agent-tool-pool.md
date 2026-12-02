@@ -1807,6 +1807,8 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | 裁剪 `video_trim` / 拼接 `video_concat` / 时间线重建 `video_reassemble` | 服务端 Celery | **流拷贝**（`-c copy`，秒级 IO，不重编码）：下放本机反而要把同一份素材先送设备再传回，带宽更贵 |
 | 语音转写 ASR / 视觉解析（L2 与 `vision_analyze`） | 服务端 Celery | 模型只部署在服务端，属平台既有能力 |
 | AI 视频生成 `bailian_video_generate` | 服务端 Celery（**异步提交 + 轮询回调**，见 §11F.2） | 第三方云 API，本机无法替代；长等待已消除，worker 只做秒级提交与秒级查状态 |
+| **通用视频生成 `video_generate`** | 服务端 Celery（同一 `ai_video_job` + `poll_ai_video_jobs`，**多通道**） | 按 `scene` 从模型池选模型；通道 `ark`/`siliconflow` 走 HTTP 异步接口、`bailian` 走 CLI。工具本身只派发（秒级返回 task_id），**不做同步等待**——同步路径会被工具运行时的 120s 内联上限打断（视频要 1~30 分钟） |
+| **通用图片生成/编辑 `image_generate`** | 服务端 inline（同步，10~30 秒） | 按 `scene` 选模型（文生图/改图/参考图/拆图层/透明背景/图内文字）；请求与响应方言走 `generation/dialects.py`，产物经 `persist_remote_image` 落该账号文件中心「产物/」 |
 
 **字幕烧录本机化的附带收益**：libass 缺字体时**静默不渲染**（退出码仍为 0）的假成功风险，
 从「服务端镜像是否装了 fonts-noto-cjk」变为「设备字体 + 本机自检」——worker 会渲染一帧

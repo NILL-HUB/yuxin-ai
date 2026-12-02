@@ -140,10 +140,19 @@ def neutral_asset_source(source: Any, kind: str = "image") -> str:
     """生成产物的文件名前缀去供应商化（`qwen-image_xxx.png` → `generated-image_xxx.png`）。
 
     文件名会出现在附件卡、文件中心与工作台，属于用户可见信息；供应商名不得带入。
+
+    **同时归一成安全文件名片段**（2026-12-02 实测缺陷）：调用方常传带层级的
+    来源串（`image_generate/text_to_image`、`video_generate\image_to_video`），
+    直接拼进文件名会被文件中心的 `_validate_name` 判成「名称不能包含路径分隔符」
+    → 产物对象已上传、但文件中心记录建不出来（用户在他的「产物」目录里看不到）。
+    这里统一把分隔符与其他不安全字符替换为 `-`，让前缀天然可做文件名。
     """
     raw = str(source or "").strip()
     if raw and not contains_backend_detail(raw):
-        return raw
+        # 只保留文件名安全字符：字母/数字/下划线/连字符，其余（含 / \\ 空格）→ '-'
+        safe = re.sub(r"[^0-9A-Za-z_\u4e00-\u9fff-]+", "-", raw).strip("-")
+        if safe:
+            return safe
     return "generated-video" if str(kind or "").lower() == "video" else "generated-image"
 
 

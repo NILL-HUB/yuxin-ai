@@ -22,9 +22,21 @@ from pathlib import Path
 
 from celery import shared_task
 
+from internal.service.video_job_channel import is_http_channel
+
 logger = logging.getLogger(__name__)
 
-__all__ = ["bailian_video_generate_task", "poll_ai_video_jobs"]
+__all__ = [
+    "VIDEO_JOB_CHANNELS",
+    "bailian_video_generate_task",
+    "submit_video_job_task",
+    "poll_ai_video_jobs",
+]
+
+#: 作业通道全集（`ai_video_job.provider` 的合法取值，单一权威）
+#: - `bailian`：百炼 `bl` CLI（既有）
+#: - `ark` / `siliconflow`：HTTP 异步接口（2026-12-02 通用视频工具接入）
+VIDEO_JOB_CHANNELS = ("bailian", "ark", "siliconflow")
 
 # 单个作业的最长存活时间：超过即判 expired 并通知（避免「永远等一个不来的结果」）
 _JOB_MAX_AGE_SECONDS = 3 * 60 * 60
@@ -90,14 +102,16 @@ def _find_active_job_for_message(db, account_id: str, message_id: str):
             .filter(
                 AiVideoJob.account_id == account_id,
                 AiVideoJob.message_id == str(message_id),
-                AiVideoJob.provider == "bailian",
+                # 幂等键按**通道**隔离：同一消息可能先后用不同供应商重试，
+                # 若只按 bailian 过滤会把方舟作业误认为不存在（反之亦然）。
+                AiVideoJob.provider.in_(list(VIDEO_JOB_CHANNELS)),
                 AiVideoJob.status.notin_(AiVideoJob.TERMINAL_STATUSES),
             )
             .order_by(AiVideoJob.created_at.desc())
             .first()
         )
     except Exception:  # noqa: BLE001 - 查询失败按无既有作业处理，不阻止正常提交
-        logger.warning("百炼视频幂等查询失败 message_id=%s", message_id, exc_info=True)
+        logger.warning("AI 视频幂等查询失败 message_id=%s", message_id, exc_info=True)
         return None
 
 
@@ -215,6 +229,139 @@ def bailian_video_generate_task(
 
 
 @shared_task(
+    name="internal.task.bailian_video_tasks.submit_video_job_task",
+    bind=True,
+    max_retries=0,
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def submit_video_job_task(
+    self,
+    channel: str,
+    model: str,
+    prompt: str,
+    image_urls: list | None = None,
+    duration: int = 0,
+    resolution: str = "",
+    ratio: str = "",
+    extra: dict | None = None,
+    account_id: str = "",
+    name: str = "",
+    message_id: str = "",
+    conversation_id: str = "",
+):
+    """**通用**视频作业提交（多通道；`video_generate` 工具的唯一派发目标）。
+
+    与 `bailian_video_generate_task` 的区别：后者只走百炼 CLI；本任务按 `channel`
+    分派——`bailian` 复用既有 CLI 提交，`ark`/`siliconflow` 走 `video_job_channel`
+    的 HTTP 提交。落库仍是同一张 `ai_video_job`、轮询仍是 `poll_ai_video_jobs`。
+
+    可靠性沿用百炼任务同一口径：`acks_late` + 同消息幂等 + outbox 先落库再外调。
+    """
+    from internal.model import AiVideoJob
+    from internal.service.video_job_channel import is_http_channel
+
+    channel_value = str(channel or "").strip().lower()
+    if channel_value not in VIDEO_JOB_CHANNELS:
+        raise ValueError(
+            f"未知视频通道 {channel_value!r}（可选：{list(VIDEO_JOB_CHANNELS)}）"
+        )
+
+    service = _load_service()
+    db = _load_db()
+
+    existing = _find_active_job_for_message(db, account_id, message_id)
+    if existing is not None:
+        logger.info(
+            "视频作业已存在（同消息），复用 job_id=%s channel=%s status=%s",
+            existing.id, existing.provider, existing.status,
+        )
+        return {
+            "job_id": str(existing.id),
+            "task_id": existing.task_id,
+            "status": str(existing.status),
+            "skipped": "duplicate",
+        }
+
+    job = AiVideoJob(
+        account_id=account_id,
+        provider=channel_value,
+        task_id="",
+        model=str(model or ""),
+        prompt=str(prompt or ""),
+        name=str(name or "").strip() or "AI 生成视频",
+        status=AiVideoJob.STATUS_SUBMITTED,
+        message_id=str(message_id or ""),
+        conversation_id=str(conversation_id or ""),
+    )
+    db.session.add(job)
+    db.session.commit()
+
+    try:
+        if is_http_channel(channel_value):
+            from internal.service.video_job_channel import submit_http_video_task
+
+            submitted = submit_http_video_task(
+                provider=channel_value,
+                model=str(model or ""),
+                prompt=str(prompt or ""),
+                image_urls=list(image_urls or []),
+                duration=int(duration or 0),
+                resolution=str(resolution or ""),
+                ratio=str(ratio or ""),
+                extra=dict(extra or {}),
+            )
+        else:
+            submitted = service.submit_task(
+                prompt=prompt,
+                model=model,
+                duration=int(duration or 0),
+                resolution=resolution,
+                ratio=ratio,
+                image_url=next(iter(image_urls or []), ""),
+            )
+    except Exception as exc:  # noqa: BLE001 - 外调失败：留痕并通知，避免无记录
+        job.status = AiVideoJob.STATUS_FAILED
+        job.error = str(exc)[:500]
+        try:
+            db.session.commit()
+        except Exception:  # noqa: BLE001
+            db.session.rollback()
+        logger.warning("视频作业提交失败 job_id=%s channel=%s", job.id, channel_value, exc_info=True)
+        _notify_failed(
+            account_id=str(account_id),
+            name=str(name or "AI 生成视频"),
+            error_message=f"提交视频生成失败：{str(exc)[:200]}",
+        )
+        raise
+
+    job.task_id = str(submitted.get("task_id") or "")
+    job.model = str(submitted.get("model") or model or "")
+    try:
+        db.session.commit()
+    except Exception:  # noqa: BLE001 - 同一通道 task_id 重复提交：回滚并复用既有作业
+        db.session.rollback()
+        existing = (
+            db.session.query(AiVideoJob)
+            .filter(
+                AiVideoJob.provider == channel_value,
+                AiVideoJob.task_id == str(submitted.get("task_id") or ""),
+            )
+            .one_or_none()
+        )
+        if existing is None:
+            raise
+        job = existing
+        logger.info("视频作业已存在，复用 job_id=%s", job.id)
+
+    return {
+        "job_id": str(job.id),
+        "task_id": job.task_id,
+        "status": str(job.status),
+    }
+
+
+@shared_task(
     name="internal.task.bailian_video_tasks.poll_ai_video_jobs",
     bind=True,
     max_retries=0,
@@ -251,6 +398,42 @@ def poll_ai_video_jobs(self, limit: int = 20):
             logger.warning("AI 视频作业轮询失败 job_id=%s", job_id, exc_info=True)
             db.session.rollback()
     return {"polled": len(jobs), "progressed": progressed}
+
+
+def _query_job(*, service, job) -> dict:
+    """按作业通道查询状态（**通道分派唯一入口**）。
+
+    - 百炼：走 `BailianVideoService.query_task`（CLI 封装，秒级）
+    - HTTP 通道（ark / siliconflow）：走 `video_job_channel.query_http_video_job`
+
+    为什么需要分派而不是统一成一个 HTTP 客户端：百炼的 `bl` CLI 已封装鉴权与
+    下载语义，重写成 HTTP 属于「为统一而统一」；新增的方舟/SiliconFlow 是标准
+    HTTP 异步接口。两者在**作业表与轮询器**层面统一，通道内部各用原生形态。
+    """
+    provider = str(getattr(job, "provider", "") or "").strip().lower()
+    if is_http_channel(provider):
+        from internal.service.video_job_channel import query_http_video_job
+
+        return query_http_video_job(
+            provider=provider,
+            model=str(getattr(job, "model", "") or ""),
+            task_id=str(getattr(job, "task_id", "") or ""),
+        )
+    return service.query_task(job.task_id)
+
+
+def _download_job(*, service, job, result: dict, dest) -> None:
+    """按作业通道取回成品（**下载分派唯一入口**，仅在已确认 succeeded 后调用）。"""
+    provider = str(getattr(job, "provider", "") or "").strip().lower()
+    if is_http_channel(provider):
+        from internal.service.video_job_channel import download_video_url
+
+        video_url = str((result or {}).get("video_url") or "").strip()
+        if not video_url:
+            raise RuntimeError("供应商已成功但未返回视频地址，无法取回成品")
+        download_video_url(video_url, dest)
+        return
+    service.download_task(job.task_id, dest)
 
 
 def _reattach(db, job_id):
@@ -294,7 +477,7 @@ def _advance_job(*, job_id, service, db, now) -> int:
         db.session.commit()
         return 0
 
-    result = service.query_task(job.task_id)
+    result = _query_job(service=service, job=job)
     status = str(result.get("status") or "unknown")
 
     if status in {"pending", "running"}:
@@ -306,7 +489,7 @@ def _advance_job(*, job_id, service, db, now) -> int:
 
     if status != "succeeded":
         job.status = AiVideoJob.STATUS_FAILED
-        job.error = str(result.get("message") or "百炼侧任务失败")
+        job.error = str(result.get("message") or "供应商侧任务失败")
         job.finished_at = now
         job.updated_at = now
         db.session.commit()
@@ -318,9 +501,9 @@ def _advance_job(*, job_id, service, db, now) -> int:
     # （实测教训：下载参数写错时旧实现每 60s 重试一次、用户要等 3 小时超期才收到失败）
     task_id, job_name, account_id = job.task_id, job.name, str(job.account_id)
     try:
-        with tempfile.TemporaryDirectory(prefix="bailian-video-download-") as work:
+        with tempfile.TemporaryDirectory(prefix="ai-video-download-") as work:
             output = Path(work) / "output.mp4"
-            service.download_task(task_id, output)
+            _download_job(service=service, job=job, result=result, dest=output)
             account = _load_account(account_id)
             stored = service.store_video(account=account, video_path=output, name=job_name)
     except Exception as exc:  # noqa: BLE001 - 下载/入库失败都要可读回告

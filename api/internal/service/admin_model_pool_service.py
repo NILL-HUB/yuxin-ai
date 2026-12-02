@@ -105,7 +105,6 @@ class AdminModelPoolService:
         return datetime.now(UTC).replace(tzinfo=None)
 
     @staticmethod
-    @staticmethod
     def _quantity_tiers(raw) -> dict:
         """校验并归一「按量分档」配置，返回 ``{"quantity_tiers": [...]}``。
 
@@ -147,11 +146,18 @@ class AdminModelPoolService:
         parsed.sort(key=lambda x: x["max"])
         return {"quantity_tiers": parsed}
 
+    @staticmethod
     def _decimal(value, default: str = "0.000000") -> Decimal:
+        """把入参转 Decimal（None / 非法值回落到 default）。
+
+        注意：本方法必须是 ``@staticmethod``——作为普通方法时第一个位置参数会被
+        实参占用，``default`` 取到 ``None`` 且 ``Decimal(None)`` 直接抛
+        ``TypeError``（创建模型时表现为「conversion from NoneType to Decimal」）。
+        """
         try:
             return Decimal(str(value if value is not None else default))
         except Exception:
-            return Decimal(default)
+            return Decimal(str(default or "0.000000"))
 
     @staticmethod
     def _bool(value) -> bool:

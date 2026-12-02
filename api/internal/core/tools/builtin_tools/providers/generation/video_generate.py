@@ -1,24 +1,26 @@
-"""通用视频生成工具（按能力场景从模型池选模型）。
+"""通用视频生成工具（按能力场景从模型池选模型，**异步提交**）。
 
-## 为什么（2026-12-02 架构重构，方案 C）
+## 为什么必须异步（2026-12-02 修复）
 
-现状：13 个 AtlasCloud 视频工具各自写死模型，`task_keywords` 里
-「文生视频」被 **7 个工具**共享——用户说「做个视频」时 Agent 面对 7 个候选，
-**没有任何依据选**（模型名对用户无意义）。
+上一版把提交与出片放在同一个 HTTP 请求里同步等待。视频生成要 1~30 分钟，
+而工具运行时给内联工具 **120s 上限**（`tool_runtime._DEFAULT_INLINE_TIMEOUT_MS`）——
+同步路径**必然超时**，且超时后结果标 `uncertain`、产物彻底丢失。
 
-本工具作为**默认入口**：Agent 只表达「要什么场景」，模型选择交给
-`scene_router`（读模型池的 `scene:*` 标签）。
+现在改为「提交拿 task_id → 落 `ai_video_job` → beat 每分钟轮询推进」，
+与既有百炼视频链路**同一张作业表、同一个轮询器**：
+- 提交任务：`submit_video_job_task`（按通道分派：bailian CLI / ark / siliconflow）
+- 轮询推进：`poll_ai_video_jobs`（已支持多通道）
+- 出片回填：成功后下载 → 成品库 → 回填原对话消息（用户无需去成品库翻）
 
-专用工具（`atlascloud_seedance_*` 等）保留——它们有通用工具表达不了的
-独有参数（多图参考、特定时长档等），但描述里已标注「默认不走本工具」。
-
-## 场景
+## 场景（模型池 `scene:*` 标签）
 
 | scene | 用户意图 |
 |---|---|
 | `text_to_video` | 文生视频（只给描述） |
-| `image_to_video` | 图生视频（首帧/参考图） |
-| `video_reference` | 多素材参考生视频 |
+| `image_to_video` | 图生视频（首帧/首尾帧） |
+| `video_reference` | 多素材参考生视频（图/视频/音频参考） |
+
+模型选择走 `generation/scene_router.py`；请求方言走 `generation/dialects.py`。
 """
 
 from __future__ import annotations
@@ -27,16 +29,13 @@ import json
 import logging
 from typing import Any
 
-from langchain_core.tools import Tool
+from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
 from internal.exception import FailException
-from internal.lib import http_compat as requests
 from internal.lib.helper import add_attribute
 
-from ..generated_asset_persistence import persist_remote_image
 from ..generation import dialects, scene_router
-from ..image_result import build_image_result
 
 logger = logging.getLogger(__name__)
 
@@ -49,29 +48,36 @@ class VideoGenerateArgsSchema(BaseModel):
         description=(
             "生成场景：\n"
             "- text_to_video：文生视频（默认，只给描述）\n"
-            "- image_to_video：图生视频（需给 image_urls 作为首帧/参考）\n"
-            "- video_reference：多素材参考生视频（需给 image_urls）"
+            "- image_to_video：图生视频（给 1 张首帧图；给 2 张则按首尾帧）\n"
+            "- video_reference：多素材参考生视频（给多张参考图）"
         ),
     )
-    prompt: str = Field(description="画面描述（镜头、动作、风格越具体越好）")
+    prompt: str = Field(
+        description="画面描述（镜头、动作、风格、对白越具体越好；有对白请放双引号内）"
+    )
     image_urls: list[str] = Field(
         default_factory=list,
-        description="参考图/首帧 URL（图生视频、参考生视频必填；文生视频留空）",
+        description="参考图/首帧 URL（图生视频必填；多素材参考生成传多张）",
     )
-    duration: int = Field(
-        default=0, description="视频时长（秒）；留 0 用模型默认"
-    )
+    duration: int = Field(default=0, description="视频时长（秒）；留 0 用模型默认（通常 5 秒）")
     resolution: str = Field(
-        default="", description="分辨率，如 720p / 1080p；留空用模型默认"
+        default="", description="分辨率：480p / 720p / 1080p / 4k；留空用模型默认（720p）"
     )
+    ratio: str = Field(
+        default="", description="画面比例：16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9；留空自适应"
+    )
+    name: str = Field(default="", description="成品名称（可选，留空自动命名）")
     extra_params: str = Field(
         default="",
-        description='模型专有参数（JSON 字符串，如 {"seed":42,"camera_fixed":true}）。留空即可。',
+        description=(
+            '模型专有参数（JSON 字符串，如 {"generate_audio":true,"watermark":false,"seed":42}）。'
+            "不适用于当前模型的会自动忽略。留空即可。"
+        ),
     )
 
 
 def _parse_extra(raw: Any) -> dict[str, Any]:
-    """把 extra_params 归一为 dict（YAML 只允许 string 类型）。"""
+    """把 ``extra_params`` 归一为 dict（YAML 只允许 string 类型）。"""
     if isinstance(raw, dict):
         return dict(raw)
     text = str(raw or "").strip()
@@ -85,137 +91,108 @@ def _parse_extra(raw: Any) -> dict[str, Any]:
         return {}
 
 
-def _build_video_body(
-    *,
-    provider: str,
-    model: str,
-    prompt: str,
-    image_urls: list[str],
-    duration: int,
-    resolution: str,
-    extra: dict[str, Any],
-) -> dict[str, Any]:
-    """按 provider 方言构造视频生成请求体。
+def _pick_channel(candidates: list[dict[str, str]]) -> tuple[str, dict[str, str]]:
+    """从场景候选里挑出**第一个可提交**的通道与凭证。
 
-    视频生成各家差异极大（AtlasCloud 走 `/generateVideo` + 轮询，方舟走
-    `contents/generations`），这里只覆盖当前已接入的形态；未知 provider
-    按 OpenAI 风格拼装（多数网关兼容）。
+    候选已按模型池 priority 排序；这里只做「通道能否提交」的判定：
+    视频并非所有 provider 都接入了异步接口，未接入的跳过而非报错
+    （否则一个未接通道的模型排在最前会让整个场景不可用）。
     """
-    body: dict[str, Any] = {"model": model, "prompt": prompt}
-    if duration:
-        body["duration"] = int(duration)
-    if resolution:
-        body["resolution"] = resolution
-    urls = [u for u in image_urls if u]
-    if urls:
-        # 图生视频：首帧字段名各家不同，主流用 image（单图）/ images（多图）
-        body["image"] = urls[0] if len(urls) == 1 else urls
-    body.update(extra)
-    return body
-
-
-def _parse_video_response(provider: str, payload: dict) -> list[str]:
-    """解析视频结果 URL（各家结构不同，尽力兼容）。"""
-    if not isinstance(payload, dict):
-        return []
-    # 直接给 url
-    for key in ("video_url", "url", "output_url"):
-        if isinstance(payload.get(key), str) and payload[key]:
-            return [payload[key]]
-    # 列表形态：outputs / data / videos
-    for key in ("outputs", "data", "videos"):
-        items = payload.get(key)
-        if not isinstance(items, list):
+    for creds in candidates:
+        provider = dialects.provider_of(
+            creds.get("base_url", ""), creds.get("provider", "")
+        )
+        if provider == "ark":
+            channel = "ark"
+        elif provider == "siliconflow":
+            channel = "siliconflow"
+        else:
+            # AtlasCloud / Stability 等：视频异步通道尚未接入（专用工具仍可用）
+            logger.info(
+                "video_generate: 跳过未接入视频异步通道的 provider=%s model=%s",
+                provider, creds.get("model"),
+            )
             continue
-        urls: list[str] = []
-        for item in items:
-            if isinstance(item, str) and item:
-                urls.append(item)
-            elif isinstance(item, dict):
-                for k in ("url", "video_url", "output_url"):
-                    if isinstance(item.get(k), str) and item[k]:
-                        urls.append(item[k])
-                        break
-        if urls:
-            return urls
-    return []
+        return channel, creds
+    raise FailException(
+        "没有可用于自动生成的视频模型（候选里没有已接入异步通道的供应商）。"
+        "请在管理后台「模型池」启用火山方舟 Seedance 或 SiliconFlow 视频模型；"
+        "若要使用 AtlasCloud 等专用模型，请改用对应的专用视频工具。"
+    )
 
 
-def _run_generate(
+def _submit(
     *,
     scene: str,
     prompt: str,
     image_urls: list[str],
     duration: int,
     resolution: str,
+    ratio: str,
+    name: str,
     extra: dict[str, Any],
-    account_id: Any = None,
+    account_id: Any,
+    message_id: str,
+    conversation_id: str,
 ) -> str:
+    """按场景选模型 → 派发提交任务 → 立即返回任务号（秒级）。"""
+    from app.http.celery_app import celery_app
+
     candidates = scene_router.resolve_candidates("video_generation", scene)
-    if not candidates:
-        raise FailException(f"没有可用的视频模型支持场景「{scene}」")
+    channel, creds = _pick_channel(candidates)
+    model = str(creds.get("model") or "").strip()
+    if not model:
+        raise FailException("视频模型候选缺少模型名，请在管理后台检查模型池配置")
 
-    last_error: Exception | None = None
-    for creds in candidates:
-        provider = dialects.provider_of(creds.get("base_url", ""), creds.get("provider", ""))
-        model_name = str(creds.get("model") or "").strip()
-        api_key = str(creds.get("api_key") or "").strip()
-        base_url = str(creds.get("base_url") or "").rstrip("/")
-        if not (model_name and api_key and base_url):
-            continue
-        try:
-            body = _build_video_body(
-                provider=provider,
-                model=model_name,
-                prompt=prompt,
-                image_urls=image_urls,
-                duration=duration,
-                resolution=resolution,
-                extra=extra,
-            )
-            response = requests.post(
-                f"{base_url}/videos/generations",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=body,
-                timeout=300,
-            )
-            response.raise_for_status()
-            payload = response.json()
+    sent = celery_app.send_task(
+        "internal.task.bailian_video_tasks.submit_video_job_task",
+        kwargs={
+            "channel": channel,
+            "model": model,
+            "prompt": prompt,
+            "image_urls": image_urls,
+            "duration": int(duration or 0),
+            "resolution": resolution,
+            "ratio": ratio,
+            "extra": extra,
+            "account_id": str(account_id or ""),
+            "name": name,
+            "message_id": str(message_id or ""),
+            "conversation_id": str(conversation_id or ""),
+        },
+        queue="celery",
+    )
+    job_task_id = str(getattr(sent, "id", "") or "")
+    if not job_task_id:
+        raise FailException("视频生成任务派发失败（消息队列未确认），请稍后重试")
 
-            urls = _parse_video_response(provider, payload)
-            if not urls:
-                raise FailException(
-                    "模型返回成功但没解析到视频地址"
-                    f"（返回字段：{sorted(payload.keys())[:8]}）"
-                )
-            assets = [
-                persist_remote_image(
-                    url, source=f"video_generate/{scene}", account_id=account_id
-                )
-                for url in urls
-            ]
-            return build_image_result(
-                assets,
-                model=model_name,
-                message=f"已生成 {len(assets)} 个视频（场景：{scene}）。",
-                extra={"scene": scene, "media": "video"},
-            )
-        except Exception as error:  # noqa: BLE001
-            last_error = error
-            logger.warning(
-                "视频生成候选失败 provider=%s model=%s scene=%s: %s",
-                provider, model_name, scene, error,
-            )
-
-    raise FailException(f"视频生成失败（所有候选均失败）：{last_error}")
+    payload = {
+        "ok": True,
+        "dispatched": True,
+        "scene": scene,
+        "channel": channel,
+        "task_id": job_task_id,
+        "message": (
+            f"视频生成已提交（场景：{scene}）。视频需要几分钟到半小时出片，"
+            "完成后会自动存入成品库并显示在对话里；失败也会在这里给出原因。"
+        ),
+    }
+    return json.dumps(payload, ensure_ascii=False)
 
 
 @add_attribute("args_schema", VideoGenerateArgsSchema)
 def video_generate(**kwargs: Any) -> Tool:
-    """通用视频生成工具（按 scene 自动选模型）。"""
+    """通用视频生成工具（按 scene 自动选模型，异步出片）。
+
+    **上下文必须从工厂 kwargs 捕获**（2026-12-02 修正）：`account_id` /
+    `message_id` / `conversation_id` 由 `build_builtin_tool` 在**实例化时**注入，
+    而 `_run` 的 `**inner` 只收到**工具调用参数**——早前从 `inner` 里取
+    `account_id` 恒为空，表现为「每次生成都报缺少账号」。
+    """
+    # 工厂期上下文（实例化时注入，调用期不可得）
+    factory_account = str(kwargs.get("account_id") or kwargs.get("requester") or "").strip()
+    factory_message_id = str(kwargs.get("message_id") or "").strip()
+    factory_conversation_id = str(kwargs.get("conversation_id") or "").strip()
 
     def _run(
         prompt: str,
@@ -223,38 +200,63 @@ def video_generate(**kwargs: Any) -> Tool:
         image_urls: list[str] | None = None,
         duration: int = 0,
         resolution: str = "",
+        ratio: str = "",
+        name: str = "",
         extra_params: str | dict[str, Any] | None = None,
         **inner: Any,
     ) -> str:
         normalized_prompt = str(prompt or "").strip()
         if not normalized_prompt:
             raise FailException("视频生成失败：prompt 不能为空")
+
         normalized_scene = scene_router.normalize_scene("video_generation", scene)
         urls = [str(u).strip() for u in (image_urls or []) if str(u).strip()]
-        if normalized_scene in {"image_to_video", "video_reference"} and not urls:
+        if normalized_scene == "image_to_video" and not urls:
             raise FailException(
-                f"场景「{normalized_scene}」需要参考图：请在 image_urls 里传图片地址"
+                "场景「image_to_video」需要参考图：请在 image_urls 里传首帧图片地址"
             )
-        return _run_generate(
+        if normalized_scene == "video_reference" and len(urls) < 2:
+            raise FailException(
+                "场景「video_reference」是多素材参考生成：请在 image_urls 里传至少 2 张参考图"
+            )
+
+        resolution_value = str(resolution or "").strip().lower()
+        duration_value = int(duration or 0)
+        if duration_value < 0 or duration_value > 30:
+            raise FailException("视频时长需在 0-30 秒之间（0 表示用模型默认）")
+
+        account_id = factory_account or str(
+            inner.get("account_id") or inner.get("requester") or ""
+        ).strip()
+        if not account_id:
+            raise FailException("缺少当前账号信息，无法生成视频")
+
+        return _submit(
             scene=normalized_scene,
             prompt=normalized_prompt,
             image_urls=urls,
-            duration=int(duration or 0),
-            resolution=str(resolution or "").strip(),
+            duration=duration_value,
+            resolution=resolution_value,
+            ratio=str(ratio or "").strip(),
+            name=str(name or "").strip(),
             extra=_parse_extra(extra_params),
-            account_id=inner.get("account_id"),
+            account_id=account_id,
+            message_id=factory_message_id or str(inner.get("message_id") or ""),
+            conversation_id=factory_conversation_id
+            or str(inner.get("conversation_id") or ""),
         )
 
-    return Tool(
+    return StructuredTool.from_function(
+        func=_run,
         name="video_generate",
         description=(
-            "生成视频（自动选择最合适的模型）。\n"
+            "生成视频（自动选择最合适的模型，异步出片）。\n"
             "scene 决定用途：text_to_video（文生视频，默认）/ image_to_video（图生视频，给首帧）"
-            "/ video_reference（多素材参考生成）。\n"
-            "图生/参考场景必须传 image_urls。\n"
+            "/ video_reference（多素材参考生成，给多张参考图）。\n"
+            "调用后立即返回任务号，几分钟到半小时出片，完成后自动入库并显示在对话里——"
+            "不要重复调用等待结果。\n"
             "模型专有参数放 extra_params（JSON 字符串），不适用的会自动忽略。"
         ),
-        func=_run,
         args_schema=VideoGenerateArgsSchema,
     )
 

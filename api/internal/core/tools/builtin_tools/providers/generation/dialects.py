@@ -280,6 +280,298 @@ def expected_response_shape(provider: str) -> str:
     }.get(prov, '{"data": [{"url": "..."}]}')
 
 
+# ---------------------------------------------------------------------------
+# 视频生成（异步任务式：提交 → 轮询 → 取结果）
+# ---------------------------------------------------------------------------
+#
+# 为什么不能复用图片的同步路径（2026-12-02）：
+# 视频生成要 1~30 分钟，而工具运行时给内联工具 120s 上限（tool_runtime
+# `_DEFAULT_INLINE_TIMEOUT_MS`）。同步等结果**必然超时**，且超时后结果标记
+# uncertain、产物丢失。所以视频一律走「提交拿 task_id → 由 beat 分钟级轮询
+# 推进」，与既有 `ai_video_job` 链路一致（百炼已在用，这里补方舟/SiliconFlow）。
+
+#: 各家「提交任务」的路径与鉴权形态
+#: - ark:        POST {base}/contents/generations/tasks（content[] 富结构）
+#: - siliconflow: POST {base}/video/submit（扁平字段 + image_size 方言）
+_VIDEO_SUBMIT_PATHS: dict[str, str] = {
+    "ark": "/contents/generations/tasks",
+    "siliconflow": "/video/submit",
+}
+
+#: 各家「查询任务」的路径
+_VIDEO_QUERY_PATHS: dict[str, str] = {
+    "ark": "/contents/generations/tasks/{task_id}",
+    "siliconflow": "/video/status",
+}
+
+#: 任务状态 → 统一语义（`pending` / `running` / `succeeded` / `failed` / `expired`）
+_STATUS_ALIASES: dict[str, str] = {
+    "queued": "pending",
+    "pending": "pending",
+    "submitted": "pending",
+    "waiting": "pending",
+    "in_progress": "running",
+    "processing": "running",
+    "running": "running",
+    "succeeded": "succeeded",
+    "success": "succeeded",
+    "completed": "succeeded",
+    "done": "succeeded",
+    "failed": "failed",
+    "error": "failed",
+    "cancelled": "failed",
+    "canceled": "failed",
+    "expired": "expired",
+    "timeout": "expired",
+}
+
+
+def video_submit_path(provider: str) -> str:
+    """该 provider 提交视频任务的相对路径（未知 provider 抛错，不猜）。"""
+    prov = str(provider or "").lower()
+    path = _VIDEO_SUBMIT_PATHS.get(prov)
+    if not path:
+        raise ValueError(
+            f"视频生成暂不支持 provider {prov!r}"
+            f"（已支持：{sorted(_VIDEO_SUBMIT_PATHS)}）"
+        )
+    return path
+
+
+def build_video_submit_request(
+    *,
+    provider: str,
+    model: str,
+    prompt: str,
+    image_urls: list[str] | None = None,
+    duration: int = 0,
+    resolution: str = "",
+    ratio: str = "",
+    **extra: Any,
+) -> dict[str, Any]:
+    """按 provider 方言构造「提交视频生成任务」请求体。
+
+    两家的差异是结构级的（不是字段改名）：
+
+    | provider | 结构 |
+    |---|---|
+    | ark | `content: [{type:text,text}, {type:image_url,image_url:{url},role}]` |
+    | siliconflow | `prompt` / `image` 扁平字段 + `image_size` |
+
+    Args:
+        provider: ``provider_of()`` 的返回值
+        model: 模型名（方舟用 Model ID，如 ``doubao-seedance-2-5-260628``）
+        prompt: 画面描述
+        image_urls: 首帧 / 参考图
+        duration: 时长（秒），0 = 用模型默认
+        resolution: 480p / 720p / 1080p / 4k，空 = 默认
+        ratio: 16:9 / 9:16 / 1:1 ...，空 = adaptive
+        **extra: 专有参数（方舟 generate_audio / watermark / seed / camera_fixed 等）
+
+    Returns:
+        可直接 JSON 序列化的请求体。
+
+    Raises:
+        ValueError: provider 不支持（不静默回落，避免把 openai 风格发给视频端点）。
+    """
+    prov = str(provider or "").lower()
+    urls = [str(u).strip() for u in (image_urls or []) if str(u).strip()]
+    eps = {k: v for k, v in extra.items() if v is not None and v != ""}
+
+    if prov == "ark":
+        content: list[dict[str, Any]] = []
+        if prompt:
+            content.append({"type": "text", "text": prompt})
+        for index, url in enumerate(urls):
+            item: dict[str, Any] = {"type": "image_url", "image_url": {"url": url}}
+            # 方舟的 role 语义（互斥场景）：
+            # - 1 张 → 首帧（first_frame，可省略）
+            # - 2 张 → 首尾帧（必须显式 first_frame / last_frame）
+            # - ≥3 张 → 全模态参考（必须全部 reference_image）
+            if len(urls) == 2:
+                item["role"] = "first_frame" if index == 0 else "last_frame"
+            elif len(urls) > 2:
+                item["role"] = "reference_image"
+            content.append(item)
+
+        body: dict[str, Any] = {"model": model, "content": content}
+        if duration:
+            body["duration"] = int(duration)
+        if resolution:
+            body["resolution"] = str(resolution)
+        if ratio:
+            body["ratio"] = str(ratio)
+        # 方舟专有：只放白名单键，避免把 siliconflow 的 cfg/steps 发过去
+        for key in ("generate_audio", "watermark", "seed", "camera_fixed",
+                    "omni_reference_task_type", "execution_expires_after"):
+            if key in eps:
+                body[key] = eps[key]
+        return body
+
+    if prov == "siliconflow":
+        body = {"model": model, "prompt": prompt}
+        if urls:
+            body["image"] = urls[0] if len(urls) == 1 else urls
+        if duration:
+            body["duration"] = int(duration)
+        if resolution:
+            body["image_size"] = str(resolution)
+        if ratio:
+            body["aspect_ratio"] = str(ratio)
+        for key in ("seed", "negative_prompt"):
+            if key in eps:
+                body[key] = eps[key]
+        return body
+
+    raise ValueError(
+        f"视频生成暂不支持 provider {prov!r}（已支持：{sorted(_VIDEO_SUBMIT_PATHS)}）"
+    )
+
+
+def extract_task_id(provider: str, payload: Mapping[str, Any]) -> str:
+    """从提交响应里取任务 id（各家字段名不同）。找不到返回空串。"""
+    data = payload or {}
+    prov = str(provider or "").lower()
+
+    candidates: list[Any] = []
+    if prov == "siliconflow":
+        inner = data.get("data")
+        if isinstance(inner, dict):
+            candidates.extend([inner.get("requestId"), inner.get("task_id"), inner.get("id")])
+    # 通用：顶层 id / task_id / requestId，以及 data.id 嵌套
+    candidates.extend([data.get("id"), data.get("task_id"), data.get("requestId")])
+    nested = data.get("data")
+    if isinstance(nested, dict):
+        candidates.extend([nested.get("id"), nested.get("task_id"), nested.get("requestId")])
+
+    for value in candidates:
+        text = str(value or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def normalize_task_status(payload: Mapping[str, Any]) -> str:
+    """把各家状态归一为 ``pending/running/succeeded/failed/expired/unknown``。
+
+    方舟：顶层 ``status``（queued/running/succeeded/failed/expired）
+    SiliconFlow：``data.status``（Waiting/InQueue/Generating/Succeed/Failed）
+    """
+    data = payload or {}
+    raw = ""
+    inner = data.get("data")
+    if isinstance(inner, dict) and inner.get("status") is not None:
+        raw = str(inner.get("status"))
+    if not raw and data.get("status") is not None:
+        raw = str(data.get("status"))
+    key = raw.strip().lower()
+    if key == "succeed":  # SiliconFlow 用 Succeed（少个 ed）
+        return "succeeded"
+    if key == "inqueue":
+        return "pending"
+    if key == "generating":
+        return "running"
+    return _STATUS_ALIASES.get(key, "unknown")
+
+
+def parse_video_task_result(provider: str, payload: Mapping[str, Any]) -> list[str]:
+    """从任务查询响应里取视频 URL 列表（成功态才调用）。
+
+    - 方舟：``content.video_url``
+    - SiliconFlow：``data.results[].url`` / ``data.video_url``
+    - AtlasCloud：``outputs[]``
+    """
+    data = payload or {}
+    prov = str(provider or "").lower()
+    urls: list[str] = []
+
+    if prov == "ark":
+        content = data.get("content")
+        if isinstance(content, dict):
+            value = content.get("video_url")
+            if isinstance(value, str) and value.strip():
+                urls.append(value.strip())
+        elif isinstance(content, list):
+            for item in content:
+                if isinstance(item, dict):
+                    value = item.get("video_url") or item.get("url")
+                    if isinstance(value, str) and value.strip():
+                        urls.append(value.strip())
+
+    inner = data.get("data")
+    nested = inner if isinstance(inner, dict) else data
+    for key in ("video_url", "url", "output_url"):
+        value = nested.get(key)
+        if isinstance(value, str) and value.strip():
+            urls.append(value.strip())
+    for key in ("results", "outputs", "videos"):
+        items = nested.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, str) and item.strip():
+                urls.append(item.strip())
+            elif isinstance(item, dict):
+                for k in ("url", "video_url", "output_url"):
+                    value = item.get(k)
+                    if isinstance(value, str) and value.strip():
+                        urls.append(value.strip())
+                        break
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for url in urls:
+        if url not in seen:
+            seen.add(url)
+            deduped.append(url)
+    return deduped
+
+
+def task_error_message(payload: Mapping[str, Any]) -> str:
+    """从失败态响应里取可读原因（用户可见，不要只给状态码）。"""
+    data = payload or {}
+    for holder in (data, data.get("data") if isinstance(data.get("data"), dict) else {}):
+        if not isinstance(holder, dict):
+            continue
+        for key in ("error", "message", "msg", "reason", "failure_reason"):
+            value = holder.get(key)
+            if isinstance(value, dict):
+                detail = value.get("message") or value.get("code") or value.get("type")
+                if detail:
+                    return str(detail)[:300]
+            elif value:
+                return str(value)[:300]
+    return ""
+
+
+def video_capabilities(provider: str) -> dict[str, Any]:
+    """该 provider 对视频参数的约束（供工具侧提前校验与错误提示）。"""
+    prov = str(provider or "").lower()
+    if prov == "ark":
+        return {
+            "resolutions": ("480p", "720p", "1080p", "4k"),
+            "ratios": ("16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"),
+            "max_duration": 30,
+            "supports_audio": True,
+            "supports_watermark": True,
+        }
+    if prov == "siliconflow":
+        return {
+            "resolutions": (),
+            "ratios": (),
+            "max_duration": 10,
+            "supports_audio": False,
+            "supports_watermark": False,
+        }
+    return {
+        "resolutions": (),
+        "ratios": (),
+        "max_duration": 30,
+        "supports_audio": False,
+        "supports_watermark": False,
+    }
+
+
 __all__ = [
     "PROVIDERS",
     "PROVIDER_PARAMS",
@@ -288,4 +580,12 @@ __all__ = [
     "build_image_request",
     "parse_image_response",
     "expected_response_shape",
+    # 视频（异步任务式）
+    "video_submit_path",
+    "build_video_submit_request",
+    "extract_task_id",
+    "normalize_task_status",
+    "parse_video_task_result",
+    "task_error_message",
+    "video_capabilities",
 ]

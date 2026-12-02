@@ -36,7 +36,7 @@ import json
 import logging
 from typing import Any
 
-from langchain_core.tools import Tool
+from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
 from internal.exception import FailException
@@ -193,7 +193,14 @@ def _parse_extra_params(raw: Any) -> dict[str, Any]:
 
 @add_attribute("args_schema", ImageGenerateArgsSchema)
 def image_generate(**kwargs: Any) -> Tool:
-    """通用图片生成/编辑工具（按 scene 自动选模型）。"""
+    """通用图片生成/编辑工具（按 scene 自动选模型）。
+
+    **上下文必须从工厂 kwargs 捕获**（2026-12-02 修正）：`account_id` 由
+    `build_builtin_tool` 在**实例化时**注入，而 `_run` 的 `**inner` 只收到
+    工具调用参数——早前从 `inner` 取 `account_id` 恒为空，产物无法落进该账号
+    的文件中心（只写公共目录，用户在自己的文件中心看不到）。
+    """
+    factory_account = str(kwargs.get("account_id") or kwargs.get("requester") or "").strip()
 
     def _run(
         prompt: str,
@@ -225,10 +232,13 @@ def image_generate(**kwargs: Any) -> Tool:
             image_urls=urls,
             size=str(size or "").strip(),
             extra_params=_parse_extra_params(extra_params),
-            account_id=inner.get("account_id"),
+            account_id=factory_account
+            or str(inner.get("account_id") or inner.get("requester") or "").strip()
+            or None,
         )
 
-    return Tool(
+    return StructuredTool.from_function(
+        func=_run,
         name="image_generate",
         description=(
             "生成或编辑图片（自动选择最合适的模型）。\n"
@@ -239,7 +249,6 @@ def image_generate(**kwargs: Any) -> Tool:
             "模型专有参数放 extra_params（quality/seed/watermark/negative_prompt 等），"
             "不适用的会自动忽略。"
         ),
-        func=_run,
         args_schema=ImageGenerateArgsSchema,
     )
 
