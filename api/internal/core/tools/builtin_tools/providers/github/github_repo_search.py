@@ -1,16 +1,22 @@
 from internal.lib import http_compat as requests
-from langchain_core.tools import Tool
+from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from internal.lib.helper import add_attribute
 from internal.service.tool_credential_resolver import get_tool_credential
 
 
 class GitHubRepoSearchArgsSchema(BaseModel):
-    """GitHub仓库搜索参数描述"""
+    """GitHub仓库搜索参数描述
+
+    **2026-12-02 补齐**：`per_page` 原本只从 `kwargs` 读取、未进 schema，
+    Agent 无法指定条数。同时改 `StructuredTool` 以支持多参数。
+    """
+
     query: str = Field(description="需要搜索的仓库关键词")
+    per_page: int = Field(default=5, description="返回结果条数（1-30），默认 5")
 
 
-def _search_repositories(query: str, **kwargs) -> str:
+def _search_repositories(query: str, *, per_page: int = 5, **kwargs) -> str:
     """搜索GitHub仓库"""
     token = get_tool_credential("GITHUB_ACCESS_TOKEN")
     headers = {}
@@ -22,7 +28,7 @@ def _search_repositories(query: str, **kwargs) -> str:
         "q": query,
         "sort": "stars",
         "order": "desc",
-        "per_page": kwargs.get("per_page", 5)
+        "per_page": max(1, min(int(per_page or 5), 30)),
     }
 
     try:
@@ -50,11 +56,11 @@ def _search_repositories(query: str, **kwargs) -> str:
 
 
 @add_attribute("args_schema", GitHubRepoSearchArgsSchema)
-def github_repo_search(**kwargs) -> Tool:
+def github_repo_search(**kwargs) -> StructuredTool:
     """GitHub仓库搜索工具"""
-    return Tool(
+    return StructuredTool.from_function(
+        func=_search_repositories,
         name="github_repo_search",
         description="搜索GitHub仓库，返回最受欢迎的相关仓库。输入应该是搜索关键词。",
-        func=lambda query: _search_repositories(query, **kwargs),
-        args_schema=GitHubRepoSearchArgsSchema
+        args_schema=GitHubRepoSearchArgsSchema,
     )

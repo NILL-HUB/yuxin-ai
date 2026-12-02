@@ -136,10 +136,10 @@ _WORKER_MODULE_HINTS = (
     "providers.urlshortener",
     "providers.baidu",
     "providers.vision_tools",
-    "providers.qwen",
-    "providers.siliconflow",
-    "providers.stability",
-    "providers.atlascloud",
+    # 通用生成工具（image_generate 同步出图，网络往返 10~60s）：走 worker 线程，
+    # 到点由调用方先返回，不阻塞当前线程。video_generate 只做秒级派发，
+    # 但因为共用同一模块前缀，一并走 worker 无副作用。
+    "providers.generation",
     "providers.media_fetch_tools",
     "providers.audio_tools",
     "providers.qrcode",

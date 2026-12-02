@@ -5,8 +5,14 @@ from internal.lib.helper import add_attribute
 
 
 class TavilySearchArgsSchema(BaseModel):
-    """Tavily搜索参数描述"""
+    """Tavily搜索参数描述
+
+    **2026-12-02 补齐**：`max_results` 原本只从工厂 kwargs 读取。yaml 里虽然
+    声明了它，但那是 admin 面板参数，不进 Agent 的调用 schema —— Agent 永远
+    只能拿到默认 5 条（能力被静默截断）。
+    """
     query: str = Field(description="需要检索查询的语句")
+    max_results: int = Field(default=5, description="返回结果条数（1-20），默认 5")
 
 
 @add_attribute("args_schema", TavilySearchArgsSchema)

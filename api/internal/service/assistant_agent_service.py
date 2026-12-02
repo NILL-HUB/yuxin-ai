@@ -250,7 +250,8 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("document_tools", "export_document"),
     ("document_tools", "read_document"),
     ("document_tools", "edit_document"),
-    ("qwen", "qwen_image_edit_2509"),
+    # 通用图片生成/编辑（2026-12-02 方案 C：取代 qwen_image_edit_2509 等专用工具）
+    ("generation", "image_generate"),
     ("video_render_tools", "render_video"),
     ("video_edit_tools", "video_trim"),
     ("video_edit_tools", "video_concat"),

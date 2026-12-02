@@ -143,27 +143,44 @@ siliconflow:
 - `video_generate.py/.yaml`：scene ∈ {text_to_video, image_to_video, video_reference}
 - `audio_generate.py/.yaml`：scene ∈ {text_to_audio, voice_reference, video_dub, audio_track_split}
 
-### 阶段 3：删除旧工具 + 清理引用
+### 阶段 3：删除旧工具 + 清理引用【已完成 2026-12-02】
 
-删除顺序（按引用点从少到多）：
-1. `siliconflow_kolors_text_to_image`、`stability_text_to_image`（无引用）
-2. `atlascloud_*` 15 个（仅 positions/providers 登记）
-3. `qwen_image_*` 3 个（含 `tool_policy_entity` 硬失败白名单、`app_service` 默认应用）
+实际执行（20 个工具 + 1 个死模块）：
 
-每个删除点必须同步清理：
-- `providers/<pkg>/__init__.py` 导出
-- `positions.yaml` / `providers.yaml` 登记
-- `tool_policy_entity._DEFAULT_HARD_FAIL_TOOL_NAMES`
-- `app_service.py` 默认应用工具清单
-- `system_prompts.yaml` 里的工具名引用（第 43、236 行）
-- `helper.py:410` 的命名规则注释
+| 批次 | 内容 | 迁移 |
+|---|---|---|
+| 1 | `atlascloud_image`（2）+ `atlascloud_video`（13）+ `atlascloud_shared.py` | `c2d3e4f5a6b7` |
+| 2 | `qwen`（3）+ `siliconflow`（1）+ `stability`（1） | `d3e4f5a6b7c8` |
 
-### 阶段 4：验证
+同步清理的接线点（与计划预估一致，另多出两项）：
+- ✅ `providers/<pkg>/__init__.py`、`positions.yaml`、`providers.yaml`
+- ✅ `tool_policy_entity._DEFAULT_HARD_FAIL_TOOL_NAMES` → `("image_generate",)`
+- ✅ `system_prompts.yaml`（3 处：改图规则 / 文字排版规则 / JSON 示例）
+- ✅ `assistant_agent_service` 预挂载表 → `("generation", "image_generate")`
+- ✅ **计划外**：`tool_runtime._WORKER_MODULE_HINTS` 与 `tool_scheduling`（`_MEDIA_TOOL_PREFIXES`
+  与 media_write 判定）中的 provider/工具名前缀，全部收敛到 `providers.generation` /
+  `image_generate` / `video_generate`
+- ⚠️ `app_service.py` 默认应用：实测无 `qwen_image_*` / `atlascloud_*` 绑定（`app_config.tools` 两环境均 0 条）
 
-- 单测：方言适配（各 provider 请求/响应）、scene 路由、动态 schema 合并
-- 真实链路：让 Agent 分别执行「生图 / 改图 / 生成透明背景图」，验证选中正确模型、
-  参数正确、计费按档位
-- 生产：删除后确认无 404/工具找不到
+**测试语义迁移**（删除的测试不能只是删掉，要搬到新入口）：
+- `test_image_provider_fallback.py`（候选降级）→ `test_image_generate_tool.py::TestCandidateFallback`
+- `test_image_result.py` 的 kolors 信封断言 + qwen 持久化断言 → `TestArtifactEnvelope`
+- `test_tooling_core.py` 的 atlascloud provider 断言 → `generation` provider 断言
+- `test_image_tool_provider_dialect.py`：测的是已删除工具的旧方言实现，能力已由
+  `test_generation_dialects.py` 覆盖 → 直接删除
+
+### 阶段 4：验证【已完成】
+
+- ✅ 单测：`test_generation_dialects.py`(34) + `test_generation_video_dialects.py` +
+  `test_image_generate_tool.py` + `test_video_generate_tool.py` +
+  `test_video_job_channel.py` + `test_video_job_multichannel.py` +
+  `test_builtin_tool_construction_guard.py`
+- ✅ 工具层全量：549 passed（1 个既有失败 `ledger_tool`）
+- ✅ 工具审计：`python scripts/audit_tool_execution.py` 通过；`test_tool_execution_policy_audit.py` 通过
+- ✅ 真实链路：场景路由三场景全通；提交命中方舟 `ModelNotOpen` 并给出可读报错；
+  `image_generate` 经 `invoke_tool` 真实出图且 `artifact.id` 非空（本地 + 生产）
+- ✅ 迁移图：单 head，`assert_graph_healthy` 通过
+- ⚠️ 未做：`audio_generate`（tts 场景已可路由，但无工具消费者）
 
 ## 不在本次范围（明确不做）
 

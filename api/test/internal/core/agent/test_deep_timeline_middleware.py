@@ -9,13 +9,14 @@ from internal.core.agent.entities.tool_policy_entity import ToolPolicy
 from internal.core.agent.middleware import DeepTimelineMiddleware
 
 
-def test_wrap_tool_call_should_publish_image_artifact_events_for_qwen_results():
+def test_wrap_tool_call_should_publish_image_artifact_events_for_image_generate():
     published = []
     middleware = DeepTimelineMiddleware(task_id=uuid4(), publisher=lambda tid, thought: published.append(thought))
     request = SimpleNamespace(
         tool_call={
             "id": "call-1",
-            "name": "qwen_image_text_to_image",
+            # 2026-12-02 方案 C：通用图片工具取代 qwen_image_text_to_image
+            "name": "image_generate",
             "args": {"prompt": "上海初夏旅行穿搭"},
         }
     )

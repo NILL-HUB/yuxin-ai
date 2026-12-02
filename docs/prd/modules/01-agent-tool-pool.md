@@ -1441,10 +1441,13 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
 
 - `model_key_config.model_id IS NULL` 表示 **provider 级共享 Key**（该 provider 下所有模型可用）；
   非空表示绑定到具体模型。此语义由 `get_keys_for_model` 的过滤条件实现，勿改成「模型专属才可用」。
-- 工具凭证（gaode / newsapi / github / stability / atlascloud / xai / baidu / tavily / web_tools 等 builtin provider）
+- 工具凭证（gaode / newsapi / github / xai / baidu / tavily / web_tools 等 builtin provider）
   **2026-09-29 起收编为 admin 可配**：管理员在 `/admin/tools`「凭证配置」页签填写，加密入库
   `builtin_tool_provider.credentials`（键=env 名），运行时统一经 `get_tool_credential()`
   「DB 解密优先 → env 兜底」读取（DB 为空时行为与升级前逐字节一致）。
+  - **2026-12-02 起 `stability` / `atlascloud` 两个 provider 已下线**（方案 C 收尾，见 §11 末
+    「专用生成工具下线」），其能力由 `generation` 的 `image_generate` / `video_generate`
+    经模型池驱动；这两个 provider 的凭证条目不再需要。
   - 「某 provider 需要哪些键」由 `BuiltinToolCredentialService.credential_keys_map()` **代码声明**
     （等于工具实现读取的 env 名），不入库，避免冗余与漂移；搜索类（`web_tools`）**无凭证需求**
     （其凭证 2026-10-10 起归模型池 KEY 池，见 §10.7），不在该表中。
@@ -2910,3 +2913,47 @@ revision 覆盖历史轮次）。
   - **安装落库**：`SkillService` 的 `auto_commit` 会 remove scoped session，`_install_skill` / `_create_and_sync_provider` / `apply` 改为 `merge` 后回填——此前出现「接口返回 applied，DB 仍是 approved、目录未置 installed」的静默丢失；
   - **失败回滚**：`approve` 安装失败时回滚为 `pending` 并写入可操作原因（reference 无 transport 条目此前停在「已通过」但实际未安装）；
   - 回归口径：管理端 HTTP 全链路 16 项断言（检索/校验/收录/幂等/提案/审批/装配落库/失败回滚/防重）+ 前端真实 token 搜索并收录 + 运行时缺工具自动检索收录，全部通过。
+
+## 专用生成工具下线（方案 C 收尾，2026-12-02）
+
+**结论**：20 个「一模型一工具」的专用生成工具已从代码与 DB 中删除，能力由
+`generation` provider 的 `image_generate` / `video_generate` 按 `scene` 覆盖。
+
+| 批次 | 删除内容 | 迁移 |
+|---|---|---|
+| 第一批 | `atlascloud_image`（2 工具）+ `atlascloud_video`（13 工具）+ 死模块 `atlascloud_shared.py` | `c2d3e4f5a6b7` |
+| 第二批 | `qwen`（`qwen_image_text_to_image` / `qwen_image_edit` / `qwen_image_edit_2509`）+ `siliconflow`（`siliconflow_kolors_text_to_image`）+ `stability`（`stability_text_to_image`） | `d3e4f5a6b7c8` |
+
+**能力映射**（旧工具 → 新入口）：
+
+| 旧工具 | 新入口 |
+|---|---|
+| `qwen_image_text_to_image` / `siliconflow_kolors_text_to_image` / `stability_text_to_image` / `atlascloud_gpt_image_2_text_to_image` | `image_generate(scene="text_to_image")` |
+| `qwen_image_edit` / `qwen_image_edit_2509` / `atlascloud_gpt_image_2_edit` | `image_generate(scene="image_edit", image_urls=[...])` |
+| `atlascloud_seedance_2_0_*` / `hailuo_2_3_*` / `kling_video_o3_*` / `vidu_q3_*`（13 个） | `video_generate(scene="text_to_video" / "image_to_video" / "video_reference")` |
+
+**新增能力**（旧工具没有）：`image_generate` 的 `layer_split`（拆图层/PSD）、`transparent`（透明背景）、`text_render`（图内文字）；`video_generate` 的异步出片（提交即返回，beat 每分钟轮询，完成后自动入库并回填对话）。
+
+**删除前核查（两环境）**：App 绑定引用 0 条、前端引用 0 处、代码引用 0 处（除定义）、
+模型池 AtlasCloud 模型 0 条、AtlasCloud 凭证未配置、`tool_usage_daily` 中 atlascloud 调用 0 次。
+qwen/siliconflow 在**生产**有 12 次调用记录，但全部集中在 `2026-11-30 01:46:11` 同一秒、
+100% 成功率 —— 属同一次批量验证，非真实用户使用。
+
+**同步改写的接线点**（删工具不会自动失效，必须人工核对）：
+- `internal/core/prompts/system_prompts.yaml`：3 处硬编码 `qwen_image_edit_2509` / `qwen_image_text_to_image` → `image_generate` + scene
+- `internal/core/agent/entities/tool_policy_entity.py`：`_DEFAULT_HARD_FAIL_TOOL_NAMES` → `("image_generate",)`（`_DEFAULT_IMAGE_RESULT_TOOL_NAMES` 随派生）
+- `internal/service/assistant_agent_service.py`：预挂载表 `("qwen","qwen_image_edit_2509")` → `("generation","image_generate")`
+- `internal/core/agent/tool_runtime.py` + `tool_scheduling.py`：模块前缀 `providers.atlascloud/qwen/siliconflow/stability` → `providers.generation`；媒体工具名前缀 `atlascloud_`/`qwen_image`/`siliconflow_`/`stability_` → `image_generate`/`video_generate`
+- `providers.yaml`：删除 5 个 provider 条目
+
+**守卫（防复发）**：`test/internal/core/tools/test_builtin_tool_construction_guard.py` 两条静态检查：
+1. 2+ 参数的工厂不得返回单输入 `Tool`（`BaseTool` 子类合法）——历史事故是两个通用工具用
+   `Tool(...)` 构造，`invoke({...})` 直接抛 `Too many arguments`，工具全绿但不可用；
+2. 工具内部 `kwargs.get("x")` 读取的键必须出现在 `args_schema` 里，否则该能力 Agent
+   永远传不进来（历史缺陷：`github_issue_search` 内部读 `per_page`、`newsapi_search` 读
+   `page_size`/`language`，schema 均未声明）。
+
+**同批补齐的参数化工具**：`github_issue_search`/`github_repo_search`（+`per_page`）、
+`newsapi_search`（+`page_size`/`language`，默认语种改 `zh`）、`newsapi_top_headlines`
+（+`page_size`，默认国家改 `cn`）、`tavily_search`（+`max_results`）、`youtube_search`
+（`max_results` 原为读了不用的死代码，现真正声明）。

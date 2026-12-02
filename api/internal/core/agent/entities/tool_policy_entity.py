@@ -7,9 +7,10 @@ DATASET_RETRIEVAL_TOOL_NAME = "dataset_retrieval"
 KNOWLEDGE_RETRIEVAL_TOOL_NAME = "search_knowledge_base"
 
 _DEFAULT_HARD_FAIL_TOOL_NAMES = (
-    "qwen_image_text_to_image",
-    "qwen_image_edit",
-    "qwen_image_edit_2509",
+    # 通用图片生成/编辑（方案 C，2026-12-02）：取代 qwen_image_text_to_image /
+    # qwen_image_edit / qwen_image_edit_2509 / siliconflow_kolors_* / stability_*。
+    # 保留 hard-fail 语义：图片生成失败时不得让 Agent 用文字/代码凑答案。
+    "image_generate",
 )
 _DEFAULT_TOOL_ALIAS_SYNONYMS = {
     "recall_dataset": KNOWLEDGE_RETRIEVAL_TOOL_NAME,

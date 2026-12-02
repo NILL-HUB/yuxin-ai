@@ -10,9 +10,9 @@ def test_tool_policy_should_expose_default_shared_strategy():
     assert policy.dataset_retrieval_tool_name == "dataset_retrieval"
     assert policy.resolve_tool_name("recall_dataset") == KNOWLEDGE_RETRIEVAL_TOOL_NAME
     assert policy.resolve_tool_name("dataset_retrieval") == KNOWLEDGE_RETRIEVAL_TOOL_NAME
-    assert policy.is_hard_fail_tool("qwen_image_edit")
-    assert policy.is_hard_fail_tool("qwen_image_edit_2509")
-    assert policy.is_image_result_tool("qwen_image_text_to_image")
+    # 2026-12-02 方案 C：通用图片工具取代 qwen_image_* 专用工具
+    assert policy.is_hard_fail_tool("image_generate")
+    assert policy.is_image_result_tool("image_generate")
     # 记忆删除不可逆：必须走确认卡，而不是让模型用自然语言「确认」代替
     assert policy.is_high_risk_tool("memory_remove")
     assert policy.requires_confirmation("memory_remove", {})
@@ -28,8 +28,8 @@ def test_tool_policy_should_support_custom_overrides():
     assert policy.resolve_tool_name("custom_alias") == "custom_tool"
     assert policy.is_hard_fail_tool("custom_hard_fail_tool")
     assert policy.is_image_result_tool("custom_image_tool")
-    assert not policy.is_hard_fail_tool("qwen_image_edit")
-    assert not policy.is_image_result_tool("qwen_image_text_to_image")
+    assert not policy.is_hard_fail_tool("image_generate")
+    assert not policy.is_image_result_tool("image_generate")
 
 
 def test_computer_action_is_image_result_tool_by_default():
@@ -45,9 +45,9 @@ def test_computer_action_is_image_result_tool_by_default():
     assert not policy.is_high_risk_tool("account_update_profile")
     assert not policy.requires_confirmation("account_set_theme", {"theme": "barbie-dark"})
     assert not policy.requires_confirmation("account_update_profile", {"name": "x"})
-    # 原有默认成员不回归
-    assert policy.is_image_result_tool("qwen_image_text_to_image")
-    assert policy.is_hard_fail_tool("qwen_image_edit")
+    # 原有默认成员不回归（2026-12-02 起默认成员为通用图片工具）
+    assert policy.is_image_result_tool("image_generate")
+    assert policy.is_hard_fail_tool("image_generate")
 
 
 def test_requires_confirmation_skips_observation_only_computer_actions():

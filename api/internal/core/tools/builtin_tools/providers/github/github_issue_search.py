@@ -1,16 +1,23 @@
 from internal.lib import http_compat as requests
-from langchain_core.tools import Tool
+from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from internal.lib.helper import add_attribute
 from internal.service.tool_credential_resolver import get_tool_credential
 
 
 class GitHubIssueSearchArgsSchema(BaseModel):
-    """GitHub Issue搜索参数描述"""
+    """GitHub Issue搜索参数描述
+
+    **2026-12-02 补齐**：`per_page` 原本只从 `kwargs` 读取、未进 schema，
+    Agent 根本传不进来（能力被静默截断）。同时由单输入 `Tool` 改
+    `StructuredTool`——两个及以上参数时 `Tool` 会直接抛 Too many arguments。
+    """
+
     query: str = Field(description="需要搜索的Issue关键词")
+    per_page: int = Field(default=5, description="返回结果条数（1-30），默认 5")
 
 
-def _search_issues(query: str, **kwargs) -> str:
+def _search_issues(query: str, *, per_page: int = 5, **kwargs) -> str:
     """搜索GitHub Issues"""
     token = get_tool_credential("GITHUB_ACCESS_TOKEN")
     headers = {}
@@ -22,7 +29,7 @@ def _search_issues(query: str, **kwargs) -> str:
         "q": query,
         "sort": "updated",
         "order": "desc",
-        "per_page": kwargs.get("per_page", 5)
+        "per_page": max(1, min(int(per_page or 5), 30)),
     }
 
     try:
@@ -50,11 +57,11 @@ def _search_issues(query: str, **kwargs) -> str:
 
 
 @add_attribute("args_schema", GitHubIssueSearchArgsSchema)
-def github_issue_search(**kwargs) -> Tool:
+def github_issue_search(**kwargs) -> StructuredTool:
     """GitHub Issue搜索工具"""
-    return Tool(
+    return StructuredTool.from_function(
+        func=_search_issues,
         name="github_issue_search",
         description="搜索GitHub上的Issues和Pull Requests。输入应该是搜索关键词。",
-        func=lambda query: _search_issues(query, **kwargs),
-        args_schema=GitHubIssueSearchArgsSchema
+        args_schema=GitHubIssueSearchArgsSchema,
     )

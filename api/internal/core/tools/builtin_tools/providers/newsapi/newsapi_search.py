@@ -1,16 +1,26 @@
 from internal.lib import http_compat as requests
-from langchain_core.tools import Tool
+from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from internal.lib.helper import add_attribute
 from internal.service.tool_credential_resolver import get_tool_credential
 
 
 class NewsAPISearchArgsSchema(BaseModel):
-    """News API搜索参数描述"""
+    """News API搜索参数描述
+
+    **2026-12-02 补齐**：`page_size` / `language` 原本只从 `kwargs` 读取、
+    未进 schema，Agent 无法指定条数与语种（中文用户永远拿到英文新闻）。
+    """
+
     query: str = Field(description="需要搜索的新闻关键词")
+    page_size: int = Field(default=5, description="返回结果条数（1-20），默认 5")
+    language: str = Field(
+        default="zh",
+        description="新闻语种：zh（中文）/ en（英文）/ ja / ko 等；默认中文",
+    )
 
 
-def _search_news(query: str, **kwargs) -> str:
+def _search_news(query: str, *, page_size: int = 5, language: str = "zh", **kwargs) -> str:
     """搜索新闻"""
     api_key = get_tool_credential("NEWSAPI_API_KEY")
     if not api_key:
@@ -20,9 +30,9 @@ def _search_news(query: str, **kwargs) -> str:
     params = {
         "q": query,
         "apiKey": api_key,
-        "pageSize": kwargs.get("page_size", 5),
-        "language": kwargs.get("language", "en"),
-        "sortBy": "publishedAt"
+        "pageSize": max(1, min(int(page_size or 5), 20)),
+        "language": str(language or "zh").strip().lower(),
+        "sortBy": "publishedAt",
     }
 
     try:
@@ -53,11 +63,11 @@ def _search_news(query: str, **kwargs) -> str:
 
 
 @add_attribute("args_schema", NewsAPISearchArgsSchema)
-def newsapi_search(**kwargs) -> Tool:
+def newsapi_search(**kwargs) -> StructuredTool:
     """News API搜索工具"""
-    return Tool(
+    return StructuredTool.from_function(
+        func=_search_news,
         name="newsapi_search",
         description="搜索全球新闻，返回最新的新闻文章。输入应该是新闻关键词。",
-        func=lambda query: _search_news(query, **kwargs),
-        args_schema=NewsAPISearchArgsSchema
+        args_schema=NewsAPISearchArgsSchema,
     )

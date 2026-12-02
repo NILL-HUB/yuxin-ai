@@ -1,5 +1,5 @@
 from internal.lib import http_compat as requests
-from langchain_core.tools import Tool
+from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from internal.lib.helper import add_attribute
 from internal.service.tool_credential_resolver import get_tool_credential
@@ -43,11 +43,16 @@ def _get_user_info(username: str, **kwargs) -> str:
 
 
 @add_attribute("args_schema", GitHubUserInfoArgsSchema)
-def github_user_info(**kwargs) -> Tool:
-    """GitHub用户信息查询工具"""
-    return Tool(
+def github_user_info(**kwargs) -> StructuredTool:
+    """GitHub用户信息查询工具
+
+    构造方式统一为 `StructuredTool`（2026-12-02）：本工具目前只有一个参数，
+    单输入 `Tool` 也能跑，但同 provider 下其它工具已改为结构化——统一构造
+    避免后续给它加参数时踩「两个参数就抛 Too many arguments」的坑。
+    """
+    return StructuredTool.from_function(
+        func=_get_user_info,
         name="github_user_info",
         description="查询GitHub用户的详细信息，包括仓库数、粉丝数等。输入应该是GitHub用户名。",
-        func=lambda username: _get_user_info(username, **kwargs),
-        args_schema=GitHubUserInfoArgsSchema
+        args_schema=GitHubUserInfoArgsSchema,
     )

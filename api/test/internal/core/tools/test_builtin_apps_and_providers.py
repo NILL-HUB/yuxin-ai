@@ -6,16 +6,12 @@ import pytest
 from langchain_core.tools import StructuredTool
 
 from internal.exception import FailException
-from internal.core.tools.builtin_tools.providers.atlascloud_video.atlascloud_seedance_2_0 import (
-    atlascloud_seedance_2_0_text_to_video,
-)
 from internal.core.tools.builtin_tools.providers.duckduckgo.duckduckgo_search import DDGInput, duckduckgo_search
 from internal.core.tools.builtin_tools.providers.gaode.gaode_weather import GaodeWeatherTool, gaode_weather
 from internal.core.tools.builtin_tools.providers.google.google_serper import (
     GoogleSerperArgsSchema,
     google_serper,
 )
-from internal.core.tools.builtin_tools.providers.qwen.qwen_image_text_to_image import _generate_image
 from internal.core.tools.builtin_tools.providers.time.current_time import CurrentTimeTool, current_time
 from internal.core.tools.builtin_tools.providers.time.timezone_converter import timezone_converter
 from internal.core.tools.builtin_tools.providers.wikipedia.wikipedia_search import wikipedia_search
@@ -165,93 +161,3 @@ def test_gaode_weather_factory_should_return_tool_instance():
     assert isinstance(gaode_weather(), GaodeWeatherTool)
 
 
-def test_qwen_image_tool_should_persist_generated_image_url(monkeypatch):
-    qwen_module = importlib.import_module("internal.core.tools.builtin_tools.providers.qwen.qwen_image_text_to_image")
-    captured = {}
-
-    class _PostResponse:
-        @staticmethod
-        def raise_for_status():
-            return None
-
-        @staticmethod
-        def json():
-            return {
-                "images": [{"url": "https://temporary.example.com/output.png?token=1"}],
-                "timings": {"inference": 12},
-                "seed": 7,
-            }
-
-    from internal.service.language_model_service import LanguageModelService
-    monkeypatch.setattr(
-        LanguageModelService,
-        "get_provider_credentials",
-        classmethod(lambda cls, provider=None, model_type=None: {
-            "api_key": "token",
-            "base_url": "https://api.siliconflow.cn/v1",
-            "provider": "SiliconFlow",
-        } if provider == "SiliconFlow" else {}),
-    )
-    monkeypatch.setattr(qwen_module.requests, "post", lambda *args, **kwargs: _PostResponse())
-    monkeypatch.setattr(
-        qwen_module,
-        "persist_remote_image",
-        lambda image_url, source, account_id=None, **kwargs: captured.update(
-            {"url": image_url, "source": source, "account_id": account_id}
-        )
-        or {
-            "url": "https://cos.example.com/generated.png",
-            "id": "uf-42",
-            "name": "qwen-image_abc.png",
-            "extension": "png",
-        },
-    )
-
-    result = _generate_image("上海初夏旅行穿搭", account_id="acc-1")
-
-    assert captured["url"].startswith("https://temporary.example.com/output.png")
-    assert captured["source"] == "qwen-image"
-    assert captured["account_id"] == "acc-1"
-    # 产物回传改为统一 JSON 信封（前端据此渲染图片卡片）：
-    # 历史缺陷是纯文本多行 URL，前端只认 ok+artifacts，导致「生成成功但用户看不到图」
-    payload = json.loads(result)
-    assert payload["ok"] is True
-    assert payload["artifacts"][0]["url"] == "https://cos.example.com/generated.png"
-    assert payload["artifact"]["url"] == "https://cos.example.com/generated.png"
-    # file_id 必须透传成 artifact.id：小钰靠它把生成图建档入知识库当画中画素材
-    assert payload["artifact"]["id"] == "uf-42"
-
-
-def test_qwen_image_tool_should_raise_when_persistence_failed(monkeypatch):
-    qwen_module = importlib.import_module("internal.core.tools.builtin_tools.providers.qwen.qwen_image_text_to_image")
-
-    class _PostResponse:
-        @staticmethod
-        def raise_for_status():
-            return None
-
-        @staticmethod
-        def json():
-            return {
-                "images": [{"url": "https://temporary.example.com/output.png?token=1"}],
-            }
-
-    from internal.service.language_model_service import LanguageModelService
-    monkeypatch.setattr(
-        LanguageModelService,
-        "get_provider_credentials",
-        classmethod(lambda cls, provider=None, model_type=None: {
-            "api_key": "token",
-            "base_url": "https://api.siliconflow.cn/v1",
-            "provider": "SiliconFlow",
-        } if provider == "SiliconFlow" else {}),
-    )
-    monkeypatch.setattr(qwen_module.requests, "post", lambda *args, **kwargs: _PostResponse())
-    monkeypatch.setattr(
-        qwen_module,
-        "persist_remote_image",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("cos down")),
-    )
-
-    with pytest.raises(FailException, match="生成图像时出错|图像生成失败"):
-        _generate_image("上海初夏旅行穿搭")

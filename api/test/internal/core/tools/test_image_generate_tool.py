@@ -101,3 +101,187 @@ class TestContextInjection:
         tool.invoke({"prompt": "海"})
 
         assert captured["account_id"] == "acc-42"
+
+
+class TestArtifactEnvelope:
+    """产物回传契约（从已下线的 `qwen_image_text_to_image` 测试迁移而来）。
+
+    这三个断言覆盖的是**用户能否看到图**，与具体用哪个模型无关，因此必须挂在
+    通用工具上继续守：
+
+    1. `ok=True` + `artifacts[]`：前端只认这个信封（历史上返回纯文本多行 URL，
+       用户「生成成功但看不到图」）；
+    2. `artifact.id` 透传 file_id：小钰靠它把生成图建档入知识库当画中画素材；
+    3. 落库失败必须抛错：不能吞掉后返回一个供应商临时直链（几分钟后失效）。
+    """
+
+    def _install(self, monkeypatch, *, persist):
+        monkeypatch.setattr(img.scene_router, "resolve_candidates", lambda *a, **kw: [
+            {"provider": "VolcanoArk", "model": "doubao-seedream-5-5-261028",
+             "base_url": "https://ark.cn-beijing.volces.com/api/v3", "api_key": "k"},
+        ])
+        monkeypatch.setattr(img.dialects, "provider_of", lambda *a, **kw: "ark")
+        monkeypatch.setattr(img.dialects, "build_image_request", lambda **kw: {"prompt": "x"})
+
+        class _Resp:
+            @staticmethod
+            def raise_for_status():
+                return None
+
+            @staticmethod
+            def json():
+                return {"data": [{"url": "https://temporary.example.com/output.png?token=1"}]}
+
+        monkeypatch.setattr(img.requests, "post", lambda *a, **kw: _Resp())
+        monkeypatch.setattr(img, "persist_remote_image", persist)
+
+    def test_success_returns_artifact_envelope(self, monkeypatch):
+        import json
+
+        captured = {}
+
+        def _persist(image_url, *, source, account_id=None, **_kw):
+            captured.update({"url": image_url, "source": source, "account_id": account_id})
+            return {
+                "url": "https://cos.example.com/generated.png",
+                "id": "uf-42",
+                "name": "generated.png",
+                "extension": "png",
+            }
+
+        self._install(monkeypatch, persist=_persist)
+        tool = img.image_generate(account_id="acc-1")
+        payload = json.loads(tool.invoke({"prompt": "上海初夏旅行穿搭"}))
+
+        assert captured["url"].startswith("https://temporary.example.com/output.png")
+        assert captured["account_id"] == "acc-1"
+        assert payload["ok"] is True
+        assert payload["artifacts"][0]["url"] == "https://cos.example.com/generated.png"
+        assert payload["artifact"]["url"] == "https://cos.example.com/generated.png"
+        # file_id 透传成 artifact.id：小钰靠它把生成图建档入知识库当画中画素材
+        assert payload["artifact"]["id"] == "uf-42"
+
+    def test_source_is_user_facing_safe(self, monkeypatch):
+        """source 进入文件名，必须是去供应商化的前缀且可做文件名。"""
+        import json
+
+        captured = {}
+
+        def _persist(image_url, *, source, account_id=None, **_kw):
+            captured["source"] = source
+            return {"url": "https://cos/x.png", "id": "uf-1", "name": "x.png", "extension": "png"}
+
+        self._install(monkeypatch, persist=_persist)
+        tool = img.image_generate(account_id="acc-1")
+        payload = json.loads(tool.invoke({"prompt": "海", "scene": "text_to_image"}))
+
+        assert "volcano" not in captured["source"].lower()
+        assert "seedream" not in captured["source"].lower()
+        # 产物命名应体现能力场景
+        assert "text_to_image" in captured["source"]
+        assert payload["ok"] is True
+
+    def test_persistence_failure_raises(self, monkeypatch):
+        """落库失败必须抛错：静默返回供应商临时直链会在几分钟后失效。"""
+        self._install(
+            monkeypatch,
+            persist=lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("cos down")),
+        )
+        tool = img.image_generate(account_id="acc-1")
+        with pytest.raises(Exception) as exc:
+            tool.invoke({"prompt": "上海初夏旅行穿搭"})
+        assert "cos down" in str(exc.value)
+
+
+class TestCandidateFallback:
+    """多候选降级与场景过滤（从已下线的 `qwen_image_text_to_image` 迁入）。
+
+    降级语义是「生成成功率」的关键保障，与具体模型无关，必须继续守：
+    主候选挂掉要自动试下一个，全部挂掉要给出可读错误而不是静默返回空。
+    """
+
+    def _install_router(self, monkeypatch, candidates):
+        monkeypatch.setattr(
+            img.scene_router, "resolve_candidates", lambda *a, **kw: list(candidates)
+        )
+
+    def test_falls_back_to_next_candidate(self, monkeypatch):
+        """主候选失败 → 自动试下一个（不能一次失败就整体失败）。"""
+        import json
+
+        self._install_router(monkeypatch, [
+            {"provider": "VolcanoArk", "model": "model-a",
+             "base_url": "https://ark.cn-beijing.volces.com/api/v3", "api_key": "k1"},
+            {"provider": "SiliconFlow", "model": "model-b",
+             "base_url": "https://api.siliconflow.cn/v1", "api_key": "k2"},
+        ])
+        tried: list[str] = []
+
+        class _Ok:
+            status_code = 200
+
+            @staticmethod
+            def raise_for_status():
+                return None
+
+            @staticmethod
+            def json():
+                return {"data": [{"url": "https://v/ok.png"}], "images": [{"url": "https://v/ok.png"}]}
+
+        def _post(url, **kwargs):
+            model = kwargs.get("json", {}).get("model", "")
+            tried.append(model)
+            if model == "model-a":
+                raise RuntimeError("primary failed")
+            return _Ok()
+
+        monkeypatch.setattr(img.requests, "post", _post)
+        monkeypatch.setattr(
+            img, "persist_remote_image",
+            lambda url, **kw: {"url": "https://cos/ok.png", "id": "uf-1",
+                               "name": "ok.png", "extension": "png"},
+        )
+
+        tool = img.image_generate(account_id="acc-1")
+        payload = json.loads(tool.invoke({"prompt": "一只橘猫"}))
+
+        assert tried == ["model-a", "model-b"], "必须降级到第二个候选"
+        assert payload["ok"] is True
+
+    def test_raises_when_all_candidates_fail(self, monkeypatch):
+        """全部候选失败：给可读错误（含最后一次原因），不静默返回空。"""
+        self._install_router(monkeypatch, [
+            {"provider": "VolcanoArk", "model": "model-a",
+             "base_url": "https://ark.cn-beijing.volces.com/api/v3", "api_key": "k1"},
+        ])
+        monkeypatch.setattr(
+            img.requests, "post",
+            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("upstream down")),
+        )
+        tool = img.image_generate(account_id="acc-1")
+        with pytest.raises(FailException) as exc:
+            tool.invoke({"prompt": "x"})
+        assert "所有候选均失败" in str(exc.value)
+        assert "upstream down" in str(exc.value)
+
+    def test_scene_filter_passed_to_router(self, monkeypatch):
+        """必须向场景路由传具体 scene（不靠模型名猜能力）。
+
+        2026-12-02 变更：原实现用 `include_keywords=("Image",)` +
+        `exclude_keywords=("Edit",)` 猜能力，会把同时支持生图和编辑的模型
+        （如 Seedream-5.5）误杀。
+        """
+        captured = {}
+
+        def _resolve(model_type, scene, **kw):
+            captured["model_type"] = model_type
+            captured["scene"] = scene
+            return []
+
+        monkeypatch.setattr(img.scene_router, "resolve_candidates", _resolve)
+        tool = img.image_generate(account_id="acc-1")
+        with pytest.raises(FailException):
+            tool.invoke({"prompt": "x", "scene": "image_edit", "image_urls": ["https://a/1.png"]})
+
+        assert captured["model_type"] == "image_generation"
+        assert captured["scene"] == "image_edit"

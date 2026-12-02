@@ -47,13 +47,6 @@
   background: "#F3F4F6"
   category: search
   created_at: 1740700000
-- name: stability
-  label: Stability AI
-  description: Stable Diffusion图像生成工具
-  icon: "https://stability.ai/favicon.ico"
-  background: "#F3F4F6"
-  category: image
-  created_at: 1740700000
 - name: arxiv
   label: Arxiv
   description: 学术论文搜索和获取工具
@@ -89,19 +82,6 @@
   background: "#24292E"
   category: code
   created_at: 1740700000
-- name: siliconflow
-  label: 硅基流动
-  description: 硅基流动AI平台，提供快手Kolors文生图等AI服务
-  icon: "https://siliconflow.cn/logo-new.svg"
-  background: "#F3F4F6"
-  category: image
-  created_at: 1740800000
-- name: qwen
-  label: 千问图像
-  description: 阿里千问图像生成和编辑模型，支持文生图和图像编辑
-  icon: "https://img.alicdn.com/imgextra/i1/O1CN01cOgO0228KfUaIUM9k_!!6000000007914-54-tps-150-150.apng"
-  background: "#F3F4F6"
-
 - name: generation
   label: 通用生成
   description: 按能力场景自动选择模型的通用图片/视频/音频生成工具（多供应商接入）
@@ -109,20 +89,6 @@
   background: "#F3F4F6"
   category: image
   created_at: 1740800000
-- name: atlascloud_image
-  label: Atlas Cloud 图像
-  description: Atlas Cloud 图像生成与编辑提供商，支持 GPT Image 2 文生图与图像编辑
-  icon: icon.svg
-  background: "#F3F4F6"
-  category: image
-  created_at: 1779682808
-- name: atlascloud_video
-  label: Atlas Cloud 视频
-  description: Atlas Cloud 视频生成提供商，支持 Seedance 2.0、Hailuo 2.3、Kling O3 和 Vidu Q3 等视频生成模型
-  icon: icon.svg
-  background: "#F3F4F6"
-  category: video
-  created_at: 1779682808
 - name: baidu
   label: 百度翻译
   description: 百度翻译API，支持多语言互译

@@ -565,7 +565,8 @@ def test_builtin_provider_manager_should_skip_init_when_provider_map_not_empty(
     assert "provider_a" in manager.provider_map
 
 
-def test_builtin_provider_manager_should_expose_atlascloud_media_providers(monkeypatch):
+def test_builtin_provider_manager_should_expose_generation_provider(monkeypatch):
+    """通用生成 provider 必须可加载（2026-12-02 方案 C 后取代 atlascloud_image/video）。"""
     repo_root = Path(__file__).resolve().parents[5]
     provider_manager_path = (
         repo_root
@@ -589,34 +590,12 @@ def test_builtin_provider_manager_should_expose_atlascloud_media_providers(monke
 
     manager = BuiltinProviderManager()
 
-    image_provider = manager.get_provider("atlascloud_image")
-    video_provider = manager.get_provider("atlascloud_video")
+    generation = manager.get_provider("generation")
 
-    assert image_provider is not None
-    assert video_provider is not None
-    assert image_provider.provider_entity.category == "image"
-    assert video_provider.provider_entity.category == "video"
-    assert image_provider.provider_entity.icon == "icon.svg"
-    assert video_provider.provider_entity.icon == "icon.svg"
-    assert [tool.name for tool in image_provider.get_tool_entities()] == [
-        "atlascloud_gpt_image_2_text_to_image",
-        "atlascloud_gpt_image_2_edit",
-    ]
-    assert [tool.name for tool in video_provider.get_tool_entities()] == [
-        "atlascloud_seedance_2_0_text_to_video",
-        "atlascloud_seedance_2_0_image_to_video",
-        "atlascloud_seedance_2_0_reference_to_video",
-        "atlascloud_seedance_2_0_fast_text_to_video",
-        "atlascloud_seedance_2_0_fast_image_to_video",
-        "atlascloud_seedance_2_0_fast_reference_to_video",
-        "atlascloud_hailuo_2_3_t2v_standard",
-        "atlascloud_hailuo_2_3_t2v_pro",
-        "atlascloud_hailuo_2_3_i2v_standard",
-        "atlascloud_hailuo_2_3_i2v_pro",
-        "atlascloud_hailuo_2_3_fast",
-        "atlascloud_kling_video_o3_std_text_to_video",
-        "atlascloud_vidu_q3_turbo_text_to_video",
-    ]
+    assert generation is not None
+    assert generation.provider_entity.category == "image"
+    tool_names = set(generation.tool_entity_map.keys())
+    assert {"image_generate", "video_generate"} <= tool_names
 
 
 def test_provider_entity_accessors_should_return_items_from_maps():

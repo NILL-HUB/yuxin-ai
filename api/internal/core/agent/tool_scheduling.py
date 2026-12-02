@@ -85,10 +85,9 @@ _SERIAL_MODULE_HINTS = (
     "providers.video_edit_tools",
     "providers.talking_video_tools",
     "providers.bailian_video_tools",
-    "providers.atlascloud",
-    "providers.qwen",
-    "providers.siliconflow",
-    "providers.stability",
+    # 通用生成工具（图片/视频），取代已下线的 atlascloud_* / qwen_image_* /
+    # siliconflow_kolors_* / stability_* 专用工具（方案 C，2026-12-02）
+    "providers.generation",
     "providers.qrcode",
     "internal.core.skills",
     "prompt_only_loader",
@@ -123,10 +122,8 @@ _SCHEDULE_WRITE_TOOLS = frozenset({"create_scheduled_task", "update_scheduled_ta
 _ACCOUNT_WRITE_PREFIXES = ("account_",)
 _PLATFORM_WRITE_PREFIXES = ("platform_",)
 _MEDIA_TOOL_PREFIXES = (
-    "atlascloud_",
-    "qwen_image",
-    "siliconflow_",
-    "stability_",
+    "image_generate",
+    "video_generate",
     "video_",
     "render_video",
     "create_talking_video",
@@ -274,7 +271,7 @@ def _family_scope(name: str, module: str, args: dict) -> tuple[bool, str, str]:
             "providers.video_edit_tools",
             "providers.talking_video_tools",
             "providers.bailian_video_tools",
-            "providers.atlascloud",
+            "providers.generation",
         )
     ):
         # 媒体生成各自产出独立文件：批内已因 serial_reason 串行，跨 Agent 不再加锁，
