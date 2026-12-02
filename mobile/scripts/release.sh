@@ -13,6 +13,22 @@
 #
 # 前置：本机有 JDK 17/21（脚本会优先用 Android Studio 自带 JBR）、Android SDK、
 #      以及可用的 Docker（发布与配置都经容器内的 CosService / DB）。
+#
+# ## ⚠️ 两条容易漏的发布通道（2026-12-03 实测踩坑）
+#
+# 1. **本脚本只发布到 COS，不更新 `yjwai.cn/app-releases/`**。
+#    nginx 的 `location /app-releases/` 是 `alias` 到服务器本地
+#    `desktop-updates/app-releases/` 目录，那是**独立副本**，不是 COS 代理。
+#    只跑本脚本 → 用户从官网下载到的仍是旧 APK（App 内自动更新走 COS 才拿到新版）。
+#    完整发布还需要：
+#      scp app-release.apk  → server:desktop-updates/app-releases/yujianwo-latest.apk
+#      scp latest.json       → server:desktop-updates/app-releases/latest.json
+#
+# 2. **本脚本写的是**本地** `llmops-api` 容器的 DB**。若目标是生产，
+#    必须再在生产容器里执行一次 `DesktopClientConfigService.update_config`，
+#    否则 admin 里的 `android_version` 停在旧值，客户端据此判断「没有新版本」。
+#
+# 理想做法是把这两步也自动化（需生产 SSH 与 DB 权限），当前先显式记录步骤。
 set -euo pipefail
 
 VERSION="${1:-}"
