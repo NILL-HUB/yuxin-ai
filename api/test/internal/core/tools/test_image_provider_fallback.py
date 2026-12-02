@@ -56,18 +56,24 @@ def test_no_candidates_raises(monkeypatch, module):
         module._generate_image("x")
 
 
-def test_candidates_exclude_edit_models(monkeypatch, module):
+def test_candidates_filtered_by_scene(monkeypatch, module):
+    """候选必须按 `scene:text_to_image` 过滤，而不是靠模型名猜。
+
+    2026-12-02 变更：原实现用 `include_keywords=("Image",)` +
+    `exclude_keywords=("Edit",)` 猜能力，会把同时支持生图和编辑的模型
+    （如 Seedream-5.5）误杀。现改为按模型池的 `scene:*` 结构化标识过滤。
+    """
     from internal.service.language_model_service import LanguageModelService
 
     captured = {}
 
-    def fake_list(model_type, include_keywords=(), exclude_keywords=()):
-        captured["include"] = include_keywords
-        captured["exclude"] = exclude_keywords
+    def fake_list(model_type, include_keywords=(), exclude_keywords=(), **kwargs):
+        captured["model_type"] = model_type
+        captured["scenes"] = kwargs.get("scenes")
         return [{"model": "Qwen/Qwen-Image", "api_key": "k", "base_url": "http://a", "provider": "p"}]
 
     monkeypatch.setattr(LanguageModelService, "list_provider_credentials", staticmethod(fake_list))
     candidates = module._resolve_image_credential_candidates()
-    assert candidates[0]["model"] == "Qwen/Q-Image" or candidates[0]["model"] == "Qwen/Qwen-Image"
-    assert "Edit" in captured["exclude"]
-    assert "Image" in captured["include"]
+    assert candidates[0]["model"] == "Qwen/Qwen-Image"
+    assert captured["model_type"] == "image_generation"
+    assert captured["scenes"] == ("text_to_image",), "必须按场景过滤"

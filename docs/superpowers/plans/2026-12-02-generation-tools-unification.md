@@ -1,6 +1,18 @@
 # 生成类工具统一重构（通用工具 + 动态 schema）
 
-**状态：实施中（2026-12-02）**
+**状态：阶段 1–3 已完成（2026-12-02）｜方案 C**
+
+## 最终采用方案（用户 2026-12-02 决策）
+
+> 「行，按 C 方案执行，内置的底层通用工具要有，复杂性工具独立创建给模型选择性使用即可」
+
+| 层 | 落地 |
+|---|---|
+| 通用工具（默认入口） | `image_generate` / `video_generate`（`audio_generate` 待建） |
+| 专用工具（模型选择性使用） | 15 个 AtlasCloud 工具**保留**，但移除重叠关键词 + 描述标注用途边界 |
+| 方言适配 | `generation/dialects.py` 单一权威（openai/ark/siliconflow/atlascloud/stability） |
+| 场景路由 | `generation/scene_router.py`（复用模型池 `scene:*` 标签） |
+| 模型可见性 | 修 `_build_model_summary`：按 model_type 分组配额（12 → 19 个可见） |
 
 ## 用户需求（原话）
 
