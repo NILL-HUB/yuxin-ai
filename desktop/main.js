@@ -35,6 +35,7 @@ const {
   loadAppMode,
   normalizeMode,
   sanitizeStatusPeek,
+  sanitizeWidgetOpacity,
   sanitizeWidgetPosition,
   sanitizeWidgetSize,
   saveAppMode,
@@ -95,6 +96,9 @@ let appModeState = {
   widgetPinned: DEFAULT_WIDGET_PINNED,
   widgetPosition: null,
   widgetSize: { width: 560, height: 780 },
+  // 展开态与面板透明度落盘（2026-12-03）：重建窗口后回到用户上次的形态与观感
+  widgetExpanded: false,
+  widgetOpacity: 1,
 }
 // 剪贴板 IPC 与右键菜单（2026-11-22）：Electron 默认没有右键菜单，且 file:// 窗口
 // 里 navigator.clipboard 不可用——组件里复制按钮因此完全无效、右键也没有"复制/粘贴"。
@@ -234,6 +238,8 @@ function appModePayload() {
     expanded: appModeState.mode === 'widget' && widgetExpanded,
     // 置顶开关：组件右下角铆钉的状态以主进程为唯一权威
     pinned: appModeState.widgetPinned,
+    // 面板透明度（0.15–1）：渲染层据此给根容器设 opacity，主进程不参与绘制
+    opacity: appModeState.widgetOpacity,
   }
 }
 
@@ -321,6 +327,22 @@ function createWidgetWindow() {
     schedulePersistBounds()
   })
   widgetWindow.on('resize', schedulePersistBounds)
+  // **关键：组件窗口必须与主窗口一样「关闭 = 隐藏」**（2026-12-03 用户实测反馈）。
+  //
+  // 组件窗口 frame:false / minimizable:false / skipTaskbar:true —— 用户既没有最小化
+  // 按钮，任务栏里也找不到它，唯一的进出通道就是托盘。若这里不拦 close：
+  //   ① 任何路径触发 close（Esc、误触、系统快捷键）都会真销毁窗口；
+  //   ② 下次 createWidgetWindow() 重新 loadURL → 整个 Vue 应用重新初始化，
+  //      正在输入的草稿（内存态）、当前打开的会话、组件内展开的 tab 全部回到初始值。
+  // 用户看到的现象就是「从托盘双击重新展开，内容全部清空」。
+  // 拦成 hide 后与主窗口语义一致：窗口保活，渲染层内存状态原样保留。
+  widgetWindow.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault()
+      persistWidgetBounds()
+      widgetWindow.hide()
+    }
+  })
   widgetWindow.on('closed', () => {
     widgetWindow = null
   })
@@ -371,9 +393,30 @@ function setWidgetPinned(pinned) {
   return appModeState.widgetPinned
 }
 
+/**
+ * 设置组件面板透明度（2026-12-03「我的→外观」滑条）。
+ *
+ * 透明度由**渲染层 CSS opacity** 实现，主进程只负责落盘与广播：
+ * 窗口本身是 `transparent: true` 的无边框窗口，页面对根容器设 opacity 即可
+ * 在「不透明面板」与「纯透明玻璃态」之间连续调节，且能保留页面自身的毛玻璃。
+ *
+ * 下限由 `sanitizeWidgetOpacity` 钳在 0.15（见 app-mode.js 的注释：
+ * 纯 0 会让组件彻底看不见，而组件没有任务栏/最小化入口）。
+ */
+function setWidgetOpacity(opacity) {
+  const next = sanitizeWidgetOpacity(Number(opacity))
+  appModeState = { ...appModeState, widgetOpacity: next }
+  persistAppMode()
+  broadcastAppMode()
+  return next
+}
+
 /** 展开/收起组件窗口（宽度不变，高度在胶囊与面板之间切换）。 */
 function setWidgetExpanded(expanded) {
   widgetExpanded = expanded === true
+  // 展开态随 appMode 落盘：应用重启/渲染进程重建后回到用户上次的形态
+  appModeState = { ...appModeState, widgetExpanded }
+  persistAppMode()
   // 展开/收起都回到基准高度：peek 只是收起态悬停的临时加高。
   widgetStatusPeek = 0
   widgetStatusPeekAnchorY = null
@@ -1713,6 +1756,8 @@ app.whenReady().then(async () => {
   windowStateFilePath = path.join(app.getPath('userData'), 'window-state.json')
   appModeFilePath = path.join(app.getPath('userData'), 'app-mode.json')
   appModeState = loadAppMode(appModeFilePath)
+  // 展开态从落盘配置恢复（窗口重建后直接回到面板，而不是缩成胶囊）
+  widgetExpanded = Boolean(appModeState.widgetExpanded)
   deviceIdFilePath = path.join(app.getPath('userData'), 'device-id')
 
   // renderer 以 file:// 加载（Origin: null），对配置的 API origin 放宽 CORS，
@@ -2158,6 +2203,7 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('widget:set-expanded', (_event, expanded) => setWidgetExpanded(expanded))
   ipcMain.handle('widget:set-pinned', (_event, pinned) => setWidgetPinned(pinned))
+  ipcMain.handle('widget:set-opacity', (_event, opacity) => setWidgetOpacity(opacity))
   ipcMain.handle('widget:set-status-peek', (_event, height) => setWidgetStatusPeek(height))
   ipcMain.handle('widget:open-in-full', (_event, target) => {
     openInFullPanel(target)

@@ -47,6 +47,21 @@ function sanitizeWidgetSize(raw) {
 /** 至少保留这么多像素可见，避免显示器拔出后组件拖不回来。 */
 const MIN_VISIBLE = 48
 
+/**
+ * 组件面板透明度合法范围。
+ *
+ * 下限 0.15 而非 0：**纯 0 会让面板完全不可见**，用户以为组件消失、又找不到恢复入口
+ * （组件没有任务栏图标、没有最小化按钮，唯一入口是托盘）。0.15 已是"极透"观感，
+ * 仍能看到轮廓，保留可操作性。
+ */
+const WIDGET_OPACITY_MIN = 0.15
+const WIDGET_OPACITY_MAX = 1
+
+function sanitizeWidgetOpacity(raw) {
+  if (!linear(raw)) return WIDGET_OPACITY_MAX
+  return Math.min(WIDGET_OPACITY_MAX, Math.max(WIDGET_OPACITY_MIN, Math.round(raw * 100) / 100))
+}
+
 const linear = (value) => typeof value === 'number' && Number.isFinite(value)
 
 function normalizeMode(value, fallback = DEFAULT_MODE) {
@@ -103,6 +118,11 @@ function loadAppMode(filePath) {
         ? { x: Math.round(position.x), y: Math.round(position.y) }
         : null,
     widgetSize: sanitizeWidgetSize(state.widgetSize),
+    // 组件展开态（2026-12-03）：窗口被销毁重建（应用重启 / 渲染进程崩溃）后
+    // 回到用户上次的形态，而不是固定收起成胶囊——用户重开时输入框直接可见。
+    widgetExpanded: state.widgetExpanded === true,
+    // 组件面板透明度（0=纯透明玻璃态 … 1=完全不透明），由「我的→外观」滑条调节
+    widgetOpacity: sanitizeWidgetOpacity(state.widgetOpacity),
   }
 }
 
@@ -127,6 +147,7 @@ module.exports = {
   defaultWidgetPosition,
   loadAppMode,
   normalizeMode,
+  sanitizeWidgetOpacity,
   sanitizeWidgetPosition,
   sanitizeWidgetSize,
   saveAppMode,

@@ -37,7 +37,11 @@ test('形态切换只有一个实现（switchAppMode）：切组件隐藏主窗�
 test('组件窗口参数：无边框 / 透明 / 置顶 / 不占任务栏 / 展开可调尺寸', () => {
   const start = mainSrc.indexOf('function createWidgetWindow(')
   assert.ok(start !== -1, 'main.js 缺少 createWidgetWindow')
-  const body = mainSrc.slice(start, start + 3200)
+  // 切片到该函数结束（下一个顶层 function 声明处），而不是固定字符数：
+  // 固定长度会随着函数内注释/新增逻辑漂移，导致断言在代码仍正确时误报
+  // （2026-12-03 加窗口 close 拦截注释后即触发）。
+  const nextFn = mainSrc.indexOf('\nfunction ', start + 10)
+  const body = mainSrc.slice(start, nextFn === -1 ? undefined : nextFn)
   for (const token of [
     'frame: false',
     'transparent: true',
@@ -109,14 +113,22 @@ test('收起态状态栏悬停：IPC + preload + 主进程加高接线完整', (
   )
   const start = mainSrc.indexOf('function setWidgetStatusPeek(')
   assert.ok(start !== -1, 'main.js 缺少 setWidgetStatusPeek')
-  const body = mainSrc.slice(start, start + 1200)
+  const nextFn = mainSrc.indexOf('\nfunction ', start + 10)
+  const body = mainSrc.slice(start, nextFn === -1 ? undefined : nextFn)
   assert.ok(body.includes('WIDGET.collapsedHeight + next'), 'peek 高度必须叠加在胶囊高度上')
   assert.ok(body.includes('sanitizeStatusPeek'), 'peek 高度必须走 sanitizeStatusPeek（上限/负值归一）')
   assert.ok(body.includes('widgetStatusPeekAnchorY'), 'peek 收起后必须回到悬停前的 y')
-  // 展开/收起要清空 peek，避免切形态后残留加高
+  // 展开/收起要清空 peek，避免切形态后残留加高。
+  // 断言「同一函数内两处都清空」而非固定相邻字符串：定位到 setWidgetExpanded 的
+  // 函数体后再查两个赋值，插入无关语句（如落盘）不会误报。
+  const expandStart = mainSrc.indexOf('function setWidgetExpanded(')
+  assert.ok(expandStart !== -1, 'main.js 缺少 setWidgetExpanded')
+  const expandNextFn = mainSrc.indexOf('\nfunction ', expandStart + 10)
+  const expandBody = mainSrc.slice(expandStart, expandNextFn === -1 ? undefined : expandNextFn)
+  assert.ok(expandBody.includes('widgetStatusPeek = 0'), 'setWidgetExpanded 必须重置 peek 高度')
   assert.ok(
-    mainSrc.includes('widgetStatusPeek = 0\n  widgetStatusPeekAnchorY = null'),
-    'setWidgetExpanded 必须重置 peek 高度',
+    expandBody.includes('widgetStatusPeekAnchorY = null'),
+    'setWidgetExpanded 必须清空 peek 锚点',
   )
   assert.ok(widgetSrc.includes('setWidgetStatusPeek'), 'WidgetShell 必须调用 setWidgetStatusPeek')
   assert.ok(widgetSrc.includes('openStatusPeek'), 'WidgetShell 必须绑定状态栏悬停展开')
@@ -153,4 +165,37 @@ test('组件置顶铆钉：默认选中 + IPC/preload/持久化接线完整', ()
   assert.ok(widgetSrc.includes('togglePinned'), 'WidgetShell 必须提供铆钉切换入口')
   assert.ok(widgetSrc.includes('setWidgetPinned'), 'WidgetShell 必须调用 setWidgetPinned')
   assert.ok(widgetSrc.includes('wv-pin'), 'WidgetShell 必须渲染置顶铆钉按钮')
+})
+
+test('面板透明度：主进程落盘 + IPC + preload + 渲染层接线完整', () => {
+  // 主进程：函数存在、走 sanitizeWidgetOpacity 钳位、落盘并广播
+  const start = mainSrc.indexOf('function setWidgetOpacity(')
+  assert.ok(start !== -1, 'main.js 缺少 setWidgetOpacity')
+  const nextFn = mainSrc.indexOf('\nfunction ', start + 10)
+  const body = mainSrc.slice(start, nextFn === -1 ? undefined : nextFn)
+  assert.ok(body.includes('sanitizeWidgetOpacity'), '透明度必须走 sanitizeWidgetOpacity（下限 0.15）')
+  assert.ok(body.includes('persistAppMode()'), '透明度变更必须持久化')
+  assert.ok(body.includes('broadcastAppMode()'), '透明度变更必须广播给渲染层')
+  // IPC + preload 桥
+  assert.ok(
+    mainSrc.includes("ipcMain.handle('widget:set-opacity'"),
+    'main.js 必须注册 widget:set-opacity',
+  )
+  assert.ok(
+    preloadSrc.includes("'widget:set-opacity'"),
+    'preload 必须暴露 setWidgetOpacity',
+  )
+  // 渲染层：广播载荷带 opacity、根容器应用它、我的页有滑条
+  assert.ok(
+    mainSrc.includes('opacity: appModeState.widgetOpacity'),
+    'appModePayload 必须下发 opacity',
+  )
+  assert.ok(
+    widgetSrc.includes(':style="{ opacity: String(panelOpacity) }"'),
+    '组件根容器必须应用透明度（展开态与收起态一致，安全性由主进程下限 0.15 保证）',
+  )
+  assert.ok(
+    widgetSrc.includes('@opacity-change="setPanelOpacity"'),
+    'WidgetShell 必须接住我的页的透明度变更',
+  )
 })
