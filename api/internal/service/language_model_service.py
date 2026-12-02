@@ -7,7 +7,7 @@ import tiktoken
 from contextlib import contextmanager
 from dataclasses import dataclass
 from collections.abc import Callable
-from typing import Any
+from typing import Any, ClassVar
 from copy import deepcopy
 from internal.context import current_app, has_app_context
 from injector import inject, provider
@@ -1953,27 +1953,110 @@ class LanguageModelService(BaseService):
         *,
         include_keywords: tuple[str, ...] = (),
         exclude_keywords: tuple[str, ...] = (),
+        scenes: tuple[str, ...] = (),
+        match_all_scenes: bool = False,
     ) -> list[dict[str, str]]:
         """按 model_type 列出**全部**可用凭证候选（按优先级排序）。
 
         用途：同一能力配了多个供应商时（如图片生成：SiliconFlow Qwen-Image +
         魔搭 MiniMax），工具可逐个尝试、失败切换下一候选。
-        ``include_keywords`` / ``exclude_keywords`` 按 model_name 子串过滤
-        （如排除 `*Edit*`——编辑模型不支持纯文生图）。
+
+        Args:
+            include_keywords / exclude_keywords: 按 model_name 子串过滤。
+                **优先用 ``scenes``**——按名字猜（如排除 `*Edit*`）不可靠：
+                模型命名各供应商不一致，且一个模型可能同时支持多场景。
+            scenes: **按能力场景过滤**（2026-12-02 新增）。模型 `capabilities`
+                里的结构化标识形如 ``scene:text_to_image`` / ``scene:image_edit``
+                / ``scene:layer_split``。传多个时默认「任一命中」（OR）。
+                未声明任何 ``scene:*`` 的模型**不参与 scene 过滤结果**
+                （fail-closed：宁缺勿错配）。
+            match_all_scenes: True 时要求**全部**场景都支持（AND），
+                用于「既要编辑又出透明背景」这类复合需求。
+
+        场景标识与中文展示标签并存：中文标签给管理员/用户看，
+        ``scene:*`` 给程序判定。工具不应再靠 model_name 猜能力。
         """
         with _ensure_app_context():
             from app.http.module import injector
 
             svc = injector.get(LanguageModelService)
             return svc._list_provider_credentials_from_db(
-                model_type, include_keywords, exclude_keywords
+                model_type,
+                include_keywords,
+                exclude_keywords,
+                scenes=scenes,
+                match_all_scenes=match_all_scenes,
             )
+
+    #: 场景标识前缀（`capabilities` 里与中文展示标签并存的机器可读标识）
+    SCENE_PREFIX: ClassVar[str] = "scene:"
+
+    #: 全部合法场景标识（按 model_type 分组，仅作文档/校验用途；
+    #: 过滤时不限死，允许新场景先落库再由调用方使用）
+    KNOWN_SCENES: ClassVar[dict[str, tuple[str, ...]]] = {
+        "image_generation": (
+            "text_to_image",     # 文生图
+            "image_edit",        # 图片编辑（多轮/局部/框选）
+            "image_to_image",    # 图生图（参考图生成）
+            "layer_split",       # 图层拆分（PSD 源文件）
+            "transparent",       # 透明背景
+            "text_render",       # 文字渲染/OCR 富文本
+        ),
+        "video_generation": (
+            "text_to_video",
+            "image_to_video",
+            "video_reference",
+        ),
+        "tts": (
+            "text_to_audio",
+            "voice_reference",
+            "video_dub",
+            "audio_track_split",
+        ),
+    }
+
+    @classmethod
+    def _extract_model_scenes(cls, model_record) -> set[str]:
+        """从模型 `capabilities` 里提取结构化场景标识（`scene:xxx`）。
+
+        ## 为什么需要（2026-12-02）
+
+        `capabilities` 此前只有自由中文标签（「文生图」「图片生成」「图片编辑」
+        「交互编辑」…19 种，语义大量重叠），工具无法程序化判定「这个模型能不能
+        做图片编辑 / 生成 PSD」。于是只能靠 `model_name` 子串猜
+        （如 `exclude_keywords=("Edit",)`），而模型命名各供应商不一致。
+
+        现在与中文标签并存结构化标识：`["文生图", "scene:text_to_image"]`。
+        提取时大小写归一，前缀后部分即场景名。
+
+        Returns:
+            小写场景名集合（如 ``{"text_to_image"}``）；无声明时返回空集。
+        """
+        try:
+            caps = getattr(model_record, "capabilities", None) or []
+            if not isinstance(caps, (list, tuple)):
+                return set()
+            prefix = cls.SCENE_PREFIX
+            scenes: set[str] = set()
+            for item in caps:
+                text = str(item or "").strip()
+                if not text.lower().startswith(prefix):
+                    continue
+                name = text[len(prefix):].strip().lower()
+                if name:
+                    scenes.add(name)
+            return scenes
+        except Exception:
+            return set()
 
     def _list_provider_credentials_from_db(
         self,
         model_type: str,
         include_keywords: tuple[str, ...] = (),
         exclude_keywords: tuple[str, ...] = (),
+        *,
+        scenes: tuple[str, ...] = (),
+        match_all_scenes: bool = False,
     ) -> list[dict[str, str]]:
         from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
         from internal.model.model_provider_entity import ModelProviderConfig
@@ -1999,6 +2082,18 @@ class LanguageModelService(BaseService):
                 continue
             if exclude_keywords and any(k.lower() in lowered for k in exclude_keywords):
                 continue
+            # 场景过滤（2026-12-02）：按 capabilities 里的 scene:* 结构化标识判定。
+            # 未声明 scene 的模型不参与（fail-closed），避免「靠名字猜能力」。
+            if scenes:
+                model_scenes = self._extract_model_scenes(model_record)
+                if not model_scenes:
+                    continue
+                wanted = {str(x).strip().lower() for x in scenes if str(x).strip()}
+                if match_all_scenes:
+                    if not wanted.issubset(model_scenes):
+                        continue
+                elif not (wanted & model_scenes):
+                    continue
             if model_name in seen:
                 continue
             key = (

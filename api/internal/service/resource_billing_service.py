@@ -99,6 +99,7 @@ def charge_resource(
     provider: str = "",
     moment=None,
     fixed_sell_credits: int = 0,
+    meter_value: float | None = None,
 ) -> dict:
     """统一扣费 + 记账入口。
 
@@ -108,6 +109,15 @@ def charge_resource(
 
     `fixed_sell_credits > 0` 时按固定算力/次计价（分身等无法挂模型池的资源），
     仍由本函数完成余额扣减与用量事件落库，不引入第二套扣费实现。
+
+    Args:
+        quantity: 计量数量（图片张数 / 音频分钟数 / 秒数，按 ``unit`` 口径）
+        unit: 计量单位；空时回退模型资源行 ``billing_unit``
+        meter_value: **档位判据**（2026-12-02 新增）。与 ``quantity`` 的区别：
+            如「出 3 张 4.19M 像素的图」→ ``quantity=3, meter_value=4.19``，
+            计价按 4.19 落「P≤4.63M」档，再 × 3 张。
+            仅在模型配了 ``resource_config.quantity_tiers`` 时生效；
+            不传则回退 ``quantity``（纯按数量分档的场景直接复用）。
     """
     if not str(resource_id or "").strip():
         return {"skipped": True, "reason": "no_resource_pricing"}
@@ -132,6 +142,7 @@ def charge_resource(
             quantity=max(int(quantity or 1), 1),
             unit=unit,
             moment=moment,
+            meter_value=meter_value,
         )
     if plan.sell_credits <= 0 and plan.cost_credits <= 0:
         return {

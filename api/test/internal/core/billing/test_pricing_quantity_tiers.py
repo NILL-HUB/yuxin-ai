@@ -156,3 +156,28 @@ class TestPlanUsageWithTiers:
         )
         assert plan.sell_credits == 300
         assert plan.unit == "minute"
+
+
+class TestChargeResourceMeterValue:
+    """`charge_resource` 必须能透传 `meter_value`（工具层按实际用量计费）。"""
+
+    def test_signature_accepts_meter_value(self):
+        import inspect
+
+        from internal.service.resource_billing_service import charge_resource
+
+        sig = inspect.signature(charge_resource)
+        assert "meter_value" in sig.parameters, (
+            "工具/服务调用需要按实际用量（像素/时长）落档，必须能传 meter_value"
+        )
+
+    def test_plan_usage_receives_meter_value(self):
+        """透传链完整：charge_resource → plan_usage(meter_value=...)。"""
+        import inspect
+
+        from internal.service import resource_billing_service as mod
+
+        src = inspect.getsource(mod)
+        assert "meter_value=meter_value" in src, (
+            "必须把 meter_value 透传给 plan_usage，否则档位永远不生效"
+        )

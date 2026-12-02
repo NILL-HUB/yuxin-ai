@@ -18,14 +18,25 @@ class QwenImageTextToImageArgsSchema(BaseModel):
 
 
 def _resolve_image_credential_candidates() -> list[dict]:
-    """图片生成凭证候选：模型池 image_generation（排除 Edit 模型）→ 回退 SiliconFlow。
+    """图片生成凭证候选：模型池 image_generation 中**声明支持文生图**的模型。
 
-    单一权威：图片模型属于模型池；支持多供应商按优先级尝试（如 SiliconFlow Qwen-Image
-    主用、魔搭 MiniMax 备用）。`*Edit*` 是图像编辑模型，不支持纯文生图，必须排除。
+    ## 为什么改（2026-12-02）
+
+    原实现靠名字猜能力：
+    ```python
+    include_keywords=("Image",), exclude_keywords=("Edit",)
+    ```
+    模型命名各供应商不一致（`gpt-image-2/edit`、`Qwen-Image-Edit-2509`、
+    `doubao-seedream-5-5`），且**一个模型可能同时支持生图和编辑**
+    （如 Seedream-5.5），用名字排除会把能用的模型误杀。
+
+    现改为按 `capabilities` 里的结构化场景标识过滤：
+    `scene:text_to_image`。**未声明 scene 的模型不参与**（fail-closed），
+    宁可少一个候选，也不把编辑模型当生图模型用错。
     """
     try:
         candidates = LanguageModelService.list_provider_credentials(
-            "image_generation", include_keywords=("Image",), exclude_keywords=("Edit",)
+            "image_generation", scenes=("text_to_image",)
         )
         if candidates:
             return candidates
@@ -85,25 +96,73 @@ def _generate_with_credentials(creds: dict, prompt: str, **kwargs) -> str:
         "Content-Type": "application/json"
     }
 
-    body = {
-        "model": model_name,
-        "prompt": prompt,
-        "image_size": image_size,
-        "num_inference_steps": num_inference_steps,
-        "cfg": cfg
-    }
-
-    # 添加可选参数
-    if negative_prompt:
-        body["negative_prompt"] = negative_prompt
-    if seed is not None:
-        body["seed"] = seed
+    # ── 请求体按 provider 方言适配（2026-12-02）─────────────────────────
+    #
+    # 同一个 `/images/generations` 端点，各家参数名不同：
+    #
+    # | 参数 | SiliconFlow | 火山方舟（Ark） |
+    # |---|---|---|
+    # | 尺寸 | `image_size` | `size` |
+    # | 采样步数 | `num_inference_steps` | 不支持（忽略） |
+    # | CFG | `cfg` | 不支持（忽略） |
+    # | 返回格式 | 固定 url | `response_format: url|b64_json` |
+    #
+    # 原实现只发 SiliconFlow 方言，接方舟模型会因缺 `size` 而失败/出默认尺寸。
+    # 这里按 base_url 判定方言：火山方舟域名含 `volces.com`（Ark）。
+    is_ark = "volces.com" in base_url.lower()
+    if is_ark:
+        body = {
+            "model": model_name,
+            "prompt": prompt,
+            # Ark 的 size 支持 "1024x1024" 形式与 "2K"/"4K" 档位
+            "size": image_size,
+            "response_format": "url",
+        }
+        if seed is not None:
+            body["seed"] = seed
+        # Ark 不支持 negative_prompt（官方无此字段），静默忽略以免 400
+    else:
+        body = {
+            "model": model_name,
+            "prompt": prompt,
+            "image_size": image_size,
+            "num_inference_steps": num_inference_steps,
+            "cfg": cfg,
+        }
+        if negative_prompt:
+            body["negative_prompt"] = negative_prompt
+        if seed is not None:
+            body["seed"] = seed
 
     try:
         response = requests.post(url, headers=headers, json=body, timeout=60)
         response.raise_for_status()
 
         data = response.json()
+
+        # ── 响应解析按方言适配（2026-12-02）──────────────────────────────
+        # SiliconFlow: {"images": [{"url": "..."}], "timings": {...}, "seed": N}
+        # 火山方舟:    {"data": [{"url": "..."}], "usage": {...}}
+        # 原实现只认 `images`，接方舟成功率会被判成「未返回图像数据」。
+        if is_ark:
+            items = data.get("data") or []
+            urls = [str(x.get("url") or "") for x in items if isinstance(x, dict)]
+            urls = [u for u in urls if u]
+            if not urls:
+                raise FailException("图像生成失败：未返回图像数据（Ark data[].url 为空）")
+            assets = [
+                persist_remote_image(
+                    u, source="ark-image", account_id=kwargs.get("account_id")
+                )
+                for u in urls
+            ]
+            return build_image_result(
+                assets,
+                model=model_name,
+                message="已按描述生成图片，可直接查看或下载。",
+                extra={"usage": data.get("usage") or {}},
+            )
+
         if "images" not in data or len(data["images"]) == 0:
             raise FailException("图像生成失败：未返回图像数据")
 
@@ -120,7 +179,7 @@ def _generate_with_credentials(creds: dict, prompt: str, **kwargs) -> str:
         timings = data.get("timings") or {}
         return build_image_result(
             assets,
-            model="Qwen/Qwen-Image",
+            model=model_name,
             message="已按描述生成图片，可直接查看或下载。",
             extra={"inference_seconds": timings.get("inference"), "seed": data.get("seed")},
         )
