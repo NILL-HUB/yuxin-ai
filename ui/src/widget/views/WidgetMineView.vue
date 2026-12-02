@@ -39,8 +39,9 @@
             </div>
           </div>
           <!--
-            面板透明度（2026-12-03）：从"看得见背后桌面"的玻璃态到完全不透明。
-            只在桌面客户端有点义（Web 没有组件形态），由宿主通过 opacityAdjustable 控制显隐。
+            背景填充（2026-12-03）：调的是**背景底色浓淡**，不是整体透明度。
+            100% = 完整主题底色；0% = 背景填充消失，只剩毛玻璃模糊 + 边框 + 内高光，
+            文字依然清晰（即"纯玻璃组件"）。仅桌面客户端有组件形态，Web 隐藏。
           -->
           <template v-if="opacityAdjustable">
             <div class="wm-row">
@@ -50,7 +51,7 @@
             <div class="wm-opacity">
               <a-slider
                 :model-value="panelOpacity"
-                :min="0.15"
+                :min="0"
                 :max="1"
                 :step="0.05"
                 :show-tooltip="false"

@@ -12,7 +12,7 @@ const {
   loadAppMode,
   normalizeMode,
   sanitizeStatusPeek,
-  sanitizeWidgetOpacity,
+  sanitizeWidgetBackground,
   sanitizeWidgetPosition,
   saveAppMode,
 } = require('../app-mode')
@@ -61,7 +61,7 @@ test('loadAppMode：缺失/损坏文件按默认（widget、未选择、未完�
     widgetSize: { width: 560, height: 780 },
     // 2026-12-03 新增：展开态与面板透明度（缺省收起 + 不透明）
     widgetExpanded: false,
-    widgetOpacity: 1,
+    widgetBackground: 1,
   })
 
   const brokenPath = path.join(dir, 'broken.json')
@@ -90,7 +90,7 @@ test('saveAppMode / loadAppMode：往返一致且规范化坐标', () => {
     widgetSize: { width: 560, height: 780 },
     // 2026-12-03 新增：展开态与面板透明度（缺省收起 + 不透明）
     widgetExpanded: false,
-    widgetOpacity: 1,
+    widgetBackground: 1,
   })
 })
 
@@ -136,24 +136,24 @@ test('sanitizeStatusPeek：负值归零、上限夹紧（悬停列表高度）',
   assert.equal(sanitizeStatusPeek(9999), WIDGET_STATUS_PEEK_MAX)
 })
 
-test('sanitizeWidgetOpacity：钳在 0.15–1（纯 0 会让组件彻底看不见）', () => {
-  // 缺省/非法值 → 完全不透明
-  assert.equal(sanitizeWidgetOpacity(undefined), 1)
-  assert.equal(sanitizeWidgetOpacity(null), 1)
-  assert.equal(sanitizeWidgetOpacity('nope'), 1)
-  assert.equal(sanitizeWidgetOpacity(NaN), 1)
+test('sanitizeWidgetBackground：钳在 0–1（0 = 纯毛玻璃，文字仍可读）', () => {
+  // 缺省/非法值 → 完整主题底色
+  assert.equal(sanitizeWidgetBackground(undefined), 1)
+  assert.equal(sanitizeWidgetBackground(null), 1)
+  assert.equal(sanitizeWidgetBackground('nope'), 1)
+  assert.equal(sanitizeWidgetBackground(NaN), 1)
   // 正常区间原样保留（保留两位小数）
-  assert.equal(sanitizeWidgetOpacity(0.5), 0.5)
-  assert.equal(sanitizeWidgetOpacity(0.555), 0.56)
-  assert.equal(sanitizeWidgetOpacity(1), 1)
-  // 下限钳位：拖到 0 / 负数都不能真的透明（找不到组件）
-  assert.equal(sanitizeWidgetOpacity(0), 0.15)
-  assert.equal(sanitizeWidgetOpacity(-1), 0.15)
+  assert.equal(sanitizeWidgetBackground(0.5), 0.5)
+  assert.equal(sanitizeWidgetBackground(0.555), 0.56)
+  assert.equal(sanitizeWidgetBackground(1), 1)
+  // 下限 0：背景填充完全消失（只留模糊+边框+高光），文字不受影响所以允许
+  assert.equal(sanitizeWidgetBackground(0), 0)
+  assert.equal(sanitizeWidgetBackground(-1), 0)
   // 上限钳位
-  assert.equal(sanitizeWidgetOpacity(2), 1)
+  assert.equal(sanitizeWidgetBackground(2), 1)
 })
 
-test('展开态与透明度随 app-mode 落盘并可读回', () => {
+test('展开态与背景填充随 app-mode 落盘并可读回', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-mode-'))
   const filePath = path.join(dir, 'app-mode.json')
   saveAppMode(filePath, {
@@ -161,16 +161,16 @@ test('展开态与透明度随 app-mode 落盘并可读回', () => {
     chosen: true,
     tutorialDone: true,
     widgetExpanded: true,
-    widgetOpacity: 0.4,
+    widgetBackground: 0.4,
   })
   const loaded = loadAppMode(filePath)
   assert.equal(loaded.widgetExpanded, true)
-  assert.equal(loaded.widgetOpacity, 0.4)
+  assert.equal(loaded.widgetBackground, 0.4)
 
   // 老配置没有这两个字段时回到默认（收起、不透明）
   const legacyPath = path.join(dir, 'legacy.json')
   saveAppMode(legacyPath, { mode: 'widget', chosen: true })
   const legacy = loadAppMode(legacyPath)
   assert.equal(legacy.widgetExpanded, false)
-  assert.equal(legacy.widgetOpacity, 1)
+  assert.equal(legacy.widgetBackground, 1)
 })

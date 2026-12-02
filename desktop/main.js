@@ -35,7 +35,7 @@ const {
   loadAppMode,
   normalizeMode,
   sanitizeStatusPeek,
-  sanitizeWidgetOpacity,
+  sanitizeWidgetBackground,
   sanitizeWidgetPosition,
   sanitizeWidgetSize,
   saveAppMode,
@@ -96,9 +96,9 @@ let appModeState = {
   widgetPinned: DEFAULT_WIDGET_PINNED,
   widgetPosition: null,
   widgetSize: { width: 560, height: 780 },
-  // 展开态与面板透明度落盘（2026-12-03）：重建窗口后回到用户上次的形态与观感
+  // 展开态与背景填充不透明度落盘（2026-12-03）：重建窗口后回到用户上次的形态与观感
   widgetExpanded: false,
-  widgetOpacity: 1,
+  widgetBackground: 1,
 }
 // 剪贴板 IPC 与右键菜单（2026-11-22）：Electron 默认没有右键菜单，且 file:// 窗口
 // 里 navigator.clipboard 不可用——组件里复制按钮因此完全无效、右键也没有"复制/粘贴"。
@@ -238,8 +238,9 @@ function appModePayload() {
     expanded: appModeState.mode === 'widget' && widgetExpanded,
     // 置顶开关：组件右下角铆钉的状态以主进程为唯一权威
     pinned: appModeState.widgetPinned,
-    // 面板透明度（0.15–1）：渲染层据此给根容器设 opacity，主进程不参与绘制
-    opacity: appModeState.widgetOpacity,
+    // 背景填充不透明度（0–1）：渲染层据此设 CSS 变量控制背景层 alpha，
+    // 文字/边框不受影响（0=纯毛玻璃，1=完整主题底色）
+    background: appModeState.widgetBackground,
   }
 }
 
@@ -394,18 +395,18 @@ function setWidgetPinned(pinned) {
 }
 
 /**
- * 设置组件面板透明度（2026-12-03「我的→外观」滑条）。
+ * 设置组件背景填充不透明度（2026-12-03「我的→外观」滑条）。
  *
- * 透明度由**渲染层 CSS opacity** 实现，主进程只负责落盘与广播：
- * 窗口本身是 `transparent: true` 的无边框窗口，页面对根容器设 opacity 即可
- * 在「不透明面板」与「纯透明玻璃态」之间连续调节，且能保留页面自身的毛玻璃。
+ * 调的是**背景填充的浓淡**，不是整体透明度：渲染层把该值注入 CSS 变量，
+ * 只影响 `.wv-root` / `.wv-head` 背景层的 alpha；文字、图标、边框、内高光
+ * 全部不受影响。所以拉到 0 得到的是一块纯毛玻璃——仍可读、仍可操作，
+ * 不会出现「整个组件虚化」的观感（第一版就是错在用了 CSS opacity）。
  *
- * 下限由 `sanitizeWidgetOpacity` 钳在 0.15（见 app-mode.js 的注释：
- * 纯 0 会让组件彻底看不见，而组件没有任务栏/最小化入口）。
+ * 主进程只负责钳位、落盘与广播（单一权威），不做绘制。
  */
-function setWidgetOpacity(opacity) {
-  const next = sanitizeWidgetOpacity(Number(opacity))
-  appModeState = { ...appModeState, widgetOpacity: next }
+function setWidgetBackground(value) {
+  const next = sanitizeWidgetBackground(Number(value))
+  appModeState = { ...appModeState, widgetBackground: next }
   persistAppMode()
   broadcastAppMode()
   return next
@@ -2203,7 +2204,7 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('widget:set-expanded', (_event, expanded) => setWidgetExpanded(expanded))
   ipcMain.handle('widget:set-pinned', (_event, pinned) => setWidgetPinned(pinned))
-  ipcMain.handle('widget:set-opacity', (_event, opacity) => setWidgetOpacity(opacity))
+  ipcMain.handle('widget:set-background', (_event, value) => setWidgetBackground(value))
   ipcMain.handle('widget:set-status-peek', (_event, height) => setWidgetStatusPeek(height))
   ipcMain.handle('widget:open-in-full', (_event, target) => {
     openInFullPanel(target)

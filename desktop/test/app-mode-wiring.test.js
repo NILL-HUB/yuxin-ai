@@ -167,35 +167,44 @@ test('组件置顶铆钉：默认选中 + IPC/preload/持久化接线完整', ()
   assert.ok(widgetSrc.includes('wv-pin'), 'WidgetShell 必须渲染置顶铆钉按钮')
 })
 
-test('面板透明度：主进程落盘 + IPC + preload + 渲染层接线完整', () => {
-  // 主进程：函数存在、走 sanitizeWidgetOpacity 钳位、落盘并广播
-  const start = mainSrc.indexOf('function setWidgetOpacity(')
-  assert.ok(start !== -1, 'main.js 缺少 setWidgetOpacity')
+test('组件背景填充：主进程落盘 + IPC + preload + 渲染层接线完整', () => {
+  // 主进程：函数存在、走 sanitizeWidgetBackground 钳位、落盘并广播
+  const start = mainSrc.indexOf('function setWidgetBackground(')
+  assert.ok(start !== -1, 'main.js 缺少 setWidgetBackground')
   const nextFn = mainSrc.indexOf('\nfunction ', start + 10)
   const body = mainSrc.slice(start, nextFn === -1 ? undefined : nextFn)
-  assert.ok(body.includes('sanitizeWidgetOpacity'), '透明度必须走 sanitizeWidgetOpacity（下限 0.15）')
-  assert.ok(body.includes('persistAppMode()'), '透明度变更必须持久化')
-  assert.ok(body.includes('broadcastAppMode()'), '透明度变更必须广播给渲染层')
+  assert.ok(
+    body.includes('sanitizeWidgetBackground'),
+    '背景填充必须走 sanitizeWidgetBackground（0–1，0=纯毛玻璃）',
+  )
+  assert.ok(body.includes('persistAppMode()'), '背景填充变更必须持久化')
+  assert.ok(body.includes('broadcastAppMode()'), '背景填充变更必须广播给渲染层')
   // IPC + preload 桥
   assert.ok(
-    mainSrc.includes("ipcMain.handle('widget:set-opacity'"),
-    'main.js 必须注册 widget:set-opacity',
+    mainSrc.includes("ipcMain.handle('widget:set-background'"),
+    'main.js 必须注册 widget:set-background',
   )
   assert.ok(
-    preloadSrc.includes("'widget:set-opacity'"),
-    'preload 必须暴露 setWidgetOpacity',
+    preloadSrc.includes("'widget:set-background'"),
+    'preload 必须暴露 setWidgetBackground',
   )
-  // 渲染层：广播载荷带 opacity、根容器应用它、我的页有滑条
+  // 渲染层：广播载荷带 background、根容器注入 CSS 变量、我的页有滑条
   assert.ok(
-    mainSrc.includes('opacity: appModeState.widgetOpacity'),
-    'appModePayload 必须下发 opacity',
+    mainSrc.includes('background: appModeState.widgetBackground'),
+    'appModePayload 必须下发 background',
+  )
+  // 必须是「背景 alpha 变量」而不是整体 opacity：
+  // 早期实现用 opacity 会把文字一起虚化，用户明确否掉了那种效果。
+  assert.ok(
+    widgetSrc.includes("'--wv-bg-fill': String(backgroundFill)"),
+    '组件根容器必须注入 --wv-bg-fill（只调背景 alpha，不碰文字）',
   )
   assert.ok(
-    widgetSrc.includes(':style="{ opacity: String(panelOpacity) }"'),
-    '组件根容器必须应用透明度（展开态与收起态一致，安全性由主进程下限 0.15 保证）',
+    !widgetSrc.includes(':style="{ opacity: String('),
+    '禁止再用整体 opacity 实现该滑条（会把整个组件虚化）',
   )
   assert.ok(
-    widgetSrc.includes('@opacity-change="setPanelOpacity"'),
-    'WidgetShell 必须接住我的页的透明度变更',
+    widgetSrc.includes('@opacity-change="setBackgroundFill"'),
+    'WidgetShell 必须接住我的页的背景填充变更',
   )
 })

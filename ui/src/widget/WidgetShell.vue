@@ -1,18 +1,18 @@
 <template>
   <!--
-    面板透明度（「我的→外观」滑条）：作用于整个组件（展开态面板 + 收起态胶囊）。
+    背景填充不透明度（「我的→外观」滑条）：注入 CSS 变量 --wv-bg-fill（0–1）。
 
-    为什么收起态也跟随（2026-12-03 用户反馈）：透明度是用户对**整个组件**的观感设置，
-    只在展开态生效会让"拖了滑条、收起来又变回不透明"显得没生效。安全性由下限保证：
-    主进程 sanitizeWidgetOpacity 钳在 0.15，胶囊轮廓始终可辨；真拖到看不见也能从
-    托盘「显示组件」找回。
+    **只调背景层的 alpha**，不碰文字/图标/边框/内高光：
+    - 1 = 完整主题底色；0 = 背景填充消失，只剩毛玻璃模糊 + 边框 + 内高光，
+      即"一块纯玻璃"，内容依然清晰可读；
+    - 早期实现误用根容器 CSS opacity，会把整个组件（含文字）一起虚化——已废弃。
 
-    用内联 style 而非 class：值来自用户连续调节，无法穷举成 class。
+    同时作用于收起态胶囊与展开态面板（用户要的是组件整体观感一致）。
   -->
   <div
     class="wv-root"
     :class="{ 'is-expanded': expanded }"
-    :style="{ opacity: String(panelOpacity) }"
+    :style="{ '--wv-bg-fill': String(backgroundFill) }"
   >
     <!-- 头部：收起=胶囊（任务状态栏 + 语音），展开=面板顶栏（主题色，切换零跳变） -->
     <div class="wv-head" style="-webkit-app-region: drag">
@@ -301,12 +301,12 @@
             v-show="activeTab === 'mine' && mineView === 'root'"
             :visible="activeTab === 'mine' && mineView === 'root'"
             :opacity-adjustable="isDesktopAppModeAvailable()"
-            :panel-opacity="panelOpacity"
+            :panel-opacity="backgroundFill"
             @replay="startTutorial"
             @full-panel="openFull"
             @devices="openDevices"
             @logged-out="onLoggedOut"
-            @opacity-change="setPanelOpacity"
+            @opacity-change="setBackgroundFill"
           />
           <!-- 设备管理在组件内闭环：不回落完整面板 -->
           <WidgetDevicesView
@@ -427,11 +427,10 @@ const expanded = ref(false)
 // 置顶铆钉：默认选中（与主进程 app-mode.json 的缺省一致）；主进程是唯一权威
 const pinned = ref(true)
 /**
- * 面板透明度（1=不透明，越小越透）。主进程落盘、唯一权威。
- * 只作用于**展开态面板**，收起态胶囊保持不透明——胶囊是"窗口还在"的唯一视觉锚点，
- * 让它半透明会让用户以为组件消失了（组件没有任务栏图标可找回）。
+ * 背景填充不透明度（1=完整主题底色，0=纯毛玻璃）。主进程落盘、唯一权威。
+ * 只作用于背景层 alpha（见模板注释），文字与边框不受影响。
  */
-const panelOpacity = ref(1)
+const backgroundFill = ref(1)
 const loggedIn = ref(Boolean(getStoredCredential()))
 const activeTab = ref<TabKey>('chat')
 const mineView = ref<'root' | 'devices'>('root')
@@ -589,20 +588,19 @@ const statusLabelOf = (status: string) => {
 }
 
 /**
- * 面板透明度（「我的→外观」滑条）：0.15–1，1=不透明。
+ * 背景填充不透明度（「我的→外观」滑条）：0–1，1=完整底色，0=纯毛玻璃。
  *
- * 本地先行 + 主进程落定回写：滑条拖动时立刻生效（不等 IPC 往返），
- * 主进程返回钳位后的值再校正（例如用户拖到 0，会被钳到 0.15）。
- * 桥接缺失（Web 端）时滑条不渲染，所以这里不需要额外兜底分支。
+ * 本地先行 + 主进程落定回写：拖动时立刻生效（不等 IPC 往返），
+ * 主进程返回钳位后的值再校正。
  */
-const setPanelOpacity = (value: number) => {
-  const next = Math.min(1, Math.max(0.15, Math.round(value * 100) / 100))
-  panelOpacity.value = next
-  const apply = bridge?.setWidgetOpacity
+const setBackgroundFill = (value: number) => {
+  const next = Math.min(1, Math.max(0, Math.round(value * 100) / 100))
+  backgroundFill.value = next
+  const apply = bridge?.setWidgetBackground
   if (!apply) return
   void Promise.resolve(apply(next))
     .then((result) => {
-      if (typeof result === 'number') panelOpacity.value = result
+      if (typeof result === 'number') backgroundFill.value = result
     })
     .catch(() => {
       /* 主进程失败保留本地值：下次交互会再试 */
@@ -1011,7 +1009,7 @@ const bootstrap = async () => {
   // 置顶状态以主进程为准（缺省视为选中，与「默认置顶」一致）
   pinned.value = state.pinned !== false
   // 面板透明度同理：主进程落盘值，缺省 1（不透明）
-  if (typeof state.opacity === 'number') panelOpacity.value = state.opacity
+  if (typeof state.background === 'number') backgroundFill.value = state.background
   if (!state.chosen) {
     choosing.value = true
     return
@@ -1060,7 +1058,7 @@ onMounted(() => {
   offMode = bridge?.onAppModeChanged?.((payload) => {
     // 置顶状态与形态无关：主进程落定后同步铆钉（托盘/其它窗口改也一致）
     pinned.value = payload.pinned !== false
-    if (typeof payload.opacity === 'number') panelOpacity.value = payload.opacity
+    if (typeof payload.background === 'number') backgroundFill.value = payload.background
     if (payload.mode === 'widget') {
       void refreshPending()
       // 展开态以主进程为唯一权威（切回组件默认收起；手动展开/收起也会广播）
@@ -1149,18 +1147,24 @@ onUnmounted(() => {
      展开态面板再用 32px 圆角。 */
   border-radius: 999px;
   overflow: hidden;
-  /* 毛玻璃：半透明主题底色 + backdrop 模糊，颜色仍完全由 --aicss-* 决定 */
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--aicss-surface) 92%, transparent),
-      color-mix(in srgb, var(--aicss-surface) 82%, transparent)
-    );
+  /*
+    毛玻璃底：半透明主题底色 + backdrop 模糊。
+    `--wv-bg-fill`（0–1，由「我的→外观」滑条注入）只缩放**背景层 alpha**：
+      1 → 92% / 82%（原观感）；0 → 完全透明（背景填充消失）。
+    用 calc 乘 fill，保证 0 时 alpha 精确归零；文字/图标/边框/内高光不参与。
+  */
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--aicss-surface) calc(92% * var(--wv-bg-fill, 1)), transparent),
+    color-mix(in srgb, var(--aicss-surface) calc(82% * var(--wv-bg-fill, 1)), transparent)
+  );
   backdrop-filter: blur(22px) saturate(1.6);
   -webkit-backdrop-filter: blur(22px) saturate(1.6);
   border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 72%, transparent);
   /* 玻璃厚度：顶部高光 + 底部内暗影 + 1px 内亮边。
-     外投影会被同尺寸窗口裁掉，立体感只能靠内影与高光（有留白时见 .is-peek）。 */
+     外投影会被同尺寸窗口裁掉，立体感只能靠内影与高光（有留白时见 .is-peek）。
+     **这些属于"玻璃本身"，不随背景填充浓淡消失**——background 拉到 0 时
+     正是靠它们维持边界与质感（用户描述的"只有边框阴影立体感高光"）。 */
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--color-white) 58%, transparent),
     inset 0 -12px 20px -14px rgba(0, 0, 0, 0.28),
@@ -1180,21 +1184,23 @@ onUnmounted(() => {
    注 1：纯色只能出现在 background 简写的**最后一层**——把 color-mix(...) 放在图层
    列表开头会让整条声明被丢弃（历史 bug：胶囊长期无玻璃底、纯透明，桌面直接透出）。
    注 2：透明窗口在 Windows 上采样不到窗口背后的桌面像素，backdrop-filter 无法真正
-   模糊桌面（部分版本还会输出暗色矩形），观感由低 alpha 底色柔化呈现。 */
+   模糊桌面（部分版本还会输出暗色矩形），观感由低 alpha 底色柔化呈现。
+   两层都乘 `--wv-bg-fill`：滑条拉到 0 时背景填充完全消失，只剩边框+内高光
+   （即用户要的"纯毛玻璃胶囊"）。 */
 .wv-root:not(.is-expanded) .wv-head {
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 72%, transparent);
   background:
     /* 主题薄纱（纯色层用渐变表达，保证位于 surface 渐变之上、随主题变色） */
     linear-gradient(
-      color-mix(in srgb, var(--aicss-accent) 12%, transparent),
-      color-mix(in srgb, var(--aicss-accent) 12%, transparent)
+      color-mix(in srgb, var(--aicss-accent) calc(12% * var(--wv-bg-fill, 1)), transparent),
+      color-mix(in srgb, var(--aicss-accent) calc(12% * var(--wv-bg-fill, 1)), transparent)
     ),
     /* 玻璃底：上亮下暗的低 alpha 渐变，桌面内容压暗柔化后隐约透出 */
     linear-gradient(
       180deg,
-      color-mix(in srgb, var(--aicss-surface) 84%, transparent),
-      color-mix(in srgb, var(--aicss-surface) 64%, transparent)
+      color-mix(in srgb, var(--aicss-surface) calc(84% * var(--wv-bg-fill, 1)), transparent),
+      color-mix(in srgb, var(--aicss-surface) calc(64% * var(--wv-bg-fill, 1)), transparent)
     );
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--color-white) 55%, transparent),
@@ -1203,11 +1209,16 @@ onUnmounted(() => {
 }
 .wv-root.is-expanded {
   border-radius: 32px;
-  /* 展开态是内容面板：玻璃降到 94% 不透明，保证正文可读 */
-  background: color-mix(in srgb, var(--aicss-surface) 94%, transparent);
+  /* 展开态是内容面板：玻璃降到 94% 不透明，保证正文可读（同样受滑条缩放） */
+  background: color-mix(
+    in srgb,
+    var(--aicss-surface) calc(94% * var(--wv-bg-fill, 1)),
+    transparent
+  );
 }
 
-/* 头部：主题色薄纱叠在玻璃底上（accent 12%），颜色随主题；收起/展开共用，切换零跳变 */
+/* 头部：主题色薄纱叠在玻璃底上（accent 12%），颜色随主题；收起/展开共用，切换零跳变。
+   同样受 `--wv-bg-fill` 缩放，否则面板背景拉到 0 时头部仍是一块实心色带。 */
 .wv-head {
   position: relative;
   flex: 0 0 auto;
@@ -1216,7 +1227,11 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 9px;
-  background: color-mix(in srgb, var(--aicss-accent) 12%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--aicss-accent) calc(12% * var(--wv-bg-fill, 1)),
+    transparent
+  );
   border-bottom: 1px solid transparent;
   user-select: none;
 }

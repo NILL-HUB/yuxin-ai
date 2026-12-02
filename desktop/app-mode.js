@@ -48,18 +48,24 @@ function sanitizeWidgetSize(raw) {
 const MIN_VISIBLE = 48
 
 /**
- * 组件面板透明度合法范围。
+ * 组件背景填充不透明度合法范围（0–1）。
  *
- * 下限 0.15 而非 0：**纯 0 会让面板完全不可见**，用户以为组件消失、又找不到恢复入口
- * （组件没有任务栏图标、没有最小化按钮，唯一入口是托盘）。0.15 已是"极透"观感，
- * 仍能看到轮廓，保留可操作性。
+ * 语义（2026-12-03 用户澄清后修正）：调的是**背景填充的浓淡**，不是整体透明度。
+ *   1 = 完整主题底色；0 = 背景填充完全消失，只剩毛玻璃模糊 + 边框 + 内高光，
+ *   文字/图标始终清晰可读（相当于一块纯玻璃）。
+ *
+ * 为什么下限是 0（不再是 0.15）：这里不需要"防止看不见"——文字与边框不参与淡化，
+ * 拉到 0 仍是可辨认的玻璃面板；而用户明确要「拉到 0 变成纯毛玻璃」。
  */
-const WIDGET_OPACITY_MIN = 0.15
-const WIDGET_OPACITY_MAX = 1
+const WIDGET_BACKGROUND_MIN = 0
+const WIDGET_BACKGROUND_MAX = 1
 
-function sanitizeWidgetOpacity(raw) {
-  if (!linear(raw)) return WIDGET_OPACITY_MAX
-  return Math.min(WIDGET_OPACITY_MAX, Math.max(WIDGET_OPACITY_MIN, Math.round(raw * 100) / 100))
+function sanitizeWidgetBackground(raw) {
+  if (!linear(raw)) return WIDGET_BACKGROUND_MAX
+  return Math.min(
+    WIDGET_BACKGROUND_MAX,
+    Math.max(WIDGET_BACKGROUND_MIN, Math.round(raw * 100) / 100),
+  )
 }
 
 const linear = (value) => typeof value === 'number' && Number.isFinite(value)
@@ -121,8 +127,8 @@ function loadAppMode(filePath) {
     // 组件展开态（2026-12-03）：窗口被销毁重建（应用重启 / 渲染进程崩溃）后
     // 回到用户上次的形态，而不是固定收起成胶囊——用户重开时输入框直接可见。
     widgetExpanded: state.widgetExpanded === true,
-    // 组件面板透明度（0=纯透明玻璃态 … 1=完全不透明），由「我的→外观」滑条调节
-    widgetOpacity: sanitizeWidgetOpacity(state.widgetOpacity),
+    // 组件背景填充不透明度（0=纯玻璃 · 1=完整主题底色），「我的→外观」滑条调节
+    widgetBackground: sanitizeWidgetBackground(state.widgetBackground),
   }
 }
 
@@ -147,7 +153,7 @@ module.exports = {
   defaultWidgetPosition,
   loadAppMode,
   normalizeMode,
-  sanitizeWidgetOpacity,
+  sanitizeWidgetBackground,
   sanitizeWidgetPosition,
   sanitizeWidgetSize,
   saveAppMode,

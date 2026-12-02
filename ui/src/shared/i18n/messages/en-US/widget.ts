@@ -122,9 +122,9 @@ export default {
     appearance: 'Appearance',
     themeScheme: 'Color',
     themeMode: 'Light/Dark',
-    panelOpacity: 'Panel opacity',
+    panelOpacity: 'Background fill',
     panelOpacityHint:
-      'Lower is more transparent so the desktop shows through; the minimum still keeps an outline so you can find the widget again.',
+      '100% is the full theme color; at 0 only the frosted blur and border highlights remain, with text still readable.',
     tutorial: 'Replay onboarding',
     fullPanel: 'Knowledge base / apps / workflows / bulk chat management',
     fullPanelAction: 'Open full panel',
