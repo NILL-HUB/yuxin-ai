@@ -1524,15 +1524,15 @@ class AssistantAgentService(BaseService):
             stopped = stopped or (
                 cancel_token is not None and cancel_token.is_cancelled()
             )
-            # WARNING 级留痕（2026-12-02）：定位「消息完成但记忆没写入」。
-            # stopped=True 会跳过记忆写入——但对话状态仍是 completed，
-            # 从外部完全看不出差别。
-            logger.warning(
-                "single_agent 收尾: stopped=%s answer_len=%d conv=%s",
-                stopped,
-                len(str(collected_answer or "")),
-                str(conversation.id or "")[:8],
-            )
+            # stopped=True 会跳过记忆写入，但对话状态仍是 completed——从外部
+            # 完全看不出差别（2026-12-02 排查该问题耗了多轮）。只在**真的停止**时
+            # 告警，正常轮次不打（否则每条消息一行 WARNING 会刷屏）。
+            if stopped:
+                logger.warning(
+                    "对话被停止，本轮跳过记忆写入 conv=%s answer_len=%d",
+                    str(conversation.id or "")[:8],
+                    len(str(collected_answer or "")),
+                )
             message._user_stopped = stopped
             if stopped:
                 close_stream = getattr(executor_stream, "close", None)
@@ -2352,16 +2352,17 @@ class AssistantAgentService(BaseService):
         try:
             from internal.config.memory_settings import settings as memory_settings
 
-            # WARNING 级入口留痕（2026-12-02）：项目 root logger 是 WARNING，
-            # 之前这里没有任何必现日志，导致「消息完成了但记忆没写入」时
-            # 无法区分「没调用」「ai_response 为空」「引擎禁用」三种情况。
-            logger.warning(
-                "记忆写入入口: conv=%s query=%s answer_len=%d engine=%s",
-                str(conversation_id or "")[:8],
-                str(query or "")[:20],
-                len(str(ai_response or "")),
-                bool(memory_settings.memory_engine_enabled),
-            )
+            # 只在**该写却没写**时告警（2026-12-02）：项目 root logger 是 WARNING，
+            # 排查「消息完成了但记忆没写入」时无法区分「没调用 / ai_response 为空 /
+            # 引擎禁用」——就在这三种异常路径留痕，正常轮次不打（避免刷屏）。
+            if not memory_settings.memory_engine_enabled or not str(ai_response or "").strip():
+                logger.warning(
+                    "记忆写入被跳过: conv=%s query=%s answer_len=%d engine=%s",
+                    str(conversation_id or "")[:8],
+                    str(query or "")[:20],
+                    len(str(ai_response or "")),
+                    bool(memory_settings.memory_engine_enabled),
+                )
 
             if not memory_settings.memory_engine_enabled:
                 logger.warning("记忆引擎已禁用，跳过写入")

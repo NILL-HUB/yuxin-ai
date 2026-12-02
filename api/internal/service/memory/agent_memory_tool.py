@@ -276,15 +276,16 @@ class MemoryAddTool(BaseTool):
             # 统一分类（单一权威）：Agent 手工指定的类型只作参考，
             # 以显式陈述检测器的高置信度结果为准（2026-12-01 修复）。
             resolved_type = _resolve_memory_type(content, memory_type)
-            # INFO 级必现日志：分类结论与来源是排查「这条记忆为什么是 identity」
-            # 的第一手依据（此前只写 DB metadata，无法区分「工具没被调用」与
-            # 「解析失败」两种截然不同的原因）。
-            logger.info(
-                "memory_add 分类: requested=%s → resolved=%s content=%s",
-                str(memory_type or "auto"),
-                resolved_type,
-                content[:26],
-            )
+            # 只在**分类被检测器改写**时留痕：这是排查「为什么这条记忆变成了
+            # 另一类」的关键事实（DB metadata 里也有 requested_type，但日志更直观）。
+            # 一致时不打（避免每条都刷一行）。
+            if resolved_type != str(memory_type or "").strip().lower():
+                logger.warning(
+                    "memory_add 分类被检测器改写: %s → %s content=%s",
+                    str(memory_type or "auto"),
+                    resolved_type,
+                    content[:26],
+                )
 
             try:
                 from app.http.app import injector

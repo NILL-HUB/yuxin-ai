@@ -455,6 +455,22 @@ def register_routes(quart_app):
             recall_stats = {}
             recall_wait = {}
 
+        # 写入/派发链路观测（2026-12-02）：排查「并发时只写一半」时整条链路零数据，
+        # 只能靠事后查 DB 反推。这里给出**当日**派发/执行/跳过的计数与最近事件流，
+        # 以及投递健康判定（pending 高 = worker 积压或丢单）。
+        try:
+            from internal.service.memory import write_stats
+
+            write_health = write_stats.delivery_health()
+            write_events = write_stats.snapshot()
+        except Exception:
+            write_health = {}
+            write_events = {}
+
+        # 投递异常时把整体状态降级（依赖全通但记忆没进库，同样不是 healthy）
+        if write_health.get("status") == "degraded" and overall == "healthy":
+            overall = "degraded"
+
         return a._ok({
             "status": overall,
             "version": _MEMORY_SYSTEM_VERSION,
@@ -466,6 +482,10 @@ def register_routes(quart_app):
             "recall": recall_stats,
             # 召回**实际等待**：hidden_ratio 高 = 召回被上游掩盖、用户感知不到延迟。
             "recall_wait": recall_wait,
+            # 写入/派发：dispatched vs executed 的差值就是「丢了/在途」。
+            "write": write_health,
+            # 当日事件流（最近 20 条，含 query 前 24 字，用于把丢失的轮次对上号）。
+            "write_events": write_events,
         })
 
     @quart_app.post("/memory/retrieve")

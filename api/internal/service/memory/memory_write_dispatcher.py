@@ -130,23 +130,24 @@ class MemoryWriteDispatcher:
                 queue="memory",
             )
             task_id = getattr(sent, "id", None)
-            # WARNING 级别：项目 root logger 是 WARNING，INFO 在生产不可见。
-            # 这条是「派发是否真的发生」的唯一可靠证据，必须可见。
-            logger.warning(
-                "记忆写入已派发: subject=%s task_id=%s query=%s",
-                payload.get("subject"),
-                task_id or "?",
-                str(payload.get("query") or "")[:24],
-            )
-            # 计数留痕（2026-12-02）：项目 root logger 是 WARNING，`logger.info`
-            # 在生产看不到——排查「派发成功率」时无法区分「没调用」与「调用失败」。
-            # 用一个 24h 过期的 Redis 计数作为**可对照的事实**：
-            #   memory:dispatch:stat:{dispatched|failed}:{YYYY-MM-DD}
-            # 排查方式：`GET memory:dispatch:stat:dispatched:<date>` 对比 DB 写入数。
             cls._bump_stat("dispatched")
+            cls._record_stat(
+                "dispatch",
+                "dispatched",
+                query=str(payload.get("query") or ""),
+                conversation_id=str(payload.get("conversation_id") or ""),
+                detail=str(task_id or "")[:8],
+            )
             return task_id
-        except Exception:
+        except Exception as exc:
             cls._bump_stat("failed")
+            cls._record_stat(
+                "dispatch",
+                "dispatch_failed",
+                query=str(payload.get("query") or ""),
+                conversation_id=str(payload.get("conversation_id") or ""),
+                detail=str(exc)[:40],
+            )
             logger.error(
                 "记忆写入任务投递失败（broker 不可用），降级为本地执行: subject=%s",
                 payload.get("subject"),
@@ -157,6 +158,23 @@ class MemoryWriteDispatcher:
             except Exception:
                 logger.error("记忆写入本地降级执行失败（本条记忆丢失）", exc_info=True)
             return None
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _record_stat(stage: str, outcome: str, **kwargs) -> None:
+        """把事件写入 `write_stats`（结构化观测，供 /memory/health 聚合）。
+
+        与 `_bump_stat` 的分工：`_bump_stat` 是**低成本当日计数器**
+        （`INCR` 单键，只回答「派发了几次」）；`write_stats` 记录**带 query/会话
+        的事件流**，能回答「哪一轮丢了、什么原因」。两者共用同一份 Redis，
+        不是第二套机制。
+        """
+        try:
+            from internal.service.memory import write_stats
+
+            write_stats.record_event(stage, outcome=outcome, **kwargs)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     @staticmethod

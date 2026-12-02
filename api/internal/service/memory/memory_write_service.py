@@ -174,7 +174,28 @@ class MemoryWriteService:
                 curated_key = f"{curated_key}:{str(message_id).strip()}"
             if redis_client is not None and redis_client.get(curated_key):
                 redis_client.delete(curated_key)
-                logger.info("本轮已由 Agent 主动策展记忆，跳过系统记忆写入 conv=%s", conversation_id)
+                # 跳过是**可观测事实**（不是异常）：它意味着这一轮的文字不进长期记忆，
+                # 用户可能因此「说了却没记住」。记进 write_stats，供 /memory/health
+                # 统计「跳过率」——该比值异常升高说明 Agent 过度主动策展。
+                # 注意：此处**没有** `event` 变量（它在本方法末尾才构造）。
+                # 首版误用了 `event.metadata` → NameError 被外层 except 吞掉
+                # → 整个跳过逻辑失效、恒返回 None（测试 test_agent_curated_skip 抓到）。
+                try:
+                    from internal.service.memory import write_stats
+
+                    write_stats.record_event(
+                        "skip",
+                        outcome="agent_curated",
+                        query=str(query or ""),
+                        conversation_id=str(conversation_id or ""),
+                    )
+                except Exception:
+                    pass
+                logger.warning(
+                    "本轮已由 Agent 主动策展记忆，跳过系统记忆写入 conv=%s query=%s",
+                    conversation_id,
+                    str(query or "")[:20],
+                )
                 return {"status": "skipped", "reason": "agent_curated"}
         except Exception:
             logger.debug("检查 Agent 策展标记失败（继续系统写入）", exc_info=True)
@@ -547,6 +568,18 @@ class MemoryWriteService:
                     result.setdefault("created_at", datetime.now(UTC).isoformat())
                     result["score"] = decision.salience_score or 0.0
                     result["encoding"] = self._decision_metadata(decision, detection)
+                    try:
+                        from internal.service.memory import write_stats
+
+                        write_stats.record_event(
+                            "execute",
+                            outcome="diary",
+                            query=str((event.metadata or {}).get("query") or ""),
+                            conversation_id=str(event.session_id or ""),
+                            detail=f"{decision.reason}:{(decision.salience_score or 0):.2f}",
+                        )
+                    except Exception:
+                        pass
                 self._invalidate_digest_cache(owner_key, event)
                 return result
 
@@ -598,6 +631,18 @@ class MemoryWriteService:
                 decision.salience_score if decision.salience_score is not None else 1.0
             )
             result["encoding"] = self._decision_metadata(decision, detection)
+            try:
+                from internal.service.memory import write_stats
+
+                write_stats.record_event(
+                    "execute",
+                    outcome="written",
+                    query=str((event.metadata or {}).get("query") or ""),
+                    conversation_id=str(event.session_id or ""),
+                    detail=str(getattr(result, "get", lambda *_: "")("status") or "full"),
+                )
+            except Exception:
+                pass
             result["conflict_resolution"] = {
                 "conflict_detected": conflict_result.conflict_detected,
                 "conflict_type": conflict_result.conflict_type,

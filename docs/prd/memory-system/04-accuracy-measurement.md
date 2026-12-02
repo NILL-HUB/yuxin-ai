@@ -180,7 +180,34 @@ followup 3.8s（均 4.2s）。**注意**：高并发评测会让精度与延迟�
 | 深回忆请求数 | 同上 `recall_wait.deep_recall_count` | 突增说明用户频繁觉得「你没记住」，需查写入侧 |
 | rerank 静默降级 | `/memory/health` 的 `rerank_degraded`（进程级累计，2026-11-12 新增）+ error 日志 | **必须为 0**（出现即降质） |
 | clarify（模糊反问）占比 | `MemoryRecallOutcome.clarify` | 突增说明覆盖不足 |
+| **写入投递健康** | `/memory/health` 的 `write`（2026-12-02 新增） | `pending > dispatched × 20%`（且 dispatched ≥ 5）或 `dispatch_failed > 0` → **degraded**，说明 worker 积压或丢单 |
+| **写入事件流** | 同上 `write_events.recent`（带 query 前 24 字） | 用于把「哪一轮丢了」对上号；`skip:agent_curated` 突增说明 Agent 过度主动策展 |
 | 用户反馈 | 「它没记住/记错了」类反馈 | 抽样复核 |
+
+**写入链路观测的数据源**（`internal/service/memory/write_stats.py`，2026-12-02）：
+
+排查「并发 10 条对话只写入 5 条」时发现整条链路**零可观测数据**——派发只有
+`logger.info`（被 root WARNING 过滤）、任务执行无记录、写入结果只能事后查 DB，
+结果在「Celery 丢单」「代码没部署」两个错误假设上各耗一轮。
+
+现按 `recall_stats.py` 同构补齐（Redis 为权威、按 UTC 日期分桶、TTL 2 天）：
+
+| 事件 | stage:outcome | 含义 |
+|---|---|---|
+| 派发成功 | `dispatch:dispatched` | `send_task` 返回了 task_id |
+| 派发失败 | `dispatch:dispatch_failed` | broker 不可用，走了本地降级 |
+| 写入长期记忆 | `execute:written` | FULL/SUMMARY 路径落库 |
+| 写入日记 | `execute:diary` | 流水路径（detail 带 reason 与 salience 分） |
+| 主动跳过 | `skip:agent_curated` 等 | 用户说了但本轮不进长期记忆的事实 |
+| 分类改写 | `classify:overridden` | Agent 指定类别被检测器覆盖（detail 形如 `identity→health`） |
+
+排查命令：
+
+```bash
+curl -s /api/memory/health | jq '{status, write, write_events}'
+# dispatched vs executed 的差值 = 在途/丢失
+```
+
 
 **灰度**：`memory_engine_enabled` 是一键开关（关闭后写入跳过、召回降级为纯历史），
 新规模/新参数上线先小流量（内部账号），用上表指标验证后再放量。
