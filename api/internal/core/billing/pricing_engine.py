@@ -94,6 +94,78 @@ class PricingEngine:
         return self.session
 
     @staticmethod
+    def _resolve_quantity_tiers(model, meter_value: float) -> dict | None:
+        """按「计量值」匹配用量档位（图片按像素、音频按时长等）。
+
+        ## 为什么需要（2026-12-02）
+
+        很多按量资源的官方定价是**分档**的，例如：
+        - Doubao-Seedream-5.5：P≤2.61M 像素 0.13 元/张；2.61M<P≤4.63M 0.23；
+          4.63M<P≤8.30M 0.52
+        - 音频按时长、视频按分辨率/时长等也有类似分段
+
+        而 `model_pool_config` 只有单一 `price_per_call`。此前只能取某一档
+        （要么低档亏本、要么高档多收），无法按实际用量精确计费。
+
+        ## 存放位置
+
+        档位表放在 `resource_config.quantity_tiers`（JSONB，引擎此前未使用该字段）：
+
+        ```json
+        {
+          "quantity_tiers": [
+            {"max": 2.61, "price": 0.13, "cost": 0.13, "label": "P≤2.61M"},
+            {"max": 4.63, "price": 0.23, "cost": 0.23, "label": "P≤4.63M"},
+            {"max": 8.30, "price": 0.52, "cost": 0.52, "label": "P≤8.30M"}
+          ],
+          "quantity_basis": "megapixel"   // 说明 meter_value 的口径（仅注释用途）
+        }
+        ```
+
+        语义：档位按 `max` 升序匹配，取第一个 `meter_value <= max` 的档；
+        都不命中时用最后一档（超上限按最高档，保守不亏）。`price`/`cost` 为
+        **每计量单位**的元价，与 `price_per_call` 同口径。
+
+        Args:
+            model: 模型资源行（读 `resource_config`）
+            meter_value: 实际计量值（像素百万数 / 秒 / 张等，由调用方换算）
+
+        Returns:
+            ``{"price": Decimal, "cost": Decimal, "label": str}``，无档位时返回 None
+        """
+        try:
+            cfg = getattr(model, "resource_config", None) or {}
+            if not isinstance(cfg, dict):
+                return None
+            tiers = cfg.get("quantity_tiers")
+            if not isinstance(tiers, list) or not tiers:
+                return None
+            parsed: list[tuple[float, Decimal, Decimal, str]] = []
+            for item in tiers:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    upper = float(item.get("max"))
+                except (TypeError, ValueError):
+                    continue
+                price = Decimal(str(item.get("price", 0) or 0))
+                cost = Decimal(str(item.get("cost", price) or price))
+                label = str(item.get("label") or f"≤{upper:g}")
+                parsed.append((upper, price, cost, label))
+            if not parsed:
+                return None
+            parsed.sort(key=lambda x: x[0])
+            value = float(meter_value or 0)
+            for upper, price, cost, label in parsed:
+                if value <= upper:
+                    return {"price": price, "cost": cost, "label": label}
+            # 超过最高档：按最高档计（保守，避免大用量少收）
+            upper, price, cost, label = parsed[-1]
+            return {"price": price, "cost": cost, "label": label}
+        except Exception:
+            return None
+
+    @staticmethod
     def _resolve_price_tier(moment, windows, tz_name: str, enabled: bool) -> str | None:
         """moment(UTC) 按 tz_name 折算后判断是否落在任一高峰窗口；未启用或空窗口返回 None。"""
         if not enabled or not windows:
@@ -152,7 +224,18 @@ class PricingEngine:
 
     def plan_usage(self, model_id: str, *, input_tokens: int, output_tokens: int,
                    cached_input_tokens: int = 0, moment=None, quantity: int = 1,
-                   unit: str = "") -> BillingPlan:
+                   unit: str = "", meter_value: float | None = None) -> BillingPlan:
+        """计算一次调用的账单计划。
+
+        Args:
+            quantity: 计量数量（图片张数 / 音频分钟数 / 秒数等，按 ``unit`` 口径）
+            unit: 计量单位；空时回退资源行 ``billing_unit``，再回退 ``model_type`` 推导
+            meter_value: **档位匹配用的计量值**（2026-12-02 新增）。
+                与 ``quantity`` 的区别：``quantity`` 决定「乘数」（数量），
+                ``meter_value`` 决定「落在哪一档」（如单张图的百万像素数）。
+                未传时回退 ``quantity``（纯按时长/张数分档的场景直接复用）。
+                仅 ``resource_config.quantity_tiers`` 存在时生效。
+        """
         input_tokens = max(int(input_tokens or 0), 0)
         output_tokens = max(int(output_tokens or 0), 0)
         cached_input_tokens = max(int(cached_input_tokens or 0), 0)
@@ -192,6 +275,17 @@ class PricingEngine:
 
             price_dec = _call_col("price")
             cost_dec = _call_col("cost")
+            # 用量档位（2026-12-02）：存在 quantity_tiers 时按其覆盖单档价格。
+            # 例：Seedream-5.5 按单张像素分三档（0.13 / 0.23 / 0.52 元/张），
+            # 此前只能填一个价——低档亏本或高档多收，无法精确计费。
+            tier_hit = None
+            if meter_value is not None or quantity:
+                tier_hit = self._resolve_quantity_tiers(
+                    model, meter_value if meter_value is not None else float(quantity or 1)
+                )
+            if tier_hit is not None:
+                price_dec = tier_hit["price"]
+                cost_dec = tier_hit["cost"]
             if price_dec > 0 or cost_dec > 0:
                 qty = max(int(quantity or 1), 1)
                 cpy = Decimal(str(credits_per_yuan))
@@ -215,7 +309,8 @@ class PricingEngine:
                     billing_basis="per_call",
                     quantity=qty,
                     unit=effective_unit,
-                    price_tier=tier,
+                    # price_tier 记「档位标签」：峰谷档优先，其次用量档位（如 P≤2.61M）
+                    price_tier=tier or (f"qty:{tier_hit['label']}" if tier_hit else None),
                 )
                 logger.info(
                     "pricing_engine per_call model_id=%s quantity=%d unit=%s tier=%s "

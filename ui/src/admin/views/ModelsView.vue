@@ -23,6 +23,7 @@ import { suggestSellPrices } from '@/admin/services/admin-pricing-suggest'
 import { getErrorMessage } from '@/shared/utils/error'
 import { perKToPerM, perMToPerK } from '@/admin/utils/pricing-unit'
 import AppPagination from '@/shared/components/AppPagination.vue'
+import AppButton from '@/shared/components/AppButton.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 
 type ModelRecord = {
@@ -256,6 +257,7 @@ const modelForm = ref({
   cost_per_call: 0,
   pricing_mode: 'token',
   billing_unit: 'call',
+  quantity_tiers: [] as Array<{ max: number; price: number; cost: number; label: string }>,
   peak_price_per_call: 0,
   peak_cost_per_call: 0,
   valley_price_per_call: 0,
@@ -721,7 +723,19 @@ const applyPricingSuggest = () => {
 type PricingLine = { label: string; sell: string; cost: string; tone: 'peak' | 'valley' | 'flat' }
 const num = (v?: string): number => Number(v || 0)
 const fmtM = (v?: string): string => perKToPerM(v)
-const fmtCall = (v?: string): string => `${Number(v || 0).toFixed(6)}/次`
+// 按量单价展示：单位必须跟随 billing_unit（2026-12-02 修复）。
+//
+// 历史缺陷：这里硬编码 `/次`，于是把模型设成「1 元/分钟」保存后，
+// 列表页仍显示「1.000000/次」——单位与应用口径对不上，用户看到的价格标签是错的
+// （后端计价其实是按 minute 正确计算的，只是展示层写死）。
+const unitLabelOf = (unit?: string): string => {
+  const key = String(unit || 'call').trim() || 'call'
+  // i18n 未覆盖的单位原样显示，避免出现裸键
+  const known = ['call', 'second', 'minute', 'image', 'video']
+  return known.includes(key) ? t(`admin.models.pricing.units.${key}`) : key
+}
+const fmtCall = (v?: string, unit?: string): string =>
+  `${Number(v || 0).toFixed(6)}/${unitLabelOf(unit)}`
 const pricingModeOf = (model: ModelRecord): 'token' | 'per_call' =>
   String(model.pricing_mode || 'token') === 'per_call'
     ? 'per_call'
@@ -744,15 +758,15 @@ const pricingBlockOf = (model: ModelRecord): { lines: PricingLine[]; cached: { s
       const valleySell = num(model.valley_price_per_call) || flatSell
       const valleyCost = num(model.valley_cost_per_call) || flatCost
       if (peakSell > 0 || peakCost > 0) {
-        lines.push({ label: '峰', sell: fmtCall(String(peakSell)), cost: fmtCall(String(peakCost)), tone: 'peak' })
+        lines.push({ label: '峰', sell: fmtCall(String(peakSell), model.billing_unit), cost: fmtCall(String(peakCost), model.billing_unit), tone: 'peak' })
       }
       if (valleySell > 0 || valleyCost > 0) {
-        lines.push({ label: '谷', sell: fmtCall(String(valleySell)), cost: fmtCall(String(valleyCost)), tone: 'valley' })
+        lines.push({ label: '谷', sell: fmtCall(String(valleySell), model.billing_unit), cost: fmtCall(String(valleyCost), model.billing_unit), tone: 'valley' })
       }
       return { lines, cached: null }
     }
     if (flatSell > 0 || flatCost > 0) {
-      lines.push({ label: '常规', sell: fmtCall(String(flatSell)), cost: fmtCall(String(flatCost)), tone: 'flat' })
+      lines.push({ label: '常规', sell: fmtCall(String(flatSell), model.billing_unit), cost: fmtCall(String(flatCost), model.billing_unit), tone: 'flat' })
     }
     return { lines, cached: null }
   }
@@ -934,6 +948,7 @@ const openCreateModel = () => {
     cost_per_call: 0,
     pricing_mode: 'token',
     billing_unit: 'call',
+  quantity_tiers: [] as Array<{ max: number; price: number; cost: number; label: string }>,
     peak_price_per_call: 0,
     peak_cost_per_call: 0,
     valley_price_per_call: 0,
@@ -986,6 +1001,14 @@ const openEditModel = (model: ModelRecord) => {
     price_per_call: Number(model.price_per_call || 0) || 0,
     cost_per_call: Number(model.cost_per_call || 0) || 0,
     billing_unit: String(model.billing_unit || 'call'),
+    quantity_tiers: Array.isArray((model as any).quantity_tiers)
+      ? (model as any).quantity_tiers.map((x: any) => ({
+          max: Number(x.max || 0),
+          price: Number(x.price || 0),
+          cost: Number(x.cost ?? x.price ?? 0),
+          label: String(x.label || ''),
+        }))
+      : [],
     pricing_mode: String(
       model.pricing_mode
         || (Number(model.price_per_call || 0) > 0 ? 'per_call' : 'token'),
@@ -1030,6 +1053,10 @@ const submitModel = async () => {
     payload.pricing_mode = modelForm.value.pricing_mode
     // 布尔字段按 bool 提交（与后端 AdminModelResp 契约一致，不再发 "true"/"false" 字符串）
     payload.peak_valley_enabled = Boolean(modelForm.value.peak_valley_enabled)
+    // 按量分档：仅 per_call 形态提交；空数组表示清空档位
+    payload.quantity_tiers = modelForm.value.pricing_mode === 'per_call'
+      ? (modelForm.value.quantity_tiers || []).filter((x) => Number(x.max) > 0)
+      : []
     // 单次价格为元/次，原值提交；缓存仅 token 形态使用
     ;[
       'price_per_call', 'cost_per_call',
@@ -1742,6 +1769,46 @@ onMounted(() => {
               <a-input-number v-model="modelForm.cost_per_call" name="cost_per_call" :min="0" :precision="6" class="w-full">
                 <template #prefix><span class="text-gray-400">¥</span></template>
               </a-input-number>
+            </div>
+          </div>
+          <!-- 按量分档：可选。留空则用上面的单一单价 -->
+          <div v-if="modelForm.pricing_mode === 'per_call'" class="mt-4">
+            <div class="flex items-center justify-between mb-2">
+              <div class="text-sm font-medium">{{ t('admin.models.pricing.quantityTiers.title') }}</div>
+              <AppButton size="mini" variant="outline" @click="modelForm.quantity_tiers.push({ max: 0, price: 0, cost: 0, label: '' })">
+                {{ t('admin.models.pricing.quantityTiers.add') }}
+              </AppButton>
+            </div>
+            <div class="text-xs text-gray-500 mb-2">{{ t('admin.models.pricing.quantityTiers.hint') }}</div>
+            <div v-if="!modelForm.quantity_tiers.length" class="text-xs text-gray-400">
+              {{ t('admin.models.pricing.quantityTiers.empty') }}
+            </div>
+            <div v-for="(tier, idx) in modelForm.quantity_tiers" :key="idx" class="pricing-grid items-end mb-2">
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.pricing.quantityTiers.max') }}</div>
+                <a-input-number v-model="tier.max" :min="0" :precision="2" class="w-full" />
+              </div>
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.pricing.quantityTiers.price') }}</div>
+                <a-input-number v-model="tier.price" :min="0" :precision="6" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.pricing.quantityTiers.cost') }}</div>
+                <a-input-number v-model="tier.cost" :min="0" :precision="6" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.pricing.quantityTiers.label') }}</div>
+                <a-input v-model="tier.label" class="w-full" />
+              </div>
+              <div class="pricing-cell">
+                <AppButton size="mini" variant="text" status="danger" iconOnly @click="modelForm.quantity_tiers.splice(idx, 1)">
+                  <template #icon><icon-delete /></template>
+                </AppButton>
+              </div>
             </div>
           </div>
           <!-- 单次（按次）：谷峰价格 -->

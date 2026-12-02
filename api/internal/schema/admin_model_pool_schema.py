@@ -71,6 +71,13 @@ class CreateAdminModelReq(Form):
     pricing_mode = StringField("pricing_mode", default="token", validators=[Optional(), AnyOf(["token", "per_call"])])
     # 按量单位：call / second / image / minute；per_call 时价格列口径为「元/该单位」
     billing_unit = StringField("billing_unit", default="call", validators=[Optional(), Length(max=32)])
+    # 按量分档（2026-12-02）：如 Seedream-5.5 按单张像素三档计价。
+    # 结构：[{"max": 2.61, "price": 0.13, "cost": 0.13, "label": "P≤2.61M"}, ...]
+    # 按 max 升序匹配，取第一个 meter_value <= max；超出最高档按最高档。
+    # 存 resource_config.quantity_tiers（JSONB，无需迁移）。
+    quantity_tiers = ListField(
+        "quantity_tiers", validators=[Optional()], default=list
+    )
     peak_price_per_call = StringField("peak_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     peak_cost_per_call = StringField("peak_cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     valley_price_per_call = StringField("valley_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
@@ -116,6 +123,10 @@ class UpdateAdminModelReq(Form):
     pricing_mode = StringField("pricing_mode", default="token", validators=[Optional(), AnyOf(["token", "per_call"])])
     # 按量单位：call / second / image / minute；per_call 时价格列口径为「元/该单位」
     billing_unit = StringField("billing_unit", default="call", validators=[Optional(), Length(max=32)])
+    # 按量分档（同创建）：[...{max,price,cost,label}...]，见 CreateAdminModelReq 注释
+    quantity_tiers = ListField(
+        "quantity_tiers", validators=[Optional()], default=list
+    )
     peak_price_per_call = StringField("peak_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     peak_cost_per_call = StringField("peak_cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     valley_price_per_call = StringField("valley_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])

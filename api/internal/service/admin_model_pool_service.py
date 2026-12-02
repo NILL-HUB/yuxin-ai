@@ -105,6 +105,48 @@ class AdminModelPoolService:
         return datetime.now(UTC).replace(tzinfo=None)
 
     @staticmethod
+    @staticmethod
+    def _quantity_tiers(raw) -> dict:
+        """校验并归一「按量分档」配置，返回 ``{"quantity_tiers": [...]}``。
+
+        ## 为什么（2026-12-02 用户反馈）
+
+        很多按量资源的官方定价是**分档**的（如 Seedream-5.5 按单张像素
+        0.13/0.23/0.52 元/张）。此前系统只有单一 ``price_per_call``，
+        只能取某一档——低档亏本或高档多收。
+
+        ## 结构校验（宁拒勿错）
+
+        每条必须是 ``{"max": 正数, "price": 非负, "cost": 非负(可省), "label": str(可省)}``；
+        任何一条非法则**整批拒绝**（返回空 dict），避免半套档位导致算错钱。
+        档位按 ``max`` 升序归一存储。
+        """
+        if not raw:
+            return {}
+        if not isinstance(raw, (list, tuple)):
+            return {}
+        parsed = []
+        for item in raw:
+            if not isinstance(item, dict):
+                return {}
+            try:
+                upper = float(item.get("max"))
+            except (TypeError, ValueError):
+                return {}
+            if upper <= 0:
+                return {}
+            try:
+                price = float(item.get("price", 0) or 0)
+                cost = float(item.get("cost", price) or price)
+            except (TypeError, ValueError):
+                return {}
+            if price < 0 or cost < 0:
+                return {}
+            label = str(item.get("label") or f"≤{upper:g}")[:32]
+            parsed.append({"max": upper, "price": price, "cost": cost, "label": label})
+        parsed.sort(key=lambda x: x["max"])
+        return {"quantity_tiers": parsed}
+
     def _decimal(value, default: str = "0.000000") -> Decimal:
         try:
             return Decimal(str(value if value is not None else default))
@@ -346,6 +388,7 @@ class AdminModelPoolService:
             peak_valley_enabled=self._bool(payload.get("peak_valley_enabled")),
             cache_pricing_enabled=self._bool(payload.get("cache_pricing_enabled")),
             peak_windows=self._peak_windows(payload.get("peak_windows")),
+            resource_config=self._quantity_tiers(payload.get("quantity_tiers")),
             input_cached_price_per_1k_tokens=self._decimal(payload.get("input_cached_price_per_1k_tokens")),
             input_cached_cost_per_1k_tokens=self._decimal(payload.get("input_cached_cost_per_1k_tokens")),
             peak_input_price_per_1k_tokens=self._decimal(payload.get("peak_input_price_per_1k_tokens")),
@@ -439,6 +482,15 @@ class AdminModelPoolService:
             model.input_cost_per_1k_tokens = self._decimal(payload.get("input_cost_per_1k_tokens"))
         if "output_cost_per_1k_tokens" in payload:
             model.output_cost_per_1k_tokens = self._decimal(payload.get("output_cost_per_1k_tokens"))
+        if "quantity_tiers" in payload:
+            # 与既有 resource_config 合并（不覆盖其他键，如 api_tool 的 schema/header）
+            tiers = self._quantity_tiers(payload.get("quantity_tiers"))
+            merged = dict(model.resource_config or {})
+            if tiers:
+                merged.update(tiers)
+            else:
+                merged.pop("quantity_tiers", None)
+            model.resource_config = merged
         if "peak_valley_enabled" in payload:
             model.peak_valley_enabled = self._bool(payload.get("peak_valley_enabled"))
         if "cache_pricing_enabled" in payload:
@@ -1117,6 +1169,7 @@ class AdminModelPoolService:
             "description": model.description or "",
             "tier": model.tier,
             "capabilities": list(model.capabilities or []),
+            "quantity_tiers": list((model.resource_config or {}).get("quantity_tiers") or []),
             "price_per_1k_tokens": f"{Decimal(str(model.price_per_1k_tokens or 0)):.6f}",
             "input_price_per_1k_tokens": f"{Decimal(str(model.input_price_per_1k_tokens or 0)):.6f}",
             "output_price_per_1k_tokens": f"{Decimal(str(model.output_price_per_1k_tokens or 0)):.6f}",

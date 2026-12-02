@@ -53,6 +53,16 @@ export default  {
           image: 'Image',
           video: 'Video',
         },
+        quantityTiers: {
+          title: 'Usage tiers (optional)',
+          hint: 'Price by metered value (e.g. megapixels per image, duration). Leave empty to use the flat unit price above. Values above the highest tier use that tier.',
+          empty: 'No tiers configured — flat unit price applies',
+          add: 'Add tier',
+          max: 'Upper bound (incl.)',
+          price: 'Price',
+          cost: 'Cost',
+          label: 'Tier name',
+        },
       },
       actions: {
         createModel: 'New Model',

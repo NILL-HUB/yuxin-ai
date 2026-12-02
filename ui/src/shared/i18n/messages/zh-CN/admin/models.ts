@@ -53,6 +53,16 @@ export default  {
           image: '张',
           video: '条',
         },
+        quantityTiers: {
+          title: '按量分档（可选）',
+          hint: '按计量值（如单张像素百万数、时长）落档计价；留空则用上方单一单价。超出最高档按最高档计。',
+          empty: '未配置分档，按单一单价计费',
+          add: '添加档位',
+          max: '上限（含）',
+          price: '单价',
+          cost: '成本',
+          label: '档位名',
+        },
       },
       actions: {
         createModel: '新建模型',
