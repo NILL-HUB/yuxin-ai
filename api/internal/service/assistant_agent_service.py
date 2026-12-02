@@ -224,6 +224,9 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("host_os", "os_app_mover"),
     # 本机磁盘整理（碎片分析与优化，走官方 defrag）
     ("host_os", "os_disk_defrag"),
+    # 按需提权（2026-12-03）：上面这些工具返回 needs_admin=true 时改用本工具，
+    # 由 Windows 弹一次 UAC 授权后以管理员身份执行那一步。
+    ("host_os", "os_elevated"),
     # GUI / 浏览器自动化
     ("computer_control", "computer_action"),
     ("browser_automation", "browser_action"),

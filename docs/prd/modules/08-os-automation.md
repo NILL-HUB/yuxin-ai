@@ -225,6 +225,55 @@ worker 必须持有持久页面：
 | `os_terminal`（命令） | 删除命令硬阻断 + 写前快照（cwd + 命令引用目录）+ `changes` 清单 + `recovery_hint` 自愈信号 | 安全根内、跟随命令实际写入面 | 排除目录（node_modules 等）不回滚；目录超限降级并明示 |
 | `os_workspace_scope`（范围扩展） | 用户逐次确认（`always_confirm_tool_names`，不受轮内放行/智能审批影响）+ TTL 12h + 上限 8 个/会话 + 可撤销 | 扩展至任意目录，但每次扩展都是**用户显式批准** | 授权目录应由用户判断是否可信（确认弹窗显示目录与原因） |
 | `computer_action`（GUI） | **medium + 后果授权**：纯观察动作（screenshot/capture/list_apps/list_windows）免确认；会改 GUI 状态的动作进入 ActionReviewService，用户已授权「本机写入」时自动放行（关闭授权/管理员强制确认时才弹 medium 卡）；文件操作禁令（工具描述与系统提示词双层） | 整机（GUI 天然全机可达） | 模型违反禁令经 GUI 改文件时无快照兜底——由本机写入授权与确认弹窗两层把关 |
+| `os_elevated`（按需提权，2026-12-03） | 逐次确认（`always_confirm`，**不缓存授权**）+ `purpose` 白名单 + `reason` 必填进确认文案；子进程为短命单次执行 | 仅白名单端点；白名单外一律 fail-closed | UAC 是 Windows 的系统级信任边界，用户点「是」即代表整机权限；本系统只能在**动作粒度**上收窄，不能替用户判断是否该授权 |
+
+### 按需提权（`os_elevated`，2026-12-03）
+
+**问题**：部分操作（磁盘碎片整理、系统级清理、系统目录搬移）必须有管理员权限，而
+历史实现只会回一句「请以管理员身份运行桌面客户端后重试」——**用户连命令行都不会敲，
+更不会理解 UAC**。
+
+**否决的方案**：整包 `requireAdministrator`。每次启动弹 UAC 比看不懂命令行更劝退；
+且主进程 + worker + 全部工具都在 admin 上下文，一次误删的权限范围从用户目录变成整机，
+现有 `needs_admin` fail-closed 检测也会恒为 True 而失效。
+
+**采用的链路**（动作粒度提权）：
+
+```
+Agent: os_elevated(purpose="/defrag", payload={op:analyze, drive:C}, reason="…")
+  → 确认卡（文案：「以管理员权限执行这一步（Windows 会弹出一次授权窗口，点「是」即可）」）
+  → 桌面 bridge /elevate → 普通权限 worker
+  → ShellExecuteW("runas") 拉起 yujianwo-worker.exe os --elevated-once
+  → 子进程执行**一个** purpose，结果写父进程指定的文件 → 退出
+```
+
+**白名单**（`ELEVATABLE_PURPOSES`，工具侧与 worker 侧两份必须一致，有单测锁）：
+
+| 端点 | 用途 |
+|---|---|
+| `/defrag` | 磁盘碎片分析/整理 |
+| `/cleanup` | 系统级垃圾清理 |
+| `/mover` | 系统目录应用搬移 |
+| `/exec` `/exec_stream` | **以系统权限运行命令**（用户明确要求） |
+| `/system` | 系统设置（进程/注册表） |
+| `/file` `/recycle` `/snapshot` | 文件/回收站/快照 |
+
+**不收 `/elevate` 自身**——否则等于提供提权放大器（子进程再提权）。
+**不收 `/exec_background`**——后台任务会脱离父进程等待窗口，管理员身份无人回收。
+
+**既有守卫不因提权而松动**：admin 子进程复用的是同一批 `_*_operation` 函数，
+因此 `/exec` 仍走删除命令硬阻断（`rm`/`del`/`Remove-Item` 等 fail-closed），
+`/cleanup` 仍走白名单根目录 + 时间阈值 + 保护扩展名，`/file` 仍走写前快照。
+
+**UAC 语义**：用户点「否」→ 工具如实返回「你取消了系统授权，这一步没有执行」，
+**不静默降级**到终端/沙箱绕路，也不做「记住授权 N 分钟」的缓存。
+
+**平台差异**：Linux/macOS 的 `sudo` 需要 tty，非交互不可行 → `_elevation_supported()`
+明确返回不支持，**不假装成功**。
+
+**`needs_admin` 结果带提权指引**：`os_disk_defrag` 等工具返回
+`elevatable: true` + `elevate_purpose` + `elevate_payload`，模型据此直接调
+`os_elevated`，无需用户自己动手。
 
 **边界成立性论证**：
 1. 文件三件套的一切写/删都在安全根内且可回滚——自动化区域的治理是完备的；

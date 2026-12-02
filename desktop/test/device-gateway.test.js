@@ -168,6 +168,44 @@ test('dispatch allows disk tool routes (/cleanup /mover /defrag) and forwards th
   }
 })
 
+test('dispatch allows /elevate and forwards it to the ordinary worker', async () => {
+  // 按需提权（2026-12-03）：云端下发 → bridge 转发给**普通权限** worker，
+  // 真正的管理员子进程由 worker 自己经 ShellExecuteW("runas") 拉起。
+  // 网关这一层不直接提权，只负责转发，因此白名单必须包含 /elevate。
+  const { gateway, socket, fetchCalls } = buildEnv()
+  gateway.start()
+  socket.connect()
+
+  await gateway.handleDispatch({
+    request_id: 'r-elevate',
+    purpose: '/elevate',
+    payload: { purpose: '/defrag', payload: { op: 'analyze', drive: 'C' }, reason: '整理碎片' },
+  })
+
+  const localCall = fetchCalls.find((call) => call.url.startsWith('http://127.0.0.1'))
+  assert.ok(localCall, '/elevate 应被转发到本地 bridge')
+  assert.match(localCall.url, /\/elevate$/)
+  const forwarded = JSON.parse(localCall.init.body)
+  assert.equal(forwarded.purpose, '/defrag')
+  assert.equal(forwarded.reason, '整理碎片')
+  const report = JSON.parse(fetchCalls[fetchCalls.length - 1].init.body)
+  assert.equal(report.ok, true)
+})
+
+test('dispatch still rejects /elevate-anything lookalikes', async () => {
+  // 白名单是精确匹配：`/elevate2`、`/elevated` 这类近似名必须被拒，
+  // 避免路径前缀被当成授权（历史教训：模糊匹配等于放开整片端点）。
+  const { gateway, socket, fetchCalls } = buildEnv()
+  gateway.start()
+  socket.connect()
+
+  for (const purpose of ['/elevated', '/elevate2', '/elevate/../exec']) {
+    await gateway.handleDispatch({ request_id: `r-${purpose}`, purpose, payload: {} })
+    const localCall = fetchCalls.find((call) => call.url.startsWith('http://127.0.0.1'))
+    assert.equal(localCall, undefined, `${purpose} 不应被转发`)
+  }
+})
+
 test('dispatch reports failure when local bridge is unreachable', async () => {
   const fetchCalls = []
   const { gateway, socket } = buildEnv({

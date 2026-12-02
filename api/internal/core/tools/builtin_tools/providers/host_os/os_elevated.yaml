@@ -1,0 +1,43 @@
+name: os_elevated
+label: 按需提权（管理员权限）
+description: 当某个操作返回「需要管理员权限」时，用本工具以管理员身份重新执行它。会弹出一次 Windows 授权窗口，用户点「是」后自动完成，不需要用户自己开命令行。
+params:
+- name: purpose
+  label: 提权执行的端点
+  type: select
+  default: /defrag
+  required: true
+  options:
+  - value: /defrag
+    label: 磁盘碎片分析/整理
+  - value: /cleanup
+    label: 系统级垃圾清理
+  - value: /mover
+    label: 移动系统目录里的应用
+  - value: /exec
+    label: 以系统权限运行命令
+  - value: /system
+    label: 系统设置（注册表/进程）
+  - value: /file
+    label: 文件读写
+  - value: /recycle
+    label: 回收站操作
+  - value: /snapshot
+    label: 回滚文件改动
+- name: reason
+  label: 为什么要系统权限
+  type: string
+  required: true
+- name: payload
+  label: 参数（JSON）
+  type: string
+  required: false
+task_keywords:
+- 管理员权限
+- 需要管理员
+- 提权
+- 以管理员身份
+- 系统权限
+- needs_admin
+- 碎片整理
+- 系统垃圾清理

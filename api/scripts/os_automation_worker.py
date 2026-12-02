@@ -3946,6 +3946,258 @@ def _defrag_operation(payload: dict[str, Any]) -> dict[str, Any]:
     return defrag_operation(payload)
 
 
+# ---------------------------------------------------------------------------
+# 按需提权（2026-12-03）：单次管理员子进程
+# ---------------------------------------------------------------------------
+#
+# 为什么不让整包 requireAdministrator（用户已否决方案 A）：
+#   - 每次启动弹 UAC，比「看不懂命令行」更劝退；
+#   - 主进程+worker+全部工具都在 admin 上下文 → 一次误删的权限范围从用户目录
+#     变成整个系统盘，现有 needs_admin fail-closed 检测也会恒为 True 而失效。
+#
+# 本实现：只在某个具体动作上提权一次。父 worker（普通权限）经 ShellExecuteW
+# "runas" 拉起**短命子进程**执行单个 purpose，结果写 stdout 后退出，不监听端口、
+# 不常驻、不缓存授权。
+
+#: 允许经提权执行的端点（**白名单**，非任意命令）。
+#:
+#: 收 `/exec` 是有意的：用户要的正是「命令行操作也能按需提权」。但 `/exec`
+#: 在子进程里同样走既有删除命令守卫（rm/del/rd/Remove-Item 等 fail-closed），
+#: 「删除只进回收站」的治理不因提权而松动。
+#:
+#: 不收 `/elevate` 自身 —— 否则等于提供提权放大器（子进程再拉起子进程）。
+ELEVATABLE_PURPOSES = frozenset({
+    "/file",
+    "/recycle",
+    "/snapshot",
+    "/exec",
+    "/exec_stream",
+    "/system",
+    "/cleanup",
+    "/mover",
+    "/defrag",
+})
+
+#: 提权子进程的环境变量名：父进程把本次要执行的 purpose/payload 经此传递，
+#: 避免走命令行参数被 shell 解析（payload 里有引号/反斜杠/中文）。
+ELEVATED_PAYLOAD_ENV = "OS_AUTOMATION_ELEVATED_PAYLOAD"
+#: 提权子进程把执行结果 JSON 写到此路径（父进程指定），父进程轮询读取。
+#: 不用 stdout：ShellExecuteW 无法重定向子进程输出。
+ELEVATED_RESULT_ENV = "OS_AUTOMATION_ELEVATED_RESULT"
+
+#: 单次提权执行的默认超时（秒）。父进程等待子进程的上限。
+_DEFAULT_ELEVATE_TIMEOUT_SECONDS = 1800
+
+
+def _elevation_supported() -> tuple[bool, str]:
+    """当前平台能否做非交互提权。
+
+    - Windows：能（ShellExecuteW + runas）；
+    - Linux/macOS：`sudo` 需要 tty，非交互场景不可行 —— 明确不支持，
+      **不假装成功**（与「说不能和说能一样要核实」同源）。
+    """
+    if os.name == "nt":
+        return True, ""
+    return False, "按需提权目前仅支持 Windows（Linux/macOS 的 sudo 需要交互终端）"
+
+
+def _worker_exe_command() -> list[str]:
+    """构造「以单次模式重启自己」的命令前缀。
+
+    打包场景（桌面端）是 `yujianwo-worker.exe os ...`；开发模式是
+    `python scripts/worker_super.py os ...`。两种都走 `os --elevated-once`。
+    """
+    import sys
+
+    exe = sys.executable or ""
+    frozen = bool(getattr(sys, "frozen", False))
+    argv0 = sys.argv[0] if sys.argv else ""
+    # PyInstaller 打包：sys.executable 是 yujianwo-worker.exe
+    if frozen or str(argv0).lower().endswith(".exe"):
+        return [exe, "os", "--elevated-once"]
+    # 开发模式：从 worker_super 再走一次会更绕，直接跑本脚本
+    return [exe, os.path.abspath(__file__), "--elevated-once"]
+
+
+def _run_elevated_child(
+    *,
+    purpose: str,
+    payload: dict[str, Any],
+    timeout_seconds: int = _DEFAULT_ELEVATE_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """经 UAC 拉起单次管理员子进程执行一个 purpose，并收集其执行结果。
+
+    结果回传：子进程把结果 JSON 写入父进程指定的临时文件（路径经环境变量下发）。
+    **不用 stdout**：ShellExecuteW 无法重定向子进程 stdout，且窗口隐藏时也读不到。
+
+    Returns:
+        ``{"ok": bool, "status": "succeeded"|"cancelled"|"rejected"|"unsupported"|
+        "failed"|"timeout", "result": {…}, "error": str}``
+
+    Raises:
+        不抛：所有失败都转成结构化结果，由工具侧给出可读文案。
+    """
+    import base64
+    import ctypes
+    import tempfile
+    import time as _time
+
+    supported, reason = _elevation_supported()
+    if not supported:
+        return {"ok": False, "status": "unsupported", "error": reason}
+
+    normalized = str(purpose or "").strip()
+    if normalized not in ELEVATABLE_PURPOSES:
+        return {
+            "ok": False,
+            "status": "rejected",
+            "error": (
+                f"不允许提权执行 {normalized or '（空）'!r}；"
+                f"可提权端点：{sorted(ELEVATABLE_PURPOSES)}"
+            ),
+        }
+
+    envelope = json.dumps(
+        {"purpose": normalized, "payload": payload or {}},
+        ensure_ascii=False,
+        default=str,
+    )
+    encoded = base64.b64encode(envelope.encode("utf-8")).decode("ascii")
+
+    cmd_prefix = _worker_exe_command()
+    params = " ".join(f'"{part}"' for part in cmd_prefix[1:])
+
+    # 结果文件必须在拉起前确定并注入子进程环境
+    result_file = Path(tempfile.gettempdir()) / f"yujianwo-elevated-{uuid.uuid4().hex}.json"
+
+    os.environ[ELEVATED_PAYLOAD_ENV] = encoded
+    os.environ[ELEVATED_RESULT_ENV] = str(result_file)
+    try:
+        rc = int(
+            ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", cmd_prefix[0], params, None, 0  # SW_HIDE
+            )
+        )
+    finally:
+        os.environ.pop(ELEVATED_PAYLOAD_ENV, None)
+        os.environ.pop(ELEVATED_RESULT_ENV, None)
+
+    # ShellExecuteW 返回 >32 才是成功；<=32 是错误码（5 = 用户在 UAC 点了「否」）
+    if rc <= 32:
+        if rc in (0, 5):
+            return {
+                "ok": False,
+                "status": "cancelled",
+                "error": "你取消了系统授权，这一步没有执行。",
+            }
+        return {
+            "ok": False,
+            "status": "failed",
+            "error": f"拉起管理员进程失败（ShellExecuteW 返回 {rc}）",
+        }
+
+    # 轮询等待结果文件（子进程跑完才写）
+    deadline = _time.monotonic() + max(30, int(timeout_seconds or 0))
+    while _time.monotonic() < deadline:
+        if result_file.exists():
+            break
+        _time.sleep(0.4)
+
+    try:
+        if not result_file.exists():
+            return {
+                "ok": False,
+                "status": "timeout",
+                "error": (
+                    "管理员进程超时未返回结果（任务可能仍在后台执行，"
+                    "请稍后查看系统状态确认）"
+                ),
+            }
+        text = result_file.read_text(encoding="utf-8", errors="replace")
+        result = json.loads(text) if text.strip() else {}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "status": "failed", "error": f"读取提权结果失败：{exc}"}
+    finally:
+        try:
+            result_file.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    if not isinstance(result, dict):
+        return {"ok": False, "status": "failed", "error": "提权结果格式异常"}
+    return {
+        "ok": bool(result.get("ok")),
+        "status": "succeeded" if result.get("ok") else "failed",
+        "result": result,
+        "error": "" if result.get("ok") else str(result.get("error") or "执行失败"),
+    }
+
+
+def _execute_one_purpose(purpose: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """单次模式下的分派：按 purpose 调对应 operation（复用既有实现与守卫）。"""
+    handlers = {
+        "/file": _file_operation,
+        "/recycle": _recycle_operation,
+        "/snapshot": _snapshot_operation,
+        "/exec": _exec_operation,
+        "/system": _system_operation,
+        "/cleanup": _cleanup_operation,
+        "/mover": _mover_operation,
+        "/defrag": _defrag_operation,
+    }
+    handler = handlers.get(str(purpose or "").strip())
+    if handler is None:
+        return {"ok": False, "error": f"单次模式不支持端点：{purpose}"}
+    return handler(payload)
+
+
+def _run_elevated_once() -> int:
+    """`--elevated-once` 入口：执行一个 purpose 后退出（不监听端口、不常驻）。
+
+    子进程以管理员身份运行，因此这里**不做**额外的权限判断（父进程已校验白名单），
+    但**保留**既有全部安全守卫：purpose 对应的 operation 内部照旧做删除守卫、
+    快照、超时与输出限长。
+    """
+    import base64 as _b64
+    import sys
+
+    raw = os.environ.get(ELEVATED_PAYLOAD_ENV, "").strip()
+    if not raw:
+        print("缺少提权载荷（OS_AUTOMATION_ELEVATED_PAYLOAD）", file=sys.stderr)
+        return 2
+    try:
+        envelope = json.loads(_b64.b64decode(raw).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"提权载荷解析失败：{exc}", file=sys.stderr)
+        return 2
+
+    purpose = str(envelope.get("purpose") or "").strip()
+    payload = envelope.get("payload") or {}
+    if purpose not in ELEVATABLE_PURPOSES:
+        print(f"拒绝执行未授权端点：{purpose}", file=sys.stderr)
+        return 2
+
+    try:
+        result = _execute_one_purpose(purpose, payload if isinstance(payload, dict) else {})
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("提权单次执行异常")
+        result = {"ok": False, "error": str(exc)}
+
+    # 结果写父进程指定的文件；缺失则退回 stdout（便于手工排障）
+    result_path = os.environ.get(ELEVATED_RESULT_ENV, "").strip()
+    body = json.dumps(result, ensure_ascii=False, default=str)
+    if result_path:
+        try:
+            Path(result_path).write_text(body, encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001
+            print(f"写入结果文件失败：{exc}", file=sys.stderr)
+            print(body, flush=True)
+            return 1
+    else:
+        print(body, flush=True)
+    return 0 if bool((result or {}).get("ok")) else 1
+
+
 class OsAutomationHandler(BaseHTTPRequestHandler):
     server_version = "YujianwoOSAutomation/0.1"
 
@@ -4028,6 +4280,8 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
         if parsed.path not in {
             "/file", "/recycle", "/snapshot", "/exec", "/exec_stream", "/exec_background",
             "/exec_status", "/exec_kill", "/system", "/cleanup", "/mover", "/defrag",
+            # 按需提权（2026-12-03）：父 worker 普通权限，仅投递「拉起一次管理员子进程」
+            "/elevate",
         }:
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
@@ -4092,6 +4346,17 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
                 result = _defrag_operation(payload)
                 self._send_json(200, result)
                 return
+            if parsed.path == "/elevate":
+                # 按需提权：白名单校验在 _run_elevated_child 内（fail-closed）
+                result = _run_elevated_child(
+                    purpose=str(payload.get("purpose") or ""),
+                    payload=payload.get("payload") or {},
+                    timeout_seconds=int(
+                        payload.get("timeout_seconds") or _DEFAULT_ELEVATE_TIMEOUT_SECONDS
+                    ),
+                )
+                self._send_json(200, result)
+                return
         except Exception as exc:
             logger.exception("OS 自动化任务执行异常")
             self._send_json(
@@ -4112,7 +4377,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Yujianwo OS automation worker")
     parser.add_argument("--host", default=_env("OS_AUTOMATION_HOST", DEFAULT_HOST))
     parser.add_argument("--port", type=int, default=int(_env("OS_AUTOMATION_PORT", DEFAULT_PORT)))
+    # 单次模式（2026-12-03）：由父 worker 经 ShellExecuteW "runas" 拉起，
+    # 以管理员身份执行**一个** purpose 后退出。不监听端口、不常驻、不缓存授权。
+    parser.add_argument(
+        "--elevated-once",
+        action="store_true",
+        help="单次提权模式：读取 OS_AUTOMATION_ELEVATED_PAYLOAD 执行一个 purpose 后退出",
+    )
     args = parser.parse_args()
+
+    if args.elevated_once:
+        return _run_elevated_once()
 
     if not _env("OS_AUTOMATION_TOKEN"):
         print("OS_AUTOMATION_TOKEN 未配置，拒绝启动", file=__import__("sys").stderr)

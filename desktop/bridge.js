@@ -71,6 +71,13 @@ function createBridge(options = {}) {
       token: options.defragToken || osToken,
       path: '/defrag',
     },
+    // 按需提权（2026-12-03）：转发给普通权限 worker，由它经 ShellExecuteW "runas"
+    // 拉起短命管理员子进程执行单个 purpose。与 /defrag 同端口同 token。
+    '/elevate': {
+      port: Number(options.elevatePort || process.env.OS_AUTOMATION_PORT || 8765),
+      token: options.elevateToken || osToken,
+      path: '/elevate',
+    },
     '/browser': {
       port: Number(options.browserPort || process.env.BROWSER_AUTOMATION_PORT || 8766),
       token: options.browserToken || process.env.BROWSER_AUTOMATION_TOKEN || '',

@@ -25,6 +25,9 @@ const ALLOWED_DISPATCH_PURPOSES = new Set([
   '/cleanup',
   '/mover',
   '/defrag',
+  // 按需提权（2026-12-03）：云端下发后由 bridge 转给普通权限 worker，
+  // 由它拉起短命管理员子进程。真正的白名单校验在 worker 的 ELEVATABLE_PURPOSES。
+  '/elevate',
   '/browser',
   '/control',
   '/render',

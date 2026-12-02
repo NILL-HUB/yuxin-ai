@@ -267,8 +267,16 @@ def analyze(drive: str = "", *, timeout_seconds: int = 300) -> dict[str, Any]:
             "op": "analyze",
             "volume": volume,
             "needs_admin": True,
+            # 可提权指引（2026-12-03）：告诉模型/用户存在 os_elevated 这条路，
+            # 而不是让用户自己去「以管理员身份运行桌面客户端」。
+            "elevatable": True,
+            "elevate_purpose": "/defrag",
+            "elevate_payload": {"op": "analyze", "drive": drive},
             "media_type": _media_type_hint(),
-            "message": "碎片分析需要管理员权限：请以管理员身份运行桌面客户端后重试",
+            "message": (
+                "碎片分析需要管理员权限。可以让小钰用 os_elevated 提权执行"
+                "（会弹出一次 Windows 授权窗口，点「是」即可）。"
+            ),
         }
     result = _run_defrag(drive, "/A", timeout_seconds=max(60, min(timeout_seconds, 1800)))
     if not result.get("ok"):
@@ -332,7 +340,13 @@ def optimize(
             "ok": False,
             "op": "optimize",
             "needs_admin": True,
-            "error": "需要管理员权限：请以管理员身份运行桌面客户端后重试",
+            "elevatable": True,
+            "elevate_purpose": "/defrag",
+            "elevate_payload": {"op": "optimize", "drive": drive, "mode": mode, "confirm": True},
+            "error": (
+                "磁盘整理需要管理员权限。可以让小钰用 os_elevated 提权执行"
+                "（会弹出一次 Windows 授权窗口，点「是」即可）。"
+            ),
         }
 
     timeout_seconds = max(

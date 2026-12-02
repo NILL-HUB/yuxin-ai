@@ -3211,6 +3211,8 @@ class FunctionCallAgent(BaseAgent):
         "os_workspace_scope": "访问本机指定目录",
         "os_file_task": "整理你电脑上的文件",
         "os_recycle_bin": "操作你电脑的回收站",
+        # 按需提权：文案要让用户知道「会弹一次 Windows 授权框」，把未知变已知
+        "os_elevated": "以管理员权限执行这一步（Windows 会弹出一次授权窗口，点「是」即可）",
         "purge_recycle_bin_item": "彻底删除回收站条目（不可恢复，并释放云端容量）",
         "os_snapshot": "为你电脑上的文件创建快照（可回滚）",
         "send_email": "发送邮件",

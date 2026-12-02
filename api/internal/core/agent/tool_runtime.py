@@ -99,6 +99,10 @@ _NO_TIMEOUT_NAMES = frozenset(
         "os_disk_defrag",
         "os_app_mover",
         "os_file_task",
+        # 按需提权（2026-12-03）：耗时由**用户点 UAC** 决定，不是代码决定。
+        # 用户可能离开几分钟才点，套 120s 前台硬顶会把人逼成「点了也没用」。
+        # 内部预算由工具自身 timeout=1900s 与 worker 的 _DEFAULT_ELEVATE_TIMEOUT 约束。
+        "os_elevated",
         "host_background_job",
     }
 )

@@ -29,6 +29,8 @@ _DEFAULT_HIGH_RISK_TOOL_NAMES = (
     "os_workspace_scope",
     # 本机系统写操作：终止进程 / 注册表写入与删除（不可恢复）
     "os_system_control",
+    # 按需提权（2026-12-03）：会弹出 Windows UAC 授权框，每次都要用户主动同意
+    "os_elevated",
     # 本机磁盘清理：clean 为永久删除（scan/list 只读观察，见 requires_confirmation 豁免）
     "os_disk_cleanup",
     # 对外发布（内容会公开到平台、账号风险由用户承担）：高风险
@@ -66,6 +68,9 @@ BROWSER_ACTION_READ_ACTIONS: frozenset[str] = frozenset(
 _DEFAULT_ALWAYS_CONFIRM_TOOL_NAMES = (
     "os_workspace_scope",
     "os_system_control",
+    # 按需提权（2026-12-03）：UAC 的语义就是每次询问。不做「记住授权」缓存——
+    # 缓存一个高权限授权比让用户点两次更危险。
+    "os_elevated",
     # 搬家会移动程序目录并重建 junction（虽可回滚，但失败可能让程序暂时不可用）：
     # 低频、高影响，scan/list 只读观察仍免确认，move/rollback 每次确认。
     "os_app_mover",
