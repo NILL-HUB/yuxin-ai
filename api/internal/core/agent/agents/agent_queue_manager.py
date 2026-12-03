@@ -318,10 +318,16 @@ class AgentQueueManager:
         """把事件追加到 Redis 流式日志；Redis 不可用时静默跳过。"""
         try:
             key = self._event_stream_key(task_id)
-            payload = json.dumps(
-                agent_thought.model_dump(mode="json"),
-                ensure_ascii=False,
-            )
+            # 落盘前剥离 `message`（推理用的完整消息列表）：它是 Agent 内部循环的
+            # 输入快照，含 system prompt + 全量历史，实测单个事件因此达 **537KB**
+            # （整个事件 538KB，99.8% 来自这一个字段）。事件日志供「前端展示 /
+            # 跨进程回放」使用，消费方只读 thought / observation / tool /
+            # tool_input，从不读 message。
+            # 不剥离的后果（2026-12-04 实测）：一个长任务的事件 list 涨到 68MB，
+            # 宿主机内存打满 → 容器反复重启 → 对话提交 503。
+            event_payload = agent_thought.model_dump(mode="json")
+            event_payload.pop("message", None)
+            payload = json.dumps(event_payload, ensure_ascii=False)
             self.redis_client.rpush(key, payload)
             self.redis_client.expire(key, self._EVENT_TTL_SECONDS)
             event_value = str(
