@@ -69,6 +69,11 @@ class AccountSetting(Base):
         server_default=text("'Asia/Shanghai'::character varying"),
         default="Asia/Shanghai",
     )
+    # 生成内容是否附 AI 水印（默认关闭：商业素材不应带水印，
+    # 用户在设置里主动打开才加；见 2026-12-03 需求）
+    ai_watermark = Column(
+        Boolean, nullable=False, server_default=text("false"), default=False
+    )
     # 行动授权（B-7）：用户只授权「后果」不授权工具。
     # true = 允许小钰自动执行该后果；false = 每次都要用户确认。
     # 读取/本机写入默认开启；对外发送、花钱、删除默认关闭（必须确认）。

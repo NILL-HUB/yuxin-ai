@@ -56,6 +56,10 @@ export default  {
       current: 'Current',
       saved: 'Theme changed',
       syncHint: 'When you sign in on another device or browser, this theme is restored automatically.',
+      watermarkTitle: 'Add AI watermark to generated content',
+      watermarkHint:
+        'Off by default. When enabled, generated images and posters carry an "AI-generated" badge; keep it off for commercial material.',
+      watermarkSaved: 'Watermark setting saved',
       scheme: 'Palette',
       mode: 'Mode',
       schemes: {

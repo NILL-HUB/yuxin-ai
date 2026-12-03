@@ -95,6 +95,33 @@ class AccountSettingService(BaseService):
         return normalized
 
     # ------------------------------------------------------------------
+    # 生成内容水印（2026-12-03 用户需求）
+    # ------------------------------------------------------------------
+
+    def get_ai_watermark(self, account: Account) -> bool:
+        """生成内容是否附 AI 水印。**默认 False**：商业素材不应带水印。"""
+        row = self._get_row(account)
+        return bool(getattr(row, "ai_watermark", False)) if row is not None else False
+
+    def set_ai_watermark(self, account: Account, enabled: Any) -> bool:
+        """设置 AI 水印开关；返回落定后的值。
+
+        只接受布尔语义（``True``/``False``、``"true"``/``"false"``、``1``/``0``）。
+        其它值一律拒绝——静默把非法值当成 True 会让用户莫名其妙多出「AI生成」角标。
+        """
+        if isinstance(enabled, bool):
+            value = enabled
+        elif isinstance(enabled, (int, float)) and enabled in (0, 1):
+            value = bool(enabled)
+        elif isinstance(enabled, str) and enabled.strip().lower() in ("true", "false"):
+            value = enabled.strip().lower() == "true"
+        else:
+            raise FailException("ai_watermark 只接受布尔值")
+        row = self.get_or_create(account)
+        self.update(row, ai_watermark=value, updated_at=_utcnow_naive())
+        return value
+
+    # ------------------------------------------------------------------
     # 隐私密码
     # ------------------------------------------------------------------
 

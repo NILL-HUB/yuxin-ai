@@ -90,6 +90,35 @@ class ImageGenerateArgsSchema(BaseModel):
     )
 
 
+def _resolve_watermark_flag(account_id: Any) -> bool:
+    """读账号设置里的「AI 水印」开关（默认 False）。
+
+    为什么必须有默认值而不是"不传"：方舟的 `watermark` 缺省为 **True**，
+    不传就等于给商业素材烧上「AI生成」角标（2026-12-03 用户实测反馈）。
+    所以这里恒返回布尔值，由 `build_image_request` 显式写进请求体。
+
+    取值失败（无账号 / 表未就绪 / 异常）一律返回 False：**宁可无水印**，
+    由用户在设置里主动打开——水印是"可选合规声明"，不是强制的默认行为。
+    """
+    if not account_id:
+        return False
+    try:
+        from uuid import UUID
+
+        from internal.extension.database_extension import db
+        from internal.model.account_setting import AccountSetting
+
+        row = (
+            db.session.query(AccountSetting)
+            .filter(AccountSetting.account_id == UUID(str(account_id)))
+            .first()
+        )
+        return bool(getattr(row, "ai_watermark", False)) if row is not None else False
+    except Exception:  # noqa: BLE001 - 设置读不到不该阻断生成
+        logger.debug("image_generate: 读取 ai_watermark 设置失败，按无水印处理", exc_info=True)
+        return False
+
+
 def _resolve_model_and_call(
     *,
     scene: str,
@@ -103,6 +132,15 @@ def _resolve_model_and_call(
     candidates = scene_router.resolve_candidates("image_generation", scene)
     if not candidates:
         raise FailException(f"没有可用的图片模型支持场景「{scene}」")
+
+    # **AI 水印：账号设置为唯一权威**（2026-12-03 用户反馈）。
+    # 方舟默认会烧「AI生成」角标，商业海报素材直接不可用。设置项默认关闭，
+    # 用户主动打开才加——所以这里在**未显式指定**时总是写入 False，
+    # 而不是「什么都不传」（不传 = 用供应商默认 = 带水印）。
+    # 调用方显式传了 watermark 就尊重调用方（便于单独调试/合规场景）。
+    params = dict(extra_params)
+    if "watermark" not in params:
+        params["watermark"] = _resolve_watermark_flag(account_id)
 
     last_error: Exception | None = None
     for creds in candidates:
@@ -122,7 +160,7 @@ def _resolve_model_and_call(
                 prompt=prompt,
                 size=size,
                 image_urls=image_urls,
-                **extra_params,
+                **params,
             )
             response = requests.post(
                 f"{base_url}/images/generations",
@@ -247,8 +285,7 @@ def image_generate(**kwargs: Any) -> Tool:
             extra_params=_parse_extra_params(extra_params),
             account_id=factory_account
             or str(inner.get("account_id") or inner.get("requester") or "").strip()
-            or None,
-        )
+            or None,        )
 
     return StructuredTool.from_function(
         func=_run,

@@ -53,6 +53,9 @@ export default  {
       current: '当前',
       saved: '主题已切换',
       syncHint: '换设备或换浏览器登录后，会自动恢复到这里选择的主题。',
+      watermarkTitle: '生成内容加 AI 水印',
+      watermarkHint: '默认关闭。打开后生成的图片/海报会带「AI生成」角标；商业素材建议保持关闭。',
+      watermarkSaved: '水印设置已保存',
       scheme: '配色',
       mode: '明暗',
       schemes: {

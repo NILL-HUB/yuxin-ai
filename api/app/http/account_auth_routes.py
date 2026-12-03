@@ -13,7 +13,7 @@ from app.http.support import (
     _resolve_account,
     _to_thread,
 )
-from internal.exception import NotFoundException, ValidateErrorException
+from internal.exception import FailException, NotFoundException, ValidateErrorException
 from internal.service.account_service import AccountService
 from internal.service.account_setting_service import AccountSettingService
 from internal.service.jwt_service import JwtService
@@ -239,6 +239,40 @@ def register_routes(quart_app):
             _get_service(AccountSettingService).set_theme, account, theme
         )
         return _ok({"theme": saved})
+
+    @quart_app.get("/account/ai-watermark")
+    async def async_get_ai_watermark() -> Response:
+        """查询「生成内容带 AI 水印」开关（默认关闭）。
+
+        默认关闭是刻意的：生成的海报/图片是用户要直接拿去用的商业素材，
+        烧上「AI生成」角标等于不可用。需要合规声明时由用户在设置里主动打开。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        enabled = await _to_thread(
+            _get_service(AccountSettingService).get_ai_watermark, account
+        )
+        return _ok({"enabled": enabled})
+
+    @quart_app.post("/account/ai-watermark")
+    async def async_set_ai_watermark() -> Response:
+        """开关「生成内容带 AI 水印」。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        try:
+            saved = await _to_thread(
+                _get_service(AccountSettingService).set_ai_watermark,
+                account,
+                payload.get("enabled"),
+            )
+        except FailException as exc:
+            return _err(str(exc))
+        return _ok({"enabled": saved})
 
     @quart_app.get("/account/privacy")
     async def async_get_privacy_status() -> Response:

@@ -21,6 +21,17 @@ export const updateTheme = (theme: string) => {
   })
 }
 
+// 生成内容的 AI 水印开关（默认关闭：生成的海报/图片是直接要用的商业素材）
+export const getAiWatermark = () => {
+  return get<BaseResponse<{ enabled: boolean }>>(`/account/ai-watermark`)
+}
+
+export const updateAiWatermark = (enabled: boolean) => {
+  return post<BaseResponse<{ enabled: boolean }>>(`/account/ai-watermark`, {
+    body: { enabled },
+  })
+}
+
 // 修改当前登录账号密码
 export const updatePassword = (current_password: string, new_password: string) => {
   return post<BaseResponse<Record<string, unknown>>>(`/account/password`, {

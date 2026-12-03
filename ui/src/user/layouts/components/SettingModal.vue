@@ -35,6 +35,7 @@ import {
   buildSessionMetaItems,
 } from '@/user/layouts/components/setting-session-display'
 import { DEFAULT_LOCALE, type AppLocale, isSupportedLocale, setAppLocale } from '@/shared/i18n'
+import { getAiWatermark, updateAiWatermark } from '@/shared/services/account'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import ThemePicker from '@/shared/components/ThemePicker.vue'
 import DeviceListPanel from '@/user/components/DeviceListPanel.vue'
@@ -126,6 +127,43 @@ const verifyEmailMode = ref(false)
 const phoneBindMode = ref(false)
 const phoneUnbindMode = ref(false)
 const selectedTab = ref<SettingsTabKey>('profile')
+// ============ 生成内容 AI 水印（默认关闭） ============
+// 生成的海报/图片是用户直接拿去用的商业素材，默认不带「AI生成」角标；
+// 需要合规声明时在这里主动打开（跨设备跟随，落 account_setting.ai_watermark）。
+const aiWatermark = ref(false)
+const aiWatermarkLoading = ref(false)
+const aiWatermarkSaving = ref(false)
+
+const loadAiWatermark = async () => {
+  if (aiWatermarkLoading.value) return
+  aiWatermarkLoading.value = true
+  try {
+    const resp = await getAiWatermark()
+    aiWatermark.value = resp.data?.enabled === true
+  } catch {
+    // 读取失败保持默认关闭（与服务端缺省一致），不打扰用户
+    aiWatermark.value = false
+  } finally {
+    aiWatermarkLoading.value = false
+  }
+}
+
+const toggleAiWatermark = async (value: boolean) => {
+  if (aiWatermarkSaving.value) return
+  const previous = aiWatermark.value
+  aiWatermark.value = value
+  aiWatermarkSaving.value = true
+  try {
+    const resp = await updateAiWatermark(value)
+    aiWatermark.value = resp.data?.enabled === true
+    Message.success(t('settings.appearance.watermarkSaved'))
+  } catch (error) {
+    aiWatermark.value = previous
+    Message.error(getErrorMessage(error))
+  } finally {
+    aiWatermarkSaving.value = false
+  }
+}
 // ============ 隐私密码 ============
 const privacyStatus = ref<PrivacyStatus | null>(null)
 const privacyLoading = ref(false)
@@ -267,6 +305,8 @@ const updateIsMobile = () => {
 onMounted(() => {
   updateIsMobile()
   window.addEventListener('resize', updateIsMobile)
+  // 水印开关是账号级设置：打开弹窗就同步一次，避免显示陈旧值
+  void loadAiWatermark()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateIsMobile)
@@ -1607,6 +1647,26 @@ onBeforeUnmount(() => {
           <p class="mt-4 text-xs text-muted">
             {{ $t('settings.appearance.syncHint') }}
           </p>
+
+          <!-- 生成内容水印：默认关闭（商业素材不应带「AI生成」角标） -->
+          <div class="mt-8 pt-6 border-t border-border-c">
+            <div class="flex items-start justify-between gap-4">
+              <div class="flex flex-col gap-1">
+                <div class="text-base font-semibold text-text">
+                  {{ $t('settings.appearance.watermarkTitle') }}
+                </div>
+                <div class="text-xs text-muted">
+                  {{ $t('settings.appearance.watermarkHint') }}
+                </div>
+              </div>
+              <a-switch
+                :model-value="aiWatermark"
+                :loading="aiWatermarkLoading || aiWatermarkSaving"
+                data-test="ai-watermark-switch"
+                @change="(value: string | number | boolean) => toggleAiWatermark(Boolean(value))"
+              />
+            </div>
+          </div>
         </template>
 
         <template v-else-if="selectedTab === 'language'">
