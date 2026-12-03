@@ -289,3 +289,65 @@ def test_confirmation_sse_keeps_risk_level_and_grantable():
     assert payload["risk_level"] == "medium"
     assert payload["grantable"] is True
     assert payload["confirmation_id"] == "c-1"
+
+
+class TestClarificationAnswer:
+    """澄清轮次没有最终回答时，正文必须复用澄清问题。
+
+    2026-12-04 AB 实测：「帮我写一份请假申请导出成 Word」触发了
+    request_clarification（问「请几天、什么理由」，选项完整），但落库答案是
+    「单智能体执行完成，但未获得有效回答。」——澄清卡在问用户，正文却说答不出来，
+    两句互相打架，且「单智能体」是内部术语。
+    """
+
+    def test_remember_clarification_extracts_question(self):
+        from internal.service.executors.single_agent_executor import _remember_clarification
+
+        state = {"question": ""}
+        thought = SimpleNamespace(
+            tool="request_clarification",
+            tool_input={
+                "progress": {
+                    "narration": {
+                        "kind": "ask",
+                        "question": "请几天、什么理由？",
+                        "options": ["事假 1 天", "病假半天"],
+                    }
+                }
+            },
+        )
+
+        _remember_clarification(state, thought)
+
+        assert state["question"] == "请几天、什么理由？"
+
+    def test_remember_clarification_falls_back_to_user_action(self):
+        from internal.service.executors.single_agent_executor import _remember_clarification
+
+        state = {"question": ""}
+        thought = SimpleNamespace(
+            tool="request_clarification",
+            tool_input={
+                "progress": {
+                    "narration": {"kind": "ask"},
+                    "user_action": {"type": "clarify", "question": "请几天？"},
+                }
+            },
+        )
+
+        _remember_clarification(state, thought)
+
+        assert state["question"] == "请几天？"
+
+    def test_remember_clarification_ignores_other_tools(self):
+        from internal.service.executors.single_agent_executor import _remember_clarification
+
+        state = {"question": ""}
+        thought = SimpleNamespace(
+            tool="web_search",
+            tool_input={"progress": {"narration": {"question": "不该被记录"}}},
+        )
+
+        _remember_clarification(state, thought)
+
+        assert state["question"] == ""

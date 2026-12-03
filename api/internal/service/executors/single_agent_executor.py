@@ -79,6 +79,31 @@ def _remember_activity(activity: dict, thought, event_name: str) -> None:
         activity["since"] = time.monotonic()
 
 
+def _remember_clarification(state: dict, thought) -> None:
+    """记录主动澄清的问题文本，供「澄清轮次没有最终回答」时充当正文。
+
+    澄清是「停下来问用户」的终态：模型不会产出 answer，而界面同时展示了澄清卡。
+    若正文再落到「未获得有效回答」这类内部黑话，用户看到的是「问你问题 + 答不出」，
+    互相矛盾（2026-12-04 AB 实测）。
+    """
+    if str(getattr(thought, "tool", "") or "").strip() != "request_clarification":
+        return
+    tool_input = getattr(thought, "tool_input", None)
+    if not isinstance(tool_input, dict):
+        return
+    progress = tool_input.get("progress")
+    if not isinstance(progress, dict):
+        return
+    narration = progress.get("narration") or {}
+    question = str((narration or {}).get("question") or "").strip()
+    if not question:
+        user_action = progress.get("user_action") or narration.get("user_action") or {}
+        if isinstance(user_action, dict):
+            question = str(user_action.get("question") or "").strip()
+    if question:
+        state["question"] = question
+
+
 def _format_activity(activity: dict) -> str:
     """把当前动作渲染成一句可读进度（无动作时返回空串）。"""
     label = str(activity.get("label") or "")
@@ -173,6 +198,12 @@ class SingleAgentExecutor:
             sse_queue: "queue.Queue[Any]" = queue.Queue()
             # 跟踪是否已通过流式发送了 answer（避免 _message_sse 重复累加）
             stream_state = {"has_streamed_answer": False}
+            # 跟踪本轮是否发起过「主动澄清」：澄清轮次模型不会产出最终回答（它在等用户
+            # 补充信息），final_answer 因此为空。此前直接落到「单智能体执行完成，但未获得
+            # 有效回答」这句内部黑话上（2026-12-04 AB 实测：请假申请场景用户看到这句，
+            # 而澄清卡其实已经完整问了「请几天、什么理由」）——这里记住澄清问题，
+            # 让它成为该轮的正文，与澄清卡一致。
+            clarification_state = {"question": ""}
 
             # 跟踪「当前在做什么」，供长任务心跳播报可读进度。
             # 实测（2026-11-30 生产）：生图任务 135s 期间首屏只有空白 +
@@ -195,6 +226,7 @@ class SingleAgentExecutor:
                         and getattr(thought, "answer", "")
                     ):
                         stream_state["has_streamed_answer"] = True
+                    _remember_clarification(clarification_state, thought)
                     _remember_activity(activity, thought, event_name)
                     sse = self._thought_to_realtime_sse(thought, conversation_id, message_id)
                     if sse:
@@ -323,6 +355,10 @@ class SingleAgentExecutor:
 
                 if not final_answer:
                     final_answer = self._pick_answer(results)
+                # 澄清轮次没有最终回答：用澄清问题本身当正文，避免「但未获得有效回答」
+                # 这种内部黑话与已展示的澄清卡互相打架（2026-12-04 AB 实测缺陷）。
+                if not final_answer:
+                    final_answer = str(clarification_state.get("question") or "").strip()
                 # 如果已通过流式发送了 answer，不再发完整 answer 的 _message_sse（避免前端重复累加）
                 # 仅在未流式发送（例如 tool_calls 场景或 LLM 返回空）时发 _message_sse 兜底
                 if not stream_state["has_streamed_answer"]:
