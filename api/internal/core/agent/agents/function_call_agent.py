@@ -1824,6 +1824,12 @@ class FunctionCallAgent(BaseAgent):
             "narration_revision": narration_revision,
             "hard_stop": hard_stop,
             "approval_suspended": False,
+            # 把本轮**并行执行**的调用补记进守卫/预算计数：此前并行批次既不走
+            # _evaluate_action_guard 也不写 action_counts/retrieval_counts，
+            # 等于「并行触发的工具不计次」——模型只要持续并行搜索就能绕过
+            # 6 次检索预算（2026-12-04 审计发现）。这里只做记账，让下一轮
+            # 串行守卫能看到真实次数；本轮不追加拦截，避免改动并发语义。
+            **self._carry_forward_tool_counts(state, tool_calls),
         }
 
     def _schedule_turn_narration(
@@ -3780,6 +3786,43 @@ class FunctionCallAgent(BaseAgent):
                 )
             )
         return messages
+
+    @staticmethod
+    def _carry_forward_tool_counts(
+        state: AgentState, tool_calls: list[dict]
+    ) -> dict[str, dict[str, int]]:
+        """把并行批次的调用补记进循环守卫 / 检索预算的计数器。
+
+        为什么需要：串行主循环每执行一个工具就更新 ``action_counts`` 与
+        ``retrieval_counts`` 并写回 state；并行批次（``_run_scheduled_tools``）
+        两者都没做，等于「并行触发的工具不计次」。模型只要持续把检索放进
+        并行批次，就能绕过「同一动作重复上限 / 检索预算」——审计确认
+        ``_evaluate_action_guard`` / ``evaluate_retrieval_budget`` 只出现在串行路径。
+
+        这里只**记账**（让后续轮次的守卫看到真实次数），不改变本轮并发语义。
+        计数键与串行路径保持同源（``action_signature``），避免两套口径。
+        """
+        action_counts = dict(state.get("action_counts") or {})
+        retrieval_counts = dict(state.get("retrieval_counts") or {})
+        for tool_call in tool_calls or []:
+            if not isinstance(tool_call, dict):
+                continue
+            tool_name = str(tool_call.get("name") or "").strip()
+            if not tool_name:
+                continue
+            args = tool_call.get("args")
+            try:
+                signature = action_signature(tool_name, args)
+                action_counts[signature] = int(action_counts.get(signature, 0)) + 1
+            except Exception:
+                logger.debug("并行批次动作签名失败 tool=%s", tool_name, exc_info=True)
+            try:
+                _, retrieval_counts = evaluate_retrieval_budget(
+                    retrieval_counts, tool_name
+                )
+            except Exception:
+                logger.debug("并行批次检索预算失败 tool=%s", tool_name, exc_info=True)
+        return {"action_counts": action_counts, "retrieval_counts": retrieval_counts}
 
     @staticmethod
     def _evaluate_action_guard(

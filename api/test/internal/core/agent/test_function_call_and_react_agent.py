@@ -2488,3 +2488,55 @@ def test_scheduled_batch_honors_hard_stop_result():
 
     assert result["hard_stop"] is True
     assert FunctionCallAgent._tools_after_condition(result) == END
+
+
+class TestParallelBatchToolCounts:
+    """并行批次必须把调用补记进守卫/预算计数器。
+
+    2026-12-04 审计：`_evaluate_action_guard` 与 `evaluate_retrieval_budget` 只
+    出现在串行主循环；`_run_scheduled_tools`（并行批次）两者都没做，返回的 state
+    也不含 `action_counts` / `retrieval_counts`。等于「并行触发的工具不计次」——
+    模型持续把检索放进并行批次就能绕过「重复上限 / 检索预算」。
+    """
+
+    def test_carry_forward_counts_parallel_calls(self):
+        from internal.core.agent.agents.function_call_agent import FunctionCallAgent
+
+        state = {"action_counts": {}, "retrieval_counts": {}}
+        calls = [
+            {"name": "web_search", "args": {"query": "杭州天气"}},
+            {"name": "web_search", "args": {"query": "杭州 温度"}},
+        ]
+
+        result = FunctionCallAgent._carry_forward_tool_counts(state, calls)
+
+        # 两条不同 query → 两个签名，各记 1 次
+        assert sum(result["action_counts"].values()) == 2
+        # 检索预算也记账（无论是否命中上限，计数必须前进）
+        assert result["retrieval_counts"]
+
+    def test_carry_forward_accumulates_existing_counts(self):
+        from internal.core.agent.agents.function_call_agent import FunctionCallAgent
+        from internal.core.agent.failure_policy import action_signature
+
+        args = {"query": "同一个查询"}
+        signature = action_signature("web_search", args)
+        state = {"action_counts": {signature: 3}, "retrieval_counts": {}}
+
+        result = FunctionCallAgent._carry_forward_tool_counts(
+            state, [{"name": "web_search", "args": args}]
+        )
+
+        assert result["action_counts"][signature] == 4
+        # 不得改动入参 state（纯记账，避免并发共享 dict 被就地修改）
+        assert state["action_counts"][signature] == 3
+
+    def test_carry_forward_ignores_malformed_calls(self):
+        from internal.core.agent.agents.function_call_agent import FunctionCallAgent
+
+        state = {"action_counts": {}, "retrieval_counts": {}}
+        result = FunctionCallAgent._carry_forward_tool_counts(
+            state, [None, {}, {"name": ""}, "not-a-dict"]
+        )
+
+        assert result["action_counts"] == {}
