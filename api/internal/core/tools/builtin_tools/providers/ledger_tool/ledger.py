@@ -190,11 +190,15 @@ def _group_by_month(items: list[dict]) -> dict[str, dict[str, float]]:
 
 
 class LedgerInput(BaseModel):
+    # 不给默认值：曾经的默认 `add` 意味着「模型漏传 action」就会静默新增一笔。
+    # 2026-12-04 AB 实测：用户问「这个月买书一共花了多少」，模型漏传 action，
+    # 结果账本被写入一条重复的「午饭」记录，查询变成了新增——数据被污染。
     action: str = Field(
-        "add",
+        "",
         description=(
-            "add=记一笔 / query=按周期汇总 / list=最近记录 / update=修改一笔（改金额/类别/备注/日期）"
-            " / delete=删除一笔"
+            "必填。按用户意图选择：add=记一笔 / query=按周期汇总 / list=最近记录"
+            " / update=修改一笔（改金额/类别/备注/日期） / delete=删除一笔。"
+            "用户问「花了多少/查账本/这个月开销」时用 query，绝不能用 add。"
         ),
     )
     amount: float | None = Field(None, description="金额（元，两位小数；收入填正数并在 note 注明「收入」）")
@@ -230,7 +234,7 @@ class LedgerTool(BaseTool):
 
     def _run(
         self,
-        action: str = "add",
+        action: str = "",
         amount: float | None = None,
         category: str = "",
         note: str = "",
@@ -244,7 +248,21 @@ class LedgerTool(BaseTool):
         **kwargs: Any,
     ) -> str:
         account = str(self.account_id or kwargs.get("account_id") or "").strip()
-        normalized_action = str(action or "add").strip().lower()
+        normalized_action = str(action or "").strip().lower()
+        # 漏传 action 时**拒绝执行**，绝不默认成 add：记账是写操作，猜错的代价是
+        # 用户账本被塞进错误记录（2026-12-04 实测已发生）。宁可让模型重问一次。
+        if not normalized_action:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": (
+                        "缺少 action，无法判断用户要做什么。"
+                        "请按意图明确传 action：add=记一笔 / query=按周期汇总 / list=最近记录"
+                        " / update=修改 / delete=删除。"
+                    ),
+                },
+                ensure_ascii=False,
+            )
         items = _read(account)
         now = _now()
 

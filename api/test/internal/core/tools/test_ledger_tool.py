@@ -152,11 +152,15 @@ class TestLedgerRangeAndGrouping:
 
     def test_category_filter_and_limit(self, monkeypatch):
         import json
+        from datetime import datetime
 
+        # 日期必须跟着「今天」走：`action=list` 默认按当前月过滤，
+        # 写死 "2026-11-01" 会让这个测试只在 11 月通过（2026-12-04 实测已失败）。
+        today = datetime.now().strftime("%Y-%m-%d")
         items = [
-            {"id": f"i{i}", "amount_cents": 100 * i, "category": "餐饮", "note": "", "occurred_on": "2026-11-01"}
+            {"id": f"i{i}", "amount_cents": 100 * i, "category": "餐饮", "note": "", "occurred_on": today}
             for i in range(1, 8)
-        ] + [{"id": "x", "amount_cents": 9999, "category": "交通", "note": "", "occurred_on": "2026-11-02"}]
+        ] + [{"id": "x", "amount_cents": 9999, "category": "交通", "note": "", "occurred_on": today}]
         tool = self._tool(monkeypatch, items)
         out = json.loads(tool._run(action="list", category="餐饮", limit=3))
         assert out["count"] == 7
@@ -240,3 +244,30 @@ class TestLedgerMatchAmount:
         out = json.loads(tool._run(action="list", match_amount=38, limit=10))
         assert out["count"] == 2
         assert all(round(i["amount_yuan"], 2) == 38.0 for i in out["recent"])
+
+
+def test_missing_action_is_rejected_not_defaulted_to_add():
+    """漏传 action 必须拒绝执行，不能默认成 add。
+
+    2026-12-04 AB 实测缺陷：用户问「这个月买书一共花了多少」，模型漏传 action，
+    工具因 `action` 默认值 "add" 静默写入一条重复的「午饭」记录——查询变成了新增，
+    用户账本被污染，且模型不会察觉。
+    """
+    tool = _tool()
+    result = json.loads(tool._run(amount=20, note="午饭"))
+
+    assert result["ok"] is False
+    assert "action" in result["error"]
+
+    # 关键断言：账本里不能出现任何记录
+    summary = json.loads(tool._run(action="query", period="month"))
+    assert summary["count"] == 0
+    assert summary["total_yuan"] == 0.0
+
+
+def test_empty_string_action_is_rejected():
+    tool = _tool()
+    result = json.loads(tool._run(action="", amount=20))
+
+    assert result["ok"] is False
+    assert "action" in result["error"]
