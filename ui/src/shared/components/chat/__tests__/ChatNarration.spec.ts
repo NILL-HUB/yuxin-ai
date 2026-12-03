@@ -40,6 +40,9 @@ describe('ChatNarration', () => {
 
     expect(wrapper.find('[data-test="chat-narration"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('翻了翻之前的记录')
+    // 2026-12-04 审计：组件一直在传 count，但 i18n 模板缺占位符，条数被 i18n 静默丢弃。
+    // 模板补上 {count} 后，这里必须能读到条数，否则「回忆起几条」对用户仍不可见。
+    expect(wrapper.text()).toContain('1 条')
     // 2026-11-15：计划不再有「我打算分 N 步来做」引导句——步骤自己说话
     expect(wrapper.text()).toContain('查资料')
     expect(wrapper.text()).toContain('找到 3 条结果')

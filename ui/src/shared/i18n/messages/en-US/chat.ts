@@ -110,7 +110,7 @@ export default  {
       thought: '{text}',
       thoughtNext: 'Next: {tool}',
       thoughtPrefix: '',
-      memory: 'Checked earlier notes',
+      memory: 'Checked earlier notes ({count})',
       plan: '{steps}',
       planSingle: '{step}',
       toolRunning: '{tool} running',
