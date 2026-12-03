@@ -106,12 +106,20 @@ class OrchestratedAgentResult:
     # 由 AgentTaskExecutor 按约定标记检测写入，用于触发指挥官重规划。
     blocked: bool = False
     blocking_reason: str = ""
+    # 子代理已向用户提问、正在等补充信息（主动澄清的终态）。
+    # 它**不是失败**：澄清轮次本来就不产出正文；若把「没正文」当失败，协调器会
+    # 整轮重跑，而模型第二次往往不再提问、直接编造缺失信息往下做
+    # （2026-12-04 实测：请假申请只问到「请几天/什么理由」，重跑后带具体日期
+    # 12月7-8日生成了文档，用户从未给出这些信息）。
+    awaiting_user: bool = False
     cost: dict = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
 
     @property
     def failed(self) -> bool:
-        """是否视为失败（硬错误 或 主动申明无法完成）。"""
+        """是否视为失败（硬错误 或 主动申明无法完成）；等用户补充不算失败。"""
+        if self.awaiting_user:
+            return False
         return bool(self.errors) or self.blocked
 
     @classmethod

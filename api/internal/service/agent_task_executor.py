@@ -20,6 +20,23 @@ _BLOCK_MARKER_PATTERN = re.compile(r"无法完成\s*[:：]\s*(?P<reason>[^\n\r]*
 _SUSPICIOUS_ANSWER_MAX_LEN = 20
 _MIN_TASK_DESCRIPTION_LEN = 20
 
+# 主动澄清工具：调用它表示「已向用户提问、等待补充」，本轮不会有正文。
+_CLARIFICATION_TOOL = "request_clarification"
+
+
+def _detected_clarification(tool_calls: list[dict] | None) -> bool:
+    """本轮是否发起了主动澄清（等用户补充信息）。
+
+    澄清是正常终态而非失败：只有把它标出来，编排层才不会因「空答案」判定
+    NOT_COMPLETED 并整轮重跑（重跑时模型常直接编造缺失信息）。
+    """
+    for call in tool_calls or []:
+        if not isinstance(call, dict):
+            continue
+        if str(call.get("name") or "").strip() == _CLARIFICATION_TOOL:
+            return True
+    return False
+
 
 class AgentTaskExecutor:
     """将 Agent 类适配为 ExecutionCoordinator 的 TaskExecutor。
@@ -312,6 +329,11 @@ class AgentTaskExecutor:
             }
 
             blocked, blocking_reason = self._detect_blocked(collected_answer)
+            # 主动澄清是「等用户补充信息」的终态，不是失败：本轮本来就没有正文。
+            # 不标记它的话，空答案会被下面的「可疑结果自评」判成 NOT_COMPLETED，
+            # 协调器据此整轮重跑——而模型第二次往往不再提问、直接编造缺失信息
+            # （2026-12-04 实测：请假申请重跑后带了用户从未给出的具体日期 12月7-8日）。
+            awaiting_user = _detected_clarification(tool_calls)
             # 用户已点「停止」：跳过「可疑结果」的 LLM 自评——那是一次额外的模型调用，
             # 会把已停止的那一轮 SSE 拖住数十秒（前端表现为停止后迟迟不收尾）。
             stop_token = getattr(self.agent_config, "cancel_token", None)
@@ -322,6 +344,7 @@ class AgentTaskExecutor:
             # 输出标记、但实际并未完成任务的情况）。
             if (
                 not blocked
+                and not awaiting_user
                 and not user_cancelled
                 and self._looks_suspicious(item, collected_answer)
             ):
@@ -339,6 +362,7 @@ class AgentTaskExecutor:
                 "errors": [],
                 "blocked": blocked,
                 "blocking_reason": blocking_reason,
+                "awaiting_user": awaiting_user,
                 "cost": {
                     "total_tokens": total_token_count,
                     "total_price": total_price,

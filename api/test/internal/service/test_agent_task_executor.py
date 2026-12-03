@@ -710,3 +710,55 @@ def test_resolve_agent_config_uses_identity_runtime_tools():
 
     # App 配置的工具是严格边界，不再按 item.tools 过滤
     assert [tool.name for tool in resolved.tools] == ["search_knowledge_base"]
+
+
+class TestClarificationIsNotFailure:
+    """主动澄清是「等用户补充」的终态，不能被判成失败。
+
+    2026-12-04 实测缺陷：用户要请假申请 → 助手问「请几天、什么理由」→ 本轮无正文
+    → 完成度自评判 NOT_COMPLETED → 协调器整轮重跑 → 模型这次不再提问，直接编造
+    用户从未给出的具体日期（12月7-8日）生成了文档。
+    """
+
+    def test_detected_clarification_true_for_clarification_tool(self):
+        from internal.service.agent_task_executor import _detected_clarification
+
+        calls = [
+            {"name": "request_more_tools"},
+            {"name": "request_clarification", "args": {"question": "请几天？"}},
+        ]
+        assert _detected_clarification(calls) is True
+
+    def test_detected_clarification_false_for_normal_tools(self):
+        from internal.service.agent_task_executor import _detected_clarification
+
+        assert _detected_clarification([{"name": "web_search"}]) is False
+        assert _detected_clarification([]) is False
+        assert _detected_clarification(None) is False
+
+    def test_awaiting_user_result_is_not_failed(self):
+        from internal.entity.execution_orchestration_entity import (
+            OrchestratedAgentResult,
+        )
+
+        awaiting = OrchestratedAgentResult(
+            agent_id="a", task_id="t", answer="", awaiting_user=True
+        )
+        assert awaiting.failed is False
+
+        # 对照：没有 awaiting_user 时，blocked 仍然算失败
+        blocked = OrchestratedAgentResult(
+            agent_id="a", task_id="t", answer="", blocked=True
+        )
+        assert blocked.failed is True
+
+    def test_awaiting_user_overrides_blocked(self):
+        """即使同时被标了 blocked，等用户补充也不算失败（避免重跑覆盖提问）。"""
+        from internal.entity.execution_orchestration_entity import (
+            OrchestratedAgentResult,
+        )
+
+        result = OrchestratedAgentResult(
+            agent_id="a", task_id="t", awaiting_user=True, blocked=True
+        )
+        assert result.failed is False
