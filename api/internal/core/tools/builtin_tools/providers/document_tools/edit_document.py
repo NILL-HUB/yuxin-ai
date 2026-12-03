@@ -126,6 +126,18 @@ class EditDocumentTool(BaseTool):
                 "upload_file_id": saved["upload_file_id"],
             },
         }
+        # 产物回传约定（与 export_document 同一条链路）：前端从工具返回值里读
+        # artifacts 才会在对话里给出附件卡。此前 edit_document 只有顶层 url，
+        # 消息 artifacts 恒为空——用户改了文档却拿不到可下载的附件
+        # （2026-12-04 产物链路审计发现，同族于 qrcode_generate 缺陷）。
+        payload["artifacts"] = [
+            {
+                "id": saved["upload_file_id"],
+                "name": saved["name"],
+                "url": saved["url"],
+                "extension": saved["extension"],
+            }
+        ]
         return json.dumps(payload, ensure_ascii=False, default=str)
 
     async def _arun(
