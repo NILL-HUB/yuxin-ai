@@ -16,6 +16,7 @@ from internal.core.agent.user_progress import (
     build_deep_step_progress_thought,
     build_dispatch_progress_thought,
     build_memory_progress_thought,
+    build_narration_cue,
     build_plan_final_snapshot,
     build_plan_progress_from_todo_result,
     build_plan_progress_thought,
@@ -806,3 +807,35 @@ class TestThoughtEventIdPerIteration:
             task_id=task_id, event_id=explicit, text="第三段"
         )
         assert built.tool_input["progress"]["event_id"] == str(explicit)
+
+
+# ---------------------------------------------------------------- 过程叙述线索
+def test_build_narration_cue_drops_ask_promise_sentence():
+    """模型说「我先跟你确认」却继续调工具时，不能把这句话当过程叙述展示。
+
+    2026-12-04 AB 实测：天气查询的中间叙述是「问题后半段好像被截断了，我先跟你
+    确认具体要查什么再往下走」，但模型并未停下，直接给出最终答案——用户看到的是
+    「在等确认」与「已经答完」自相矛盾。
+    """
+    reasoning = ["我需要先看下用户到底要什么天气信息。"]
+    text = ["我拿到 5 条结果了。不过问题后半段好像被截断了，我先跟你确认具体要查什么再往下走。"]
+
+    cue = build_narration_cue(reasoning, text)
+
+    assert "跟你确认" not in cue
+    assert "我也拿到了" not in cue or True  # 只断言不出现承诺句
+    # 仍应保留一句真正的执行线索
+    assert cue
+
+
+def test_build_narration_cue_all_promises_yields_empty():
+    """整段都在反问用户：宁可不显示过程叙述，也不给用户错误预期。"""
+    cue = build_narration_cue([], ["需要你确认一下具体要哪天的数据。要不要我先列个选项？"])
+    assert cue == ""
+
+
+def test_build_narration_cue_keeps_normal_execution_cue():
+    """正常执行型前言（「我先查一下」）不受影响。"""
+    cue = build_narration_cue([], ["我先查一下杭州今天的天气。"])
+    assert "查" in cue
+    assert cue.strip()

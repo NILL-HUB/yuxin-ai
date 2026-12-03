@@ -49,6 +49,17 @@ PROGRESS_FIELD = "progress"
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
+# 「我先跟你确认…」「要不要我…？」这类**承诺型反问**：模型说完这句通常并不会真的
+# 停下来等用户，而是继续调工具直接给出答案。把它当作过程叙述展示会让界面看起来
+# 在等用户确认，与随后出现的最终回答自相矛盾（2026-12-04 AB 实测）。
+# 判据只收「明确指向向用户提问/等待确认」的措辞，正常的执行型前言（「我先查一下」）
+# 不受影响。
+_CUE_ASK_PROMISE_RE = re.compile(
+    r"(跟你确认|和你确认|先确认一下|确认一下你|问一下你|需要你确认|等你确认|"
+    r"你的意思是|你想要的是|你是想|要不要我|需要我先|我先问|麻烦你(确认|补充|说明)|"
+    r"请(先)?(确认|补充|提供))"
+)
+
 # 系统内部工具（非 provider 注册，或注册名为英文别名）的中文名兜底映射。
 # 注意：provider 内置工具**不在此表**——它们的权威中文名在注册表 label，
 # 由 _builtin_tool_label 统一反查，避免在此重复维护。
@@ -714,6 +725,11 @@ def build_narration_cue(
 
     优先级：模型对用户说的前言（通常就是「让我先查一下…」）> 推理摘要。
     推理摘要只在含中文时使用（避免把英文 CoT 原样甩给用户）；JSON/代码块直接跳过。
+
+    **承诺型反问必须剔除**（2026-12-04 实测缺陷）：模型常说「问题后半段被截断了，
+    我先跟你确认具体要查什么」然后**继续调用工具并直接给出答案**——它并没有真的
+    停下来问用户。这句话被当作过程叙述展示后，用户会以为界面在等他确认，而实际
+    任务已经跑完，过程与结论自相矛盾。这里只保留「我要做什么」的执行型线索。
     """
     for parts, require_cjk in ((text_parts, False), (reasoning_parts, True)):
         if not parts:
@@ -726,7 +742,18 @@ def build_narration_cue(
         if require_cjk and not _CJK_RE.search(raw):
             continue
         sentences = [item.strip() for item in re.split(r"(?<=[。！？!?])\s*", raw) if item.strip()]
-        cue = " ".join(sentences[-2:]) if sentences else raw
+        # 从后往前挑：跳过「反问我方是否继续」的句子，取最近一句真正的执行线索。
+        picked: list[str] = []
+        for sentence in reversed(sentences):
+            if _CUE_ASK_PROMISE_RE.search(sentence):
+                continue
+            picked.insert(0, sentence)
+            if len(picked) >= 2:
+                break
+        cue = " ".join(picked).strip() or ""
+        if not cue:
+            # 整段都是反问承诺句：宁可不出过程叙述，也不给用户错误预期。
+            continue
         cue = _truncate_narration_text(cue, limit)
         if cue:
             return cue
