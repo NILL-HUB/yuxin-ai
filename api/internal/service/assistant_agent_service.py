@@ -1111,6 +1111,12 @@ class AssistantAgentService(BaseService):
             )
             partial_answer = ""
             last_stop_check = time.monotonic()
+            # 直答路径的过程帧此前**从不落库**：executor 的 emitted_thoughts 不记录
+            # AGENT_MESSAGE，而这里的循环又只累 answer，于是 _persist_assistant_thoughts
+            # 拿到空列表，最终用「answer 合成唯一一条伪 thought」兜底——刷新后过程卡、
+            # 工具卡、产物画廊全部消失（2026-12-04 AB 实测：同一轮 90+ 帧，落库 1 条）。
+            # 这里复用 SSE 帧收集器，把过程帧与 answer 一起带回持久化链路。
+            _direct_collected_thoughts: list = []
             try:
                 for frame in stream:
                     now = time.monotonic()
@@ -1121,6 +1127,12 @@ class AssistantAgentService(BaseService):
                         stopped = self._is_stop_requested(message.id)
                     if stopped:
                         break
+                    # 先收集过程帧再改写帧内容：收集器只挑 event，与文案脱敏无关；
+                    # 放在 yield 之前保证「客户端断连也不影响已产生的过程落库」。
+                    try:
+                        self._collect_thought_from_frame(frame, _direct_collected_thoughts)
+                    except Exception:
+                        logger.debug("直答过程帧收集失败（忽略）", exc_info=True)
                     partial_answer += self._extract_frame_answer(frame)
                     if frame.startswith("event: error") or frame.startswith("event: timeout"):
                         # 直答执行器把 str(exception) 直接放进 observation：这里统一
@@ -1155,6 +1167,28 @@ class AssistantAgentService(BaseService):
                 # 流结束后从 executor 实例属性读取完整 answer 和 token_usage
                 final_answer = executor.last_answer or partial_answer
                 token_usage = executor.last_token_usage
+
+            # 把过程帧交给外层持久化：外层 direct_answer 分支读的正是
+            # message._collected_thoughts。executor 自身记录的过程（推理链/工具/澄清）
+            # 本来就是 dict，持久化层既接受 dict 也接受 AgentThought 对象，这里按 id
+            # 去重拼在一起即可（同一事件可能既被 executor 记录、也出现在 SSE 帧里）。
+            try:
+                executor_thoughts = list(getattr(executor, "collected_thoughts", None) or [])
+                seen_ids = {
+                    str(item.get("id") or item.get("task_id") or "")
+                    for item in executor_thoughts
+                    if isinstance(item, dict)
+                }
+                extra_frames = [
+                    thought
+                    for thought in _direct_collected_thoughts
+                    if str(getattr(thought, "id", "") or "") not in seen_ids
+                ]
+                combined = executor_thoughts + extra_frames
+                if combined:
+                    message._collected_thoughts = combined
+            except Exception:
+                logger.warning("直答过程汇总失败（不阻断回答）", exc_info=True)
 
             if token_usage:
                 # model_id 取 executor 返回的模型标识（token_usage/model 字段或 LLM 实例），
