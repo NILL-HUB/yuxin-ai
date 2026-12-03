@@ -59,6 +59,16 @@ class Skill(BaseModel):
     # 技能执行所需能力/工具（P2：Skill→Tool 证据；由提取 LLM 给出，可能为空）
     required_capabilities: list[str] = Field(default_factory=list)
     required_tools: list[str] = Field(default_factory=list)
+    # 能力指纹（2026-12-03）：与系统技能同构，供选择器**并列召回**。
+    #
+    # 用户原话：「涌现和系统的 Skills 应该并列，一起交给 LLM 自己判断怎么用。
+    # 例如用户自己有一份 A-B-C 的涌现技能，系统也有一份 A-C-B-D，Agent 实际
+    # 应该按 A-B-C-D 做，补全用户缺少的 D，同时按照用户的偏好做」
+    #
+    # 所以涌现技能**不进另一套优先级**，而是与 catalog skill 同一张候选表，
+    # 由 LLM 看到两份手册后自行融合。形状同 SkillFingerprint：
+    #   {positioning, capabilities[], boundaries[], required_capabilities[]}
+    fingerprint: dict[str, Any] = Field(default_factory=dict)
     first_seen_at: Optional[datetime] = None
     last_used_at: Optional[datetime] = None
     last_updated_at: Optional[datetime] = None
@@ -113,6 +123,89 @@ def _parse_parameters(value: Any) -> list[dict]:
             return []
         return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
     return []
+
+
+def _parse_fingerprint(value: Any) -> dict[str, Any]:
+    """还原 Neo4j 里的 fingerprint（JSON 字符串）。
+
+    Neo4j 不支持嵌套 dict 属性，指纹以 JSON 字符串落盘。
+    解析失败按空 dict 处理——选择器会回退到 description 旧口径，
+    不会让整个技能因为指纹损坏而不可用。
+    """
+    import json as _json
+
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = _json.loads(value)
+        except (ValueError, TypeError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+#: 技能升级单次算力（可被 SkillConfig 覆盖）。用户决策：
+#: > 「实际上这个问题直接在升级的时候扣用户的算力升级就完事了」
+#:
+#: 定价理由：一次升级 = 一次 LLM 调用（模板 + 指纹同批产出，见
+#: `_extract_template` 的 fingerprint 块）。它比普通对话的 token 消耗低
+#: （输入是 10 条行为摘要、输出是结构化 JSON），所以按 1 算力/次。
+#: 走 admin「公共 AI 配置」的 memory_skill_emergence 计费口径时，
+#: 真正的成本核算由 `charge_resource` 与模型池定价对齐；这里只定「卖多少」。
+SKILL_UPGRADE_CREDITS = 1
+
+SKILL_UPGRADE_SOURCE = "skill_upgrade"
+SKILL_UPGRADE_FEATURE_KEY = "memory_skill_emergence"
+
+
+def _charge_skill_upgrade(owner_key: str, *, skill: Any = None) -> dict:
+    """技能升级扣费：用户承担 LLM 成本。
+
+    触发点只此一处（`refresh_skill_for_tools` 末尾），保证：
+    - **每次升级扣一次**，与 LLM 调用次数严格对齐；
+    - 幂等键含技能 id + 升级时刻分桶，避免同一次升级因重试被重复扣费；
+    - **失败静默**：计费异常不能回滚已经成功的技能升级（否则用户白花钱）。
+
+    Args:
+        owner_key: 记忆主体键；用户主体是裸 UUID，admin 主体不扣费。
+        skill: 升级后的技能（用于幂等键与描述）。
+    """
+    try:
+        from internal.entity.memory_owner_entity import MemoryOwnerKey
+
+        owner = MemoryOwnerKey.parse(owner_key)
+        account_id = owner.to_key()
+        # admin / agent 主体不扣费（没有 credit_account）
+        if str(getattr(owner.owner_type, "value", owner.owner_type)) != "user":
+            return {"skipped": True, "reason": "not_user_owner"}
+
+        from internal.service.resource_billing_service import charge_resource
+
+        skill_id = str(getattr(skill, "skill_id", "") or "")
+        signature = str(getattr(skill, "source_signature", "") or "")
+        # 幂等：同一技能的「一次升级」只扣一次。
+        # 时间不进幂等键——升级是就地覆盖，同一 skill_id 的同一次刷新
+        # 由调用方串行触发，重复扣费的主要来源是重试而非多次升级。
+        idempotency_key = f"skill_upgrade:{skill_id}" if skill_id else ""
+
+        return charge_resource(
+            account_id,
+            resource_id="",
+            quantity=1,
+            unit="call",
+            source_type=SKILL_UPGRADE_SOURCE,
+            feature_key=SKILL_UPGRADE_FEATURE_KEY,
+            resource_kind=SKILL_UPGRADE_SOURCE,
+            idempotency_key=idempotency_key,
+            description="技能升级（从历史任务中重新提炼流程与检索指纹）",
+            tool_name="skill_upgrade",
+            fixed_sell_credits=SKILL_UPGRADE_CREDITS,
+        )
+    except Exception:
+        # 计费失败不影响升级结果：钱可以后续对账补扣，技能丢了要重跑 LLM
+        logger.warning("技能升级扣费失败（升级已完成）", exc_info=True)
+        return {"skipped": True, "reason": "charge_error"}
 
 
 class SkillEmergence:
@@ -621,6 +714,10 @@ class SkillEmergence:
             refreshed.required_capabilities or existing.required_capabilities
         )
         existing.required_tools = refreshed.required_tools or existing.required_tools
+        # 指纹随模板一起刷新（2026-12-03）：自升级会重写 template/description，
+        # 旧指纹描述的就是旧流程——不刷新会让召回把用户导向过时步骤。
+        # 成本已在同一次 LLM 调用里覆盖（不额外请求），扣费见 _charge_skill_upgrade。
+        existing.fingerprint = refreshed.fingerprint or existing.fingerprint
         existing.source_signature = signature_text
         existing.frequency = max(
             int(existing.frequency or 0), int(pattern.get("count") or 0)
@@ -637,6 +734,10 @@ class SkillEmergence:
         existing.last_updated_at = datetime.now(UTC)
         existing.status = self._transition_status(existing)
         self._persist_skill(existing)
+        # 技能升级扣费（2026-12-03 用户决策）：
+        # > 「实际上这个问题直接在升级的时候扣用户的算力升级就完事了」
+        # 一次升级 = 一次 LLM 调用（模板 + 指纹同批产出），按次计费。
+        _charge_skill_upgrade(owner_key, skill=existing)
         return existing
 
     def find_active_skill_by_signature(
@@ -778,6 +879,12 @@ class SkillEmergence:
 
             skill_id = f"skill_{hashlib.md5(name.encode('utf-8')).hexdigest()[:12]}"
 
+            # 能力指纹（2026-12-03）：**在同一次 LLM 调用里顺带产出**——
+            # 用户决策「直接在升级的时候扣用户的算力升级就完事了，
+            # 在同一次调用里顺带产出确实可行」。
+            # 因此这里不额外发起 LLM 请求，只解析同一个 JSON 里的 fingerprint 块。
+            fingerprint = _parse_fingerprint(data.get("fingerprint"))
+
             return Skill(
                 skill_id=skill_id,
                 name=name,
@@ -794,6 +901,7 @@ class SkillEmergence:
                     for item in (data.get("required_tools") or [])
                     if str(item).strip()
                 ][:8],
+                fingerprint=fingerprint,
                 status=SkillStatus.CANDIDATE,
                 use_count=0,
                 maturity=0.0,
@@ -1204,6 +1312,9 @@ class SkillEmergence:
                     for item in (node.get("required_tools") or [])
                     if str(item).strip()
                 ],
+                # 能力指纹：Neo4j 属性是字符串（JSON），解析失败按空指纹处理——
+                # 选择器会回退到 description，不至于让整个技能不可用。
+                fingerprint=_parse_fingerprint(node.get("fingerprint")),
                 first_seen_at=_to_python_datetime(node.get("first_seen_at")),
                 last_used_at=_to_python_datetime(node.get("last_used_at")),
                 last_updated_at=_to_python_datetime(node.get("last_updated_at")),

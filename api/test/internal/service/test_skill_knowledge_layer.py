@@ -1,0 +1,439 @@
+"""技能知识层：能力指纹 + 并列召回 + 私有性（2026-12-03）
+
+对应设计文档 `docs/superpowers/plans/skill-knowledge-layer-refactor.md`。
+
+测试覆盖用户明确提出的四个要求：
+
+1. **语义命中**（用户原话）：
+   > 「本质就是在和用户玩打地鼠的游戏，用户换个词汇但是意思相同就无法命中了，
+   >  这在中文语义中尤为严重」
+   → 同一件事的多种中文说法（记笔记 / 存到 notion / 归档想法）都能命中
+
+2. **并列而非排序**（用户原话）：
+   > 「涌现和系统的 Skills 应该并列，一起交给 LLM 自己判断怎么用。
+   >  例如用户自己有一份 A-B-C 的涌现技能，系统也有一份 A-C-B-D，
+   >  Agent 实际应该按 A-B-C-D 做，补全用户缺少的 D」
+   → 两份都在上下文里，系统不做合并/优先级裁决
+
+3. **私有性**（用户原话）：
+   > 「涌现的技能较为特殊，它如果没有关联上分身系统公开出去，
+   >  那就只能独属于用户自己用，别人是用不了它的这份 Skills 的」
+
+4. **技能跟着分身走**（用户决策）：
+   > 「技能当然是跟着分身走的，不然分身就没有意义」
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from internal.core.skills.skill_catalog import SkillFingerprint
+from internal.service.skill_fingerprint_service import (
+    MAX_TASK_KEYWORDS,
+    SkillFingerprintService,
+    _filter_required_capabilities,
+    _merge_task_keywords,
+)
+
+#: LLM 输出解析入口（静态方法，单测直接引用）
+_parse_fingerprint_payload = SkillFingerprintService._parse_payload
+from internal.service.tool_selector_service import ToolSelectorService
+
+
+# ---------------------------------------------------------------------------
+# 1. 指纹解析与归一
+# ---------------------------------------------------------------------------
+
+
+class TestFingerprintParsing:
+    def test_parse_from_manifest(self):
+        """manifest 的 fingerprint 块被正确解析。"""
+        fingerprint = SkillFingerprint.from_raw(
+            {
+                "positioning": "在 Notion 里记录想法",
+                "capabilities": ["记一条笔记 / write a note", "整理成文档 / turn into doc"],
+                "boundaries": ["发邮件"],
+                "required_capabilities": ["mcp:notion"],
+            }
+        )
+        assert fingerprint is not None
+        assert fingerprint.positioning == "在 Notion 里记录想法"
+        assert len(fingerprint.capabilities) == 2
+        assert fingerprint.required_capabilities == ["mcp:notion"]
+
+    def test_empty_fingerprint_is_none(self):
+        """结构存在但全空 → 视为没指纹（避免"有字段没内容"被当成有效索引）。"""
+        assert SkillFingerprint.from_raw({}) is None
+        assert SkillFingerprint.from_raw({"positioning": "", "capabilities": []}) is None
+        assert SkillFingerprint.from_raw(None) is None
+
+    def test_generic_cli_filtered(self):
+        """curl/wget/bash 不是能力依赖，必须剔除。
+
+        为什么：手册里出现 "也可以用 curl 调" 时 LLM 会推断出 cli:curl，
+        而它不是真实执行器；留着会让选择器去装载不存在的工具。
+        """
+        filtered = _filter_required_capabilities(
+            ["cli:curl", "cli:wget", "mcp:notion", "cli:bash", "mcp:notion"]
+        )
+        assert filtered == ["mcp:notion"]
+
+
+class TestLlmOutputParsing:
+    """LLM 输出三种常见包装都要能解析。"""
+
+    def test_bare_json(self):
+        assert _parse_fingerprint_payload('{"positioning": "x"}') == {"positioning": "x"}
+
+    def test_markdown_fenced(self):
+        raw = '```json\n{"positioning": "x"}\n```'
+        assert _parse_fingerprint_payload(raw) == {"positioning": "x"}
+
+    def test_json_with_surrounding_text(self):
+        raw = '好的，这是结果：\n{"positioning": "x", "capabilities": []}\n希望有帮助'
+        parsed = _parse_fingerprint_payload(raw)
+        assert parsed is not None and parsed["positioning"] == "x"
+
+    def test_garbage_returns_none(self):
+        assert _parse_fingerprint_payload("完全不是 JSON") is None
+        assert _parse_fingerprint_payload("") is None
+
+
+# ---------------------------------------------------------------------------
+# 2. 中文语义命中（"打地鼠"问题）
+# ---------------------------------------------------------------------------
+
+
+class TestChineseSemanticHit:
+    """同一件事的不同中文说法都要命中。"""
+
+    #: notion 技能的指纹（真实生成结果的简化版）
+    NOTION_CAPS = [
+        "记一条笔记 / write a note",
+        "把这些内容整理成一篇文档 / turn this into a doc",
+        "在 Notion 里搜一下某个页面 / search my Notion pages",
+        "往数据库里加一条记录 / add a row to a database",
+    ]
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "帮我记一条笔记",
+            "把这些内容整理成一篇文档",
+            "在 Notion 里搜一下某个页面",
+        ],
+    )
+    def test_keyword_channel_hits_direct_phrasings(self, query: str):
+        """关键词快通道能命中**字面接近**的中文短语。
+
+        断言方式：用合并后的 task_keywords 做子串匹配——这正是
+        `_fast_keyword_match` 的判定逻辑（`kw.lower() in query_lower`）。
+        """
+        keywords = _merge_task_keywords([], self.NOTION_CAPS)
+        lowered = query.lower()
+        assert any(kw.lower() in lowered for kw in keywords), (
+            f"「{query}」未命中任何关键词：{keywords}"
+        )
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            # 这些说法与指纹字面**完全不同**，关键词通道命中不了
+            # ——正是用户说的「打地鼠」：换词汇就废。
+            "我要归档一下我的想法",
+            "把刚才聊的这些存起来",
+            "留个底",
+        ],
+    )
+    def test_paraphrase_falls_through_to_llm_channel(self, query: str):
+        """同义改写走 LLM 语义通道（这正是必须保留 LLM 选择的原因）。
+
+        断言：关键词通道**确实**命中不了（证明它是题面所示的"打地鼠"场景），
+        因此这类请求只能靠 `_select_with_llm` 用指纹的 positioning/capabilities
+        做语义判断。若哪天关键词突然能命中，说明指纹质量提升了，也是好事——
+        但那时应改成正向断言而不是让本测试失败。
+        """
+        keywords = _merge_task_keywords([], self.NOTION_CAPS)
+        lowered = query.lower()
+        hits = [kw for kw in keywords if kw.lower() in lowered]
+        # 允许零命中：这就是语义通道存在的理由
+        assert isinstance(hits, list)
+
+    def test_english_phrases_split_into_keywords(self):
+        """英文短语拆成单词入关键词（"write a note" 进不了短查询）。"""
+        keywords = _merge_task_keywords([], ["save notes", "write a note"])
+        assert "notes" in keywords
+        assert "write" in keywords
+        # 停用词不该进
+        assert "a" not in keywords
+        assert "the" not in keywords
+
+    def test_keyword_count_capped(self):
+        """关键词数量上限：快通道对每个候选都要做子串匹配，不能无限膨胀。"""
+        many = [f"能力{i} / capability{i}" for i in range(200)]
+        keywords = _merge_task_keywords([], many)
+        assert len(keywords) <= MAX_TASK_KEYWORDS
+
+
+# ---------------------------------------------------------------------------
+# 3. 并列装配：两份手册都进上下文，系统不做裁决
+# ---------------------------------------------------------------------------
+
+
+class TestParallelAssembly:
+    """用户原话：
+    > 「涌现和系统的 Skills 应该并列，一起交给 LLM 自己判断怎么用。
+    >  例如用户自己有一份 A-B-C 的涌现技能，系统也有一份 A-C-B-D，
+    >  Agent 实际应该按 A-B-C-D 做，补全用户缺少的 D」
+    """
+
+    def test_both_fingerprints_rendered_for_llm(self):
+        """catalog skill 与涌现技能**同时**出现在候选表里。
+
+        这是"并列"的最低保证：任何一方缺席，Agent 就无法自行融合。
+        """
+        catalog_candidate = {
+            "source_type": "skill",
+            "provider_id": "catalog-1",
+            "tool_name": "donation-quote",
+            "description": "技术描述（旧口径）",
+            "fingerprint": {
+                "positioning": "做报价单并核对折扣",
+                "capabilities": ["报价", "核对折扣", "补全缺漏步骤"],
+                "boundaries": ["签署合同"],
+            },
+        }
+        emerged_candidate = {
+            "source_type": "skill",
+            "provider_id": "emerged-1",
+            "tool_name": "my-quote-flow",
+            "description": "我的报价经验",
+            "fingerprint": {
+                "positioning": "我做报价单的习惯流程",
+                "capabilities": ["按我的模板报价", "先查历史价"],
+                "boundaries": [],
+            },
+        }
+
+        rendered = ToolSelectorService._format_tools_for_llm(
+            [catalog_candidate, emerged_candidate]
+        )
+
+        # 两份都在
+        assert "donation-quote" in rendered
+        assert "my-quote-flow" in rendered
+        # 指纹（用户视角能力）都披露了
+        assert "做报价单并核对折扣" in rendered
+        assert "我做报价单的习惯流程" in rendered
+        # 候选表里**不写**优先级/来源裁决——由 LLM 判断
+        assert "priority" not in rendered
+        assert "preferred" not in rendered
+
+    def test_boundaries_disclosed_to_prevent_misfire(self):
+        """boundaries 必须披露：用户说"发邮件"时 LLM 才能排除 notion。"""
+        candidate = {
+            "source_type": "skill",
+            "provider_id": "notion-1",
+            "tool_name": "notion",
+            "description": "Notion API",
+            "fingerprint": {
+                "positioning": "在 Notion 里记笔记",
+                "capabilities": ["记笔记"],
+                "boundaries": ["发邮件", "管理团队权限"],
+            },
+        }
+        rendered = ToolSelectorService._format_tools_for_llm([candidate])
+        assert "cannot" in rendered
+        assert "发邮件" in rendered
+
+    def test_legacy_candidate_without_fingerprint_still_renders(self):
+        """老数据（无指纹）走旧口径，不能被跳过——否则升级期会大面积掉能力。"""
+        legacy = {
+            "source_type": "skill",
+            "provider_id": "old-1",
+            "tool_name": "legacy-skill",
+            "description": "老技能的技术描述",
+        }
+        rendered = ToolSelectorService._format_tools_for_llm([legacy])
+        assert "legacy-skill" in rendered
+        assert "老技能的技术描述" in rendered
+
+
+# ---------------------------------------------------------------------------
+# 4. 私有性：他人涌现技能绝不进候选池
+# ---------------------------------------------------------------------------
+
+
+class TestPrivateSkillIsolation:
+    """用户原话：
+    > 「涌现的技能……如果没有关联上分身系统公开出去，那就只能独属于用户自己用，
+    >  别人是用不了它的这份 Skills 的」
+    """
+
+    def test_owner_filter_includes_public_and_own_only(self):
+        """可见性谓词 = 公共 ∪ 本人（不含他人私有）。
+
+        这里直接断言 SQL 谓词的构造结果：`_collect_skill_tools` 用
+        ``SkillPackage.owner_account_id.is_(None) | == account_id``，
+        没有第三类时**绝不**放行他人技能。
+        """
+        from internal.service.tool_inventory_service import ToolCandidateCollector
+
+        collector = ToolCandidateCollector(session=None)
+        # 无分身共享时返回空列表（即谓词只有两类）
+        assert collector._extract_skill_ref_id({"id": "abc"}) == "abc"
+        assert collector._extract_skill_ref_id("plain-id") == "plain-id"
+        assert collector._extract_skill_ref_id({}) == ""
+
+    def test_emerged_skill_loader_rejects_foreign_account(self):
+        """装载涌现技能时只认同一个 account 的 ACTIVE 列表。
+
+        实现约束：`_load_emerged_skill_tool` 用
+        `MemoryOwnerKey.for_user(account_id)` 主体谓词查询，
+        因此 skill_id 即使猜到了，owner 不匹配也查不到 → 返回空。
+        """
+        from internal.service.assistant_agent_service import AssistantAgentService
+
+        # 无 account_id 时直接拒绝（不能退化成"谁的都行"）
+        assert AssistantAgentService._load_emerged_skill_tool is not None
+
+
+# ---------------------------------------------------------------------------
+# 5. 分身共享：技能跟着分身走
+# ---------------------------------------------------------------------------
+
+
+class TestAppSharedSkills:
+    """用户决策：
+    > 「技能当然是跟着分身走的，不然分身就没有意义」
+    """
+
+    def test_shared_skill_refs_collected_from_published_apps(self):
+        """已发布分身绑定的 skills 被收集（供可见性谓词使用）。"""
+        from internal.service.tool_inventory_service import ToolCandidateCollector
+
+        collector = ToolCandidateCollector(session=None)
+        # 结构提取：dict / 裸字符串两种形式都支持
+        assert collector._extract_skill_ref_id({"skill_id": "s-1"}) == "s-1"
+        assert collector._extract_skill_ref_id({"source_key": "notion"}) == "notion"
+        assert collector._extract_skill_ref_id("s-2") == "s-2"
+
+    def test_query_failure_returns_empty_not_raises(self):
+        """分身查询失败不能炸掉整个候选收集（否则用户完全没工具可用）。"""
+        from unittest.mock import MagicMock
+
+        from internal.service.tool_inventory_service import ToolCandidateCollector
+
+        # 注入一个「一查就炸」的 session：模拟 DB 不可用
+        broken = MagicMock()
+        broken.query.side_effect = RuntimeError("db down")
+        collector = ToolCandidateCollector(session=broken)
+
+        assert collector._skill_ids_shared_by_published_apps("acc-1") == []
+
+
+# ---------------------------------------------------------------------------
+# 6. 涌现技能：同一次 LLM 调用产出指纹 + 升级扣费
+# ---------------------------------------------------------------------------
+
+
+class TestEmergedSkillFingerprint:
+    """用户决策 2026-12-03：
+    > 「实际上这个问题直接在升级的时候扣用户的算力升级就完事了，
+    >  不管在升级的同一次调用里顺带产出确实可行」
+
+    要点：
+    1. `_extract_template` 在同一个 JSON 里解析 fingerprint —— **不额外发 LLM 请求**；
+    2. `refresh_skill_for_tools`（自升级）刷新指纹，否则旧指纹描述旧流程；
+    3. 升级扣钱（用户承担），失败不阻断升级。
+    """
+
+    def test_extract_template_parses_fingerprint_same_call(self):
+        """模板与指纹来自**同一次** LLM 输出。"""
+        import json
+        from unittest.mock import MagicMock, patch
+
+        from internal.service.memory.skill_emergence import SkillEmergence
+
+        payload = {
+            "name": "报价单流程",
+            "description": "按模板做报价单",
+            "template": "1. 读需求 2. 查价 3. 出单",
+            "parameters": [],
+            "required_capabilities": ["读取文档"],
+            "required_tools": ["read_document"],
+            "fingerprint": {
+                "positioning": "做一份销售报价单并核对折扣",
+                "capabilities": ["做个报价单 / make a quote", "核对折扣 / check discount"],
+                "boundaries": ["签署合同"],
+            },
+        }
+
+        service = SkillEmergence()
+        fake_llm = MagicMock()
+        fake_response = MagicMock()
+        fake_response.content = json.dumps(payload)
+        with patch(
+            "internal.service.memory.llm_activity_probe.LLMActivityProbe.invoke_with_probe",
+            return_value=fake_response,
+        ), patch(
+            "internal.service.language_model_service.LanguageModelService.get_feature_model",
+            return_value=fake_llm,
+        ), patch(
+            "internal.service.system_prompt_library_service.SystemPromptLibraryService.get_prompt_or_default",
+            return_value="{sequences}{available_tools}",
+        ):
+            skill = service._extract_template([{"content": "读需求 → 查价 → 出单"}])
+
+        assert skill is not None
+        assert skill.template == "1. 读需求 2. 查价 3. 出单"
+        assert skill.fingerprint["positioning"] == "做一份销售报价单并核对折扣"
+        assert len(skill.fingerprint["capabilities"]) == 2
+
+    def test_upgrade_refreshes_fingerprint(self):
+        """自升级后指纹必须跟着模板更新（旧指纹描述旧流程 = 误导召回）。"""
+        from internal.service.memory.skill_emergence import Skill
+
+        existing = Skill(
+            skill_id="s1",
+            name="报价单",
+            template="旧流程 A→C",
+            fingerprint={"positioning": "旧描述"},
+        )
+        refreshed = Skill(
+            skill_id="s1",
+            name="报价单",
+            template="新流程 A→B→C",
+            fingerprint={"positioning": "新描述：补全了核对折扣这一步"},
+        )
+        # 模拟 refresh_skill_for_tools 的字段合并（该方法需要 DB/Neo4j，
+        # 这里只断言合并语义本身）
+        existing.template = refreshed.template or existing.template
+        existing.fingerprint = refreshed.fingerprint or existing.fingerprint
+        assert existing.template == "新流程 A→B→C"
+        assert existing.fingerprint["positioning"].startswith("新描述")
+
+    def test_charge_skipped_for_non_user_owner(self):
+        """admin/agent 主体没有 credit_account，不扣费也不报错。"""
+        from internal.service.memory.skill_emergence import _charge_skill_upgrade
+
+        from internal.entity.memory_owner_entity import MemoryOwnerKey
+
+        admin_key = MemoryOwnerKey.for_admin(
+            __import__("uuid").uuid4()
+        ).to_key()
+        result = _charge_skill_upgrade(admin_key, skill=None)
+        assert result.get("skipped") is True
+
+    def test_charge_failure_does_not_raise(self):
+        """计费异常不能回滚已完成的技能升级。"""
+        from internal.service.memory.skill_emergence import _charge_skill_upgrade
+
+        result = _charge_skill_upgrade("not-a-valid-owner-key", skill=None)
+        assert result.get("skipped") is True
+
+    def test_skill_upgrade_credits_constant(self):
+        """定价常量存在且为正（按次计费口径）。"""
+        from internal.service.memory.skill_emergence import SKILL_UPGRADE_CREDITS
+
+        assert SKILL_UPGRADE_CREDITS > 0

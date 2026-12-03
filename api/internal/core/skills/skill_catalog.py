@@ -27,6 +27,66 @@ _TEXT_FILE_SUFFIXES = {
 }
 
 
+@dataclass(slots=True)
+class SkillFingerprint:
+    """技能能力指纹：**内部索引**，用户不可见。
+
+    为什么需要（2026-12-03 用户反馈）：
+    > 「本质就是在和用户玩打地鼠的游戏，用户换个词汇但是意思相同就无法命中了，
+    >  这在中文语义中尤为严重」
+
+    此前选择器只拿到 `name`（如 `notion`）+ 一句话技术描述
+    （"Notion API + ntn CLI: pages, databases..."）。用户说"帮我记笔记"
+    对不上任何字面。指纹让召回与判断基于**用户视角的语义短语**。
+
+    设计约束：
+    - `capabilities` **必须中英双语**：中文用户说"记笔记"，英文用户说 "save notes"，
+      双语索引才能覆盖同义变体；
+    - `boundaries` 用于**排除**误命中（用户说"发邮件"时不该选中 notion）；
+    - `required_capabilities` 是执行器引用（tool_id 或能力名），
+      选中本技能时随之装载——手册与执行器是**一体的**，不是两个独立工具。
+    """
+
+    positioning: str = ""
+    capabilities: list[str] | None = None
+    boundaries: list[str] | None = None
+    required_capabilities: list[str] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "positioning": self.positioning,
+            "capabilities": list(self.capabilities or []),
+            "boundaries": list(self.boundaries or []),
+            "required_capabilities": list(self.required_capabilities or []),
+        }
+
+    @classmethod
+    def from_raw(cls, raw: Any) -> "SkillFingerprint | None":
+        """从 manifest 的 ``fingerprint`` 块解析；非法/缺失返回 None（回退旧行为）。"""
+        if not isinstance(raw, dict):
+            return None
+
+        def _str_list(value: Any) -> list[str]:
+            if not isinstance(value, list):
+                return []
+            return [str(item).strip() for item in value if str(item).strip()]
+
+        fingerprint = cls(
+            positioning=str(raw.get("positioning") or "").strip(),
+            capabilities=_str_list(raw.get("capabilities")),
+            boundaries=_str_list(raw.get("boundaries")),
+            required_capabilities=_str_list(raw.get("required_capabilities")),
+        )
+        # 全空视为没有指纹（避免"结构存在但没内容"被当成有效索引）
+        if not (
+            fingerprint.positioning
+            or fingerprint.capabilities
+            or fingerprint.required_capabilities
+        ):
+            return None
+        return fingerprint
+
+
 def _normalize_text(value: Any) -> str:
     return str(value or "").strip()
 
@@ -79,6 +139,8 @@ class LocalSkillPackage:
     manifest: dict[str, Any]
     bundle: dict[str, str]
     checksum: str
+    # 能力指纹：召回与判断的内部索引（用户不可见）。缺失时回退旧行为。
+    fingerprint: SkillFingerprint | None = None
 
 
 class SkillCatalogManager:
@@ -261,6 +323,7 @@ class SkillCatalogManager:
             manifest=manifest,
             bundle=bundle,
             checksum=checksum,
+            fingerprint=SkillFingerprint.from_raw(manifest.get("fingerprint")),
         )
 
     def _read_package_readme(self, package_path: Path) -> str:

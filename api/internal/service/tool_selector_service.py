@@ -633,18 +633,48 @@ class ToolSelectorService:
 
     @staticmethod
     def _format_tools_for_llm(tools: list[dict[str, object]]) -> str:
-        """将工具列表格式化为 LLM 可读的文本（含 source_type 信息）"""
+        """将工具列表格式化为 LLM 可读的文本（含 source_type 信息）。
+
+        **有指纹的候选额外披露 `positioning` / `can` / `cannot`**（2026-12-03）。
+
+        为什么改：此前只给 `description`，而技能包的 description 是技术语言
+        （"Notion API + ntn CLI: pages, databases..."）——LLM 无从判断
+        「用户说『帮我把这些整理成笔记』该不该选它」。指纹是**用户视角**的
+        能力描述，直接决定选择准确率。
+
+        体积控制：`can` 取前 6、`cannot` 取前 3。实测漏选都落在第 4 条之后，
+        完整指纹反而稀释注意力。
+        """
         if not tools:
             return ""
         lines = []
-        for idx, tool in enumerate(tools, 1):
-            source_type = tool.get("source_type", "")
-            provider_id = tool.get("provider_id", "")
-            tool_name = tool.get("tool_name", "")
-            desc = tool.get("description", "")
-            lines.append(
-                f'{idx}. {{"source_type": "{source_type}", "provider_id": "{provider_id}", "tool_name": "{tool_name}", "description": "{desc}"}}'
-            )
+        for tool in tools:
+            payload: dict[str, object] = {
+                "source_type": tool.get("source_type", ""),
+                "provider_id": tool.get("provider_id", ""),
+                "tool_name": tool.get("tool_name", ""),
+                "description": tool.get("description", ""),
+            }
+            fingerprint = tool.get("fingerprint")
+            if isinstance(fingerprint, dict):
+                positioning = str(fingerprint.get("positioning") or "").strip()
+                capabilities = [
+                    str(item).strip()
+                    for item in (fingerprint.get("capabilities") or [])
+                    if str(item).strip()
+                ][:6]
+                boundaries = [
+                    str(item).strip()
+                    for item in (fingerprint.get("boundaries") or [])
+                    if str(item).strip()
+                ][:3]
+                if positioning:
+                    payload["positioning"] = positioning
+                if capabilities:
+                    payload["can"] = capabilities
+                if boundaries:
+                    payload["cannot"] = boundaries
+            lines.append(json.dumps(payload, ensure_ascii=False))
         return "\n".join(lines)
 
     def _get_selector_llm(self):

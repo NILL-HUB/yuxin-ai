@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -59,22 +60,107 @@ def _normalize_int(value: Any, default: int = 1) -> int:
 
 
 def _derive_local_task_keywords(local_package: LocalSkillPackage) -> list[str]:
-    """从 catalog 技能包 tags / task_keywords / capabilities 推导检索关键词。"""
+    """从 catalog 技能包 tags / task_keywords / capabilities / **能力指纹** 推导检索关键词。
+
+    指纹并入（2026-12-03）：能力指纹的 `capabilities` 是**用户视角的白话短语**
+    （"记一条笔记 / write a note"），正是关键词快通道需要的素材。
+    此前的关键词只有 `tags`（英文技术标签，如 "Productivity"）和
+    `capabilities`（key→enabled 映射，多为空），用户说"记笔记"无从命中。
+
+    长短语裁剪：`task_keywords` 的匹配是**子串包含**（`kw in query`），
+    整句"记一条笔记 / write a note"进不了短查询——所以：
+    - `中文 / English` 形式按 `/` 拆开分别入列；
+    - 中文短语整句保留（中文子串匹配天然有效，如"记笔记"命中"记笔记"）；
+    - 英文按单词/二元组拆（"write a note" → "write", "note"），
+      单字符与停用词丢弃。
+    """
     keywords: list[str] = []
+
+    def _add(value: str) -> None:
+        normalized = _normalize_text(value)
+        if normalized and normalized not in keywords:
+            keywords.append(normalized)
+
     for tag in local_package.tags or []:
-        normalized = _normalize_text(tag)
-        if normalized and normalized not in keywords:
-            keywords.append(normalized)
+        _add(tag)
     for raw in (local_package.manifest or {}).get("task_keywords") or []:
-        normalized = _normalize_text(raw)
-        if normalized and normalized not in keywords:
-            keywords.append(normalized)
+        _add(raw)
     for key, enabled in (local_package.capabilities or {}).items():
         if enabled:
-            normalized = _normalize_text(key)
-            if normalized and normalized not in keywords:
-                keywords.append(normalized)
+            _add(key)
+
+    fingerprint = getattr(local_package, "fingerprint", None)
+    if fingerprint is not None:
+        # 兼容两种形态：解析后的 `SkillFingerprint` 对象，或 manifest 原始 dict。
+        # （`SkillCatalogManager` 产出对象；测试/导入路径可能直接塞 dict。）
+        capabilities = (
+            fingerprint.get("capabilities")
+            if isinstance(fingerprint, dict)
+            else getattr(fingerprint, "capabilities", None)
+        )
+        for phrase in capabilities or []:
+            raw = str(phrase or "").strip()
+            if not raw:
+                continue
+            # 中英双语拆分：`中文 / English`
+            parts = [part.strip() for part in raw.split("/") if part.strip()]
+            for part in parts or [raw]:
+                if _contains_cjk(part):
+                    _add(part)
+                else:
+                    for token in _EN_KEYWORD_SPLIT.split(part.lower()):
+                        if len(token) >= 3 and token not in _EN_KEYWORD_STOPWORDS:
+                            _add(token)
     return keywords
+
+
+#: 英文能力短语的切分符（空格/连字符/标点）
+_EN_KEYWORD_SPLIT = re.compile(r"[\s\-_/,.()（）]+")
+
+#: 英文停用词：这些词在候选池里遍地都是，作为关键词毫无区分度
+_EN_KEYWORD_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "into",
+        "this",
+        "that",
+        "your",
+        "you",
+        "use",
+        "using",
+        "can",
+        "not",
+        "are",
+        "was",
+        "will",
+        "would",
+        "should",
+        "could",
+        "have",
+        "has",
+        "had",
+        "them",
+        "they",
+        "its",
+        "our",
+        "out",
+        "get",
+        "set",
+        "all",
+        "any",
+        "via",
+        "per",
+    }
+)
+
+
+def _contains_cjk(text: str) -> bool:
+    """是否含中日韩汉字（用 Unicode 区段判断，不引第三方库）。"""
+    return any("\u4e00" <= char <= "\u9fff" for char in str(text or ""))
 
 
 # 技能包同步状态取值（skill_package.sync_status / skill_package_version.sync_status）：

@@ -212,6 +212,23 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "fallback_tier": "1",
         "billable": True,       # 用户承担（2026-10-10 决策：搜索费用转嫁用户）
     },
+    {
+        # 图片生成（按张 × 像素分档）：价格与档位在模型池
+        # （model_type='image_generation'，resource_config.quantity_tiers）；
+        # 本行只承载 billable 开关。
+        #
+        # 2026-12-03 核查：此前**没有任何 image_generation 计费特性行**，而
+        # `feature_billable()` 缺行即返回 False —— 即使工具侧调了 charge_resource
+        # 也一律「系统承担」。也就是说图片生成从未真正收过费，用户看到的
+        # 「6 算力」只是同轮 LLM token 费用，与图片无关。
+        "feature_key": "image_generation",
+        "feature_name": "图片生成",
+        "feature_category": "generation",
+        "feature_description": "文生图/改图/拆图层（按张 × 单张像素分档计价；价格与档位配置在模型池）",
+        "model_type": "image_generation",
+        "fallback_tier": "2",
+        "billable": True,       # 用户主动发起且明确产出资产，按实际出图张数计费
+    },
     # ---- 2026-10-24 补登记：以下键在 DB 与运行时已存在，但不在内置清单 ----
     # 这些键由历史迁移/运维创建，`ensure_builtin_features` 不会自愈缺失行；
     # 补登记后，全新环境启动可自动补齐，管理端也能按统一分类展示。
@@ -376,10 +393,13 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_key": "memory_skill_emergence",
         "feature_name": "技能涌现",
         "feature_category": "memory",
-        "feature_description": "从重复任务中归纳可复用技能",
+        "feature_description": "从重复任务中归纳可复用技能（含检索指纹，升级时扣费）",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        # 2026-12-03 起计费：用户决策「直接在升级的时候扣用户的算力升级就完事了」。
+        # 一次升级 = 一次 LLM 调用（模板 + 指纹同批产出），扣费点见
+        # `skill_emergence._charge_skill_upgrade`。
+        "billable": True,
     },
     {
         "feature_key": "memory_write_conflict_resolution",

@@ -1,6 +1,7 @@
 import logging
 import time
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from injector import inject
@@ -212,6 +213,7 @@ class ToolCandidateCollector:
         candidates.extend(self._collect_user_memory_tools(account_id))
         candidates.extend(self._collect_external_data_tools(account_id))
         candidates.extend(self._collect_skill_tools(account_id))
+        candidates.extend(self._collect_emerged_skills(account_id))
         candidates.extend(self._collect_workflow_tools(account_id))
         # 统一补全工具身份与效果数据（单一入口，避免 9 个 _collect_* 各写一遍）：
         # tool_id 是治理策略/调用统计/淘汰/审批的唯一定位键；
@@ -664,12 +666,25 @@ class ToolCandidateCollector:
         if account_id is not None:
             from sqlalchemy import or_
 
-            filters.append(
-                or_(
-                    SkillPackage.owner_account_id.is_(None),
-                    SkillPackage.owner_account_id == account_id,
-                )
+            # 可见范围 = 平台公共 ∪ 本人私有 ∪ **分身公开的他人技能**
+            #
+            # 为什么有第三类（2026-12-03 用户决策）：
+            # > 「技能当然是跟着分身走的，不然分身就没有意义」
+            #
+            # 用户把自己的技能绑到分身并发布后，**使用该分身的人**应当能用这份技能；
+            # 否则分身只是一个换了 prompt 的空壳。技能的归属仍属原作者（用户端看不到
+            # "这是谁的技能"），但运行时可用。
+            shared_skill_ids = self._skill_ids_shared_by_published_apps(account_id)
+            visibility = or_(
+                SkillPackage.owner_account_id.is_(None),
+                SkillPackage.owner_account_id == account_id,
             )
+            if shared_skill_ids:
+                visibility = or_(
+                    visibility,
+                    SkillPackage.id.in_(shared_skill_ids),
+                )
+            filters.append(visibility)
         else:
             filters.append(SkillPackage.owner_account_id.is_(None))
         packages = self.session.query(SkillPackage).filter(*filters).all()
@@ -703,9 +718,12 @@ class ToolCandidateCollector:
                 "metadata": metadata,
                 "visibility": "system",
                 "enabled": True,
+                # 能力指纹（2026-12-03）：选择器据此判断「用户的说法该不该选它」。
+                # 空 dict = 尚未生成，选择器回退到 name/description 旧口径。
+                "fingerprint": getattr(package, "fingerprint", None) or {},
                 # 关键词快速匹配通道（方案A）：Skill 的关键词 = task_keywords + capabilities 的 key
                 "task_keywords": list(package.task_keywords or []) + [
-                    str(c) for c in (package.capabilities or []) if c
+                    str(c) for c in (package.capabilities or {}) if c
                 ],
                 # 技能分类（如「协作」「开发」「GitHub」）：能力域目录按它分组，
                 # 否则 150+ 技能会挤成一行「技能」，Agent 无法据此定位
@@ -714,7 +732,91 @@ class ToolCandidateCollector:
                 # 常落到沙箱或本机命令），scf = 可执行型（真在沙箱里跑实现）。
                 # 供选择器在**同能力**时让原生工具优先（提示词型技能会让"有原生工具却绕远路"）。
                 "executor_type": str(getattr(package, "executor_type", "") or ""),
+                # 工具包归属：NULL = 平台公共技能（全体可见）；
+                # 非空 = 用户私有（仅本人 + 其发布的分身可用）。
+                "owner_account_id": (
+                    str(package.owner_account_id)
+                    if getattr(package, "owner_account_id", None)
+                    else None
+                ),
             })
+        return result
+
+    def _collect_emerged_skills(self, account_id: UUID) -> list[dict[str, object]]:
+        """收集**该账号自己涌现**的技能作为候选（2026-12-03）。
+
+        设计依据（用户明确要求）：
+        > 「涌现和系统的 Skills 应该并列，一起交给 LLM 自己判断怎么用。
+        >  例如用户自己有一份 A-B-C 的涌现技能，系统也有一份 A-C-B-D，
+        >  Agent 实际应该按 A-B-C-D 做，补全用户缺少的 D，同时按用户的偏好做」
+
+        实现要点：
+        - **并列**：与 `_collect_skill_tools` 的 catalog 技能进同一张候选表，
+          不加优先级权重、不预排序——谁被选中由 LLM 看到两份手册后自行判断；
+        - **私有性**：只查该账号（Neo4j `user_id` 谓词由
+          `MemoryOwnerKey.neo4j_filter_condition` 保证），他人技能绝不出现；
+        - **失败静默**：Neo4j 不可用/无技能时返回空列表，不影响主链路。
+        """
+        if not account_id:
+            return []
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.service.memory.skill_emergence import SkillEmergence
+
+            owner_key = MemoryOwnerKey.for_user(account_id).to_key()
+            # 只取 ACTIVE（用户已验证过的流程）——EMERGING/CANDIDATE 还没被
+            # 真实使用验证，交给 LLM 当"方法论"会放大噪声。
+            skills = SkillEmergence().list_owner_skills(
+                owner_key, statuses=("active",), limit=20
+            )
+        except Exception:
+            logger.debug("涌现技能收集失败（跳过该通道）", exc_info=True)
+            return []
+
+        result: list[dict[str, object]] = []
+        for skill in skills:
+            fingerprint = dict(getattr(skill, "fingerprint", None) or {})
+            # 没有指纹的涌现技能尚未升级（老数据）：用名称+描述兜底，
+            # 仍参与并列召回，只是匹配精度低一档（与 catalog 老技能同口径）。
+            if not fingerprint and skill.description:
+                fingerprint = {"positioning": str(skill.description)[:200]}
+            metadata = normalize_tool_metadata(
+                {
+                    "tool_pool": "skill",
+                    "risk_level": RiskLevel.LOW.value,
+                    "permission_scope": "user",
+                    "cost_level": "low",
+                    "owner": "user_emerged",
+                    "enabled": True,
+                    # 涌现技能的执行步骤模板就是它的「手册」，选中后注入上下文
+                    "template": str(getattr(skill, "template", "") or ""),
+                    "source_signature": str(getattr(skill, "source_signature", "") or ""),
+                    "maturity": float(getattr(skill, "maturity", 0.0) or 0.0),
+                }
+            )
+            result.append(
+                {
+                    "id": build_tool_id(
+                        ToolSourceType.SKILL.value, str(skill.skill_id or "")
+                    ),
+                    "name": str(skill.name or ""),
+                    "description": str(skill.description or ""),
+                    # 与 catalog 技能同 source_type：选择器不需要区分来源，
+                    # 「并列」的语义在这里体现——同池、同权重。
+                    "source_type": ToolSourceType.SKILL.value,
+                    "provider_id": str(skill.skill_id or ""),
+                    "provider_name": str(skill.name or ""),
+                    "inputs": [],
+                    "metadata": metadata,
+                    "visibility": "user",
+                    "enabled": True,
+                    "fingerprint": fingerprint,
+                    "task_keywords": [],
+                    "category": "我的经验",
+                    "executor_type": "emerged",
+                    "owner_account_id": str(account_id),
+                }
+            )
         return result
 
     def _collect_workflow_tools(self, account_id: UUID) -> list[dict[str, object]]:
@@ -759,6 +861,59 @@ class ToolCandidateCollector:
                 ],
             })
         return result
+
+    def _skill_ids_shared_by_published_apps(self, account_id: UUID) -> list[str]:
+        """该账号可用分身所绑定的**他人私有技能** id 列表（2026-12-03）。
+
+        语义（用户明确决策）：
+        > 「技能当然是跟着分身走的，不然分身就没有意义」
+
+        分身（App）把自己的技能一起打包给别人用：
+        - 只算**已发布/可路由**的分身（草稿不对外）；
+        - 只统计 owner 非空且**不是本人**的技能（本人技能已由主谓词覆盖）；
+        - 分身的归属不要求是本人——**别人发布的公共分身**同样生效，
+          这正是"分身=能力打包"的含义。
+
+        失败一律返回空列表：可见性查询不应让整个候选收集失败。
+        """
+        try:
+            from internal.entity.app_entity import AppStatus
+            from internal.model import App, AppConfig
+
+            # 「可用分身」= 已发布（有 app_config + published）
+            app_query = self.session.query(App).filter(
+                App.app_config_id.isnot(None),
+                App.status == AppStatus.PUBLISHED.value,
+            )
+            skill_refs: list[str] = []
+            for app in app_query.all():
+                config = (
+                    self.session.query(AppConfig)
+                    .filter(AppConfig.id == app.app_config_id)
+                    .first()
+                )
+                if config is None:
+                    continue
+                for item in getattr(config, "skills", None) or []:
+                    skill_id = self._extract_skill_ref_id(item)
+                    if skill_id:
+                        skill_refs.append(skill_id)
+            return list(dict.fromkeys(skill_refs))
+        except Exception:
+            logger.debug("分身共享技能查询失败（按无共享处理）", exc_info=True)
+            return []
+
+    @staticmethod
+    def _extract_skill_ref_id(item: Any) -> str:
+        """从 app_config.skills 的一项里取出 skill id（兼容 dict / 裸字符串）。"""
+        if isinstance(item, dict):
+            for key in ("id", "skill_id", "source_key", "value"):
+                value = item.get(key)
+                if value is not None and str(value).strip():
+                    return str(value).strip()
+            return ""
+        text = str(item or "").strip()
+        return text
 
     @staticmethod
     def _is_skill_runnable(package) -> bool:

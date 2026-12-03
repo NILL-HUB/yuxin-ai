@@ -1410,8 +1410,17 @@ prompts:
         "template": "技能模板（参数化后的通用形式）",
         "parameters": [{{"name": "参数名", "type": "string|number|boolean", "description": "参数说明"}}],
         "required_capabilities": ["完成该技能所需的通用能力（如：读取 Excel、发送邮件；没有就空数组）"],
-        "required_tools": ["明确需要的平台工具名（不确定就空数组，不要编造）"]
+        "required_tools": ["明确需要的平台工具名（不确定就空数组，不要编造）"],
+        "fingerprint": {{
+          "positioning": "从用户视角一句话说清什么情况下该用它（不要出现工具名/API/CLI/SDK）",
+          "capabilities": ["6-8 条用户会怎么说这个需求的短语，**中英双语**，如「记一条笔记 / write a note」"],
+          "boundaries": ["2-3 条它做不了什么（用于排除误命中）"]
+        }}
       }}
+
+      **fingerprint 字段的意义**：让用户换个说法也能命中这个技能
+      （「记笔记」「存一下」「留个底」都是同一件事）。必须写**用户视角的白话**，
+      不要复述 template 里的技术步骤名。
 
       只返回 JSON，不要其他内容。
 
@@ -1986,3 +1995,50 @@ prompts:
       - 动作失败就说哪里卡住了、准备怎么绕，不写“非常抱歉”。
       - 只陈述事实，不编造没发生的结果。
       - 语气可以轻快，但别硬开玩笑。
+
+  - key: skill_fingerprint_generation
+    name: 技能能力指纹生成
+    description: 把技能手册翻译成用户视角的能力指纹（中英双语，供召回用）
+    content: |
+        你要为一个「能力」建立检索指纹。这个能力由一个技术手册描述，用户永远不会读到它——
+        用户只会用**自己的话**说出需求。你的任务是：把手册翻译成用户会怎么描述这件事。
+
+        ## 输出四部分
+
+        ### 1. positioning（一句话定位，20-40 字）
+        从**用户视角**说清「什么情况下该用它」。不要出现任何工具名/API 名/CLI 名。
+        反例：「通过 Notion API 与 ntn CLI 操作页面与数据库」
+        正例：「在 Notion 里记录想法、整理资料、管理知识页面」
+
+        ### 2. capabilities（6-8 条能力短语，**每条含中英双语**）
+        用户会怎么提这个需求？用口语，越接近真实说法越好。
+        必须覆盖**同义变体**（同一件事的不同说法）。
+        格式：`["记录笔记", "save notes"]` 这样一条中文一条英文交替，或每条写 `中文 / English`。
+        反例（技术语言，用户不会这么说）：「调用 create_page 接口」
+        正例：「记一条笔记 / write a note」「把这些整理成文档 / organize into a doc」
+
+        ### 3. boundaries（2-5 条，它**做不了**什么）
+        用于排除误命中。用户提出这些需求时不该选它。
+        正例：「发邮件」「管理团队成员的权限」「本地文件读写」
+        若手册没有明确边界，可留空数组。
+
+        ### 4. required_capabilities（0-6 条，需要哪些执行能力）
+        从手册里**真实提到**的 CLI 名、API 名、服务名推断（不要臆造）。
+        例如手册通篇讲 `ntn` 命令 → 写 `"cli:ntn"`；提到 Notion API endpoint → 写 `"mcp:notion"`。
+        纯方法论手册（讲流程/规划/思考方式，不依赖任何外部工具）→ 留空数组。
+
+        ## 硬约束
+        - capabilities 与 positioning **禁止**出现：API、CLI、HTTP、endpoint、token、SDK 等技术词；
+        - 不要编造手册里没有的能力；
+        - 中文用简体，表达自然（不要机翻腔）。
+
+        ## 输入
+
+        技能标识：{skill_name}
+        技能名称：{skill_label}
+        技术描述：{skill_description}
+
+        手册正文（可能截断）：
+        ---
+        {skill_manual}
+        ---

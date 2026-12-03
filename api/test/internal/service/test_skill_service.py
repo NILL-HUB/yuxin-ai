@@ -35,6 +35,8 @@ def _build_skill_package(package_id):
         tags=["代码"],
         capabilities={"code": True},
         executor_type="scf",
+        owner_account_id=None,  # 归属：None = 平台公共技能
+        fingerprint={"positioning": "代码分析", "capabilities": ["代码分析"], "required_capabilities": []},
         enabled=True,
         current_version=2,
         latest_source_version=2,
@@ -305,6 +307,8 @@ def test_sync_local_package_should_skip_remote_sync_for_prompt_only_packages():
         tags=["github"],
         capabilities={},
         executor_type="prompt",
+        owner_account_id=None,  # 归属：None = 平台公共技能
+        fingerprint={"positioning": "代码分析", "capabilities": ["代码分析"], "required_capabilities": []},
         tools=[],
         version=1,
         checksum="checksum",
@@ -385,6 +389,8 @@ def test_sync_local_package_should_short_circuit_when_already_skipped():
         tags=["github"],
         capabilities={},
         executor_type="prompt",
+        owner_account_id=None,  # 归属：None = 平台公共技能
+        fingerprint={"positioning": "代码分析", "capabilities": ["代码分析"], "required_capabilities": []},
         tools=[],
         version=1,
         checksum="checksum",
@@ -500,6 +506,8 @@ def test_sync_local_package_should_retry_when_status_is_not_configured():
         tags=["代码"],
         capabilities={},
         executor_type="scf",
+        owner_account_id=None,  # 归属：None = 平台公共技能
+        fingerprint={"positioning": "代码分析", "capabilities": ["代码分析"], "required_capabilities": []},
         tools=[{"name": "analyze_request"}],
         version=2,
         checksum="checksum",

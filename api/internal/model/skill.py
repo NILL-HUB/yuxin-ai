@@ -54,6 +54,13 @@ class SkillPackage(Base):
     tags = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     capabilities = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     task_keywords = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 任务关键词列表，用于 ToolSelector 关键词快速匹配
+    # 能力指纹（2026-12-03）：召回与判断用的**内部索引**，用户不可见。
+    # 形状见 `internal.core.skills.skill_catalog.SkillFingerprint`：
+    #   {positioning, capabilities[], boundaries[], required_capabilities[]}
+    # 为什么不能复用 capabilities 列：那一列是 "key→enabled" 的词面开关映射
+    # （见 skill_service._derive_local_task_keywords），语义完全不同。
+    # 为空 dict 表示"尚未生成指纹"——选择器此时回退到 name/description 旧口径。
+    fingerprint = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     executor_type = Column(String(64), nullable=False, server_default=text("'scf'::character varying"))
     # 归属：NULL = 平台技能（所有人可用）；非空 = 用户私有技能（仅本人可见/可绑定，
     # 他人只能通过引用该技能的已发布 App 间接使用）

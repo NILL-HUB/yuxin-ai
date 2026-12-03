@@ -3425,7 +3425,13 @@ class AssistantAgentService(BaseService):
             .first()
         )
         if package is None:
-            return []
+            # **涌现技能分支**（2026-12-03）：用户自己涌现出的技能不存在于
+            # `skill_package` 表（它在 Neo4j 图里），不能直接 return []——
+            # 否则「并列召回」选中的涌现技能永远装不进工具池，
+            # 用户看到"我的经验"被选中却什么也没发生。
+            return self._load_emerged_skill_tool(
+                skill_id=provider_id, account_id=account_id
+            )
         version = (
             self.db.session.query(SkillPackageVersion)
             .filter(
@@ -3479,6 +3485,74 @@ class AssistantAgentService(BaseService):
                 package_readme=getattr(package, "readme", "") or "",
                 fallback_description=getattr(package, "description", "") or "",
             ),
+        )
+        return [loader] if loader is not None else []
+
+    def _load_emerged_skill_tool(
+        self, *, skill_id: str, account_id: str = ""
+    ) -> list[BaseTool]:
+        """把「用户自己的涌现技能」装载为提示词加载器工具（2026-12-03）。
+
+        与 prompt-only catalog skill **同构**：产出的同样是一个 `FunctionCallAgent`
+        加载器，调用后把 `template`（用户验证过的 A→B→C 执行序列）注入本轮上下文。
+
+        为什么复用同一个 loader 构造函数而不是新造一套：
+        用户明确要求「涌现和系统的 Skills 并列」——并列意味着**同一种形态**，
+        Agent 拿到的两份东西必须长得一样，才能自行融合
+        （"系统是 A-C-B-D，用户是 A-B-C，我按 A-B-C-D 做"）。
+
+        私有性：只按 `account_id` 对应的主体查（Neo4j 谓词保证），
+        查不到/非本人一律返回空——他人涌现技能不可能被装载。
+        """
+        if not skill_id or not account_id:
+            return []
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.service.memory.skill_emergence import SkillEmergence
+
+            owner_key = MemoryOwnerKey.for_user(account_id).to_key()
+            skills = SkillEmergence().list_owner_skills(
+                owner_key, statuses=("active",), limit=50
+            )
+        except Exception:
+            logger.warning(
+                "涌现技能装载失败 skill_id=%s account=%s",
+                skill_id,
+                account_id,
+                exc_info=True,
+            )
+            return []
+
+        target = next(
+            (item for item in skills if str(item.skill_id or "") == str(skill_id)),
+            None,
+        )
+        if target is None:
+            # 不在本人的 ACTIVE 列表里：可能是他人技能或被降级，拒绝装载
+            logger.info(
+                "涌现技能不可用（非本人或未激活）skill_id=%s account=%s",
+                skill_id,
+                account_id,
+            )
+            return []
+
+        template = str(getattr(target, "template", "") or "").strip()
+        description = str(getattr(target, "description", "") or "").strip()
+        readme = template or description
+        if not readme:
+            logger.info("涌现技能无 template 也无 description，跳过 skill_id=%s", skill_id)
+            return []
+
+        from internal.core.skills import build_prompt_only_loader_tool
+
+        loader = build_prompt_only_loader_tool(
+            skill_id=str(target.skill_id or skill_id),
+            source_key=f"emerged-{str(target.skill_id or skill_id)[:8]}",
+            name=str(target.name or ""),
+            label=str(target.name or "我的经验"),
+            description=description or "用户在历史任务中验证过的执行流程",
+            category="我的经验",
+            readme=readme,
         )
         return [loader] if loader is not None else []
 
