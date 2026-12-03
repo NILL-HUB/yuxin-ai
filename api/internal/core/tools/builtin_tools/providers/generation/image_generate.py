@@ -133,7 +133,20 @@ def _resolve_model_and_call(
                 json=body,
                 timeout=180,
             )
-            response.raise_for_status()
+            # **4xx 必须留下响应体**：`raise_for_status()` 只保留一行 "HTTP 400"，
+            # 而各家供应商把真正原因放在 error.message 里（实测方舟会给出
+            # "image area must be at least 921600 pixels" /
+            #  "parameter xxx is not supported by the current model"）。
+            # 历史上正因为丢了响应体，线上只能看到"参数不被支持"而无法定位
+            # 到底是哪个参数（2026-12-03 真实案例）。
+            #
+            # 用 `getattr` 取状态码：测试替身可以只实现 json()/raise_for_status，
+            # 不必为了这一处断言补齐整个 Response 协议。
+            status_code = int(getattr(response, "status_code", 200) or 200)
+            if status_code >= 400:
+                raise FailException(
+                    f"HTTP {status_code}：{dialects.extract_error_message(response)}"
+                )
             payload = response.json()
 
             urls = dialects.parse_image_response(provider, payload)

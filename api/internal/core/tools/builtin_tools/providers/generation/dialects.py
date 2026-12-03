@@ -122,6 +122,58 @@ def supported_params(provider: str) -> dict[str, dict[str, Any]]:
     return dict(PROVIDER_PARAMS.get(str(provider or "").lower(), PROVIDER_PARAMS["openai"]))
 
 
+# ---------------------------------------------------------------------------
+# 方舟尺寸约束（实测得出的硬边界，见 _ark_safe_size 说明）
+
+#: 方舟对 `size` 的最小面积要求（像素）。实测 1024x768=786432 被拒、
+#: 1200x900=1080000 通过，说明边界高于 786432；按官方文案取 921600
+#: （=1280x720，恰好是常见 720p 面积）作为下限最稳妥。
+ARK_MIN_AREA = 921600
+
+
+def _ark_safe_size(size: str) -> str:
+    """把尺寸收敛到方舟**能接受**的范围；无法判定时原样返回（交给服务端校验）。
+
+    为什么需要：方舟对 `size` 有两个硬约束，违反即 **400 且不进入生成**
+    （所以失败耗时只有 0.1~0.2 秒，看起来像"没发出去"）：
+
+    1. ``image area must be at least 921600 pixels``；
+    2. 宽高比不能过极端（官方 1:4 ~ 4:1）。
+
+    历史事故（2026-12-03）：模型按"海报"语义随手给了 ``1024x768``，
+    面积不足直接 400，而响应体被丢弃，线上只看到"参数不被支持"。
+
+    策略：**只修明显违规的面积**，按原宽高比等比放大到下限之上（保持构图意图），
+    而不是硬塞一个标准尺寸——用户/模型选的 4:3、16:9 应该被尊重。
+    解析失败（非 ``WxH`` 形式，如 ``2K``）原样返回，交由服务端判断。
+    """
+    text = str(size or "").strip().lower()
+    if not text or "x" not in text:
+        return size
+
+    try:
+        width_text, height_text = text.split("x", 1)
+        width = int(float(width_text.strip()))
+        height = int(float(height_text.strip()))
+    except (TypeError, ValueError):
+        return size
+    if width <= 0 or height <= 0:
+        return size
+
+    area = width * height
+    if area >= ARK_MIN_AREA:
+        return size
+
+    # 等比放大到刚好满足面积下限（向上取整，再补到 8 的倍数——多为扩散模型的
+    # 常见对齐要求，避免出现奇数尺寸被再次拒绝）。
+    scale = (ARK_MIN_AREA / float(area)) ** 0.5
+    scaled_w = int(width * scale + 0.999)
+    scaled_h = int(height * scale + 0.999)
+    scaled_w = ((scaled_w + 7) // 8) * 8
+    scaled_h = ((scaled_h + 7) // 8) * 8
+    return f"{scaled_w}x{scaled_h}"
+
+
 def _pick(params: Mapping[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
     """从参数字典里挑出非空值（``None`` / 空串视为未传）。"""
     out: dict[str, Any] = {}
@@ -173,7 +225,7 @@ def build_image_request(
     elif prov == "ark":
         # 火山方舟: size / response_format / watermark / seed
         if size:
-            body["size"] = size
+            body["size"] = _ark_safe_size(size)
         body.setdefault("response_format", "url")
         body.update({k: v for k, v in extras.items() if k != "response_format"})
         if "response_format" in extras:
@@ -278,6 +330,58 @@ def expected_response_shape(provider: str) -> str:
         "ark": '{"data": [{"url": "..."}]}',
         "openai": '{"data": [{"url": "..."}]}',
     }.get(prov, '{"data": [{"url": "..."}]}')
+
+
+def extract_error_message(response: Any, *, limit: int = 400) -> str:
+    """从失败响应里提取**可归因**的错误信息（单一权威，勿在各工具里各写一套）。
+
+    为什么需要：`requests.raise_for_status()` 抛出的异常只有 "400 Client Error"，
+    真正原因在响应体里——各家结构还不一样：
+
+    - OpenAI / 方舟（ark）：``{"error": {"message": ..., "param": ...}}``
+    - SiliconFlow：``{"code": ..., "message": ...}`` 或 ``{"error": "..."}``
+    - 部分网关直接返回纯文本 / HTML
+
+    历史事故（2026-12-03）：图片生成 400 只记了 "HTTP 400"，线上看到的提示是
+    「本次请求的参数不被支持」，但没人知道是哪个参数——实际是方舟的
+    "image area must be at least 921600 pixels"。响应体一丢，排障只能靠猜。
+
+    Args:
+        response: ``requests.Response``（或任何有 ``text`` / ``json()`` 的对象）
+        limit: 返回文本上限，避免整段 HTML 进日志
+
+    Returns:
+        一行可读错误信息；无法解析时回退为响应正文片段（去换行）。
+    """
+    status = getattr(response, "status_code", "")
+    text = str(getattr(response, "text", "") or "")
+
+    parsed: Any = None
+    try:
+        parsed = response.json()
+    except Exception:  # noqa: BLE001 - 非 JSON 响应走文本兜底
+        parsed = None
+
+    message = ""
+    if isinstance(parsed, Mapping):
+        error = parsed.get("error")
+        if isinstance(error, Mapping):
+            message = str(error.get("message") or error.get("msg") or "")
+            param = str(error.get("param") or error.get("code") or "")
+            if param and message:
+                message = f"{message}（param={param}）"
+            elif param and not message:
+                message = f"param={param}"
+        elif isinstance(error, str):
+            message = error
+        if not message:
+            message = str(parsed.get("message") or parsed.get("msg") or "")
+
+    if not message:
+        # 非 JSON / 无标准字段：用正文，压缩空白便于单行日志
+        message = " ".join(text.split())[:limit]
+
+    return message or f"HTTP {status}（响应体为空）"
 
 
 # ---------------------------------------------------------------------------

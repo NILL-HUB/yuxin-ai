@@ -161,3 +161,90 @@ class TestExpectedShape:
         for prov in dialects.PROVIDERS:
             shape = dialects.expected_response_shape(prov)
             assert shape.startswith("{"), f"{prov} 的期望结构提示不能为空"
+
+
+class TestArkSizeGuard:
+    """方舟 `size` 面积下限兜底（2026-12-03：1024x768 被 400 拒绝的真实案例）。"""
+
+    def test_rejects_area_below_threshold_is_scaled_up(self):
+        # 1024x768 = 786432 < 921600 → 等比放大
+        out = dialects.build_image_request(
+            provider="ark", model="m", prompt="p", size="1024x768"
+        )["size"]
+        w, h = (int(v) for v in out.split("x"))
+        assert w * h >= dialects.ARK_MIN_AREA, f"放大后仍不足：{out}"
+        # 保持原 4:3 构图（允许 8 对齐带来的微小偏差）
+        assert abs(w / h - 1024 / 768) < 0.05, f"宽高比被破坏：{out}"
+
+    def test_compliant_area_passes_through_unchanged(self):
+        for size in ("1024x1024", "2048x2048", "1200x900", "1280x720"):
+            assert (
+                dialects.build_image_request(
+                    provider="ark", model="m", prompt="p", size=size
+                )["size"]
+                == size
+            ), size
+
+    def test_non_wxh_input_is_returned_as_is(self):
+        # 2K / 空 等无法解析的形式交给服务端判断，不在本地臆断
+        assert dialects._ark_safe_size("2K") == "2K"
+        assert dialects._ark_safe_size("") == ""
+        assert dialects._ark_safe_size("auto") == "auto"
+
+    def test_other_providers_untouched(self):
+        # 只对方舟生效：OpenAI 标准方言不改写尺寸
+        assert (
+            dialects.build_image_request(
+                provider="openai", model="m", prompt="p", size="512x512"
+            )["size"]
+            == "512x512"
+        )
+
+
+class TestExtractErrorMessage:
+    """失败响应体的可归因提取（此前只记 "HTTP 400"，排障无门）。"""
+
+    class _Resp:
+        def __init__(self, status_code, text, payload=None):
+            self.status_code = status_code
+            self.text = text
+            self._payload = payload
+
+        def json(self):
+            if self._payload is None:
+                raise ValueError("not json")
+            return self._payload
+
+    def test_ark_error_message_with_param(self):
+        resp = self._Resp(
+            400,
+            "",
+            {
+                "error": {
+                    "code": "InvalidParameter",
+                    "message": "image area must be at least 921600 pixels",
+                    "param": "size",
+                }
+            },
+        )
+        msg = dialects.extract_error_message(resp)
+        assert "921600" in msg
+        assert "param=size" in msg
+
+    def test_openai_style_error_string(self):
+        resp = self._Resp(401, "", {"error": "invalid api key"})
+        assert dialects.extract_error_message(resp) == "invalid api key"
+
+    def test_top_level_message(self):
+        resp = self._Resp(429, "", {"message": "rate limited"})
+        assert "rate limited" in dialects.extract_error_message(resp)
+
+    def test_non_json_falls_back_to_compacted_text(self):
+        resp = self._Resp(502, "<html>\n  <body>Bad Gateway</body>\n</html>")
+        msg = dialects.extract_error_message(resp)
+        assert "Bad Gateway" in msg
+        assert "\n" not in msg, "多行文本必须压成单行，避免污染日志"
+
+    def test_empty_body_is_still_actionable(self):
+        resp = self._Resp(400, "")
+        assert "400" in dialects.extract_error_message(resp)
