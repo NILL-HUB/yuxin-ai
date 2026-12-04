@@ -4,7 +4,18 @@
 > 测试窗口：2026-12-04 04:34 → 2026-12-05 09:00（本地时间，实测）
 > 被测账号：`NILL`；被测链路：`POST /api/assistant-agent/chat/background` → Celery `run_assistant_agent_chat`
 
-## 0. 复现方式（工具在 `tmp/ab_test/`，不入库）
+## 0. 复现方式
+
+**正式工具已入库**：`api/scripts/e2e_ab_quality.py`（内置 8 个核心场景，支持外部场景库）。
+```bash
+AB_USER=<账号> AB_PASS=<密码> AB_REVIEW_MODEL_ID=<模型池id> \
+  python api/scripts/e2e_ab_quality.py --only qrcode          # 跑指定场景
+AB_USER=... python api/scripts/e2e_ab_quality.py --query "你好" --no-review   # 只跑驱动
+```
+它的文件头写清了四个必须遵守的约束（token 复用、评审必须看到产物、评审自身会误判、
+失败样本不算 0 分），以及这些约束各自的实测来源。
+
+长时间多轮压测的辅助工具在 `tmp/ab_test/`（不入库）：
 
 | 文件 | 作用 |
 |---|---|
@@ -12,11 +23,13 @@
 | `reviewer.py` | 评审代理：把「请求/回答/轨迹/产物/终态」拼成结构化材料，交异构模型按 rubric 输出 JSON（六维分 + 可复核缺陷） |
 | `orchestrator.py` | 编排：按截止时间跑多轮，受控并发；`PAUSE` 文件暂停；轮次续跑；`risky` 场景限流；`issues.jsonl` 逐条缺陷流水 |
 | `safe_restart.py` | 安全重启：暂停编排 → 等 `running_task_count` **连续两次为 0** → 重启容器 → 恢复（查询失败不当空闲，避免打断在途 run） |
+| `watchdog.py` | 无人值守巡检：每 10 分钟查容器/API/Redis 内存/算力/编排器心跳，超限告警并清理异常大的事件键 |
 | `scenarios.json` | 38 个场景，覆盖基础对话/澄清/记忆/待办/定时/记账/文件/知识库/搜索/图片/翻译/时间/天气/本机/多轮/安全边界/口语化等 |
 
 ```bash
 python tmp/ab_test/orchestrator.py --until "2026-12-05 09:00" --workers 2
 python tmp/ab_test/safe_restart.py llmops-celery   # 改了后端代码后用它重启
+python tmp/ab_test/watchdog.py --interval 600 --until "2026-12-05 09:00"
 ```
 
 ## 1. 方法论
@@ -91,6 +104,21 @@ python tmp/ab_test/safe_restart.py llmops-celery   # 改了后端代码后用它
 | 建库请求「没真的创建」 | **正确行为**。同名知识库已存在，助手识别并建议复用（重复创建同名反而是问题） |
 | 多轮第 3 轮「没交付 Excel」 | **评审用错期望**。导出是第 4 轮的要求；第 3 轮用户只说「改单价」 |
 | 账本累计 326 与工具返回 276 不一致 | **回答是对的**。`list` 返回改前总和 276，`update` 后真实账本 38+38+250=**326**；轨迹里的值是时序中间态 |
+
+## 3.5 测试自身产生的噪声（以及如何排除）
+
+这套测试有个容易踩的坑：**维护动作本身会污染样本**。已识别四类，并都在脚本里做了拦截，
+但在早期轮次的数据里仍会看到残留，阅读逐轮 JSON 时需注意：
+
+| 噪声类型 | 成因 | 表现 | 处置 |
+|---|---|---|---|
+| `auth_failed` | 账号会话**同类型客户端互斥**：另起进程登录会把编排器的 token 顶掉 | 提交/轮询 401，回答全空 | token 落盘复用；401 时自动重登；`auth_failed` 直接跳过该场景剩余轮次（**否则多轮场景会得到「用户只说一句、助手合理追问」的假低分 3 分**） |
+| `poll_timeout` | 维护时重启 Celery 把在途 run 打断 | run 停在 `running`、无 answer | 标 `interrupted` 不送评审；产品侧由 Beat 每 10 分钟收口 |
+| `run_missing` | run 已被清理，轮询拿不到状态 | 一路空转到超时 | 连续 3 次无状态即判定丢失，归入链路失败 |
+| 503 提交失败 | Redis 内存压力（事件日志膨胀）→ 容器重启 | HTTP 503 | 见 §2 第 15 项修复；巡检在 >400MB 时自动清理异常大的事件键 |
+
+**第 3 轮数据需谨慎**：本轮期间为加载修复重启了多次编排器，同轮次号被覆盖过，
+逐场景样本仍可用（每个 run 独立落盘），但该轮的「整轮均分」不宜作为趋势点。
 
 ## 4. 观察项（未修，需产品决策或更大改动）
 
