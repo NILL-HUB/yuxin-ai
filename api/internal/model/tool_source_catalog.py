@@ -2,7 +2,7 @@
 
 与「已安装实例」严格分离：
 - 本表 = 「知道有这个工具」，来自外部 registry 或人工登记；
-- `mcp_provider` / `skill_package` / `cli_provider` = 「已安装且校验过」。
+- `mcp_provider` / `skill_package` = 「已安装且校验过」。
 
 安装是审批后的独立动作，目录层永远不下载代码、不连接第三方服务、不保存凭证。
 """
@@ -70,7 +70,7 @@ class ToolSourceCatalog(Base):
     license_note = Column(Text, nullable=False, server_default=text("''"))
     # discovered / approved / installed / rejected / stale
     status = Column(String(32), nullable=False, server_default=text("'discovered'::character varying"))
-    # 安装后回填的实例标识（mcp_provider.id / skill_package.id / cli_provider.id）
+    # 安装后回填的实例标识（mcp_provider.id / skill_package.id）
     installed_provider_id = Column(String(128), nullable=True)
     fetched_at = Column(DateTime, nullable=False, default=_utcnow_naive)
     last_seen_at = Column(DateTime, nullable=False, default=_utcnow_naive)

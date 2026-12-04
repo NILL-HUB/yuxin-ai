@@ -402,12 +402,6 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['mcp:read'] },
             },
             {
-              path: 'cli',
-              name: 'admin-cli',
-              component: () => import('@/admin/views/AdminCliView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['cli:read'] },
-            },
-            {
               path: 'skills',
               name: 'admin-skills',
               component: () => import('@/admin/views/AdminSkillsView.vue'),

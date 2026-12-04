@@ -847,7 +847,6 @@ def _admin_route_permission(method: str, path: str) -> str | None:
         ("workflows",): ("workflow", "workflow:read", "workflow:create", "workflow:update", "workflow:delete"),
         ("skills",): ("skill", "skill:read", "skill:create", "skill:update", "skill:delete"),
         ("mcp",): ("mcp", "mcp:read", "mcp:create", "mcp:update", "mcp:delete"),
-        ("cli",): ("cli", "cli:read", "cli:create", "cli:update", "cli:delete"),
         ("api-tools",): ("tool", "tool:read", "tool:create", "tool:update", "tool:delete"),
         ("tools",): ("tool", "tool:read", "tool:create", "tool:update", "tool:delete"),
     }

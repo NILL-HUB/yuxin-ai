@@ -55,7 +55,6 @@ RESOURCE_LABELS: dict[str, str] = {
     "workflow": "工作流",
     "workflow_version": "工作流版本",
     "app": "应用",
-    "cli": "CLI",
     "model_pool": "模型池",
     "prompt": "提示词",
     "system_prompt": "系统提示词",

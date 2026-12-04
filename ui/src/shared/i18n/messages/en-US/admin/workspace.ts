@@ -99,8 +99,6 @@ export default {
     toolsHint: 'Maintain custom API tools and credentials',
     mcp: 'MCP',
     mcpHint: 'Connect MCP servers and control admin-agent access',
-    cli: 'CLI',
-    cliHint: 'Register command-line tool sources',
     skills: 'Skills',
     skillsHint: 'Maintain skill packages and sync status',
     knowledge: 'System knowledge',

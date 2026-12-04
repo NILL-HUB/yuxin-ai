@@ -16,7 +16,7 @@ from internal.service.audit_labels import (
 
 RESOURCE_SNAPSHOT = [
     "admin_user", "agent_draft", "agent_proposal", "app", "audit", "billing_config",
-    "builtin_tool", "cli", "customer_user", "distribution_relation", "failed_run",
+    "builtin_tool", "customer_user", "distribution_relation", "failed_run",
     "mcp", "memory", "payment_provider_config", "plan", "purchase_order",
     "return_request", "role", "routing_log", "schedule_task", "skill", "storage_file",
     "system_knowledge", "tool", "tool_acquisition_proposal", "tool_governance_policy",

@@ -1010,7 +1010,7 @@ class AppConfigService(BaseService):
             if transport in {"http", "sse", "streamable_http", "streamable-http"}:
                 if not url:
                     continue
-            elif transport in {"stdio", "cli"}:
+            elif transport == "stdio":
                 if not command:
                     continue
             else:

@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 RISK_LEVELS = list(RISK_LEVEL_VALUES)
-SOURCE_TYPES = ["api_tool", "mcp", "skill", "cli", "builtin", "knowledge", "workflow", "agent_binding"]
+SOURCE_TYPES = ["api_tool", "mcp", "skill", "builtin", "knowledge", "workflow", "agent_binding"]
 EXECUTION_MODES = ["inline", "worker"]
 TIMEOUT_KINDS = ["timed", "none"]
 TIMEOUT_MS_MIN = 100

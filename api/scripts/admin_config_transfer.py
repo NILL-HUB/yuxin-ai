@@ -16,7 +16,6 @@
 - ``tool_governance_policy`` / ``sub_pool_definition``（工具治理与子池）
 - ``prompt_template`` 中 ``source='custom'`` 的记录（catalog 由 YAML 启动同步写入，
   搬过去也会被覆盖，所以只搬管理员改过的）
-- ``cli_provider``（管理员注册的 CLI 工具来源）
 
 不搬（环境专用，覆盖会破坏目标环境——每一条都有过真实教训）：
 - ``desktop_client_config``：下载直链与更新源必须指向**该环境自己的域名**。
@@ -48,7 +47,6 @@ TABLES_IN_ORDER = (
     "sandbox_config",
     "tool_governance_policy",
     "sub_pool_definition",
-    "cli_provider",
 )
 
 # global_control_config 里**不能搬**的 section（环境专用）

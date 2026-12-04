@@ -2,7 +2,7 @@
 
 链路：缺工具信号（request_more_tools 未命中 / capability_gap 归因 / 工具失败）
 → 按能力描述聚合 → 达阈值生成 `ToolAcquisitionProposal` → 分级审批
-→ 安装为 mcp_provider/skill_package/cli_provider → 观察期 → 转正或回滚。
+→ 安装为 mcp_provider/skill_package → 观察期 → 转正或回滚。
 
 防重按用户要求**不设每日配额**：关键词精确防重 + 语义向量防重，命中即拒绝
 （`ToolAcquisitionService.create_proposal` 内实现）。

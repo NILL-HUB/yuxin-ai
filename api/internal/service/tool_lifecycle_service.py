@@ -21,8 +21,6 @@ from internal.lib.tool_identity import make_tool_id
 from internal.model import (
     AuditLog,
     BuiltinTool,
-    CliProvider,
-    CliTool,
     McpProvider,
     McpTool,
     SkillPackage,
@@ -337,42 +335,6 @@ class ToolLifecycleService:
                 dry_run=dry_run,
             )
             return "retired"
-
-        if source_type == "cli":
-            provider_id, _, tool_name = entity_id.partition(":")
-            provider = (
-                self.session.query(CliProvider)
-                .filter(CliProvider.id == _uuid_or_none(provider_id))
-                .first()
-            )
-            if provider is None:
-                return "not_found"
-            if provider.account_id is not None:
-                return "user_owned_skip"
-            row = (
-                self.session.query(CliTool)
-                .filter(CliTool.provider_id == provider.id, CliTool.name == tool_name)
-                .first()
-            )
-            if row is None:
-                return "not_found"
-            if not row.enabled:
-                return "already_disabled"
-            if not dry_run:
-                row.enabled = False
-            self._audit(
-                action="tool_lifecycle.retired",
-                tool_id=tool_id,
-                before_data={"enabled": True},
-                after_data={"enabled": False, "reason": f"{idle_days}d_no_call"},
-                dry_run=dry_run,
-            )
-            return "retired"
-
-        # api_tool / workflow / knowledge 属于用户配置的资源，不自动下架
-        return f"source_type_not_auto_retired:{source_type}"
-
-    # ------------------------------------------------------------------ 记录查询
 
     def list_records(
         self,

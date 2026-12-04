@@ -527,7 +527,6 @@ export default  {
         descriptionRequired: '请填写 MCP 描述',
         urlRequired: '请填写 MCP 地址',
         commandRequired: '请填写 MCP 命令',
-        toolSchemaRequired: 'cli 模式下必须声明至少一个工具',
         timeoutPlaceholder: '超时秒数',
         urlPlaceholder: 'MCP 地址（HTTP / SSE）',
         commandPlaceholder: 'stdio 命令（可选）',

@@ -47,7 +47,6 @@ from .user_tool_grant import UserToolGrant
 from .agent_evolution_state import AgentEvolutionState
 from .workflow_component_call import WorkflowComponentCall
 from .user_goal import UserGoal
-from .cli import CliProvider, CliTool
 from .mcp import McpProvider, McpTool
 from .skill import SkillPackage, SkillPackageVersion
 from .admin import AdminUser, AdminSession, Role, Permission, AdminUserRole, RolePermission, AuditLog
@@ -114,7 +113,6 @@ __all__ = [
     "Workflow", "WorkflowResult", "WorkflowVersion", "WorkflowRun", "WorkflowNodeExecution",
     "WechatConfig", "WechatEndUser", "WechatMessage",
     "Tag", "AppTag", "WorkflowTag",
-    "CliProvider", "CliTool",
     "McpProvider", "McpTool",
     "SkillPackage", "SkillPackageVersion",
     "AdminUser", "AdminSession", "Role", "Permission", "AdminUserRole", "RolePermission", "AuditLog",

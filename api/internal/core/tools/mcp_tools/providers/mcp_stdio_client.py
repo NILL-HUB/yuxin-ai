@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import shlex
@@ -21,8 +20,6 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 DEFAULT_MCP_STDIO_TIMEOUT_SECONDS = 30
-SUPPORTED_STDIO_PROTOCOLS = {"mcp", "raw"}
-DEFAULT_STDIO_PROTOCOL = "mcp"
 
 
 def _normalize_text(value: Any) -> str:
@@ -37,8 +34,6 @@ class McpStdioClient:
 
         返回 [{name, description, inputSchema, ...}] 工具定义列表。
         """
-        if self._resolve_protocol(binding) == "raw":
-            return self._list_declared_tools(binding)
         return self._run_async(self._list_tools_async(binding))
 
     def call_tool_sync(
@@ -51,22 +46,7 @@ class McpStdioClient:
 
         返回 dict 形式的 CallToolResult：{"content": [...], "isError": bool, ...}
         """
-        if self._resolve_protocol(binding) == "raw":
-            return self._call_raw_command(binding, tool_name, arguments)
         return self._run_async(self._call_tool_async(binding, tool_name, arguments))
-
-    def render_raw_args(
-        self, binding: dict[str, Any], arguments: dict[str, Any]
-    ) -> list[str]:
-        """公开入口：按 args 模板渲染最终参数。
-
-        供 admin「试运行」展示真正会执行的命令，避免展示与执行两套规则。
-        """
-        return self._render_raw_args(binding, arguments)
-
-    # ------------------------------------------------------------------ #
-    # 内部实现
-    # ------------------------------------------------------------------ #
 
     def _run_async(self, coro):
         """在同步上下文里运行协程；兼容已有事件循环场景（fallback 到线程）。"""
@@ -132,212 +112,6 @@ class McpStdioClient:
                 return tokens[0], tokens[1:]
         return command, []
 
-    def _resolve_protocol(self, binding: dict[str, Any]) -> str:
-        protocol = str(binding.get("protocol") or DEFAULT_STDIO_PROTOCOL).strip().lower()
-        return protocol if protocol in SUPPORTED_STDIO_PROTOCOLS else DEFAULT_STDIO_PROTOCOL
-
-    def _declared_tool_schema(self, binding: dict[str, Any]) -> dict[str, Any]:
-        schema = binding.get("tool_schema") or {}
-        return schema if isinstance(schema, dict) else {}
-
-    def _list_declared_tools(self, binding: dict[str, Any]) -> list[dict[str, Any]]:
-        """raw 模式下工具由 admin 显式声明，不做任何进程探测。"""
-        tools: list[dict[str, Any]] = []
-        for tool_name, definition in self._declared_tool_schema(binding).items():
-            if not isinstance(definition, dict):
-                continue
-            tools.append(
-                {
-                    "name": str(tool_name),
-                    "description": str(definition.get("description") or ""),
-                    "inputSchema": definition.get("parameters") or {"type": "object", "properties": {}},
-                }
-            )
-        return tools
-
-    def _render_raw_args(self, binding: dict[str, Any], arguments: dict[str, Any]) -> list[str]:
-        """把 args 模板里的 {占位符} 用调用参数替换。
-
-        参数值统一按 **JSON** 序列化（非标量传 `'["a","b"]'` 而非 Python repr
-        `['a', 'b']`），CLI 侧可直接 json.loads 解析；字符串不加多余引号。
-        按 key 长度**倒序**替换，避免一个占位符名是另一个的前缀时被提前吃掉
-        （如 `{text}` 与 `{text_long}`）。
-
-        缺失占位符的处理（v2，修复静默传字面量 `{name}` 给 CLI）：
-        - 占位符名取 manifest（tool_schema）里声明的参数名，避免把 CLI 自身
-          的花括号字面量（如 `print({'a': 1})`）误判为占位符；
-        - **整 token 即 `{name}`** 且未提供：连同其前一个 token（通常是
-          `--flag`）一起丢弃，让 CLI 走自身默认值——适配可选参数；
-        - **内联出现**（token 里还含其它字符）且未提供：无法安全丢弃，
-          抛 ValueError 由调用方转成结构化错误，绝不静默传字面量。
-        """
-        raw_args = binding.get("args") or []
-        if not isinstance(raw_args, list):
-            return []
-
-        def _render_value(value: Any) -> str:
-            if value is None:
-                return ""
-            if isinstance(value, str):
-                return value
-            return json.dumps(value, ensure_ascii=False)
-
-        declared = self._declared_parameter_names(binding)
-        provided = {str(key): _render_value(value) for key, value in (arguments or {}).items()}
-        placeholders = sorted(provided.items(), key=lambda item: len(item[0]), reverse=True)
-
-        def _placeholder_names(token: str) -> list[str]:
-            names: list[str] = []
-            for name in declared:
-                if "{" + name + "}" in token:
-                    names.append(name)
-            return sorted(names, key=len, reverse=True)
-
-        rendered: list[str] = []
-        for token in raw_args:
-            text = str(token)
-            names = _placeholder_names(text)
-            if not names:
-                rendered.append(text)
-                continue
-
-            missing = [name for name in names if name not in provided]
-            stripped = text.strip()
-            is_exact = len(names) == 1 and stripped == "{" + names[0] + "}"
-            if missing:
-                if is_exact:
-                    # 可选参数未提供：丢弃该 token 及其前置 flag
-                    if rendered and rendered[-1].startswith("-"):
-                        rendered.pop()
-                    continue
-                raise ValueError(
-                    f"CLI 参数缺失：{', '.join('{' + name + '}' for name in missing)} 未提供，"
-                    "且位于命令内联位置无法自动省略"
-                )
-
-            for name, replacement in placeholders:
-                text = text.replace("{" + name + "}", replacement)
-            rendered.append(text)
-        return rendered
-
-    def _declared_parameter_names(self, binding: dict[str, Any]) -> list[str]:
-        """收集 tool_schema 中所有工具声明的参数名（去重，供占位符识别）。"""
-        names: set[str] = set()
-        for definition in self._declared_tool_schema(binding).values():
-            if not isinstance(definition, dict):
-                continue
-            parameters = definition.get("parameters")
-            if not isinstance(parameters, dict):
-                continue
-            properties = parameters.get("properties")
-            if isinstance(properties, dict):
-                names.update(str(key) for key in properties.keys())
-        return sorted(names, key=len, reverse=True)
-
-    def _call_raw_command(
-        self,
-        binding: dict[str, Any],
-        tool_name: str,
-        arguments: dict[str, Any],
-    ) -> dict[str, Any]:
-        if tool_name not in self._declared_tool_schema(binding):
-            return {
-                "isError": True,
-                "content": [{"type": "text", "text": f"CLI 工具未声明: {tool_name}"}],
-            }
-        from internal.lib.process_runner import CommandTimeout, run_command
-
-        # 参数构建放进 try：缺 command（ValueError）或 env 非空明文（decrypt_env
-        # 抛 ValueError）也要返回结构化错误，而不是冒泡到工厂的通用兜底文案。
-        try:
-            command, args, env, timeout = self._build_stdio_params(
-                {**binding, "args": self._render_raw_args(binding, arguments)}
-            )
-            executable, extra_args = self._split_command(command, args)
-        except Exception as exc:  # noqa: BLE001
-            return {
-                "isError": True,
-                "content": [{"type": "text", "text": f"CLI 参数构建失败: {exc}"}],
-            }
-        try:
-            completed = run_command(
-                [executable, *extra_args],
-                env=env,
-                timeout=timeout,
-            )
-        except CommandTimeout:
-            return {
-                "isError": True,
-                "content": [{"type": "text", "text": f"CLI 执行超时（{timeout}s）: {tool_name}"}],
-            }
-        except Exception as exc:  # noqa: BLE001
-            return {
-                "isError": True,
-                "content": [{"type": "text", "text": f"CLI 执行失败: {exc}"}],
-            }
-        output = completed.stdout or ""
-        if completed.returncode != 0:
-            detail = (completed.stderr or "").strip() or output.strip() or f"exit={completed.returncode}"
-            return {"isError": True, "content": [{"type": "text", "text": detail}]}
-        return {"isError": False, "content": [{"type": "text", "text": output}]}
-
-    async def _list_tools_async(self, binding: dict[str, Any]) -> list[dict[str, Any]]:
-        from mcp import ClientSession, StdioServerParameters
-        from mcp.client.stdio import stdio_client
-
-        command, args, env, timeout = self._build_stdio_params(binding)
-        executable, extra_args = self._split_command(command, args)
-        server_params = StdioServerParameters(
-            command=executable,
-            args=extra_args,
-            env=env,
-        )
-
-        try:
-            async with stdio_client(server_params) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream) as session:
-                    await asyncio.wait_for(session.initialize(), timeout=timeout)
-                    result = await asyncio.wait_for(session.list_tools(), timeout=timeout)
-                    return [self._tool_to_dict(tool) for tool in (result.tools or [])]
-        except asyncio.TimeoutError as exc:
-            raise TimeoutError(f"MCP stdio list_tools 超时（{timeout}s）") from exc
-        except Exception:
-            logger.exception("MCP stdio list_tools 调用失败")
-            raise
-
-    async def _call_tool_async(
-        self,
-        binding: dict[str, Any],
-        tool_name: str,
-        arguments: dict[str, Any],
-    ) -> dict[str, Any]:
-        from mcp import ClientSession, StdioServerParameters
-        from mcp.client.stdio import stdio_client
-
-        command, args, env, timeout = self._build_stdio_params(binding)
-        executable, extra_args = self._split_command(command, args)
-        server_params = StdioServerParameters(
-            command=executable,
-            args=extra_args,
-            env=env,
-        )
-
-        try:
-            async with stdio_client(server_params) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream) as session:
-                    await asyncio.wait_for(session.initialize(), timeout=timeout)
-                    result = await asyncio.wait_for(
-                        session.call_tool(tool_name, arguments=arguments or {}),
-                        timeout=timeout,
-                    )
-                    return self._call_result_to_dict(result)
-        except asyncio.TimeoutError as exc:
-            raise TimeoutError(f"MCP stdio call_tool 超时（{timeout}s）") from exc
-        except Exception:
-            logger.exception("MCP stdio call_tool 调用失败")
-            raise
-
-    @staticmethod
     def _tool_to_dict(tool: Any) -> dict[str, Any]:
         """将 mcp SDK 的 Tool 对象转为 dict（与 HTTP 通道的 tools/list 输出对齐）。"""
         if isinstance(tool, dict):

@@ -10,7 +10,6 @@ import recycleBin from './recycleBin'
 import storage from './storage'
 import sandbox from './sandbox'
 import mcpAdmin from './mcpAdmin'
-import adminCli from './adminCli'
 import skillsAdmin from './skillsAdmin'
 import toolsAdmin from './toolsAdmin'
 import routingQuality from './routingQuality'
@@ -62,7 +61,6 @@ export default {
   storage,
   sandbox,
   mcpAdmin,
-  adminCli,
   skillsAdmin,
   toolsAdmin,
   routingQuality,

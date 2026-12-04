@@ -130,7 +130,6 @@ from .orchestration_feature_flag_service import OrchestrationFeatureFlagService
 from .result_synthesizer_service import ResultSynthesizerService
 from .retrieval_service import RetrievalService
 from .runtime_tool_mount_service import RuntimeToolMountService
-from .cli_service import CliService
 from internal.entity.runtime_tool_entity import RuntimeToolDescriptor
 from .public_agent_a2a_service import PublicAgentA2AService
 from .public_agent_registry_service import PublicAgentRegistryService
@@ -453,7 +452,6 @@ class AssistantAgentService(BaseService):
     result_synthesizer_service: ResultSynthesizerService | None = None
     retrieval_service: RetrievalService | None = None
     runtime_tool_mount_service: RuntimeToolMountService | None = None
-    cli_service: CliService | None = None
     routing_log_service: RoutingLogService | None = None
     subtask_registry_service: SubtaskRegistryService | None = None
     _introduction_prewarm_lock = Lock()
@@ -3181,7 +3179,6 @@ class AssistantAgentService(BaseService):
                 "builtin_tool",
                 "knowledge",
                 "skill",
-                "cli",
             )
         ]
 
@@ -3253,26 +3250,6 @@ class AssistantAgentService(BaseService):
         runtime_name = getattr(descriptor, "runtime_name", "") or getattr(descriptor, "name", "") or ""
 
         try:
-            if source_type == "cli":
-                # CLI 工具来源：provider_id 定位 cli_provider，按选中工具名装配
-                # （复用 McpToolFactory 的 protocol=raw 通道执行）
-                if self.cli_service is None:
-                    logger.warning("CLI service 未注入，跳过 CLI 工具: %s", tool_id)
-                    return None
-                provider_id = getattr(descriptor, "provider_id", "") or ""
-                tool_name = getattr(descriptor, "name", "") or ""
-                if not provider_id or not tool_name:
-                    logger.warning("CLI 工具缺少 provider_id/tool_name: %s", tool_id)
-                    return None
-                provider = self.cli_service.get_provider(provider_id)
-                if provider is None:
-                    logger.warning("CLI provider 未找到: %s", provider_id)
-                    return None
-                cli_tools = self.cli_service.build_selected_tools(
-                    [provider], tool_names=[tool_name]
-                )
-                return cli_tools[0] if cli_tools else None
-
             if source_type in ("builtin", "builtin_tool"):
                 # builtin 工具 ID 格式: "builtin:{provider_name}:{tool_name}"
                 # provider_id 字段在 builtin 候选里存的就是 provider_name

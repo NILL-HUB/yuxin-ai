@@ -1805,7 +1805,7 @@ class AppService(BaseService):
                 if transport in {"http", "sse", "streamable_http", "streamable-http"}:
                     if not url:
                         raise ValidateErrorException("MCP绑定URL不能为空")
-                elif transport in {"stdio", "cli"}:
+                elif transport == "stdio":
                     if not command:
                         raise ValidateErrorException("MCP绑定命令不能为空")
                 else:

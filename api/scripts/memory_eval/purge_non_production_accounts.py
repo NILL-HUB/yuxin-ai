@@ -61,7 +61,6 @@ _ORDER = (
     ("external_data_source", "owner_account_id"),
     ("api_tool_provider", "account_id"),
     ("mcp_provider", "account_id"),
-    ("cli_provider", "account_id"),
     ("workflow", "account_id"),
     ("user_tool_grant", "account_id"),
 )

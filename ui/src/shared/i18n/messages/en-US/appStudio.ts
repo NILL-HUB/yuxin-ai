@@ -543,7 +543,6 @@ export default  {
         descriptionRequired: 'Please enter an MCP description',
         urlRequired: 'Please enter the MCP URL',
         commandRequired: 'Please enter the MCP command',
-        toolSchemaRequired: 'At least one tool must be declared in cli mode',
         timeoutPlaceholder: 'Timeout in seconds',
         urlPlaceholder: 'MCP URL (HTTP / SSE)',
         commandPlaceholder: 'stdio command (optional)',

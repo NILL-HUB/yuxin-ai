@@ -12,9 +12,6 @@ import type { McpCategory } from '@/shared/models/mcp'
 import KeyValueEditor from '@/admin/components/config-editors/KeyValueEditor.vue'
 import OrderedArgListEditor from '@/admin/components/config-editors/OrderedArgListEditor.vue'
 import TagListEditor from '@/admin/components/config-editors/TagListEditor.vue'
-import ToolSchemaBuilder from '@/admin/components/config-editors/ToolSchemaBuilder.vue'
-import McpTemplatePicker from '@/admin/components/config-editors/McpTemplatePicker.vue'
-import type { McpCliTemplate } from '@/admin/components/config-editors/types'
 import { resolveBindingCredentials } from '@/admin/components/config-editors/mcp-binding-source'
 
 type HeaderItem = { key: string; value: string }
@@ -32,7 +29,6 @@ type McpForm = {
   tool_names: string[]
   args: string[]
   env: Record<string, string>
-  tool_schema: Record<string, unknown>
   timeout_seconds: number
   task_keywords: string[]
 }
@@ -69,7 +65,6 @@ const defaultForm = (): McpForm => ({
   tool_names: [],
   args: [],
   env: {},
-  tool_schema: {},
   timeout_seconds: 30,
   task_keywords: [],
 })
@@ -81,8 +76,7 @@ const normalizedTransport = computed(() => String(form.value.transport || '').tr
 const isHttpTransport = computed(() =>
   ['http', 'sse', 'streamable_http', 'streamable-http'].includes(normalizedTransport.value),
 )
-const isCliTransport = computed(() => normalizedTransport.value === 'cli')
-const hasCommandField = computed(() => ['stdio', 'cli'].includes(normalizedTransport.value))
+const hasCommandField = computed(() => normalizedTransport.value === 'stdio')
 const getCategoryLabel = (value: string) =>
   getStoreCategoryDisplayName(value, locale.value as 'zh-CN' | 'en-US')
 
@@ -114,10 +108,6 @@ const applyMcpPayload = (payload: Record<string, unknown>) => {
   const toolNames = Array.isArray(payload.tool_names) ? payload.tool_names : []
   const args = Array.isArray(payload.args) ? payload.args : []
   const env = rawEnv && typeof rawEnv === 'object' && !Array.isArray(rawEnv) ? (rawEnv as Record<string, unknown>) : {}
-  const toolSchema =
-    payload.tool_schema && typeof payload.tool_schema === 'object' && !Array.isArray(payload.tool_schema)
-      ? payload.tool_schema
-      : {}
 
   form.value.name = String(payload.name || '').trim()
   form.value.description = String(payload.description || '').trim()
@@ -134,7 +124,6 @@ const applyMcpPayload = (payload: Record<string, unknown>) => {
   form.value.env = Object.fromEntries(
     Object.entries(env).map(([key, value]) => [key, String(value ?? '')]),
   )
-  form.value.tool_schema = toolSchema as Record<string, unknown>
   form.value.timeout_seconds = Number(payload.timeout_seconds || 30)
   form.value.icon = String(payload.icon || form.value.icon || '')
   const taskKeywords = Array.isArray(payload.task_keywords) ? payload.task_keywords : []
@@ -228,17 +217,6 @@ const handleGenerateByAI = async () => {
   }
 }
 
-const applyCliTemplate = (template: McpCliTemplate) => {
-  form.value.transport = template.transport
-  form.value.command = template.command
-  form.value.args = [...template.args]
-  form.value.env = { ...template.env }
-  if (template.requiresSecret && template.secretKeyName && !(template.secretKeyName in form.value.env)) {
-    form.value.env[template.secretKeyName] = ''
-  }
-  form.value.tool_schema = JSON.parse(JSON.stringify(template.toolSchema))
-  Message.success(t('configEditors.templateApplied'))
-}
 
 const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError> | undefined }) => {
   if (errors) return
@@ -247,7 +225,6 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
     .map((item) => ({ key: String(item?.key || '').trim(), value: String(item?.value || '') }))
     .filter((item) => item.key)
   const env: Record<string, string> = { ...(form.value.env || {}) }
-  const toolSchema: Record<string, unknown> = { ...(form.value.tool_schema || {}) }
 
   const toolNames = (form.value.tool_names || []).map((item) => String(item).trim()).filter(Boolean)
   const args = (form.value.args || []).map((item) => String(item)).filter((item) => item !== '')
@@ -264,7 +241,6 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
     tool_names: toolNames,
     args,
     env,
-    tool_schema: toolSchema,
     timeout_seconds: Number(form.value.timeout_seconds || 30),
     icon: form.value.icon,
     task_keywords: taskKeywords,
@@ -277,16 +253,6 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
   if (['http', 'sse', 'streamable_http', 'streamable-http'].includes(payload.transport) && !payload.url) {
     Message.warning(t('space.mcp.urlRequired'))
     return
-  }
-  if (payload.transport === 'cli') {
-    if (!payload.command) {
-      Message.warning(t('space.mcp.stdioCommandRequired'))
-      return
-    }
-    if (!Object.keys(payload.tool_schema || {}).length) {
-      Message.warning(t('space.mcp.toolSchemaRequired'))
-      return
-    }
   }
 
   submitLoading.value = true
@@ -437,7 +403,6 @@ watch(
                   <a-option value="http">http</a-option>
                   <a-option value="sse">sse</a-option>
                   <a-option value="stdio">stdio</a-option>
-                  <a-option value="cli">cli</a-option>
                 </a-select>
               </a-form-item>
 
@@ -468,13 +433,6 @@ watch(
                 <a-input v-model:model-value="form.command" :placeholder="t('space.mcp.commandPlaceholder')" />
               </a-form-item>
 
-              <a-form-item
-                v-if="isCliTransport"
-                class="lg:col-span-2"
-                :label="t('configEditors.templateTitle')"
-              >
-                <mcp-template-picker @apply="applyCliTemplate" />
-              </a-form-item>
 
               <a-form-item
                 v-if="isHttpTransport"
@@ -503,14 +461,6 @@ watch(
                 <key-value-editor v-model="form.env" secret />
               </a-form-item>
 
-              <a-form-item
-                v-if="isCliTransport"
-                field="tool_schema"
-                :label="t('space.mcp.toolSchemaLabel')"
-                class="lg:col-span-2"
-              >
-                <tool-schema-builder v-model="form.tool_schema" />
-              </a-form-item>
 
               <a-form-item
                 v-if="isHttpTransport"

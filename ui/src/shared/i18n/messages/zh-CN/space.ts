@@ -131,8 +131,6 @@ export default  {
       advancedHint: 'tool_names、args、headers 和 env 都是可选项。若是 stdio 模式，优先填写命令。',
       detailLoadFailed: '加载 MCP 详情失败',
       stdioCommandRequired: 'stdio 模式需要填写命令',
-      toolSchemaLabel: 'CLI 工具声明（tool_schema）',
-      toolSchemaRequired: 'cli 模式下必须声明至少一个工具',
       urlRequired: '请填写 MCP 地址',
       createSuccess: 'MCP 创建成功',
       updateSuccess: 'MCP 更新成功',

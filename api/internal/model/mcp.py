@@ -51,9 +51,6 @@ class McpProvider(Base):
     tool_names = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     args = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     env = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
-    # CLI（protocol=raw）工具声明：{tool_name: {"description": str, "parameters": {JSON Schema}}}
-    # MCP 协议走 tools/list 自描述，不需要本列；纯 CLI 无自描述能力，必须显式声明
-    tool_schema = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     task_keywords = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 任务关键词列表，用于 ToolSelector 关键词快速匹配
     # 工具同步状态（对齐 skill_package.sync_status）：ready/empty/failed/not_configured/''（未同步）
     # 使"同步失败被静默吞掉"可见（体检 P0-5）。

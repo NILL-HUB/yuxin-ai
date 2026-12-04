@@ -99,8 +99,6 @@ export default {
     toolsHint: '维护自定义 API 工具与调用凭证',
     mcp: 'MCP',
     mcpHint: '接入 MCP Server 并配置管理端 Agent 可用性',
-    cli: 'CLI',
-    cliHint: '注册命令行工具来源',
     skills: 'Skills',
     skillsHint: '维护技能包与同步状态',
     knowledge: '系统知识库',

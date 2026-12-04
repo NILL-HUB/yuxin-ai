@@ -331,7 +331,7 @@ def resolve_schedule_hint(tool: Any, tool_name: str, args: Any) -> ScheduleHint:
     # 2) MCP/API/CLI 写操作按服务分组（同服务串行、不同服务可并行）
     if not read_only and scope_key in ("", "unknown:write"):
         source = _source_prefix(metadata)
-        if source in {"mcp", "cli", "api"}:
+        if source in {"mcp", "api"}:
             tool_id = str(metadata.get("tool_id") or "")
             provider = tool_id.split(":")[1] if len(tool_id.split(":")) > 1 else ""
             scope_key = f"{source}:{provider or 'unknown'}"
@@ -345,7 +345,7 @@ def resolve_schedule_hint(tool: Any, tool_name: str, args: Any) -> ScheduleHint:
     if (
         not read_only
         and scope_key == "unknown:write"
-        and _source_prefix(metadata) not in {"mcp", "cli", "api"}
+        and _source_prefix(metadata) not in {"mcp", "api"}
     ):
         serial_reason = serial_reason or "unknown_write"
 

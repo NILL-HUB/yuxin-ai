@@ -3338,16 +3338,13 @@ class TestAppServiceDraftConfigValidation:
         payload = {
             "mcp_bindings": [
                 {
-                    "name": "cli-secret",
-                    "description": "CLI with secret",
-                    "transport": "cli",
+                    "name": "stdio-secret",
+                    "description": "stdio with secret",
+                    "transport": "stdio",
                     "command": "npx",
                     "args": ["-y", "demo"],
                     "env": {"DASHSCOPE_API_KEY": "sk-plain-secret"},
                     "headers": [{"key": "Authorization", "value": "Bearer plain"}],
-                    "tool_schema": {
-                        "run": {"description": "run", "parameters": {"type": "object", "properties": {}}}
-                    },
                     "enabled": True,
                 }
             ]
@@ -3370,15 +3367,12 @@ class TestAppServiceDraftConfigValidation:
         payload = {
             "mcp_bindings": [
                 {
-                    "name": "cli-secret",
-                    "description": "CLI with secret",
-                    "transport": "cli",
+                    "name": "stdio-secret",
+                    "description": "stdio with secret",
+                    "transport": "stdio",
                     "command": "npx",
                     "args": ["-y", "demo"],
                     "env": encrypted_env,
-                    "tool_schema": {
-                        "run": {"description": "run", "parameters": {"type": "object", "properties": {}}}
-                    },
                     "enabled": True,
                 }
             ]

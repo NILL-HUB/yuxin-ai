@@ -169,7 +169,7 @@ class McpService(BaseService):
             "timeout_seconds": int(binding.get("timeout_seconds") or 30),
             "args": list(binding.get("args") or []),
             "env": dict(binding.get("env") or {}),
-            "protocol": "raw" if transport == "cli" else _normalize_text(binding.get("protocol")),
+            "protocol": _normalize_text(binding.get("protocol")),
             "tool_schema": dict(binding.get("tool_schema") or {}),
             "provider_key": _normalize_text(binding.get("provider_key")),
             "source_type": _normalize_text(binding.get("source_type")),
@@ -185,7 +185,7 @@ class McpService(BaseService):
             return False
 
         transport = normalize_mcp_transport(binding.get("transport"))
-        if transport in {"stdio", "cli"}:
+        if transport == "stdio":
             return bool(_normalize_text(binding.get("name"))) and bool(_normalize_text(binding.get("command")))
 
         if transport in {"http", "sse", "streamable_http"}:
@@ -195,15 +195,15 @@ class McpService(BaseService):
 
     def _binding_reason(self, binding: dict[str, Any]) -> str:
         transport = normalize_mcp_transport(binding.get("transport"))
-        if transport in {"stdio", "cli"}:
+        if transport == "stdio":
             if not _normalize_text(binding.get("command")):
-                return "stdio/cli 模式需要 command"
+                return "stdio 模式需要 command"
             return ""
         if transport in {"http", "sse", "streamable_http"}:
             if not _normalize_text(binding.get("url")):
                 return "HTTP/SSE 模式需要 url"
             return ""
-        return "当前仅支持 http、sse、streamable_http、stdio 和 cli"
+        return "当前仅支持 http、sse、streamable_http 和 stdio"
 
     def _build_tool_inputs(self, input_schema: dict[str, Any] | None) -> list[dict[str, Any]]:
         if not isinstance(input_schema, dict):

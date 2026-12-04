@@ -35,7 +35,6 @@ export type McpBinding = {
   args: string[]
   env: Record<string, string>
   protocol?: string
-  tool_schema?: Record<string, unknown>
   provider_key?: string
   source_type?: string
   source_key?: string

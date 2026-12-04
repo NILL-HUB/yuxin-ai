@@ -22,7 +22,6 @@ from .mcp_stdio_client import McpStdioClient
 DEFAULT_MCP_TOOL_TIMEOUT_SECONDS = 30
 SUPPORTED_HTTP_TRANSPORTS = {"http", "sse", "streamable_http", "streamable-http"}
 SUPPORTED_STDIO_TRANSPORTS = {"stdio"}
-SUPPORTED_CLI_TRANSPORTS = {"cli"}
 
 # 自动发现失败后的冷却（秒）：MCP 服务不可达时不要在每一轮对话里重复连、
 # 重复打完整堆栈；管理员手动「测试/刷新」不走该冷却。
@@ -530,7 +529,7 @@ class McpToolFactory:
         for tool in tools:
             metadata = getattr(tool, "metadata", {}) or {}
             source_type = str(metadata.get("source_type") or "mcp").lower()
-            resource_kind = "cli" if source_type == "cli" else "mcp"
+            resource_kind = "mcp"
             source_key = str(metadata.get("source_key") or metadata.get("binding_name") or "")
             wrapped_tools.append(
                 wrap_langchain_tool(
@@ -628,12 +627,12 @@ class McpToolFactory:
                 reason_code="unsupported_transport",
             )
 
-        if transport in SUPPORTED_STDIO_TRANSPORTS or transport in SUPPORTED_CLI_TRANSPORTS:
+        if transport in SUPPORTED_STDIO_TRANSPORTS:
             raw_command = _normalize_text(binding.get("command"))
             command = raw_command.split(" ")[0] if raw_command else ""
             if command and shutil.which(command) is None:
                 return McpToolListResult(
-                    error=f"运行时缺失：容器内找不到命令 {command!r}（stdio/cli 型 MCP 需可执行该命令）",
+                    error=f"运行时缺失：容器内找不到命令 {command!r}（stdio 型 MCP 需可执行该命令）",
                     reason_code="missing_runtime",
                 )
 
@@ -664,7 +663,7 @@ class McpToolFactory:
             return False
         name = bool(_normalize_text(binding.get("name")))
         transport = self._normalize_transport(binding.get("transport"))
-        if transport in SUPPORTED_STDIO_TRANSPORTS or transport in SUPPORTED_CLI_TRANSPORTS:
+        if transport in SUPPORTED_STDIO_TRANSPORTS:
             return name and bool(_normalize_text(binding.get("command")))
         return name and bool(_normalize_text(binding.get("url")))
 
@@ -678,7 +677,6 @@ class McpToolFactory:
         return (
             transport in SUPPORTED_HTTP_TRANSPORTS
             or transport in SUPPORTED_STDIO_TRANSPORTS
-            or transport in SUPPORTED_CLI_TRANSPORTS
         )
 
     def _build_langchain_tool(self, binding: dict[str, Any], tool_definition: dict[str, Any]) -> BaseTool:
@@ -732,7 +730,7 @@ class McpToolFactory:
         # 会命中错误策略，比「解析不到」更糟。
         provider_id = _normalize_text(binding.get("provider_id"))
         if provider_id:
-            source_prefix = "cli" if self._normalize_transport(binding.get("transport")) == "cli" else "mcp"
+            source_prefix = "mcp"
             metadata["tool_id"] = make_tool_id(source_prefix, provider_id, raw_tool_name)
         tags = [
             tag
@@ -796,9 +794,7 @@ class McpToolFactory:
 
     def _list_remote_tools(self, binding: dict[str, Any]) -> list[dict[str, Any]]:
         transport = self._normalize_transport(binding.get("transport"))
-        if transport in SUPPORTED_CLI_TRANSPORTS:
-            binding = {**binding, "protocol": "raw"}
-        if transport in SUPPORTED_STDIO_TRANSPORTS or transport in SUPPORTED_CLI_TRANSPORTS:
+        if transport in SUPPORTED_STDIO_TRANSPORTS:
             return self._stdio_client.list_tools_sync(binding)
         payload = self._jsonrpc_request(binding, "tools/list", params={})
         if isinstance(payload, dict):
@@ -811,9 +807,7 @@ class McpToolFactory:
 
     def _call_remote_tool(self, binding: dict[str, Any], tool_name: str, arguments: dict[str, Any]) -> str:
         transport = self._normalize_transport(binding.get("transport"))
-        if transport in SUPPORTED_CLI_TRANSPORTS:
-            binding = {**binding, "protocol": "raw"}
-        if transport in SUPPORTED_STDIO_TRANSPORTS or transport in SUPPORTED_CLI_TRANSPORTS:
+        if transport in SUPPORTED_STDIO_TRANSPORTS:
             payload = self._stdio_client.call_tool_sync(binding, tool_name, arguments)
         else:
             payload = self._jsonrpc_request(

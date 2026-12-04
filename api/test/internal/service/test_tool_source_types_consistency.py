@@ -1,18 +1,24 @@
 """工具来源类型（SOURCE_TYPES）一致性守卫。
 
-CLI 作为与 builtin/api_tool/mcp/skill 并列的独立工具来源，必须同时出现在
-schema 与 service 两处（两处重复定义，极易漂移）。
+来源类型在 schema 与 service 两处重复定义，极易漂移；同时守卫「cli 已下线」——
+CLI 工具来源（source_type=cli）于 2026-12-04 下线（零调用、零用户入口，
+能力由 builtin / MCP / API 工具覆盖），不得再被加回。
 """
 
 from __future__ import annotations
 
 
-def test_source_types_include_cli():
+def test_cli_source_type_removed():
+    """cli 已下线：schema / service / 枚举 / 子池四处都不得再出现。"""
+    from internal.entity.tool_inventory_entity import ToolSourceType
+    from internal.entity.tool_pool_entity import BUILTIN_TOOL_SUB_POOLS
     from internal.schema.admin_tool_governance_schema import SOURCE_TYPES as SCHEMA_TYPES
     from internal.service.admin_tool_governance_service import SOURCE_TYPES as SERVICE_TYPES
 
-    assert "cli" in SCHEMA_TYPES
-    assert "cli" in SERVICE_TYPES
+    assert "cli" not in SCHEMA_TYPES
+    assert "cli" not in SERVICE_TYPES
+    assert "cli" not in {item.value for item in ToolSourceType}
+    assert "cli" not in {pool["name"] for pool in BUILTIN_TOOL_SUB_POOLS}
 
 
 def test_source_types_stay_in_sync():
@@ -21,17 +27,3 @@ def test_source_types_stay_in_sync():
 
     # 两处重复定义必须一致，防止只改一侧造成治理页与校验行为漂移
     assert SCHEMA_TYPES == SERVICE_TYPES
-
-
-def test_tool_source_type_enum_has_cli():
-    from internal.entity.tool_inventory_entity import ToolSourceType
-
-    assert ToolSourceType.CLI.value == "cli"
-
-
-def test_cli_sub_pool_registered():
-    """cli 子池必须注册，否则 normalize_pool_name('cli') 会静默回退到 general。"""
-    from internal.entity.tool_pool_entity import BUILTIN_TOOL_SUB_POOLS
-
-    names = {pool["name"] for pool in BUILTIN_TOOL_SUB_POOLS}
-    assert "cli" in names

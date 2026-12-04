@@ -11,9 +11,6 @@ import { resolveMcpBindingStatus } from './mcp-status'
 import KeyValueEditor from '@/admin/components/config-editors/KeyValueEditor.vue'
 import OrderedArgListEditor from '@/admin/components/config-editors/OrderedArgListEditor.vue'
 import TagListEditor from '@/admin/components/config-editors/TagListEditor.vue'
-import ToolSchemaBuilder from '@/admin/components/config-editors/ToolSchemaBuilder.vue'
-import McpTemplatePicker from '@/admin/components/config-editors/McpTemplatePicker.vue'
-import type { McpCliTemplate } from '@/admin/components/config-editors/types'
 
 type McpBindingForm = McpBinding
 
@@ -29,7 +26,6 @@ const defaultForm = (): McpBindingForm => ({
   timeout_seconds: 30,
   args: [],
   env: {},
-  tool_schema: {},
 })
 
 const props = defineProps({
@@ -60,15 +56,7 @@ const normalizedTransport = computed(() => String(bindingForm.value.transport ||
 const isHttpTransport = computed(() =>
   ['http', 'sse', 'streamable_http', 'streamable-http'].includes(normalizedTransport.value),
 )
-const isCliTransport = computed(() => normalizedTransport.value === 'cli')
-const hasCommandField = computed(() => ['stdio', 'cli'].includes(normalizedTransport.value))
-
-const bindingToolSchema = computed<Record<string, unknown>>({
-  get: () => bindingForm.value.tool_schema ?? {},
-  set: (value) => {
-    bindingForm.value.tool_schema = value
-  },
-})
+const hasCommandField = computed(() => normalizedTransport.value === 'stdio')
 
 const stripBindingForm = (binding: McpBindingForm): McpBinding => binding
 
@@ -80,10 +68,6 @@ const normalizeBindingToForm = (binding: McpBinding): McpBindingForm => {
     tool_names: Array.isArray(binding.tool_names) ? binding.tool_names : [],
     args: Array.isArray(binding.args) ? binding.args : [],
     env: binding.env && typeof binding.env === 'object' ? binding.env : {},
-    tool_schema:
-      binding.tool_schema && typeof binding.tool_schema === 'object' && !Array.isArray(binding.tool_schema)
-        ? binding.tool_schema
-        : {},
   }
 }
 
@@ -210,17 +194,6 @@ const handleCancelMcpBindingsModal = () => {
   closeMcpBindingsModal()
 }
 
-const applyCliTemplate = (template: McpCliTemplate) => {
-  bindingForm.value.transport = template.transport
-  bindingForm.value.command = template.command
-  bindingForm.value.args = [...template.args]
-  bindingForm.value.env = { ...template.env }
-  if (template.requiresSecret && template.secretKeyName && !(template.secretKeyName in bindingForm.value.env)) {
-    bindingForm.value.env[template.secretKeyName] = ''
-  }
-  bindingForm.value.tool_schema = JSON.parse(JSON.stringify(template.toolSchema))
-  Message.success(t('configEditors.templateApplied'))
-}
 
 const handleSubmitBinding = async () => {
   const form = bindingForm.value
@@ -249,14 +222,9 @@ const handleSubmitBinding = async () => {
     .map((item) => ({ key: String(item?.key || '').trim(), value: String(item?.value || '') }))
     .filter((item) => item.key)
   const env: Record<string, string> = { ...(form.env || {}) }
-  const toolSchema: Record<string, unknown> = { ...(form.tool_schema || {}) }
 
-  if (transport === 'cli' && !String(form.command || '').trim()) {
+  if (transport === 'stdio' && !String(form.command || '').trim()) {
     Message.warning(t('appStudio.abilities.mcp.commandRequired'))
-    return
-  }
-  if (transport === 'cli' && !Object.keys(toolSchema).length) {
-    Message.warning(t('appStudio.abilities.mcp.toolSchemaRequired'))
     return
   }
 
@@ -277,7 +245,6 @@ const handleSubmitBinding = async () => {
     timeout_seconds: Number(form.timeout_seconds || 30),
     args,
     env,
-    tool_schema: toolSchema,
   }
 
   const newBindings = [...activateMcpBindings.value]
@@ -469,7 +436,6 @@ watch(
             <a-option value="http">http</a-option>
             <a-option value="sse">sse</a-option>
             <a-option value="stdio">stdio</a-option>
-            <a-option value="cli">cli</a-option>
           </a-select>
           <a-input-number
             v-model="bindingForm.timeout_seconds"
@@ -488,7 +454,6 @@ watch(
           <template #checked>{{ t('appStudio.abilities.mcp.enabledChecked') }}</template>
           <template #unchecked>{{ t('appStudio.abilities.mcp.enabledUnchecked') }}</template>
         </a-switch>
-        <mcp-template-picker v-if="isCliTransport" @apply="applyCliTemplate" />
         <tag-list-editor
           v-if="isHttpTransport"
           v-model="bindingForm.tool_names"
@@ -497,7 +462,6 @@ watch(
         <ordered-arg-list-editor v-if="hasCommandField" v-model="bindingForm.args" />
         <key-value-editor v-if="isHttpTransport" v-model="bindingForm.headers" secret />
         <key-value-editor v-if="hasCommandField" v-model="bindingForm.env" secret />
-        <tool-schema-builder v-if="isCliTransport" v-model="bindingToolSchema" />
         <div class="flex justify-end gap-2 pt-2">
           <a-button @click="handleCancelMcpBindingsModal">{{ t('common.actions.cancel') }}</a-button>
           <a-button type="primary" @click="handleSubmitBinding">{{ t('common.actions.save') }}</a-button>

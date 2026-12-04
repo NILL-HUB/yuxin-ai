@@ -136,8 +136,6 @@ export default  {
         'tool_names, args, headers, and env are optional. For stdio mode, fill in the command first.',
       detailLoadFailed: 'Failed to load MCP details',
       stdioCommandRequired: 'stdio mode requires a command',
-      toolSchemaLabel: 'CLI tool declarations (tool_schema)',
-      toolSchemaRequired: 'At least one tool must be declared in cli mode',
       urlRequired: 'Please enter the MCP URL',
       createSuccess: 'MCP created',
       updateSuccess: 'MCP updated',
