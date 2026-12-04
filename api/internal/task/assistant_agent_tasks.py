@@ -534,6 +534,28 @@ def _execute_chat_run(
             finalize_interrupted_message(
                 message_id=message_id, status_code=message_status_code, error=error
             )
+        elif message_id:
+            # completed 但主链路偶发写库缺失：实测 message.answer 长度 0、
+            # end_reason=empty_answer，而同一 run 的帧里答案是完整的——用户流式里
+            # 看到了回复，一刷新就变空白气泡。此前这个兜底只接在**外部入口**
+            # （chat_run_tasks.run_external_chat），主入口没接，主链路空洞无人补。
+            # 2026-12-04 AB 实测：pii-boundary 场景完整拒答「不能存银行卡号」
+            #（帧里 200+ 字），落库 answer 为空、outcome=failed。
+            # 只在正文为空时回填，绝不覆盖已有内容。
+            try:
+                from internal.service.message_finalize_service import (
+                    backfill_answer_if_empty,
+                )
+
+                _run_state = run_service.get(run_id) or {}
+                backfill_answer_if_empty(
+                    message_id=message_id,
+                    fallback_answer=str(_run_state.get("answer_preview") or ""),
+                )
+            except Exception:  # noqa: BLE001 - 回填失败不影响 run 终态
+                logger.warning(
+                    "主入口 run 回填空洞答案失败 run_id=%s", run_id, exc_info=True
+                )
         _send_email_reply_if_needed(
             email_outbox_id=email_outbox_id,
             message_id=message_id,
