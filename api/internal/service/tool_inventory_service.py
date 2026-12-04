@@ -764,10 +764,18 @@ class ToolCandidateCollector:
             from internal.service.memory.skill_emergence import SkillEmergence
 
             owner_key = MemoryOwnerKey.for_user(account_id).to_key()
-            # 只取 ACTIVE（用户已验证过的流程）——EMERGING/CANDIDATE 还没被
-            # 真实使用验证，交给 LLM 当"方法论"会放大噪声。
+            # **active + emerging 都取**（2026-12-04 修正死锁）。
+            #
+            # 此前进的是只取 active，但成熟度门槛是 `maturity >= 0.7`，而
+            # maturity 只由**真实使用次数**抬升（`bump_use`）。于是形成死锁：
+            #   只有 active 进候选池 → 进池才能被使用 → 被使用才涨 maturity
+            #   → 永远升不到 active → 涌现技能从未被召回（实测 20 个全卡 emerging）。
+            #
+            # emerging 的含义是「模板已提取完成、待验证」，让它进池正是让
+            # LLM 在真实请求里判断它是否适用；命中后 `bump_use` 会自然抬升
+            # maturity，最终升 ACTIVE。candidate 仍排除（模板可能为空/不可用）。
             skills = SkillEmergence().list_owner_skills(
-                owner_key, statuses=("active",), limit=20
+                owner_key, statuses=("active", "emerging"), limit=20
             )
         except Exception:
             logger.debug("涌现技能收集失败（跳过该通道）", exc_info=True)

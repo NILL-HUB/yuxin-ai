@@ -3545,8 +3545,10 @@ class AssistantAgentService(BaseService):
             from internal.service.memory.skill_emergence import SkillEmergence
 
             owner_key = MemoryOwnerKey.for_user(account_id).to_key()
+            # 与召回侧同口径（active + emerging）：召回选中了就必须能装载，
+            # 两侧状态集合不一致会出现「选了但装不上」（2026-12-04 死锁修复）。
             skills = SkillEmergence().list_owner_skills(
-                owner_key, statuses=("active",), limit=50
+                owner_key, statuses=("active", "emerging"), limit=50
             )
         except Exception:
             logger.warning(

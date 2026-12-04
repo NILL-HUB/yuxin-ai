@@ -554,14 +554,41 @@ class ToolSelectorService:
 
     @staticmethod
     def _candidate_embedding_text(candidate: dict[str, object]) -> str:
-        """候选的工具描述文本（向量化的输入口径）。"""
+        """候选的向量化文本（**唯一口径**，向量召回全靠它）。
+
+        2026-12-04 加入能力指纹：此前只向量化 `tool_name + description +
+        task_keywords`，而技能包的 description 是技术语言
+        （"Notion API + ntn CLI: pages, databases..."）——用户问
+        「帮我把这些整理成笔记」时，语义距离依然很远。
+
+        指纹的 `positioning` 与 `capabilities` 是**用户视角的白话**，
+        正是语义匹配该对齐的口径。`boundaries` 不进向量（它是排除条件，
+        放进向量反而会让"发邮件"这类不该命中的查询产生相似度）。
+        """
+        parts: list[str] = []
+
+        fingerprint = candidate.get("fingerprint")
+        if isinstance(fingerprint, dict):
+            positioning = str(fingerprint.get("positioning") or "").strip()
+            if positioning:
+                parts.append(positioning)
+            capabilities = [
+                str(item).strip()
+                for item in (fingerprint.get("capabilities") or [])
+                if str(item).strip()
+            ]
+            if capabilities:
+                parts.append(" ".join(capabilities))
+
         keywords = candidate.get("task_keywords") or []
-        parts = [
-            str(candidate.get("tool_name") or ""),
-            str(candidate.get("description") or ""),
-            " ".join(str(k) for k in keywords if k),
-            str(candidate.get("provider_name") or ""),
-        ]
+        parts.extend(
+            [
+                str(candidate.get("tool_name") or ""),
+                str(candidate.get("description") or ""),
+                " ".join(str(k) for k in keywords if k),
+                str(candidate.get("provider_name") or ""),
+            ]
+        )
         return " ".join(part for part in parts if part).strip()
 
     @staticmethod

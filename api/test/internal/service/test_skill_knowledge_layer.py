@@ -486,3 +486,97 @@ class TestEmergedFingerprintPersistence:
         }
         serialized = json.dumps(original, ensure_ascii=False)
         assert _parse_fingerprint(serialized) == original
+
+
+class TestVectorEmbeddingText:
+    """向量召回口径必须包含指纹（2026-12-04 补齐）。
+
+    此前只向量化 `tool_name + description + task_keywords`，而技能包的
+    description 是技术语言——「帮我把这些整理成笔记」与
+    "Notion API + ntn CLI: pages, databases" 语义距离依然很远。
+    """
+
+    def test_fingerprint_positioning_and_capabilities_included(self):
+        candidate = {
+            "tool_name": "notion",
+            "description": "Notion API + ntn CLI: pages, databases, markdown",
+            "provider_name": "Notion",
+            "task_keywords": ["Productivity"],
+            "fingerprint": {
+                "positioning": "在 Notion 里记录想法、整理资料",
+                "capabilities": ["记一条笔记 / write a note", "整理成文档"],
+                "boundaries": ["发邮件"],
+            },
+        }
+        text = ToolSelectorService._candidate_embedding_text(candidate)
+        # 指纹的用户视角描述必须进向量
+        assert "记录想法" in text
+        assert "记一条笔记" in text
+        # 旧口径保留（向后兼容老数据）
+        assert "notion" in text.lower()
+        assert "Productivity" in text
+
+    def test_boundaries_excluded_from_vector(self):
+        """boundaries 是**排除条件**，进向量会让不该命中的查询产生相似度。"""
+        candidate = {
+            "tool_name": "notion",
+            "description": "Notion API",
+            "fingerprint": {
+                "positioning": "记笔记",
+                "capabilities": ["写文档"],
+                "boundaries": ["发邮件", "管理团队权限"],
+            },
+        }
+        text = ToolSelectorService._candidate_embedding_text(candidate)
+        assert "发邮件" not in text
+        assert "管理团队权限" not in text
+
+    def test_legacy_candidate_without_fingerprint(self):
+        """无指纹老数据走旧口径，不能变成空串（否则向量召回归零）。"""
+        legacy = {
+            "tool_name": "current_time",
+            "description": "Get current system time",
+            "provider_name": "builtin",
+            "task_keywords": ["时间"],
+        }
+        text = ToolSelectorService._candidate_embedding_text(legacy)
+        assert "current_time" in text
+        assert "Get current system time" in text
+        assert "时间" in text
+
+
+class TestChargeResourceContract:
+    """扣费必须满足 `charge_resource` 的契约（2026-12-04 真机发现）。
+
+    踩坑：`charge_resource` 里 `resource_id` 的空检查发生在
+    `fixed_sell_credits` 分支**之前**——传空串直接被拒
+    （`{'skipped': True, 'reason': 'no_resource_pricing'}`），
+    固定算力也扣不到钱。真机跑涌现时扣费静默失效才发现。
+    """
+
+    def test_skill_upgrade_passes_non_empty_resource_id(self):
+        import inspect
+
+        from internal.service.memory import skill_emergence as module
+
+        source = inspect.getsource(module._charge_skill_upgrade)
+        assert 'resource_id=f"feature:{SKILL_UPGRADE_FEATURE_KEY}"' in source, (
+            "_charge_skill_upgrade 必须传非空 resource_id，否则 charge_resource 早退"
+        )
+        assert 'resource_id=""' not in source
+
+    def test_fixed_credits_still_requires_resource_id(self):
+        """回归：空 resource_id + 固定算力 → 也是 skipped（证明上面的修复必要）。"""
+        from internal.service.resource_billing_service import charge_resource
+
+        result = charge_resource(
+            None,
+            resource_id="",
+            quantity=1,
+            unit="call",
+            source_type="skill_upgrade",
+            feature_key="memory_skill_emergence",
+            fixed_sell_credits=1,
+        )
+        assert result.get("skipped") is True
+        assert result.get("reason") == "no_resource_pricing"

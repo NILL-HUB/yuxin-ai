@@ -191,7 +191,11 @@ def _charge_skill_upgrade(owner_key: str, *, skill: Any = None) -> dict:
 
         return charge_resource(
             account_id,
-            resource_id="",
+            # `charge_resource` 要求 resource_id 非空（`no_resource_pricing` 早退
+            # 发生在固定算力分支**之前**）。技能升级没有独立的定价资源行，
+            # 用 feature_key 作稳定标识：语义就是「这个功能本身是计费对象」，
+            # 与 persona_runtime 用分身 listing.id 属同一用法。
+            resource_id=f"feature:{SKILL_UPGRADE_FEATURE_KEY}",
             quantity=1,
             unit="call",
             source_type=SKILL_UPGRADE_SOURCE,

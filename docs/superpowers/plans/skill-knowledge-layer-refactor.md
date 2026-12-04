@@ -206,6 +206,46 @@ Agent 自己融合：
 
 ## 9. 已知未做（明确边界）
 
+### 9.1 已完成（2026-12-04 端到端真实数据验证）
+
+真机造数据（`task_episode` 高频签名）触发 `scan_and_emerge`：
+
+| 环节 | 结果 |
+|---|---|
+| 涌现产出 | 20 个技能，**全部 has_fp=True** |
+| 指纹落库 Neo4j | `MATCH (n:Skill)` → total=20, with_fp=**20** |
+| 本人召回 | `_collect_emerged_skills` → **20 个**（带完整指纹） |
+| 他人召回 | **0**（私有性隔离生效） |
+| 装载 | `_load_emerged_skill_tool` → 1 个 loader；他人装载 **0** |
+| 扣费 | `charged_credits=1`，`billing_usage_event` 落库，余额 99304→99303 |
+
+### 9.2 端到端验证中修掉的 4 个真实缺陷
+
+1. **指纹生成即丢弃**：`_persist_skill` 的 Cypher `SET` 没有 fingerprint 字段
+   → 生成后从未写入 Neo4j（提交 `21a4dc70`）
+2. **涌现技能永远升不到 ACTIVE（死锁）**：只取 `active` 进候选池，但
+   maturity 只由真实使用抬升 → 进池才能被用、被用才涨成熟度、涨了才进池。
+   实测 20 个全卡在 `emerging`。改为 `active + emerging` 同口径
+   （召回与装载两侧）
+3. **固定算力扣费静默失效**：`charge_resource` 的 `resource_id` 空检查发生在
+   `fixed_sell_credits` 分支**之前** → 传空串直接
+   `{'skipped': True, 'reason': 'no_resource_pricing'}`。
+   改用 `feature:{feature_key}` 作稳定标识
+4. **billable 改动对存量库无效**：`ensure_builtin_features()` 只补不覆盖，
+   代码改 `billable=True` 在已有记录的库上不生效 → 必须写数据迁移
+   （`582c309bdee5`）
+
+### 9.3 仍未做
+
+- **向量召回通道的指纹已接入**（`_candidate_embedding_text` 纳入
+  positioning + capabilities，boundaries 刻意排除）——已完成。
+- **逐 token 计费**：`PricingEngine` 支持，但**全仓无一处传入真实 token 数**
+  （所有 `charge_resource` 调用都传 `input_tokens=0/output_tokens=0`，
+  统一走 quantity / fixed 口径）。要落地需给 `LLMActivityProbe` 加 usage
+  采集并透传到计费，属计费系统级改造，不作为技能重构的收尾项。
+  当前技能升级按**次**计费（1 算力/次），与成本量级匹配。
+- 跨用户技能推荐、技能依赖图。
+
 - **涌现技能指纹的实际生成**：`Skill` 模型加了 `fingerprint` 字段与解析，
   但「状态转 ACTIVE 时自动生成」还没接线——当前涌现技能走
   `description` 兜底（与老 catalog 技能同口径）。下一步在
