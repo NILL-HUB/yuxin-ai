@@ -128,7 +128,8 @@ python tmp/ab_test/watchdog.py --interval 600 --until "2026-12-05 09:00"
 
 | 项 | 说明 |
 |---|---|
-| **Redis 内存压力导致偶发 503** | 实测：宿主机 5.8GB 配额用满 91%（celery 1.38G + celery-memory 1.08G + redis 0.9G + neo4j 0.7G）。Redis RDB 达 **937MB**（10,064 键，其中 `checkpoint_write` 5616 个），每次重启加载 RDB 需 5.7 秒，期间提交对话会 503。属**环境容量问题**，非业务 bug；建议：① 给 LangGraph checkpoint 加更短的 TTL 或按会话上限清理；② 提高 Docker 内存配额；③ 通宵/压测前先清理历史 checkpoint |
+| **Redis 内存压力导致偶发 503** | 实测：宿主机 5.8GB 配额用满 91%（celery 1.38G + celery-memory 1.08G + redis 0.9G + neo4j 0.7G）。Redis RDB 达 **937MB**（10,064 键，其中 `checkpoint_write` 5616 个），每次重启加载 RDB 需 5.7 秒，期间提交对话会 503。属**环境容量问题**，非业务 bug；建议：① 给 LangGraph checkpoint 加更短的 TTL 或按会话上限清理；② 提高 Docker 内存配额；③ 通宵/压测前先清理历史 checkpoint。**注**：根因（事件日志带完整 prompt）已修（§2 第 15 项），修复后 Redis 稳定在 84~150MB |
+| **账本有重复记录时只反问、不执行** | 第 6 轮 `multiturn-correction#2`：用户说「不对，是 250 元，帮我改一下」，模型 `list(match_amount=200)` 后发现 3 条一模一样的记录，于是反问「是重复记了吗？我要怎么处理？」——没执行 update。评审的 P1 判定**是准确的**。行为有合理性（避免改错），但用户已明确说「改一下」，更好的是「先改最近一条并说明，其余问是否清理」。注：3 条重复是我测试累积的，正常用户少见；但「脏数据下的决策」是真实场景 |
 | 同一轮重复调用 `web_search` | 两次相似查询，疑为首次结果不足导致重试；未归因到具体层 |
 | 同请求连续两次 `request_clarification` | 问题不同、选项不一致，疑似第一次澄清未中断本轮 |
 | 简单任务耗时偏长 | 记账 75s、定时任务列表 70s；疑为模型首 token 延迟，非链路问题 |
