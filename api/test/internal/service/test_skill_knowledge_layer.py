@@ -437,3 +437,52 @@ class TestEmergedSkillFingerprint:
         from internal.service.memory.skill_emergence import SKILL_UPGRADE_CREDITS
 
         assert SKILL_UPGRADE_CREDITS > 0
+
+
+class TestEmergedFingerprintPersistence:
+    """涌现技能指纹的**落库路径**（2026-12-04 发现的真实断链）。
+
+    历史问题：指纹在 `_extract_template` 里生成了、`_node_to_skill` 里也解析了，
+    但 `_persist_skill` 的 Cypher `SET` 语句**没有 fingerprint 字段**——
+    生成即丢弃。这类"写了但没存"的断链单测很难发现（两边各自正常）。
+    """
+
+    def test_persist_cypher_includes_fingerprint(self):
+        """Cypher 必须同时 SET 与传参，缺一侧就等于没写。"""
+        import inspect
+
+        from internal.service.memory import skill_emergence as module
+
+        source = inspect.getsource(module.SkillEmergence._persist_skill)
+        assert "s.fingerprint = $fingerprint" in source, (
+            "_persist_skill 的 SET 语句缺少 fingerprint —— 指纹会生成即丢弃"
+        )
+        assert '"fingerprint": json.dumps(' in source, (
+            "_persist_skill 未绑定 $fingerprint 参数 —— Cypher 会因缺参报错"
+        )
+
+    def test_persist_serializes_fingerprint_as_json_string(self):
+        """Neo4j 属性不支持嵌套 map，必须与 parameters 同样 JSON 序列化。"""
+        import inspect
+
+        from internal.service.memory import skill_emergence as module
+
+        source = inspect.getsource(module.SkillEmergence._persist_skill)
+        # 与 parameters 的处理方式一致（同一限制、同一解法）
+        assert 'json.dumps(\n                            skill.fingerprint or {}, ensure_ascii=False' in source or \
+               'json.dumps(skill.fingerprint or {}, ensure_ascii=False)' in source
+
+    def test_roundtrip_via_parse_fingerprint(self):
+        """写入序列化 → 读回解析，结构不变。"""
+        import json
+
+        from internal.service.memory.skill_emergence import _parse_fingerprint
+
+        original = {
+            "positioning": "做报价单并核对折扣",
+            "capabilities": ["做个报价单 / make a quote"],
+            "boundaries": ["签署合同"],
+            "required_capabilities": ["read_document"],
+        }
+        serialized = json.dumps(original, ensure_ascii=False)
+        assert _parse_fingerprint(serialized) == original

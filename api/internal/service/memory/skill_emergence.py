@@ -1152,7 +1152,8 @@ class SkillEmergence:
                 s.last_updated_at = $last_updated_at,
                 s.source_memories = $source_memories,
                 s.required_capabilities = $required_capabilities,
-                s.required_tools = $required_tools
+                s.required_tools = $required_tools,
+                s.fingerprint = $fingerprint
             SET s += $owner_props
             """
 
@@ -1180,6 +1181,12 @@ class SkillEmergence:
                         "source_memories": skill.source_memories,
                         "required_capabilities": skill.required_capabilities,
                         "required_tools": skill.required_tools,
+                        # 指纹同样只能存字符串（Neo4j 不支持嵌套 map，
+                        # 与 parameters 同一限制）；读取侧 _parse_fingerprint 还原。
+                        # 空指纹写 "{}" 而不是 null：读取时统一走 JSON 解析。
+                        "fingerprint": json.dumps(
+                            skill.fingerprint or {}, ensure_ascii=False
+                        ),
                         "owner_props": owner.neo4j_props(),
                         **owner.neo4j_props(),
                     },
