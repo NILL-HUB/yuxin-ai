@@ -10,7 +10,7 @@
 
 | 目录 | 归属 | 内容 | 文件数 |
 |---|---|---|---|
-| `shared/` | 多端共用 | `components/` `services/` `models/` `hooks/` `stores/` `utils/` `composables/` `config/` `theme/` `i18n/` `types/` `views/` `assets/` `plugins/` `test/`，以及**被两端复用的编辑器**：`workflow-editor/`（工作流画布） | 488 |
+| `shared/` | 多端共用 | `components/` `services/` `models/` `hooks/` `stores/` `utils/` `composables/` `config/` `theme/` `i18n/` `types/` `views/` `assets/` `plugins/` `test/`（`workflow-editor/` 工作流画布已于 2026-12-04 随图编辑器下线删除） | 488 |
 | `admin/` | 管理端 | `views/` `layouts/` `components/` `hooks/` `models/` `services/` `composables/` `app-editor/` `store-views/` | 251 |
 | `user/` | 用户端（Web；桌面端复用同一份构建） | `views/`（space/store/pages/auth/openapi/membership/web-apps/home/errors/settings/studio）、`layouts/`，以及 user 专属的 `components/` `hooks/` `services/` `stores/` | 123 |
 | `mobile/` | 移动端壳 | 移动端专属页面与 `use-mobile-shell` | 11 |
@@ -58,7 +58,7 @@ shared ⇏  user / admin / mobile  （共享层禁止反向依赖端）
 | 数据模型 | `shared/models/` | `admin/models/` | 暂无 |
 | 组合式函数 | `shared/hooks/` | `admin/hooks/` | `user/hooks/` |
 | 状态 | `shared/stores/` | 暂无 | `user/stores/` |
-| 编辑器组件库 | `shared/workflow-editor/` | `admin/{app-editor,store-views}/` | — |
+| 编辑器组件库 | ~~`shared/workflow-editor/`~~（已下线） | `admin/{app-editor,store-views}/` | — |
 
 ## 四、命名约定
 
@@ -114,7 +114,7 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 | `components/admin/` + `components/__tests__/AdminLoginBackground.spec.ts` | `admin/components/` |
 | `components/`（其余） | `shared/components/` |
 | `services/` `models/` `hooks/` `stores/` `utils/` `composables/` `config/` `theme/` `i18n/` `types/` `assets/` `plugins/` `test/` | `shared/<同名>/` |
-| `views/space/workflows/`（纯编辑器组件库，33 文件） | `shared/workflow-editor/` |
+| ~~`views/space/workflows/`（纯编辑器组件库）~~ | ~~`shared/workflow-editor/`~~（两者均已于 2026-12-04 下线） |
 | `views/store/{tools,skills,mcp}/`（admin 以 `adminMode` 复用） | `shared/store-views/<同名>/` |
 | `mobile/` | 不变（已是端目录） |
 | `router/` `main.ts` `App.vue` `shims-vue.d.ts` | 不变（入口/聚合点） |
@@ -130,13 +130,13 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 | `shared/composables/useScrollNavigation.ts` | `admin/composables/` | 同上 |
 | `shared/hooks/use-conversation-variable.ts` + model + service | `admin/{hooks,models,services}/` | 仅被 admin 应用编辑器使用 |
 | `shared/hooks/use-tool.ts` | `admin/hooks/` | 仅被 admin 工具能力项使用 |
-| `shared/hooks/use-workflow-run.ts` + model + service | `admin/{hooks,models,services}/` | 仅被 admin 工作流运行面板使用 |
+| ~~`shared/hooks/use-workflow-run.ts` + model + service~~ | ~~`admin/{hooks,models,services}/`~~ | 执行回放面板已于 2026-12-04 下线，文件删除 |
 | `shared/hooks/use-app.ts` 的 `useUpdateDraftAppConfig` | `admin/hooks/use-update-draft-app-config.ts` | 删除 `route.path.startsWith('/admin/')` 分流；space 分支不可达 |
 | `shared/store-views/` | `admin/store-views/` | 用户端商店路由删除后仅 admin 预览使用 |
 | 各处手写 `route.path.startsWith('/admin')` | `shared/utils/realm.ts` + `useRealm()` | 统一判据；修正 `/admin` 精确路径匹配不到 `/admin/` 的边界 |
 
-**仍留 shared 的边界模块**（有 user / App.vue / 共享 workflow-editor 引用）：
-`use-language-model`(+model/service)、`use-realm`（`App.vue` 使用）、`utils/model-parameter-display`（共享工作流节点使用）。
+**仍留 shared 的边界模块**（有 user / App.vue 引用）：
+`use-language-model`(+model/service)、`use-realm`（`App.vue` 使用）、`utils/model-parameter-display`（工作流节点参数展示使用）。
 
 **user 专属模块归位**（判据：user 引用、且 admin/mobile/router/shared 引用集全为空）：
 

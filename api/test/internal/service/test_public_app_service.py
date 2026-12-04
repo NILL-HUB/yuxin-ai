@@ -474,24 +474,6 @@ class TestPublicAppService:
         assert draft.skills == app_config.skills
         assert draft.agent_bindings == app_config.agent_bindings
         assert draft.embedding_model_id == embedding_model_id
-
-    def test_fork_public_app_rejects_workflow_type(self):
-        """工作流属平台资产，无法随应用复制；fork 必须显式拒绝而不是产出运行不了的副本。"""
-        account = SimpleNamespace(id=uuid4())
-        public_app = SimpleNamespace(
-            id=uuid4(),
-            is_public=True,
-            status=AppStatus.PUBLISHED.value,
-            name="工作流应用",
-            app_type="workflow",
-        )
-        service = _build_service(session=_QueueSession([_Query(one_or_none_result=public_app)]))
-
-        with pytest.raises(FailException) as exc_info:
-            service.fork_public_app(str(public_app.id), account)
-
-        assert "工作流型应用" in str(exc_info.value)
-
     def test_fork_public_app_should_cover_dataset_join_iteration_branch(self, monkeypatch):
         account = SimpleNamespace(id=uuid4())
         app_config = SimpleNamespace(

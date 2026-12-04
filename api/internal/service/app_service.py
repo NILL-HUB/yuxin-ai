@@ -21,7 +21,6 @@ from internal.exception import NotFoundException, ForbiddenException, ValidateEr
 from internal.lib.helper import remove_fields, get_value_type, escape_like_pattern
 
 # App 可配置面（进化补丁与平台创建的唯一白名单）。
-# workflow_id 故意排除：它会改变应用类型（chatbot↔workflow），必须人工决策。
 EVOLVABLE_APP_CONFIG_FIELDS = (
     "preset_prompt",
     "model_config",
@@ -70,7 +69,6 @@ from .public_agent_registry_service import PublicAgentRegistryService
 from .retrieval_service import RetrievalService
 from .icon_generator_service import IconGeneratorService
 from .skill_service import SkillService
-from .workflow_app_service import WorkflowAppService
 from ..core.language_model.entities.model_entity import ModelParameterType
 from ..entity.app_entity import AppType
 from ..entity.workflow_entity import WorkflowStatus
@@ -92,16 +90,6 @@ _MCP_COUNT_HARD_CEILING = 12
 _KB_COUNT_HARD_CEILING = 20
 
 
-def _import_app_type(app_data: dict) -> str:
-    """导入应用时拒绝工作流型（产品面已冻结，仅允许作为组件）。"""
-    app_type = str((app_data or {}).get("app_type") or AppType.CHATBOT.value)
-    if app_type == AppType.WORKFLOW.value:
-        raise FailException(
-            "工作流应用类型已冻结：该类型不能作为独立应用导入，请改为在工作流组件中引用"
-        )
-    return app_type
-
-
 @inject
 @dataclass
 class AppService(BaseService):
@@ -119,7 +107,6 @@ class AppService(BaseService):
     icon_generator_service: IconGeneratorService
     app_icon_service: AppIconService
     public_agent_registry_service: PublicAgentRegistryService | None = None
-    workflow_app_service: WorkflowAppService | None = None
     AUTO_CREATE_DEFAULT_TOOLS = [
         {
             "type": "builtin_tool",
@@ -546,7 +533,7 @@ class AppService(BaseService):
         merged = {key: value for key, value in (patch or {}).items() if key in allowed}
         if not merged:
             raise ValidateErrorException(
-                "没有可更新的字段（仅支持 App 可配置项，workflow_id 除外）"
+                "没有可更新的字段（仅支持 App 可配置项）"
             )
 
         health = None
@@ -834,7 +821,6 @@ class AppService(BaseService):
         "text_to_speech",
         "suggested_after_answer",
         "review_config",
-        "workflow_id",
     ]
 
     def export_app_for_admin(self, app_id: UUID) -> dict[str, Any]:
@@ -945,7 +931,7 @@ class AppService(BaseService):
                 name=name,
                 icon=icon,
                 description=str(app_data.get("description") or ""),
-                app_type=_import_app_type(app_data),
+                app_type=AppType.CHATBOT.value,
                 tags=list(app_data.get("tags") or []),
                 agent_metadata=app_data.get("agent_metadata") or {},
                 status=AppStatus.DRAFT.value,
@@ -1009,8 +995,6 @@ class AppService(BaseService):
             if app is None:
                 raise NotFoundException("该应用不存在，请核实后重试")
         draft_app_config = self.app_config_service.get_draft_app_config(app)
-        # 显式补齐 workflow_id 字段，确保前端始终能拿到该字段（即使为 None）
-        draft_app_config.setdefault("workflow_id", getattr(getattr(app, "draft_app_config", None), "workflow_id", None))
         if hasattr(self.language_model_service, "describe_runtime_capabilities"):
             draft_app_config["capabilities"] = self.language_model_service.describe_runtime_capabilities(
                 draft_app_config.get("model_config", {}),
@@ -1154,13 +1138,6 @@ class AppService(BaseService):
                 "发布前请先选择模型（provider + model）："
                 "未配置模型的应用无法推理，用户点进去只会看到报错。"
             )
-        # 2026-10-28 产品决策：工作流不再作为独立应用类型对外提供，只允许作为
-        # 组件被 App/Agent 以工具方式调用（绑定在 app_config.workflows）。
-        if str(getattr(app, "app_type", "") or "") == AppType.WORKFLOW.value:
-            raise FailException(
-                "工作流应用类型已冻结：请将工作流作为组件绑定到应用（app_config.workflows），"
-                "由 App/小钰调用，而不是发布为独立应用"
-            )
         app_id = app.id
 
         # 2.创建应用运行配置（在这里暂时不删除历史的运行配置）
@@ -1196,7 +1173,6 @@ class AppService(BaseService):
             text_to_speech=draft_app_config["text_to_speech"],
             suggested_after_answer=draft_app_config["suggested_after_answer"],
             review_config=draft_app_config["review_config"],
-            workflow_id=draft_app_config.get("workflow_id"),
         )
 
         # 3.更新应用关联的运行时配置、状态
@@ -1285,7 +1261,6 @@ class AppService(BaseService):
             text_to_speech=version.text_to_speech,
             suggested_after_answer=version.suggested_after_answer,
             review_config=version.review_config,
-            workflow_id=getattr(version, "workflow_id", None),
         )
         self.update(
             app,
@@ -1506,7 +1481,6 @@ class AppService(BaseService):
             "retrieval_config",
             "long_term_memory", "opening_statement", "opening_questions",
             "speech_to_text", "text_to_speech", "suggested_after_answer", "review_config",
-            "workflow_id",
         ]
 
         # 2.判断传递的草稿配置是否在可接受字段内
@@ -1718,35 +1692,6 @@ class AppService(BaseService):
 
             workflow_sets = set([str(workflow_record.id) for workflow_record in workflow_records])
             draft_app_config["workflows"] = [workflow_id for workflow_id in workflows if workflow_id in workflow_sets]
-
-        # 7.6 校验 workflow_id（仅 workflow 类型应用有效，单值字段，区别于多选 workflows）
-        if "workflow_id" in draft_app_config:
-            # 加载应用实例以判断 app_type（fallback_history_to_draft/update_draft_app_config 均会传 app_id）
-            app_record = self.db.session.get(App, app_id) if app_id is not None else None
-            if app_record is not None and app_record.app_type == AppType.WORKFLOW.value:
-                workflow_id = draft_app_config.get("workflow_id")
-                if workflow_id:
-                    # 校验 workflow_id 必须是有效 UUID
-                    try:
-                        wf_id = UUID(str(workflow_id)) if not isinstance(workflow_id, UUID) else workflow_id
-                    except (ValueError, TypeError):
-                        raise ValidateErrorException("workflow_id 必须是有效的 UUID")
-                    # 校验 workflow 存在且属于当前账号、且为已发布状态
-                    workflow = self.db.session.get(Workflow, wf_id)
-                    if not workflow or (
-                        account is not None and workflow.account_id != account.id
-                    ):
-                        raise NotFoundException("工作流不存在或无权访问")
-                    if workflow.status != WorkflowStatus.PUBLISHED.value:
-                        raise ValidateErrorException("只能绑定已发布的工作流")
-                    # 规范化为字符串形式存储
-                    draft_app_config["workflow_id"] = str(wf_id)
-                else:
-                    # 显式 None 表示解绑
-                    draft_app_config["workflow_id"] = None
-            else:
-                # 非 workflow 类型应用不允许设置 workflow_id
-                draft_app_config["workflow_id"] = None
 
         # 8.校验MCP绑定配置
         if "mcp_bindings" in draft_app_config:

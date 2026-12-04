@@ -2,10 +2,10 @@ export default  {
       heroKicker: 'Resource orchestration',
       heroTitle: 'Workflows',
       heroDescription:
-        'Orchestration canvases and workflow components callable by apps and Xiaoyu in one place: create, import/export, batch publish/offline, plus component contracts, version approval and call stats.',
+        'Workflows are deterministic components called by apps and Xiaoyu as wf_ tools: template creation, import/export, batch publish/offline, plus contracts, version approval and call stats.',
       tabs: {
-        orchestration: 'Orchestration',
-        components: 'Components',
+        orchestration: 'Catalog',
+        components: 'Calls & approvals',
       },
       stats: {
         workflows: 'Workflows',
@@ -45,8 +45,6 @@ export default  {
       offlineSuccess: 'Workflow {name} is offline',
       offlineFailed: 'Failed to offline workflow',
       actions: {
-        edit: 'Open editor',
-        preview: 'Preview',
         offline: 'Offline',
         export: 'Export',
         delete: 'Delete',

@@ -136,20 +136,6 @@ const handleStatusChange = async (value: string) => {
 }
 
 /**
- * 跳转到后台工作流编辑器。
- */
-const handleEdit = async (workflowId: string) => {
-  await router.push({ name: 'admin-workflow-edit', params: { workflow_id: workflowId } })
-}
-
-/**
- * 跳转到只读工作流预览视图。
- */
-const handlePreview = async (workflowId: string) => {
-  await router.push({ name: 'admin-store-workflows-preview', params: { workflow_id: workflowId } })
-}
-
-/**
  * 打开创建工作流弹窗。
  */
 const openCreateModal = () => {
@@ -216,7 +202,7 @@ const validateToolCallName = () => {
 }
 
 /**
- * 提交创建工作流，成功后跳转到编辑器。
+ * 提交创建工作流，成功后刷新列表。
  */
 const submitCreate = async () => {
   if (!createForm.value.name?.trim()) {
@@ -228,7 +214,7 @@ const submitCreate = async () => {
   }
   saving.value = true
   try {
-    const workflow = await createAdminWorkflow({
+    await createAdminWorkflow({
       name: createForm.value.name,
       description: createForm.value.description,
       icon: createForm.value.icon || 'https://placehold.co/100x100/png?text=WF',
@@ -236,10 +222,7 @@ const submitCreate = async () => {
     })
     Message.success(t('admin.workflowsAdmin.createSuccess'))
     showCreateModal.value = false
-    await router.push({
-      name: 'admin-workflow-edit',
-      params: { workflow_id: workflow.id },
-    })
+    await loadWorkflows()
     return true
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.workflowsAdmin.createFailed')))
@@ -639,8 +622,8 @@ onMounted(() => {
             :workflow="workflow"
             :can-update="true"
             :can-delete="true"
-            @edit="handleEdit"
-            @preview="handlePreview"
+            :can-edit="false"
+            :can-preview="false"
             @delete="handleDelete"
             @offline="handleOffline"
             @export="handleExport"

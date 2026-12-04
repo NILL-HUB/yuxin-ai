@@ -14,7 +14,6 @@ import approvals from './approvals'
 import myApps from './myApps'
 import home from './home'
 import conversationSearch from './conversationSearch'
-import workflowEditor from './workflowEditor'
 import openapi from './openapi'
 import chat from './chat'
 import taskDock from './taskDock'
@@ -54,7 +53,6 @@ export default {
   myApps,
   home,
   conversationSearch,
-  workflowEditor,
   openapi,
   chat,
   taskDock,

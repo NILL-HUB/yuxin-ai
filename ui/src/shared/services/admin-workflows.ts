@@ -12,11 +12,7 @@ import type {
   WorkflowVersionListResponse,
   WorkflowVersionRecord,
 } from '@/shared/models/admin-workflow'
-import type {
-  CreateWorkflowRequest,
-  GetDraftGraphResponse,
-  UpdateDraftGraphRequest,
-} from '@/shared/models/workflow'
+import type { CreateWorkflowRequest } from '@/shared/models/workflow'
 import type { BaseResponse } from '@/shared/models/base'
 
 /**
@@ -76,30 +72,6 @@ export const deleteAdminWorkflow = async (
   const response = await del<BaseResponse<Record<string, never>>>(`/admin/workflows/${workflowId}`, {
     body: retentionDays ? { retention_days: retentionDays } : undefined,
   })
-  return response.data
-}
-
-/**
- * 获取后台工作流图草稿配置。
- */
-export const getAdminWorkflowDraftGraph = async (
-  workflowId: string,
-): Promise<GetDraftGraphResponse['data']> => {
-  const response = await get<GetDraftGraphResponse>(`/admin/workflows/${workflowId}/draft-graph`)
-  return response.data
-}
-
-/**
- * 更新后台工作流图草稿配置。
- */
-export const updateAdminWorkflowDraftGraph = async (
-  workflowId: string,
-  body: UpdateDraftGraphRequest,
-): Promise<GetDraftGraphResponse['data']> => {
-  const response = await post<GetDraftGraphResponse>(
-    `/admin/workflows/${workflowId}/draft-graph`,
-    { body },
-  )
   return response.data
 }
 

@@ -4,16 +4,13 @@ import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/shared/utils/error'
 import { importAdminWorkflow } from '@/shared/services/admin-workflows'
-import { importWorkflow } from '@/shared/services/workflow'
 
 const props = withDefaults(
   defineProps<{
     visible: boolean
-    apiMode?: 'admin' | 'user'
     callback?: () => void | Promise<void>
   }>(),
   {
-    apiMode: 'admin',
     callback: undefined,
   },
 )
@@ -89,11 +86,7 @@ const handleImport = async () => {
   }
   submitting.value = true
   try {
-    if (props.apiMode === 'admin') {
-      await importAdminWorkflow(parsedJson.value!, overwriteName.value)
-    } else {
-      await importWorkflow(parsedJson.value!, overwriteName.value)
-    }
+    await importAdminWorkflow(parsedJson.value!, overwriteName.value)
     Message.success(t('admin.workflowsAdmin.import.success'))
     if (props.callback) await props.callback()
     hideModal()

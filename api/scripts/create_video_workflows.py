@@ -106,9 +106,9 @@ def main() -> int:
             workflow = existing
             print(f"复用 {tool_name}: {workflow.id}")
 
-        service.update(workflow, draft_graph=graph, is_debug_passed=True)
-        published = service.publish_workflow(
-            workflow.id, account, summary=f"{spec['label']}模板发布", auto_approve=True
+        service.update(workflow, draft_graph=graph)
+        published = service.publish_workflow_for_admin(
+            workflow.id, summary=f"{spec['label']}模板发布"
         )
         print(f"发布 {tool_name}: status={published.status}")
     return 0

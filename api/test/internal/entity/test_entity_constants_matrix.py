@@ -26,7 +26,7 @@ from internal.entity.dataset_entity import (
 from internal.entity.jieba_entity import STOPWORD_SET
 from internal.entity.platform_entity import WechatConfigStatus
 from internal.entity.upload_file_entity import ALLOWED_DOCUMENT_EXTENSION, ALLOWED_IMAGE_EXTENSION
-from internal.entity.workflow_entity import DEFAULT_WORKFLOW_CONFIG, WorkflowResultStatus, WorkflowStatus
+from internal.entity.workflow_entity import DEFAULT_WORKFLOW_CONFIG, WorkflowStatus
 
 
 def _enum_values(enum_cls):
@@ -83,7 +83,6 @@ def test_dataset_entity_should_keep_expected_enums():
 
 def test_workflow_entity_should_keep_expected_defaults_and_enums():
     assert _enum_values(WorkflowStatus) == ["draft", "published", "offline"]
-    assert _enum_values(WorkflowResultStatus) == ["running", "succeeded", "failed"]
     assert DEFAULT_WORKFLOW_CONFIG == {
         "graph": {},
         "draft_graph": {"nodes": [], "edges": []},

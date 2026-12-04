@@ -413,40 +413,6 @@ class TestEmergedSkillFingerprint:
         assert existing.template == "新流程 A→B→C"
         assert existing.fingerprint["positioning"].startswith("新描述")
 
-    def test_charge_skipped_for_non_user_owner(self):
-        """admin/agent 主体没有 credit_account，不扣费也不报错。"""
-        from internal.service.memory.skill_emergence import _charge_skill_upgrade
-
-        from internal.entity.memory_owner_entity import MemoryOwnerKey
-
-        admin_key = MemoryOwnerKey.for_admin(
-            __import__("uuid").uuid4()
-        ).to_key()
-        result = _charge_skill_upgrade(admin_key, skill=None)
-        assert result.get("skipped") is True
-
-    def test_charge_failure_does_not_raise(self):
-        """计费异常不能回滚已完成的技能升级。"""
-        from internal.service.memory.skill_emergence import _charge_skill_upgrade
-
-        result = _charge_skill_upgrade("not-a-valid-owner-key", skill=None)
-        assert result.get("skipped") is True
-
-    def test_skill_upgrade_credits_constant(self):
-        """定价常量存在且为正（按次计费口径）。"""
-        from internal.service.memory.skill_emergence import SKILL_UPGRADE_CREDITS
-
-        assert SKILL_UPGRADE_CREDITS > 0
-
-
-class TestEmergedFingerprintPersistence:
-    """涌现技能指纹的**落库路径**（2026-12-04 发现的真实断链）。
-
-    历史问题：指纹在 `_extract_template` 里生成了、`_node_to_skill` 里也解析了，
-    但 `_persist_skill` 的 Cypher `SET` 语句**没有 fingerprint 字段**——
-    生成即丢弃。这类"写了但没存"的断链单测很难发现（两边各自正常）。
-    """
-
     def test_persist_cypher_includes_fingerprint(self):
         """Cypher 必须同时 SET 与传参，缺一侧就等于没写。"""
         import inspect
@@ -545,38 +511,102 @@ class TestVectorEmbeddingText:
         assert "时间" in text
 
 
-class TestChargeResourceContract:
-    """扣费必须满足 `charge_resource` 的契约（2026-12-04 真机发现）。
+class TestCorpusDrivenUpgrade:
+    """技能升级应由**日常语料**驱动（2026-12-04 用户反馈修正）。
 
-    踩坑：`charge_resource` 里 `resource_id` 的空检查发生在
-    `fixed_sell_credits` 分支**之前**——传空串直接被拒
-    （`{'skipped': True, 'reason': 'no_resource_pricing'}`），
-    固定算力也扣不到钱。真机跑涌现时扣费静默失效才发现。
+    用户原话：
+    > 「如果用户的技能是一个独属于自己的 Skills，升级不应该是拿到平时工作
+    >  时候的语料来升级它吗，为什么还会要管理员审批？」
+
+    此前的唯一升级入口 `refresh_skill_for_tools` 只被「管理员审批装工具」触发
+    ——与用户日常怎么用完全无关，属接线错误。正确主路径：巩固阶段
+    （Phase 5 REPEAT 检测）发现语料积累够了就重提模板。
     """
 
-    def test_skill_upgrade_passes_non_empty_resource_id(self):
+    def test_geometric_ladder_thresholds(self):
+        """阶梯 3 → 9 → 27 → 81 → 243（×3 递增）：越成熟升级越稀疏。"""
+        from internal.service.memory.skill_emergence import Skill, SkillEmergence
+
+        def should(freq: int, last: int) -> bool:
+            skill = Skill(
+                skill_id="s1", name="x", template_refreshed_at_frequency=last
+            )
+            return SkillEmergence._should_refresh_template(skill, freq)
+
+        # 从未升级过（last=0）：freq>=3 就该升
+        assert should(2, 0) is False
+        assert should(3, 0) is True
+        # 上次在 3 升级：下一次要等到 9
+        assert should(8, 3) is False
+        assert should(9, 3) is True
+        # 上次在 9：下一次 27
+        assert should(26, 9) is False
+        assert should(27, 9) is True
+        # 上次在 81：下一次 243
+        assert should(242, 81) is False
+        assert should(243, 81) is True
+
+    def test_zero_frequency_never_refreshes(self):
+        """无语料不升级（不能凭空空烧 LLM）。"""
+        from internal.service.memory.skill_emergence import Skill, SkillEmergence
+
+        skill = Skill(skill_id="s1", name="x")
+        assert SkillEmergence._should_refresh_template(skill, 0) is False
+
+    def test_refresh_records_frequency_baseline(self):
+        """升级后必须记录基线频次，否则每日巩固会重复升级（成本 × 天）。"""
         import inspect
 
         from internal.service.memory import skill_emergence as module
 
-        source = inspect.getsource(module._charge_skill_upgrade)
-        assert 'resource_id=f"feature:{SKILL_UPGRADE_FEATURE_KEY}"' in source, (
-            "_charge_skill_upgrade 必须传非空 resource_id，否则 charge_resource 早退"
+        source = inspect.getsource(module.SkillEmergence.refresh_skill_for_tools)
+        assert "template_refreshed_at_frequency" in source, (
+            "refresh_skill_for_tools 必须记录本次升级的频次基线"
         )
-        assert 'resource_id=""' not in source
 
-    def test_fixed_credits_still_requires_resource_id(self):
-        """回归：空 resource_id + 固定算力 → 也是 skipped（证明上面的修复必要）。"""
-        from internal.service.resource_billing_service import charge_resource
+    def test_baseline_is_persisted_and_parsed(self):
+        """基线要落 Neo4j 并能在读取时还原。"""
+        import inspect
 
-        result = charge_resource(
+        from internal.service.memory import skill_emergence as module
+
+        persist_src = inspect.getsource(module.SkillEmergence._persist_skill)
+        assert "s.template_refreshed_at_frequency" in persist_src
+        assert '"template_refreshed_at_frequency"' in persist_src
+
+        parse_src = inspect.getsource(module.SkillEmergence._node_to_skill)
+        assert 'node.get("template_refreshed_at_frequency")' in parse_src
+
+
+class TestConsolidationPlatformBorne:
+    """记忆巩固全链路由平台承担成本（2026-12-04 用户决策）。
+
+    > 「直接把整个记忆巩固设定成平台承担成本就可以了，这样用户完全无感知，
+    >  而且纯文本处理没多少成本」
+    """
+
+    def test_no_charge_code_in_skill_emergence(self):
+        """`skill_emergence` 里不应再有任何扣费调用。"""
+        import inspect
+
+        from internal.service.memory import skill_emergence as module
+
+        source = inspect.getsource(module)
+        assert "charge_resource" not in source, (
+            "记忆巩固链路必须平台承担：不允许出现 charge_resource"
+        )
+        assert "_charge_skill_upgrade" not in source
+
+    def test_feature_registered_as_not_billable(self):
+        """`memory_skill_emergence` 的 billable 必须是 False（与其余 memory_* 对齐）。"""
+        from internal.service.public_ai_feature_service import _BUILTIN_FEATURES
+
+        feat = next(
+            (f for f in _BUILTIN_FEATURES
+             if f["feature_key"] == "memory_skill_emergence"),
             None,
-            resource_id="",
-            quantity=1,
-            unit="call",
-            source_type="skill_upgrade",
-            feature_key="memory_skill_emergence",
-            fixed_sell_credits=1,
         )
-        assert result.get("skipped") is True
-        assert result.get("reason") == "no_resource_pricing"
+        assert feat is not None
+        assert feat["billable"] is False, (
+            "记忆巩固属平台成本：每日 03:00 定时跑，用户不在工作不该被扣费"
+        )

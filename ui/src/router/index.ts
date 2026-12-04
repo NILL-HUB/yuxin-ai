@@ -609,12 +609,6 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
             },
             {
-              path: 'workflows/:workflow_id/edit',
-              name: 'admin-workflow-edit',
-              component: () => import('@/admin/views/workflows/AdminWorkflowDetailView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['workflow:read'], fluid: true },
-            },
-            {
               path: 'store/public-apps',
               name: 'admin-store-apps',
               component: () => import('@/admin/views/StoreAppsView.vue'),
@@ -625,12 +619,6 @@ const router = createRouter({
               name: 'admin-personas',
               component: () => import('@/admin/views/AdminPersonasView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
-            },
-            {
-              path: 'store/workflows/:workflow_id/preview',
-              name: 'admin-store-workflows-preview',
-              component: () => import('@/user/views/store/workflows/PreviewView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['workflow:read'] },
             },
             {
               path: 'store/tools',

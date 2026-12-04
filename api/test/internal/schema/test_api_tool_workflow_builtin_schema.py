@@ -14,13 +14,7 @@ from internal.schema.api_tool_schema import (
     UpdateApiToolProviderReq,
     ValidateOpenAPISchemaReq,
 )
-from internal.schema.workflow_schema import (
-    CreateWorkflowReq,
-    GetWorkflowResp,
-    GetWorkflowsWithPageReq,
-    GetWorkflowsWithPageResp,
-    UpdateWorkflowReq,
-)
+from internal.schema.workflow_schema import CreateWorkflowReq
 from test.internal.schema.utils import build_formdata, ns, utc_dt
 
 
@@ -175,47 +169,3 @@ def test_workflow_forms_should_validate_pattern_and_description(form_request):
     assert not ok
     assert "tool_call_name" in form.errors
 
-    ok, form = _validate_form(
-        form_request,
-        UpdateWorkflowReq,
-        data={
-            "name": "工作流",
-            "tool_call_name": "workflow_tool_1",
-            "icon": "https://img.example.com/workflow.png",
-            "description": "x" * 1025,
-        },
-    )
-    assert not ok
-    assert "description" in form.errors
-
-
-def test_workflow_response_schemas_should_count_nodes_from_expected_graph():
-    workflow = ns(
-        id=uuid4(),
-        name="workflow",
-        tool_call_name="workflow_tool_1",
-        icon="https://img.example.com/workflow.png",
-        description="desc",
-        status="draft",
-        is_debug_passed=False,
-        draft_graph={"nodes": [{}, {}, {}]},
-        graph={"nodes": [{}, {}]},
-        account=ns(name="workflow-owner", avatar="https://img.example.com/workflow-owner.png"),
-        updated_at=utc_dt(2024, 1, 2, 0, 0, 0),
-        created_at=utc_dt(2024, 1, 1, 0, 0, 0),
-    )
-    detail = GetWorkflowResp().dump(workflow)
-    listing = GetWorkflowsWithPageResp().dump(workflow)
-    assert detail["node_count"] == 3
-    assert listing["node_count"] == 3
-    assert listing["creator_name"] == "workflow-owner"
-    assert listing["creator_avatar"] == "https://img.example.com/workflow-owner.png"
-
-
-def test_workflows_with_page_req_should_validate_status_enum(form_request):
-    ok, form = _validate_form(form_request, GetWorkflowsWithPageReq, data={"status": "draft"})
-    assert ok, form.errors
-
-    ok, form = _validate_form(form_request, GetWorkflowsWithPageReq, data={"status": "bad"})
-    assert not ok
-    assert "status" in form.errors

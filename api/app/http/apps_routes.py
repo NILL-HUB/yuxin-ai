@@ -478,26 +478,6 @@ def register_routes(quart_app):
             return _sse_response(response)
         return _ok(response.data)
 
-    @quart_app.post("/apps/<uuid:app_id>/workflow/debug")
-    async def async_debug_workflow_app(app_id) -> Response:
-        """async workflow 应用调试（SSE 流式）。"""
-        account, err = await _resolve_account()
-        if err is not None:
-            return err
-
-        from internal.service import WorkflowAppService
-
-        inputs = (await request.get_json(force=True, silent=True)) or {}
-        response = await _to_thread(
-            _get_service(WorkflowAppService).execute_workflow_stream,
-            app_id,
-            inputs,
-            account,
-        )
-        if _is_sync_iterator(response):
-            return _sse_response(response)
-        return _ok(response.data)
-
     @quart_app.post("/apps/<uuid:app_id>/prompt-compare/chat")
     async def async_prompt_compare_chat(app_id) -> Response:
         """async 提示词对比调试（SSE 流式）。"""

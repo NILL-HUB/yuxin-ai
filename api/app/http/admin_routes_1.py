@@ -985,30 +985,6 @@ def register_routes(quart_app):
         )
         return a._ok({"released": restored})
 
-    @quart_app.post("/admin/apps/<uuid:app_id>/workflow/debug")
-    async def admin_app_debug_workflow(app_id):
-        from app.http import asgi_app as a
-
-        account, err = await a._resolve_admin_operator()
-        if err is not None:
-            return err
-
-        from internal.service import AppService, WorkflowAppService
-
-        owner = await a._to_thread(
-            a._get_service(AppService).get_app_owner_account_for_admin, app_id
-        )
-        inputs = (await request.get_json(force=True, silent=True)) or {}
-        response = await a._to_thread(
-            a._get_service(WorkflowAppService).execute_workflow_stream,
-            app_id,
-            inputs,
-            owner,
-        )
-        if a._is_sync_iterator(response):
-            return a._sse_response(response)
-        return a._ok(response)
-
     @quart_app.get("/admin/apps/<uuid:app_id>/analysis")
     async def admin_app_get_app_analysis(app_id):
         from app.http import asgi_app as a

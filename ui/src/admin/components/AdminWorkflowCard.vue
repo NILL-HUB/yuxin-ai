@@ -11,19 +11,13 @@ withDefaults(
     workflow: AdminWorkflowRecord
     canUpdate: boolean
     canDelete?: boolean
-    canEdit?: boolean
-    canPreview?: boolean
   }>(),
   {
     canDelete: undefined,
-    canEdit: true,
-    canPreview: true,
   },
 )
 
 const emit = defineEmits<{
-  (event: 'edit', workflowId: string): void
-  (event: 'preview', workflowId: string): void
   (event: 'offline', workflow: AdminWorkflowRecord): void
   (event: 'delete', workflow: AdminWorkflowRecord): void
   (event: 'export', workflow: AdminWorkflowRecord): void
@@ -59,21 +53,6 @@ const { t } = useI18n()
     </div>
 
     <div class="mt-4 flex flex-wrap gap-2">
-      <a-button
-        v-if="canEdit"
-        type="primary"
-        :data-testid="`workflow-edit-${workflow.id}`"
-        @click="emit('edit', workflow.id)"
-      >
-        {{ t('admin.workflowsAdmin.actions.edit') }}
-      </a-button>
-      <a-button
-        v-if="canPreview"
-        :data-testid="`workflow-preview-${workflow.id}`"
-        @click="emit('preview', workflow.id)"
-      >
-        {{ t('admin.workflowsAdmin.actions.preview') }}
-      </a-button>
       <a-button
         :data-testid="`workflow-export-${workflow.id}`"
         @click="emit('export', workflow)"

@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { nextTick, type PropType, ref, watch } from 'vue'
 import { useUpdateDraftAppConfig } from '@/admin/hooks/use-update-draft-app-config'
-import { useRealm } from '@/shared/hooks/use-realm'
 import { cloneDeep, isEqual } from 'lodash'
 import { Message } from '@arco-design/web-vue'
-import { getWorkflowsWithPage } from '@/shared/services/workflow'
 import { listAdminWorkflows } from '@/shared/services/admin-workflows'
 import { useI18n } from 'vue-i18n'
 
@@ -36,7 +34,6 @@ const props = defineProps({
 const emits = defineEmits(['update:workflows'])
 const { loading: updateDraftAppConfigLoading, handleUpdateDraftAppConfig } =
   useUpdateDraftAppConfig()
-const { isAdmin: isAdminContext } = useRealm()
 
 // 工作流列表状态（统一 admin/space 双上下文）
 const loading = ref(false)
@@ -50,9 +47,7 @@ const defaultPaginator = {
 const paginator = ref(defaultPaginator)
 
 /**
- * 统一的工作流加载函数，与原 useGetWorkflowsWithPage 的 loadWorkflows 接口一致。
- * - admin 上下文：调用 listAdminWorkflows → GET /admin/workflows 跨账号加载
- * - space 上下文：调用 getWorkflowsWithPage → GET /workflows 仅当前账号
+ * 加载已发布的工作流组件列表（组件层唯一入口：GET /admin/workflows）。
  */
 const loadWorkflows = async (
   search_word: string = '',
@@ -67,28 +62,14 @@ const loadWorkflows = async (
 
   try {
     loading.value = true
-    let list: WorkflowListItem[] = []
-    let respPaginator = defaultPaginator
-
-    if (isAdminContext.value) {
-      const data = await listAdminWorkflows({
-        search: search_word,
-        status,
-        current_page: paginator.value.current_page,
-        page_size: paginator.value.page_size,
-      })
-      list = data.list || []
-      respPaginator = data.paginator
-    } else {
-      const resp = await getWorkflowsWithPage({
-        current_page: paginator.value.current_page,
-        page_size: paginator.value.page_size,
-        search_word,
-        status,
-      })
-      list = resp.data.list
-      respPaginator = resp.data.paginator
-    }
+    const data = await listAdminWorkflows({
+      search: search_word,
+      status,
+      current_page: paginator.value.current_page,
+      page_size: paginator.value.page_size,
+    })
+    const list: WorkflowListItem[] = data.list || []
+    const respPaginator = data.paginator || defaultPaginator
 
     paginator.value = respPaginator
     if (paginator.value.current_page <= paginator.value.total_page) {

@@ -132,7 +132,7 @@ describe('i18n referenced-key guard', () => {
 // `Message compilation error: Invalid token in placeholder`。
 // parity 只比对键集合与引用，不编译值，因此这类错误能逃过全部测试直到用户打开页面。
 // 本守卫对每个叶子路径实际调用一次 t()，把该风险在 CI 阶段拦住。
-// 需要在值里写字面花括号时，用 vue-i18n 的转义写法 `{'{'}` / `{'}'}`（见 workflowEditor.ts）。
+// 需要在值里写字面花括号时，用 vue-i18n 的转义写法 `{'{'}` / `{'}'}`。
 // ---------------------------------------------------------------------------
 describe('i18n message value compilability', () => {
   const locales: Array<[string, unknown]> = [

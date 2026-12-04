@@ -1201,9 +1201,35 @@ api/internal/core/prompts/
 详见子文档：[modules/05-security-risk-decisions.md](./modules/05-security-risk-decisions.md)
 
 
-## 计费链路（2026-11-06）
+## 计费链路（2026-11-06，2026-12-03 全量补链）
 
 资源定价在「模型池 → 资源定价」，运行时统一走 `resource_billing_service.charge_resource`（PricingEngine → CreditService → billing_usage_event），展示分两本账：用户端会员中心（个人算力余额/流水）与 admin 计费中心（模型计费 / API 计费两分区）。用户端不可创建工具或资源，所有资源均为平台资源。
+
+### 计费覆盖矩阵（2026-12-03 全量核查后）
+
+计费有**两道闸门**，缺任一即静默免单：① 资源行（`model_pool_config`，含 `pricing_mode=per_call` 与价格）；② `public_ai_feature_config` 对应行的 `billable=True`（`feature_billable()` **缺行即 False**）。
+
+| 能力 | 资源类型 | 计量方式 | 计费入口 | feature_key |
+|---|---|---|---|---|
+| 对话/编排（token） | chat/multimodal | input+output token | `charge_for_message` / `BillingUsageAggregator` | `assistant_agent` / `direct_answer` 等 |
+| 网页搜索 | web_search | 1 次 | `search_provider_service.charge_search` | `web_search` |
+| API 工具 | api_tool | 1 次 | `api_provider_manager` → `charge_api_tool` | `api_tool` |
+| 图片生成 | image_generation | **张数 × 单张百万像素分档** | `image_generate._charge_generated_images` | `image_generation` |
+| 视频生成 | video_generation | **出片成功后的实际秒数**（幂等标记 `ai_video_job.billing_charged`） | `bailian_video_tasks._charge_video_job` | `video_generation` |
+| 语音合成 | tts | 实际字符数 | `audio_tools.tts_speak._charge_audio_usage` | `tts` |
+| 语音识别 | asr | 识别文本量 | `audio_tools.audio_transcribe` | `asr` |
+| 视觉分析 | multimodal | token | `vision_invoke._charge_vision_usage` | `vision_analyze` |
+| 重排兜底 / 标签 / 摘要 | chat | token | `charge_for_feature` | `rerank_fallback` / `tag_assignment` / `conversation_summary` |
+| 数字人 | digital_human | 秒（预扣+结算） | `talking_video_billing_service` | `digital_human` |
+| 分身调用 | persona | 固定算力/次 | `charge_resource(fixed_sell_credits=…)` | `persona_call` |
+| 内置工具 / MCP / Skill | builtin/mcp/skill | 1 次（**需管理员在资源定价页为具体工具建行配价**；未配价保持免费） | `tool_billing_wrapper.resolve_tool_resource` → `charge_resource` | `builtin_tool` / `mcp_tool` / `skill_run` |
+
+规则：
+
+- **自计费工具不得被包装层重复扣**：按真实用量计费的工具（生成/语音/搜索/数字人）登记在 `tool_billing_wrapper.SELF_BILLED_PROVIDERS`，包装层跳过它们。
+- **失败不计费**：图片全部候选失败、视频未出片、转写/分析抛错都不落账；已产出资产后的计费异常**不回滚交付**（只记 warning）。
+- **承诺"成本必记"**：即使不扣用户（系统承担/无账号），也写 `billing_usage_event` 供计费中心看真实支出。
+- 历史缺陷（2026-12-03 修复）：`tool_billing_wrapper` 查 `model_type in (builtin/mcp/skill)`，但这几类**不在 admin `MODEL_TYPES` 白名单**、线上库零行，且对应 `*_tool` feature 键缺失 → 所有工具调用从未扣费；图片/视频/语音/视觉也无计费调用。现已全部补齐（迁移 `z8a9b0c1d2e3` + feature seed）。
 
 ## 对话排队与打断（2026-11-17）
 

@@ -229,6 +229,80 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "fallback_tier": "2",
         "billable": True,       # 用户主动发起且明确产出资产，按实际出图张数计费
     },
+    {
+        # 视频生成（按秒）：价格在模型池（model_type='video_generation'，
+        # billing_unit=second）。视频走异步作业，计费必须在**出片成功后**按实际秒数
+        # 落账（提交时不扣，避免失败仍收费）。
+        "feature_key": "video_generation",
+        "feature_name": "视频生成",
+        "feature_category": "generation",
+        "feature_description": "文生视频/图生视频（按实际出片秒数计价；价格配置在模型池）",
+        "model_type": "video_generation",
+        "fallback_tier": "3",
+        "billable": True,
+    },
+    {
+        # 语音合成（2026-12-03 核查：tts_speak 工具此前完全没有计费）。
+        "feature_key": "tts",
+        "feature_name": "语音合成",
+        "feature_category": "generation",
+        "feature_description": "文本转语音（按实际合成量计价；价格配置在模型池）",
+        "model_type": "tts",
+        "fallback_tier": "2",
+        "billable": True,
+    },
+    {
+        # 语音识别（2026-12-03 核查：audio_transcribe 工具此前完全没有计费）。
+        "feature_key": "asr",
+        "feature_name": "语音识别",
+        "feature_category": "generation",
+        "feature_description": "语音转文本（按实际识别量计价；价格配置在模型池）",
+        "model_type": "asr",
+        "fallback_tier": "2",
+        "billable": True,
+    },
+    {
+        # OCR 文字识别（价格在模型池 model_type='ocr'）。
+        "feature_key": "ocr",
+        "feature_name": "OCR 文字识别",
+        "feature_category": "generation",
+        "feature_description": "图片文字识别（按次计价；价格配置在模型池）",
+        "model_type": "ocr",
+        "fallback_tier": "2",
+        "billable": True,
+    },
+    {
+        # 内置/MCP/CLI/技能 四类工具计费的 billable 开关。
+        # 2026-12-03 核查：这四个 feature 行此前**全都不存在**，而
+        # `feature_billable()` 缺行即返回 False —— 即使管理员在资源定价页
+        # 给工具配了价，`charge_resource` 也一律判为「系统承担」，一次都没扣过。
+        # 缺行 + 无资源行是双重断链，两者都必须补。
+        "feature_key": "builtin_tool",
+        "feature_name": "内置工具调用",
+        "feature_category": "tool",
+        "feature_description": "平台内置工具按次计费（需在资源定价页为具体工具配置价格）",
+        "model_type": "chat",
+        "fallback_tier": "1",
+        "billable": True,
+    },
+    {
+        "feature_key": "mcp_tool",
+        "feature_name": "MCP 工具调用",
+        "feature_category": "tool",
+        "feature_description": "MCP 工具按次计费（需在资源定价页为具体 provider 配置价格）",
+        "model_type": "chat",
+        "fallback_tier": "1",
+        "billable": True,
+    },
+    {
+        "feature_key": "skill_run",
+        "feature_name": "技能执行",
+        "feature_category": "tool",
+        "feature_description": "技能按次计费（需在资源定价页为具体技能配置价格）",
+        "model_type": "chat",
+        "fallback_tier": "1",
+        "billable": True,
+    },
     # ---- 2026-10-24 补登记：以下键在 DB 与运行时已存在，但不在内置清单 ----
     # 这些键由历史迁移/运维创建，`ensure_builtin_features` 不会自愈缺失行；
     # 补登记后，全新环境启动可自动补齐，管理端也能按统一分类展示。
@@ -393,13 +467,17 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_key": "memory_skill_emergence",
         "feature_name": "技能涌现",
         "feature_category": "memory",
-        "feature_description": "从重复任务中归纳可复用技能（含检索指纹，升级时扣费）",
+        "feature_description": "从重复任务中归纳可复用技能（含检索指纹）",
         "model_type": "chat",
         "fallback_tier": "1",
-        # 2026-12-03 起计费：用户决策「直接在升级的时候扣用户的算力升级就完事了」。
-        # 一次升级 = 一次 LLM 调用（模板 + 指纹同批产出），扣费点见
-        # `skill_emergence._charge_skill_upgrade`。
-        "billable": True,
+        # **平台承担成本**（2026-12-04 用户决策）：
+        # 「直接把整个记忆巩固设定成平台承担成本就可以了，这样用户完全无感知」
+        #
+        # 理由：记忆巩固是每日 03:00 的定时批处理，用户当时不在工作——
+        # 半夜扣算力不可接受；且涌现/升级是纯文本处理，成本量级很小；
+        # 此前的升级入口还挂在「管理员审批装工具」上，用户无法拒绝。
+        # 与其余 memory_* feature（全部 billable=False）保持一致。
+        "billable": False,
     },
     {
         "feature_key": "memory_write_conflict_resolution",

@@ -120,6 +120,36 @@
 | 路由提示词 | `api/internal/core/prompts/routing/conductor.yaml` | 工具选择措辞由「向量索引」改为「工具选择服务（ToolSelectorService）」——`AgentToolFinder` + `resource_vector_index` 已删除，原措辞会误导指挥官 |
 | 运行时元工具 | `api/internal/core/agent/meta_tools/request_more_tools.py` | `request_more_tools`：不属于 builtin provider 注册体系（无需 `.yaml` / `providers.yaml`），由 `assistant_agent_service._build_extra_tool_provider` 运行时注入，复用 `build_tool_subset` + `RuntimeToolMountService`，不经指挥官 |
 
+## B2d-2. 板块下线：CLI 工具来源与工作流产品面（2026-12-04）
+
+用户决策「后端功能做杂了」后的两次收缩。判定依据均为**实测调用量**，不是主观感觉。
+
+### CLI 工具来源（`source_type=cli`）
+
+| 产物 | 处置与依据 |
+|---|---|
+| `cli_provider` / `cli_tool` 两表 | **已 drop**。实测 `message_agent_thought` 无任何 cli 工具记录、`tool_usage_daily` 中 `source_type=cli` 为 0 行；零用户入口 |
+| `api/internal/service/cli_service.py`、`api/internal/model/cli.py` | **已删除**（456 行）；能力与 builtin/MCP 重叠，包装 `bl` 的原始用途已由 Python 服务直调取代 |
+| `admin /admin/cli*` 6 条路由 + `/admin/cli` 页面 + `admin-cli` 服务 | **已删除**（前端 1254 行）；菜单与 i18n 同步移除 |
+| `McpStdioClient` 的 `protocol=raw` 通道（`render_raw_args` / `_call_raw_command` 等） | **已删除**（392 → 167 行）。该通道只有 CLI 使用，MCP 走 `tools/list` 自描述 |
+| `mcp_provider.tool_schema` 列 | **已 drop**（仅 raw 通道读取） |
+| RBAC `cli:read/create/update/delete` + 角色绑定 | **迁移显式清理**（`initialize_defaults` 只增不删，不清理会留孤儿行） |
+| `public_ai_feature_config` 的 `cli_tool` 行 | **迁移清理**（无消费方） |
+| 迁移 | `b2c3d4e5f6a8_drop_cli_provider.py` |
+
+### 工作流产品面（保留引擎）
+
+| 产物 | 处置与依据 |
+|---|---|
+| `app.app_type='workflow'`（工作流应用） | **已下线** + 迁移删除该类 App 与 `app_config_version.workflow_id` 列。自 2026-10-28 起已被导入/发布双门禁冻结，属死路径 |
+| 用户端 `api/app/http/workflow_routes.py`（`/workflows*` 15 条） | **已删除**；对应 `WorkflowService` 用户态方法（get/delete/update/publish/debug/draft-graph/cancel-publish/regenerate-icon/get_workflows_with_page）一并删除 |
+| `WorkflowRunService` + `workflow_run` / `workflow_node_execution` 表 | **已删除**（`workflow_run` 实测 0 行；只服务执行回放 UI） |
+| `workflow_result` 表 + `WorkflowResultStatus` | **已删除**（写方是 `debug_workflow`，读方为零） |
+| `workflow.is_debug_passed` 列 | **已 drop**。图编辑器下线后无写入方；发布门禁改为直接做 `WorkflowConfig` 全量校验 |
+| 前端 `AdminWorkflowDetailView.vue`（1226 行图编辑器）+ `shared/workflow-editor/`（整目录）+ `WorkflowDebugPanel`/`WorkflowRunHistoryDrawer`/`WorkflowRunReplayPanel`/`WorkflowBindingPickerModal`/`WorkflowAppAbility` + `PreviewView.vue` | **已删除**；`admin-workflow-edit` / `admin-store-workflows-preview` 路由同步移除，`workflowEditor.ts` i18n 字典删除 |
+| **保留** | `workflow` / `workflow_version` / `workflow_component_call` 三表；`WorkflowService` 的管理端创建/导入导出/发布/版本审批/回滚/图校验/组件目录；`app_config_service.get_langchain_tools_by_workflow_ids` 的 `wf_*` 装配；`core/workflow/templates/{video_studio,reference_study}` + `scripts/create_video_workflows.py` 模板播种。实测：`wf_video_studio` 装配正常、组件目录 3 组件 5 次调用统计完好 |
+| 迁移 | `f1a2b3c4d5e8_workflow_component_only.py`（原拟 id `c3d4e5f6a7b9` 与并行迁移撞车，成环后 alembic 静默不升级，已改用唯一 id） |
+
 ## B2e. 内置工具下线：旧版 DALLE（2026-10-14）
 
 | 文件 / 表 | 符号 | 处置与依据 |

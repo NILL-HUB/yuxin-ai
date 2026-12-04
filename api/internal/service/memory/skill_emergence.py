@@ -69,6 +69,9 @@ class Skill(BaseModel):
     # 由 LLM 看到两份手册后自行融合。形状同 SkillFingerprint：
     #   {positioning, capabilities[], boundaries[], required_capabilities[]}
     fingerprint: dict[str, Any] = Field(default_factory=dict)
+    # 上次重提模板时的累计频次（2026-12-04）：`_should_refresh_template` 的
+    # 阶梯判据基线。0 = 从未因语料升级过。必须落库，否则每日巩固会重复升级。
+    template_refreshed_at_frequency: int = 0
     first_seen_at: Optional[datetime] = None
     last_used_at: Optional[datetime] = None
     last_updated_at: Optional[datetime] = None
@@ -145,72 +148,6 @@ def _parse_fingerprint(value: Any) -> dict[str, Any]:
     return {}
 
 
-#: 技能升级单次算力（可被 SkillConfig 覆盖）。用户决策：
-#: > 「实际上这个问题直接在升级的时候扣用户的算力升级就完事了」
-#:
-#: 定价理由：一次升级 = 一次 LLM 调用（模板 + 指纹同批产出，见
-#: `_extract_template` 的 fingerprint 块）。它比普通对话的 token 消耗低
-#: （输入是 10 条行为摘要、输出是结构化 JSON），所以按 1 算力/次。
-#: 走 admin「公共 AI 配置」的 memory_skill_emergence 计费口径时，
-#: 真正的成本核算由 `charge_resource` 与模型池定价对齐；这里只定「卖多少」。
-SKILL_UPGRADE_CREDITS = 1
-
-SKILL_UPGRADE_SOURCE = "skill_upgrade"
-SKILL_UPGRADE_FEATURE_KEY = "memory_skill_emergence"
-
-
-def _charge_skill_upgrade(owner_key: str, *, skill: Any = None) -> dict:
-    """技能升级扣费：用户承担 LLM 成本。
-
-    触发点只此一处（`refresh_skill_for_tools` 末尾），保证：
-    - **每次升级扣一次**，与 LLM 调用次数严格对齐；
-    - 幂等键含技能 id + 升级时刻分桶，避免同一次升级因重试被重复扣费；
-    - **失败静默**：计费异常不能回滚已经成功的技能升级（否则用户白花钱）。
-
-    Args:
-        owner_key: 记忆主体键；用户主体是裸 UUID，admin 主体不扣费。
-        skill: 升级后的技能（用于幂等键与描述）。
-    """
-    try:
-        from internal.entity.memory_owner_entity import MemoryOwnerKey
-
-        owner = MemoryOwnerKey.parse(owner_key)
-        account_id = owner.to_key()
-        # admin / agent 主体不扣费（没有 credit_account）
-        if str(getattr(owner.owner_type, "value", owner.owner_type)) != "user":
-            return {"skipped": True, "reason": "not_user_owner"}
-
-        from internal.service.resource_billing_service import charge_resource
-
-        skill_id = str(getattr(skill, "skill_id", "") or "")
-        signature = str(getattr(skill, "source_signature", "") or "")
-        # 幂等：同一技能的「一次升级」只扣一次。
-        # 时间不进幂等键——升级是就地覆盖，同一 skill_id 的同一次刷新
-        # 由调用方串行触发，重复扣费的主要来源是重试而非多次升级。
-        idempotency_key = f"skill_upgrade:{skill_id}" if skill_id else ""
-
-        return charge_resource(
-            account_id,
-            # `charge_resource` 要求 resource_id 非空（`no_resource_pricing` 早退
-            # 发生在固定算力分支**之前**）。技能升级没有独立的定价资源行，
-            # 用 feature_key 作稳定标识：语义就是「这个功能本身是计费对象」，
-            # 与 persona_runtime 用分身 listing.id 属同一用法。
-            resource_id=f"feature:{SKILL_UPGRADE_FEATURE_KEY}",
-            quantity=1,
-            unit="call",
-            source_type=SKILL_UPGRADE_SOURCE,
-            feature_key=SKILL_UPGRADE_FEATURE_KEY,
-            resource_kind=SKILL_UPGRADE_SOURCE,
-            idempotency_key=idempotency_key,
-            description="技能升级（从历史任务中重新提炼流程与检索指纹）",
-            tool_name="skill_upgrade",
-            fixed_sell_credits=SKILL_UPGRADE_CREDITS,
-        )
-    except Exception:
-        # 计费失败不影响升级结果：钱可以后续对账补扣，技能丢了要重跑 LLM
-        logger.warning("技能升级扣费失败（升级已完成）", exc_info=True)
-        return {"skipped": True, "reason": "charge_error"}
-
 
 class SkillEmergence:
     """技能涌现器（同步实现）。
@@ -270,7 +207,7 @@ class SkillEmergence:
             existing = self._find_existing_skill(owner_key, pattern_key)
 
             if existing is not None:
-                # 同签名再次出现：只更新证据/频次，不把“再次涌现”当实际使用
+                # 同签名再次出现：只更新证据/频次，不把"再次涌现"当实际使用
                 updated = self._update_skill(
                     existing,
                     {
@@ -281,7 +218,25 @@ class SkillEmergence:
                     new_memories=memories,
                 )
                 if updated is not None:
-                    results.append(updated)
+                    # **语料驱动升级**（2026-12-04 用户反馈修正）
+                    #
+                    # 此前的唯一升级入口是 `refresh_skill_for_tools`，而它只被
+                    # 「管理员审批装工具」触发——等于说用户的私有技能只能靠
+                    # 管理员装工具才升级，这与他日常怎么用完全无关。
+                    #
+                    # 现在补上正确的主路径：**积累到足够新语料就重提模板**。
+                    # 判据用 `frequency`（该模式累计出现次数）的阶梯，避免每轮
+                    # 巩固都跑一次 LLM（成本 × 用户数 × 每日）：
+                    #   3 → 10 → 30 → 100 → 300 ...（几何递增，越成熟越省）
+                    if self._should_refresh_template(updated, frequency):
+                        refreshed = self.refresh_skill_for_tools(
+                            owner_key,
+                            pattern_key,
+                            available_tools=None,
+                        )
+                        if refreshed is not None:
+                            updated = refreshed
+                results.append(updated)
                 continue
 
             # 新技能阈值：positive 种子降为 1，否则沿用配置（默认 3）
@@ -720,7 +675,8 @@ class SkillEmergence:
         existing.required_tools = refreshed.required_tools or existing.required_tools
         # 指纹随模板一起刷新（2026-12-03）：自升级会重写 template/description，
         # 旧指纹描述的就是旧流程——不刷新会让召回把用户导向过时步骤。
-        # 成本已在同一次 LLM 调用里覆盖（不额外请求），扣费见 _charge_skill_upgrade。
+        # 成本：同一次 LLM 调用已覆盖（不额外请求）；**平台承担**
+        # （2026-12-04 用户决策：记忆巩固全链路 billable=False）。
         existing.fingerprint = refreshed.fingerprint or existing.fingerprint
         existing.source_signature = signature_text
         existing.frequency = max(
@@ -734,14 +690,16 @@ class SkillEmergence:
                 ]
             )
         )[:20]
+        # 记录本次升级对应的累计频次：`_should_refresh_template` 以此为阶梯基线，
+        # 不落库会导致每日巩固在同一频次上重复升级（成本 × 用户数 × 天）。
+        existing.template_refreshed_at_frequency = max(
+            int(existing.template_refreshed_at_frequency or 0),
+            int(pattern.get("count") or 0),
+        )
         existing.maturity = self._compute_maturity(existing)
         existing.last_updated_at = datetime.now(UTC)
         existing.status = self._transition_status(existing)
         self._persist_skill(existing)
-        # 技能升级扣费（2026-12-03 用户决策）：
-        # > 「实际上这个问题直接在升级的时候扣用户的算力升级就完事了」
-        # 一次升级 = 一次 LLM 调用（模板 + 指纹同批产出），按次计费。
-        _charge_skill_upgrade(owner_key, skill=existing)
         return existing
 
     def find_active_skill_by_signature(
@@ -968,6 +926,43 @@ class SkillEmergence:
             maturity=0.0,
         )
 
+    @staticmethod
+    def _should_refresh_template(skill: Skill, frequency: int) -> bool:
+        """是否该用**新语料**重提技能模板（纯函数，可单测）。
+
+        背景（2026-12-04 用户反馈）：
+        > 「如果用户的技能是一个独属于自己的 Skills，升级不应该是拿到平时
+        >  工作时候的语料来升级它吗」
+
+        此前唯一入口是 `refresh_skill_for_tools`（由管理员审批装工具触发）——
+        与用户日常使用无关，这是设计错误。正确主路径是：**语料积累够了就升级**。
+
+        为什么用阶梯而不是每轮都升：
+        巩固是每日批处理且遍历所有活跃用户，每轮重提 = 一次 LLM 调用/技能/天。
+        按累计频次几何递增触发：3 → 10 → 30 → 100 → 300 → 1000 ...
+        - 新技能（freq 3-10）语料还不够多，等；
+        - 成熟技能（freq 数百）证据已足，隔很久才需要再对齐一次。
+
+        副作用是好的：用户用得越多 → 升级越及时；不用的技能 → 不烧 LLM。
+
+        Args:
+            skill: 已存在的技能（读 `refresh_frequency` 记录上次升级时的频次）
+            frequency: 该模式当前累计出现次数
+
+        Returns:
+            是否应重提模板
+        """
+        current = max(int(frequency or 0), 0)
+        if current <= 0:
+            return False
+        last = int(getattr(skill, "template_refreshed_at_frequency", 0) or 0)
+        # 阶梯：3, 10, 30, 100, 300, 1000...
+        # 求「上一次基线之后的下一个档位」：last=0 → 3；last=3 → 10；last=10 → 30
+        threshold = 3
+        while threshold <= last:
+            threshold *= 3
+        return current >= threshold
+
     def _update_skill(
         self,
         existing: Skill,
@@ -1157,7 +1152,8 @@ class SkillEmergence:
                 s.source_memories = $source_memories,
                 s.required_capabilities = $required_capabilities,
                 s.required_tools = $required_tools,
-                s.fingerprint = $fingerprint
+                s.fingerprint = $fingerprint,
+                s.template_refreshed_at_frequency = $template_refreshed_at_frequency
             SET s += $owner_props
             """
 
@@ -1190,6 +1186,9 @@ class SkillEmergence:
                         # 空指纹写 "{}" 而不是 null：读取时统一走 JSON 解析。
                         "fingerprint": json.dumps(
                             skill.fingerprint or {}, ensure_ascii=False
+                        ),
+                        "template_refreshed_at_frequency": int(
+                            getattr(skill, "template_refreshed_at_frequency", 0) or 0
                         ),
                         "owner_props": owner.neo4j_props(),
                         **owner.neo4j_props(),
@@ -1326,6 +1325,9 @@ class SkillEmergence:
                 # 能力指纹：Neo4j 属性是字符串（JSON），解析失败按空指纹处理——
                 # 选择器会回退到 description，不至于让整个技能不可用。
                 fingerprint=_parse_fingerprint(node.get("fingerprint")),
+                template_refreshed_at_frequency=int(
+                    node.get("template_refreshed_at_frequency") or 0
+                ),
                 first_seen_at=_to_python_datetime(node.get("first_seen_at")),
                 last_used_at=_to_python_datetime(node.get("last_used_at")),
                 last_updated_at=_to_python_datetime(node.get("last_updated_at")),

@@ -6,7 +6,7 @@ import {
 import type { SkillBinding, SkillBindingRequest } from '@/shared/models/skill'
 
 // 应用类型枚举：chatbot 对话型 / agent 智能体 / workflow 工作流
-export type AppType = 'chatbot' | 'agent' | 'workflow'
+export type AppType = 'chatbot' | 'agent'
 
 // 应用版本类型
 export type AppVersion = {
@@ -217,8 +217,6 @@ export type GetDraftAppConfigResponse = BaseResponse<{
     inputs_config: { enable: boolean; preset_response: string }
     outputs_config: { enable: boolean }
   }
-  workflow_id: string | null // Workflow 应用绑定的主工作流 ID（仅 app_type=workflow 时有效）
-  workflow_detail?: { id: string; name: string; icon: string; description: string } | null // 绑定的工作流详情
   updated_at: number
   created_at: number
 }>
@@ -248,8 +246,6 @@ export type DraftAppConfigForm = {
   agent_bindings: AgentBinding[]
   skills: SkillBinding[]
   workflows: { id: string; name: string; icon: string; description: string }[]
-  workflow_id: string | null
-  workflow_detail: { id: string; name: string; icon: string; description: string } | null
   speech_to_text: { enable: boolean }
   text_to_speech: { enable: boolean; voice: string; auto_play: boolean }
 }
@@ -282,7 +278,6 @@ export type UpdateDraftAppConfigRequest = {
     inputs_config: { enable: boolean; preset_response: string }
     outputs_config: { enable: boolean }
   }
-  workflow_id?: string | null
 }
 
 export type PromptCompareHistoryItem = {

@@ -600,8 +600,8 @@ Agent 池第一阶段复用现有 App：
 - 配置级：`mcp_tool_snapshots`、`skills`、`agent_bindings`、`embedding_model_id` 与应用配置
   全字段对齐；`workflows` / `knowledge_base_ids` / `agent_bindings` 等引用由发布时的
   统一校验按作用域过滤（发布是唯一校验权威）。
-- **workflow 型应用拒绝 fork**：工作流属平台资产、无可用复制路径，显式报错而不是产出
-  一个「没有工作流的工作流应用」。
+- **workflow 型应用已不存在**：`app_type=workflow` 于 2026-12-04 下线（连同其
+  `app_config_version.workflow_id` 绑定列），工作流只作为组件被 `wf_*` 工具调用。
 
 **工作流状态枚举**：`WorkflowStatus` 为 `draft / published / offline`。`offline` 早已由
 管理端下架链路写入 DB（运行期只认 `published`），2026-10-25 补齐枚举值以消除越界字面量。
@@ -783,14 +783,13 @@ Agent 池第一阶段复用现有 App：
 
 #### 10.1.1 工具来源类型（完整版）
 
-基于 钰见我 底座已有的能力，工具来源类型扩展为以下 8 类：
+基于 钰见我 底座已有的能力，工具来源类型为以下 7 类（`cli` 已于 2026-12-04 下线）：
 
 | 来源类型 | 底座实现 | 治理方式 | 说明 |
 | --- | --- | --- | --- |
 | builtin | builtin_provider_manager + providers.yaml | 纳入 ToolSourceType | 平台内置基础能力（搜索、翻译、天气等） |
 | api_tool | ApiTool + ApiToolProvider + OpenAPI 解析 | 纳入 ToolSourceType | 企业业务 API、第三方服务 API |
 | mcp | McpProvider + McpToolFactory | 纳入 ToolSourceType | 外部能力接入和标准化工具调用 |
-| cli | CliProvider + CliTool（管理员注册，`tool_schema` 为能力说明书） | 纳入 ToolSourceType | 本地 CLI 工具；管理员注册后全量子命令进池，复用 `McpStdioClient` 的 `protocol=raw` 执行 |
 | knowledge | KnowledgeBase + KnowledgeDocument + KnowledgeSegment 检索 | 纳入 ToolSourceType | 知识库检索工具 |
 | workflow | WorkflowToolAdapter(BaseTool) 从已发布 Workflow 构建 | 纳入 ToolSourceType | 多步骤业务自动化，本质是组合工具 |
 | skill | SkillToolFactory + SkillPackage | 纳入 ToolSourceType | 技能包，本质是组合工具 |
@@ -803,7 +802,7 @@ Agent 池第一阶段复用现有 App：
 工具按内部复杂度分为三类（基于底座真实实现，非理论分类）：
 
 **原子工具**：直接执行单个操作，不可再分，底座已通过 LangChain BaseTool 完成统一抽象。
-- builtin / api_tool / mcp / cli / knowledge 属于此类
+- builtin / api_tool / mcp / knowledge 属于此类
 - 每个工具独立挂载、独立治理、独立审计
 
 **工具包（Package）**：多个原子工具的命名空间集合，**不递归引用其他工具**，由远端执行器统一调度。
@@ -821,13 +820,13 @@ Agent 池第一阶段复用现有 App：
 | 组合工具 | 内部可引用的工具类型 | 数据来源 | 是否需扩展 |
 | --- | --- | --- | --- |
 | workflow | builtin_tool / api_tool（ToolNode）+ knowledge（DatasetRetrievalNode 独立节点） | `Workflow.graph["nodes"]` | 已支持 |
-| workflow | mcp / skill / workflow / agent_binding | `ToolNodeData.tool_type` 已扩展为 8 种（含上述四类） | **已支持** |
+| workflow | mcp / skill / workflow / agent_binding | `ToolNodeData.tool_type` 已扩展（含上述四类） | **已支持** |
 | agent_binding（私有 App） | builtin / api_tool / mcp / skill / knowledge / workflow / 嵌套 agent_binding | 递归调用 `_build_runtime_tools` | 已支持 |
 | agent_binding（公开 App） | 不在本地解析，走 A2A 远端协议 | `PublicAgentA2AService.send_message` | 已支持（黑盒） |
 
 组合工具的真实嵌套关系（反映底座现状）：
 ```text
-原子工具：builtin / api_tool / mcp / cli / knowledge
+原子工具：builtin / api_tool / mcp / knowledge
     │
     ├─→ 工具包：skill（manifest 内多个叶子工具，SCF 远端执行，不递归）
     │
@@ -858,7 +857,7 @@ class RuntimeToolDescriptor(SerializableMixin):
     runtime_name: str      # 运行时挂载名
     name: str              # 工具名称
     description: str       # 工具描述
-    source_type: str       # 扩展为 8 类：builtin/api_tool/mcp/cli/knowledge/workflow/skill/agent_binding
+    source_type: str       # 共 7 类：builtin/api_tool/mcp/knowledge/workflow/skill/agent_binding
     provider_id: str       # 来源提供者 ID
     provider_name: str     # 来源提供者名
     input_schema: list     # 参数定义（简化字段列表）
@@ -893,33 +892,10 @@ tool_id 格式约定（与底座现有实现对齐）：
 - builtin：`builtin:{provider}:{tool_name}`
 - api_tool：`api_tool:{uuid}`
 - mcp：`mcp:{provider_id}:{tool_name}`
-- cli：`cli:{provider_id}:{tool_name}`
 - knowledge：`knowledge:{dataset_id}`
 - workflow：`workflow:{workflow_id}`
 - skill：`skill:{skill_package_id}`（整体治理）/ `skill:{skill_package_id}:{tool_name}`（细粒度治理）
 - agent_binding：`agent_binding:{app_id}`
-
-**cli 管理面与挂载面（2026-10-03 实测）**：
-- admin UI 已落地：`/admin/cli`（资源编排菜单「CLI 管理」，权限 `cli:read`）——列表/注册/编辑/启停/删除；
-  能力说明书（`tool_schema`）表格化行编辑（工具 ID + 描述 + 参数 JSON，可切 JSON 模式）；
-  env 加密不回显、未编辑不提交（PUT 仅处理传入字段）。前端 12 例 + i18n parity 全绿。
-- **导入 / 示例 / 试运行（2026-11-27 落地）**：
-  - 导入：`/admin/cli` 的「导入」弹窗支持粘贴 JSON（单条或数组）与上传 `.json`，
-    逐条预览「名称 / 命令 / 工具数」，**重名自动跳过**（不覆盖线上配置），批量创建；
-    解析与校验在前端完成，创建仍走 `POST /admin/cli`（无第二套写入口）。
-  - 示例：新建弹窗「填入示例」写入可跑通的 `echo_json`（`python` 回显参数），
-    并自动选中试运行工具、按 `required` 生成参数骨架。
-  - 试运行：`POST /admin/cli/test-run`（权限 `cli:create`）不落库、执行一次，
-    复用 `McpStdioClient` 的 `protocol=raw` 链路（公开 `render_raw_args`，
-    **展示的最终命令与真实执行同一套渲染规则**），超时上限 60s，
-    返回 `rendered_args / is_error / output / duration_ms`；配置不全返回 400 可读原因。
-  - 文案明确边界：命令在**服务端容器内**执行（不是管理员本机），可执行文件需容器内存在
-    （python / ffmpeg / node / bash / curl 已验证可用）。
-- 执行面：CLI 候选项经 `ToolSelectorService` 选择后，在**助手链路**挂载执行
-  （`assistant_agent_service._load_non_mcp_tool` → `CliService.build_selected_tools` → `McpStdioClient protocol=raw`）。
-- 未接面（各有政策原因，非漏接线）：app runtime 的 `tool_subset` 自动注入**按策略仅取 builtin**；
-  管理端 Agent 板块注册表（`BOARD_ACTIONS`）未含 cli（未登记即拒绝）；工作流 `tool_node` 的 `tool_type` 枚举未含 cli。
-  如需在这些面启用 CLI，属独立的产品/治理决策（凭证与本地依赖边界）。
 
 **关键设计**：CompositeComponentRef 只持有引用（tool_id + ref_path），不持有完整 RuntimeToolDescriptor。组合工具的治理透传通过 CompositeToolResolver（见 10.1.4）按需递归解析，避免一次性展开深嵌套导致内存膨胀。
 
@@ -1577,7 +1553,7 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
   `CancelSignal` 支持 abort 回调，停止时立即关闭阻塞句柄（HTTP/设备 NDJSON 流）、
   杀子进程组、销毁一次性沙箱，而不是等工具下一次检查点。用户停止同时级联取消子代理。
 - **子进程统一出口**：`internal/lib/process_runner.py`（独立进程组 + POSIX `killpg` /
-  Windows `taskkill /T` + 超时杀树 + 输出截断 + 停止联动），skills/MCP-CLI/render/视觉抽帧/
+  Windows `taskkill /T` + 超时杀树 + 输出截断 + 停止联动），skills/MCP/render/视觉抽帧/
   本机 ffmpeg 全部走它；`test_tool_runtime_contract` 禁止 internal 内裸 `subprocess.run/Popen`
   （迁移图运维脚本与 catalog 第三方脚本除外）。
 - **设备/浏览器远程停止**：设备终端流由服务端预生成 `task_id`，停止时调用 `/exec_kill`
@@ -2571,14 +2547,14 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 | `api_tool` | 已接入 | 成功调用后按次扣费；参数摘要参与幂等 |
 | `digital_human`（小狐狸/百炼口播） | 已接入 | 提交按文稿估算预扣、Celery 完成后按 `duration_sec` 多退少补、失败全退 |
 | 模型 token / 媒体模型 | 账本已接入 | 模型事件写 `billing_usage_event`（`resource_kind='model'`），计费中心可聚合 |
-| MCP / CLI / Skill / 内置工具 | 已接线（需配置价格） | `tool_billing_wrapper` 在工具构造唯一入口包装；admin 需在「资源定价 → 新建资源」按 `mcp:<provider_id>` / `cli:<provider_id>` / `skill:<source_key>` / `builtin:<provider_name>` 建行并定价。**未配置价格的资源不扣费**；异步工具暂不包装；工作流/管理端无账号上下文的路径只记成本不扣用户 |
+| MCP / Skill / 内置工具 | 已接线（需配置价格） | `tool_billing_wrapper` 在工具构造唯一入口包装；admin 需在「资源定价 → 新建资源」按 `mcp:<provider_id>` / `skill:<source_key>` / `builtin:<provider_name>` 建行并定价。**未配置价格的资源不扣费**；异步工具暂不包装；工作流/管理端无账号上下文的路径只记成本不扣用户 |
 
 
 ### 两套计价口径与入口（2026-11-06 最终形态）
 
 | | 模型计费 | 工具计费 |
 |---|---|---|
-| 对象 | chat / embedding / rerank / 多模态 / 图片 / 视频 / TTS / ASR / OCR / 数字人 | web_search / api_tool / MCP / CLI / Skill / 内置工具 |
+| 对象 | chat / embedding / rerank / 多模态 / 图片 / 视频 / TTS / ASR / OCR / 数字人 | web_search / api_tool / MCP / Skill / 内置工具 |
 | 计价 | 按 token（输入/输出/缓存/峰谷）或按量（张/秒/条） | 按次（call）或按量（秒/张） |
 | 配置入口 | 模型池 → 模型配置 / Key 管理 | API 工具管理 → API 工具 / API 工具凭证 / API 工具计费；其他工具在各自板块 |
 | 实际账 | 计费中心 → 模型计费 | 计费中心 → 工具计费 |

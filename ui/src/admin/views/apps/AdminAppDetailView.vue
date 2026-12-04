@@ -14,7 +14,6 @@ import type { AdminAppRecord } from '@/admin/services/admin-apps'
 import type { DraftAppConfigForm } from '@/shared/models/app'
 import { getErrorMessage } from '@/shared/utils/error'
 import AgentAppAbility from '@/admin/app-editor/components/AgentAppAbility.vue'
-import WorkflowAppAbility from '@/admin/app-editor/components/WorkflowAppAbility.vue'
 import ModelConfig from '@/admin/app-editor/components/ModelConfig.vue'
 import PresetPromptTextarea from '@/admin/app-editor/components/PresetPromptTextarea.vue'
 import PreviewDebugChat from '@/admin/app-editor/components/PreviewDebugChat.vue'
@@ -46,8 +45,6 @@ const localApp = ref<AdminAppRecord>({} as AdminAppRecord)
 const currentApp = computed(() =>
   isAdminContext.value ? localApp.value : props.app,
 )
-// 应用类型：用于在编排区按 app_type 分支渲染（默认 chatbot 兼容旧数据）
-const appType = computed(() => (currentApp.value?.app_type ?? 'chatbot') as string)
 
 // 包装：加载应用基础信息（admin 上下文调用 getAdminApp，space 上下文由父级注入）
 const loadApp = async (appId: string) => {
@@ -83,8 +80,6 @@ const loadDraftAppConfigDetail = async (appId: string) => {
       workflows: data.workflows,
       speech_to_text: data.speech_to_text,
       text_to_speech: data.text_to_speech,
-      workflow_id: data.workflow_id ?? null,
-      workflow_detail: data.workflow_detail ?? null,
     } as DraftAppConfigForm
   } else {
     await loadDraftAppConfig(appId)
@@ -179,15 +174,8 @@ watch(
               v-model:preset_prompt="draftAppConfigForm.preset_prompt"
               :app_id="String(route.params?.app_id)" />
           </div>
-          <!-- 右侧应用能力：按 app_type 分支 -->
-          <workflow-app-ability
-            v-if="appType === 'workflow'"
-            v-model:draft_app_config="draftAppConfigForm"
-            :app_id="String(route.params?.app_id)"
-            @reload-draft-app-config="refreshDraftAppConfig"
-          />
+          <!-- 右侧应用能力 -->
           <agent-app-ability
-            v-else
             v-model:draft_app_config="draftAppConfigForm"
             :app_id="String(route.params?.app_id)"
             @reload-draft-app-config="refreshDraftAppConfig"
@@ -198,8 +186,6 @@ watch(
       <div class="min-w-[404px] flex min-h-0 flex-col overflow-hidden">
         <!-- 头部信息 -->
         <preview-debug-header :app_id="String(route.params?.app_id)"
-          :app_type="appType"
-          :workflow_id="String(draftAppConfigForm.workflow_id ?? '')"
           :long_term_memory="draftAppConfigForm.long_term_memory"
           :debug_conversation_id="String(currentApp?.debug_conversation_id ?? '')"
           :admin-mode="isAdminContext" />

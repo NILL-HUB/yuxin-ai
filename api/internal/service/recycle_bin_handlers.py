@@ -68,8 +68,6 @@ from internal.model import (
     VideoVisualEmbedding,
     WithdrawalRequest,
     Workflow,
-    WorkflowResult,
-    WorkflowRun,
     WorkflowTag,
     WorkflowVersion,
 )
@@ -1641,8 +1639,6 @@ def purge_account(snapshot: dict[str, Any]) -> None:
         (KnowledgeBaseTag, KnowledgeBaseTag.account_id),
         (KnowledgeDocumentTag, KnowledgeDocumentTag.account_id),
         (RoutingLog, RoutingLog.account_id),
-        (WorkflowResult, WorkflowResult.account_id),
-        (WorkflowRun, WorkflowRun.account_id),
         (ReferralCode, ReferralCode.account_id),
         (BalanceAccount, BalanceAccount.account_id),
         (BalanceTransaction, BalanceTransaction.account_id),

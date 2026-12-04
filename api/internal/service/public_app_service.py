@@ -501,11 +501,8 @@ class PublicAppService(BaseService):
             raise FailException("分身仅供调用，不能添加到个人空间")
 
         # 应用类型是 App 级属性（不在 AppConfigVersion 里）：fork 必须一并复制，
-        # 否则 agent 型副本会退化成 chatbot（工具/子代理虽然复制了却不生效），
-        # workflow 型副本则根本没有可绑定的工作流（workflow 属平台资产，无法随应用复制）。
+        # 否则 agent 型副本会退化成 chatbot（工具/子代理虽然复制了却不生效）。
         app_type = str(getattr(public_app, "app_type", None) or AppType.CHATBOT.value)
-        if app_type == AppType.WORKFLOW.value:
-            raise FailException("工作流型应用为平台资产，暂不支持添加到个人空间，请直接使用该应用")
 
         # 3.获取应用的发布配置
         app_config = public_app.app_config

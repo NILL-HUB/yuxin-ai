@@ -3,12 +3,10 @@ import {
   createAdminWorkflow,
   deleteAdminWorkflow,
   getAdminWorkflow,
-  getAdminWorkflowDraftGraph,
   listAdminWorkflows,
   offlineAdminWorkflow,
   publishAdminWorkflow,
   updateAdminWorkflow,
-  updateAdminWorkflowDraftGraph,
 } from '@/shared/services/admin-workflows'
 import * as request from '@/shared/utils/request'
 
@@ -135,27 +133,6 @@ describe('admin workflows service', () => {
     await deleteAdminWorkflow('wf-1')
 
     expect(request.del).toHaveBeenCalledWith('/admin/workflows/wf-1', { body: undefined })
-  })
-
-  it('getAdminWorkflowDraftGraph calls GET /admin/workflows/:id/draft-graph', async () => {
-    const graphData = { nodes: [], edges: [] }
-    vi.mocked(request.get).mockResolvedValue({ data: graphData } as never)
-
-    const result = await getAdminWorkflowDraftGraph('wf-1')
-
-    expect(request.get).toHaveBeenCalledWith('/admin/workflows/wf-1/draft-graph')
-    expect(result).toEqual(graphData)
-  })
-
-  it('updateAdminWorkflowDraftGraph calls POST /admin/workflows/:id/draft-graph with body', async () => {
-    const graphData = { nodes: [], edges: [] }
-    vi.mocked(request.post).mockResolvedValue({ data: graphData } as never)
-
-    const body = { nodes: [], edges: [] } as never
-    const result = await updateAdminWorkflowDraftGraph('wf-1', body)
-
-    expect(request.post).toHaveBeenCalledWith('/admin/workflows/wf-1/draft-graph', { body })
-    expect(result).toEqual(graphData)
   })
 
   it('publishAdminWorkflow calls POST /admin/workflows/:id/publish', async () => {

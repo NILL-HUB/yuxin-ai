@@ -2,10 +2,10 @@ export default  {
       heroKicker: '资源编排',
       heroTitle: '工作流',
       heroDescription:
-        '编排画布与可被 App / 小钰调用的工作流组件统一管理：创建、导入导出、批量上下架，以及组件契约、版本审批与调用统计。',
+        '工作流作为确定性组件，供 App / 小钰以 wf_ 工具调用：支持模板创建、导入导出、批量上下架，以及组件契约、版本审批与调用统计。',
       tabs: {
-        orchestration: '编排',
-        components: '组件库',
+        orchestration: '组件目录',
+        components: '调用与审批',
       },
       stats: {
         workflows: '工作流',
@@ -43,8 +43,6 @@ export default  {
       offlineSuccess: '工作流 {name} 已下架',
       offlineFailed: '下架工作流失败',
       actions: {
-        edit: '进入编辑',
-        preview: '预览',
         offline: '下架',
         export: '导出',
         delete: '删除',

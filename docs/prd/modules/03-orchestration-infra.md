@@ -1212,7 +1212,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 **单一权威入口**：`api/internal/core/agent/user_progress.py`
 
-- `resolve_tool_label(tool_name, tool=None)`：工具名 → 用户可读中文名，优先级为 工具对象 `metadata`（`display_label` / `tool_title` / `binding_label`，覆盖 skill/MCP/CLI）→ `BuiltinProviderManager` 内置工具注册表 `label` 反查（`todo` → 任务清单）→ 系统内部工具映射表（`search_knowledge_base`→知识库检索、`execute`→执行代码、deepagents 库内置 `task`/`write_file` 等）→ 名称本身含中文则原样 → 兜底「工具」。**绝不回退英文原名**（英文名不得进入用户面文案）。
+- `resolve_tool_label(tool_name, tool=None)`：工具名 → 用户可读中文名，优先级为 工具对象 `metadata`（`display_label` / `tool_title` / `binding_label`，覆盖 skill/MCP）→ `BuiltinProviderManager` 内置工具注册表 `label` 反查（`todo` → 任务清单）→ 系统内部工具映射表（`search_knowledge_base`→知识库检索、`execute`→执行代码、deepagents 库内置 `task`/`write_file` 等）→ 名称本身含中文则原样 → 兜底「工具」。**绝不回退英文原名**（英文名不得进入用户面文案）。
 - **用户面黑盒（2026-11-03）**：最终展示名经 `internal/core/backend_privacy.py::neutralize_tool_label` 去供应商化——`千问文生图` / `Kolors文生图` / `GPT Image 2 编辑` → 「图片生成 / 图片编辑」，`DuckDuckGo搜索` / `SerpAPI搜索` / `Tavily` → 「网页搜索」，`高德天气` → 「天气查询」，`Hailuo/Kling/Seedance/Vidu` → 「视频生成」。内容来源（GitHub / YouTube / 维基百科 / 头条）不算后端供应商，保留原名。历史 `agent_thought` 载荷在读取时经 `sanitize_progress_payload` 同样归一，协议里的 `tool` 名经 `neutralize_tool_name` 归一（`qwen_image_text_to_image` → `text_to_image`）；生成产物的文件名前缀经 `neutral_asset_source` 归一（`qwen-image_xxx.png` → `generated-image_xxx.png`）；所有 Agent 的系统提示追加 `build_blackbox_guidance()`，禁止在回答里写模型/供应商/API/内部工具名。图片/视频产物信封不再回传 `model` 字段（只进日志）。
 - `build_progress_thought()` 及各 stage 便捷构造（plan/dispatch/tool/subagent/agent/memory）+ `stamp_agent_progress()`（子代理事件打归属）+ `build_deep_step_progress_thought()`（deep 步骤镜像）+ `build_plan_progress_from_todo_result()` / `build_plan_final_snapshot()`（任务拆解卡的唯一生产者，见下）。
 
@@ -1359,14 +1359,14 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 **回归**：`test_assistant_agent_service.py::test_get_or_create_assistant_agent_conversation_force_new_ignores_pointer`。
 
-### 15.9.2 工作流调试的双入口（2026-11-04）
+### 15.9.2 工作流调试入口（2026-12-04 已随编辑器下线）
 
-工作流调试有两个入口，鉴权边界不同：
-
-- 用户端：`POST /workflows/<id>/debug`，经 `_resolve_account` 校验工作流归属；
-- 管理端：`POST /admin/workflows/<id>/debug`，不校验用户归属；执行账号优先取 `workflow.account_id`，平台级工作流回退内置 `platform` 账号。管理端 `DebugModal` 传 `admin=true`，请求打到 admin 路径。
-
-历史缺陷：管理端编辑器复用用户端路径，管理员 JWT 被 `_resolve_account` 拒绝，调试失败提示「该接口仅管理员可用」。
+调试曾有两个入口（用户端 `POST /workflows/<id>/debug` 校验归属、管理端
+`POST /admin/workflows/<id>/debug` 不校验归属）。2026-12-04 工作流收缩为
+**组件层**后，图编辑器与调试台整体下线，两条路由均已删除；图的正确性现在由
+**发布时的 `WorkflowConfig` 全量校验**（唯一 start/end、可达、无环、引用前置）
+把关，不再依赖「先调试」标记（`workflow.is_debug_passed` 列已清理），
+也不再写入调试结果表（`workflow_result` 已 drop）。
 
 ### 15.9.3 管理端工作流板块合并（2026-11-27）
 
@@ -1374,8 +1374,8 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 | 视图 | 内容 | 深链 |
 | --- | --- | --- |
-| 编排（默认） | 工作流的创建/导入/批量上下架/编辑/预览/删除；卡片内部（`AdminWorkflowCard` 的 `#meta` 插槽）展示组件指标：近 30 天调用次数、成功率、最近一次调用时间、待审批版本数 | `/admin/workflows` |
-| 组件库 | `AdminWorkflowComponentsPanel`：组件契约（输入/输出/错误码）+ 组件库独占的质量信息（近 30 天每日趋势、版本使用分布、失败构成、版本历史、待审版本契约 diff）+ 待审批版本的通过/驳回 | `/admin/workflows?view=components` |
+| 组件目录（默认） | 工作流组件的创建/导入/批量上下架/导出/删除；卡片内部（`AdminWorkflowCard` 的 `#meta` 插槽）展示组件指标：近 30 天调用次数、成功率、最近一次调用时间、待审批版本数。**图编辑器已下线**（2026-12-04），不再有编辑/预览入口 | `/admin/workflows` |
+| 调用与审批 | `AdminWorkflowComponentsPanel`：组件契约（输入/输出/错误码）+ 质量信息（近 30 天每日趋势、版本使用分布、失败构成、版本历史、待审版本契约 diff）+ 待审批版本的通过/驳回 | `/admin/workflows?view=components` |
 
 - 旧路径 `/admin/workflow-components` 保留为**路由重定向**（→ `/admin/workflows?view=components`），原 `WorkflowComponentsView.vue` 与 `admin-workflow-components` 路由名已删除，管理端菜单只剩一项。
 - 组件库视图数据来自 `GET /admin/workflows/components`，编排卡片的组件指标复用同一份 catalog（按 `workflow.id` 关联），不新增后端接口。响应字段 `last_called_at` 取**全历史**最近一次调用（naive UTC ISO，不受 `days` 窗口限制；从未调用为 `null`），前端以相对时间展示（`common.relativeTime.*`），悬停显示绝对时间。
@@ -1387,6 +1387,8 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
   - `pending_versions[].contract_diff`：待审版本相对**当前线上 graph** 的契约字段增删（`added_inputs / removed_inputs / added_outputs / removed_outputs`，由 `diff_component_contract` 派生）。
 - **未实现（愿景设计）**：调用方分布（App / 小钰 / 子流程）暂不可得——`workflow_component_call` 的 `app_id` 列没有写入点，也没有调用来源标记；要做准确分布需在工具装配链路注入调用方并在写入点落库，另行排期。
 - 审批动作走既有版本审批接口（`POST /admin/workflows/<id>/versions/<version_id>/approve|reject`），审批后同时刷新组件库与编排列表；通过审批会切换线上图并把工作流置为 `published`，驳回则线上图不变。
+
+**2026-12-04 收缩为组件层**：`workflow_run` 0 条、`wf_` 工具调用 0 次、`workflow_component_call` 仅 5 次且集中在 7 分钟内打同一条演示工作流，而引擎 + 编辑器前后端约 8.4k 行。据此下线了「工作流应用」（`app.app_type='workflow'`）、用户端 `/workflows*` 全部 API、图编辑器（`AdminWorkflowDetailView` + `shared/workflow-editor`）与执行回放（`WorkflowRunService`、`workflow_run`/`workflow_node_execution` 表）。**保留**：`Workflow`/`WorkflowVersion`/`WorkflowComponentCall` 三表、`WorkflowService` 的管理端创建/导入导出/发布/版本审批/回滚/图校验、`app_config_service.get_langchain_tools_by_workflow_ids` 的 `wf_*` 工具装配、`core/workflow/templates/{video_studio,reference_study}` 模板播种与 `scripts/create_video_workflows.py`。迁移 `f1a2b3c4d5e8`。若 30 天后 `wf_*` 仍为零调用，再评估连引擎一并删除。
 
 
 ### 15.10 对话 UI 对齐 ZCode：统一交互与组件抽象（2026-10-09）

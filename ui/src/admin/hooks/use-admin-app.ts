@@ -89,8 +89,6 @@ export const useGetAdminDraftAppConfig = () => {
         agent_bindings: data.agent_bindings || [],
         skills: data.skills,
         workflows: data.workflows,
-        workflow_id: data.workflow_id ?? null,
-        workflow_detail: data.workflow_detail ?? null,
         speech_to_text: data.speech_to_text,
         text_to_speech: data.text_to_speech,
       } as DraftAppConfigForm

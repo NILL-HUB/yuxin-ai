@@ -131,7 +131,6 @@ class TestAuthNegativePaths:
         ("method", "path"),
         [
             ("GET", "/apps"),
-            ("GET", "/workflows"),
             ("GET", "/api-tools"),
             ("GET", "/mcp-providers"),
             ("GET", "/skills"),
@@ -150,7 +149,6 @@ class TestAuthNegativePaths:
             ("POST", "/ai/chat"),
             ("POST", "/ai/openapi-schema-chat"),
             ("POST", "/ai/mcp-schema-chat"),
-            ("POST", "/workflows/import"),
             ("POST", "/api/async/chat/completion"),
             ("POST", "/async/chat/completion"),
             ("POST", "/upload-files/file"),

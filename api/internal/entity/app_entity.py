@@ -8,10 +8,14 @@ class AppStatus(str, Enum):
 
 
 class AppType(str, Enum):
-    """应用类型枚举"""
-    CHATBOT = "chatbot"        # 对话型（默认，向后兼容）
+    """应用类型枚举。
+
+    工作流型（``workflow``）已于 2026-12-04 下线：工作流只作为**确定性组件**
+    被 App/Agent 以工具方式调用（``app_config.workflows`` → ``wf_*`` 工具），
+    不再存在独立的「工作流应用」。
+    """
+    CHATBOT = "chatbot"        # 对话型（默认）
     AGENT = "agent"            # Agent 型（带工具调用）
-    WORKFLOW = "workflow"      # 工作流型（绑定一个 workflow）
 
 
 class AppConfigType(str, Enum):
@@ -22,10 +26,8 @@ class AppConfigType(str, Enum):
 
 # 应用默认配置信息
 # 注意：app_type 是 App 级别属性（存储在 App 表），不放在 AppConfigVersion 配置中
-# workflow_id 是 AppConfigVersion 级别属性，因为 draft 和 published 可能绑定不同 workflow
 # model_config 默认为空字典，运行时由 LanguageModelService 从 admin 数据库统一解析
 DEFAULT_APP_CONFIG = {
-    "workflow_id": None,  # Workflow 应用类型绑定的 workflow_id（仅 app_type=workflow 时有效）
     "model_config": {},
     "dialog_round": 3,
     "preset_prompt": "",

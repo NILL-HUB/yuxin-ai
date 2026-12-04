@@ -27,6 +27,11 @@ vi.mock('vue-router', async () => {
     ...actual,
     useRouter: () => ({
       push: mocks.routerPush,
+      replace: vi.fn(),
+    }),
+    useRoute: () => ({
+      query: {},
+      path: '/admin/workflows',
     }),
   }
 })
@@ -136,7 +141,6 @@ describe('AdminWorkflowsView', () => {
     })
     expect(wrapper.text()).toContain('客服工单分流')
     expect(wrapper.text()).toContain('ticket_router')
-    expect(wrapper.text()).toContain('进入编辑')
   })
 
   it('shows visibility label, store hint and workflow actions', async () => {
@@ -153,14 +157,11 @@ describe('AdminWorkflowsView', () => {
     expect(wrapper.find('[data-testid="workflow-export-wf-1"]').exists()).toBe(true)
   })
 
-  it('navigates to the workflow editor from edit action', async () => {
+  it('no longer exposes a graph editor entry', async () => {
     const wrapper = await renderView()
 
-    await wrapper.find('[data-testid="workflow-edit-wf-1"]').trigger('click')
-
-    expect(mocks.routerPush).toHaveBeenCalledWith({
-      name: 'admin-workflow-edit',
-      params: { workflow_id: 'wf-1' },
-    })
+    // 2026-12-04：工作流收缩为组件层，图编辑器整体下线
+    expect(wrapper.find('[data-testid="workflow-edit-wf-1"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="workflow-preview-wf-1"]').exists()).toBe(false)
   })
 })

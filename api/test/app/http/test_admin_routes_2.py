@@ -115,13 +115,6 @@ class _FakeWorkflowService:
     def delete_workflow_for_admin(self, workflow_id, *, retention_days=None, deleted_by=None):
         self.calls.append(("delete", workflow_id, retention_days, deleted_by))
 
-    def get_draft_graph_for_admin(self, workflow_id):
-        self.calls.append(("draft_get", workflow_id))
-        return {"nodes": [], "edges": []}
-
-    def update_draft_graph_for_admin(self, workflow_id, draft_graph_dict):
-        self.calls.append(("draft_update", workflow_id, draft_graph_dict))
-
     def publish_workflow_for_admin(self, workflow_id, summary="", *, admin_user_id=None):
         self.calls.append(("publish", workflow_id, summary))
 
@@ -311,42 +304,6 @@ class TestAdminWorkflowRoutes:
         assert wf_service.calls[0][0] == "delete"
         assert wf_service.calls[0][1] == workflow_id
         assert wf_service.calls[0][2] == 7
-
-    def test_get_draft_graph(self, monkeypatch):
-        _, wf_service = self._setup(monkeypatch)
-        workflow_id = uuid4()
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get(f"/admin/workflows/{workflow_id}/draft-graph")
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert "nodes" in payload["data"]
-        assert wf_service.calls[0] == ("draft_get", workflow_id)
-
-    def test_update_draft_graph(self, monkeypatch):
-        _, wf_service = self._setup(monkeypatch)
-        workflow_id = uuid4()
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    f"/admin/workflows/{workflow_id}/draft-graph",
-                    json={"nodes": [], "edges": []},
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert payload["message"] == "更新工作流草稿配置成功"
-        assert wf_service.calls[0][0] == "draft_update"
-        assert wf_service.calls[0][2] == {"nodes": [], "edges": []}
-
-    def test_publish_workflow(self, monkeypatch):
         _, wf_service = self._setup(monkeypatch)
         workflow_id = uuid4()
 

@@ -811,6 +811,8 @@ class TestAsgiAccount:
         account = SimpleNamespace(
             id=uuid4(),
             name="测试用户",
+            username="tester",
+            user_no="10000001",
             email="a@b.com",
             avatar="",
             last_login_at=1710000000,
@@ -1160,6 +1162,7 @@ class _FakeAppService:
     def get_app(self, app_id, account):
         return SimpleNamespace(
             id=app_id,
+            account_id=getattr(account, "id", None),
             name="测试应用",
             icon="",
             description="desc",
@@ -1944,209 +1947,6 @@ class TestAsgiSkillsApiTools:
             async with asgi_app.quart_app.test_client() as client:
                 resp = await client.get(f"/api-tools?account_id={uuid4()}")
                 return resp, await resp.json
-
-class _FakeWorkflowService:
-    def __init__(self):
-        self.calls = []
-
-    def get_workflows_with_page(self, req, account):
-        self.calls.append(("list", req))
-        return [], _Paginator()
-
-    def create_workflow(self, req, account):
-        self.calls.append(("create", req.name.data))
-        return SimpleNamespace(id=uuid4())
-
-    def get_workflow(self, workflow_id, account):
-        return SimpleNamespace(id=workflow_id, name="工作流A")
-
-    def update_workflow(self, workflow_id, account, **kwargs):
-        self.calls.append(("update", workflow_id))
-
-    def delete_workflow(self, workflow_id, account, *, retention_days=None, agent_id=None):
-        self.calls.append(("delete", workflow_id))
-
-    def update_draft_graph(self, workflow_id, draft_graph_dict, account):
-        self.calls.append(("draft", workflow_id))
-
-    def get_draft_graph(self, workflow_id, account):
-        return {"nodes": [], "edges": []}
-
-    def publish_workflow(self, workflow_id, account, *, auto_approve=False):
-        self.calls.append(("publish", workflow_id))
-
-    def cancel_publish_workflow(self, workflow_id, account):
-        self.calls.append(("cancel", workflow_id))
-
-    def regenerate_icon(self, workflow_id, account):
-        return "http://icon.example/wf.png"
-
-    def generate_icon_preview(self, name, description):
-        return "http://icon.example/preview.png"
-
-    def import_workflow(self, json_data, account_id, overwrite_name):
-        self.calls.append(("import", account_id, overwrite_name))
-        return SimpleNamespace(id=uuid4(), name="导入的工作流")
-
-    def export_workflow(self, workflow_id, include_versions):
-        return {"format": "yujianwo-workflow", "name": "工作流A"}
-
-
-class _FakeWorkflowRunService:
-    def get_runs_with_page(self, workflow_id, account, page, page_size, status, trigger_source):
-        return [], _Paginator(page_size=page_size)
-
-    def serialize_run(self, run):
-        return {"id": str(run.id)}
-
-    def get_run(self, run_id, account):
-        return None
-
-    def get_node_executions(self, run_id, account):
-        return []
-
-    def serialize_node_execution(self, node_exec):
-        return {"node_id": str(uuid4())}
-
-
-class TestAsgiWorkflows:
-    def _setup(self, monkeypatch):
-        from internal.service import WorkflowRunService, WorkflowService
-
-        account = SimpleNamespace(id=uuid4())
-        workflow_service = _FakeWorkflowService()
-        run_service = _FakeWorkflowRunService()
-        monkeypatch.setattr(support, "_load_account", lambda _aid: account)
-        _mock_resolve_account(monkeypatch, account)
-        monkeypatch.setattr(
-            support,
-            "_get_service",
-            lambda cls: (
-                workflow_service if cls is WorkflowService else run_service
-            ),
-        )
-        return account, workflow_service
-
-    def test_get_workflows_with_page(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get(f"/workflows?account_id={uuid4()}")
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert payload["data"]["list"] == []
-
-    def test_create_workflow(self, monkeypatch):
-        _, workflow_service = self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    f"/workflows?account_id={uuid4()}", json={"name": "新工作流"}
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert workflow_service.calls[0] == ("create", "新工作流")
-
-    def test_update_draft_graph(self, monkeypatch):
-        _, workflow_service = self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    f"/workflows/{uuid4()}/draft-graph?account_id={uuid4()}",
-                    json={"nodes": [], "edges": []},
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert workflow_service.calls[0][0] == "draft"
-
-    def test_get_draft_graph(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get(
-                    f"/workflows/{uuid4()}/draft-graph?account_id={uuid4()}"
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert "nodes" in payload["data"]
-
-    def test_publish_workflow(self, monkeypatch):
-        _, workflow_service = self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    f"/workflows/{uuid4()}/publish?account_id={uuid4()}"
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert workflow_service.calls[0][0] == "publish"
-
-    def test_get_workflow_runs(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get(
-                    f"/workflows/{uuid4()}/runs?account_id={uuid4()}"
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert payload["data"]["list"] == []
-
-    def test_import_workflow(self, monkeypatch):
-        _, workflow_service = self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    f"/workflows/import?account_id={uuid4()}",
-                    json={"json_data": {"name": "wf"}, "overwrite_name": True},
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert workflow_service.calls[0][0] == "import"
-
-    def test_export_workflow(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get(
-                    f"/workflows/{uuid4()}/export?account_id={uuid4()}"
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert payload["data"]["format"] == "yujianwo-workflow"
-
 
 class _FakeExternalDataSourceService:
     def __init__(self):
@@ -3972,23 +3772,14 @@ class _FakeSseAppDebugService:
         return [], _Paginator()
 
 
-class _FakeWorkflowAppService:
-    def execute_workflow_stream(self, app_id, inputs, account):
-        def gen():
-            yield "event: workflow_started\ndata:{}\n\n"
-            yield "event: workflow_finished\ndata:{}\n\n"
-        return gen()
-
-
 class TestAsgiSseEndpoints:
     def _setup(self, monkeypatch):
-        from internal.service import AssistantAgentService, WorkflowAppService
+        from internal.service import AssistantAgentService
         from internal.service.app_debug_service import AppDebugService
         from internal.service.chat_run_service import ChatRunService
 
         account = SimpleNamespace(id=uuid4())
         debug_service = _FakeSseAppDebugService()
-        workflow_service = _FakeWorkflowAppService()
 
         class _SseAssistantService:
             def chat(self, req, account):
@@ -4042,7 +3833,6 @@ class TestAsgiSseEndpoints:
         _mock_resolve_account(monkeypatch, account)
         services = {
             AppDebugService: debug_service,
-            WorkflowAppService: workflow_service,
             AssistantAgentService: assistant_service,
             ChatRunService: run_service,
         }
@@ -4089,26 +3879,6 @@ class TestAsgiSseEndpoints:
 
         assert resp.status_code == 400
         assert payload["code"] == "validate_error"
-
-    def test_debug_workflow_app_sse(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    f"/apps/{uuid4()}/workflow/debug?account_id={uuid4()}",
-                    json={"query": "运行"},
-                )
-                body = await resp.get_data(as_text=True)
-                return resp, body
-
-        resp, body = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert resp.mimetype == "text/event-stream"
-        assert "workflow_started" in body
-
-
     def test_prompt_compare_chat_sse(self, monkeypatch):
         _, debug_service, _ = self._setup(monkeypatch)
 
@@ -4417,14 +4187,6 @@ class TestAsgiInfraEndpoints:
 
         assert resp.status_code == 404
 
-class _FakeWorkflowDebugService:
-    def debug_workflow(self, workflow_id, inputs, account):
-        def gen():
-            yield "event: workflow_started\ndata:{}\n\n"
-            yield "event: workflow_finished\ndata:{}\n\n"
-        return gen()
-
-
 class TestAsgiMetricsWorkflowDebug:
     def test_metrics(self, monkeypatch):
         import internal.service.memory.metrics as metrics_mod
@@ -4474,34 +4236,6 @@ class TestAsgiMetricsWorkflowDebug:
         assert "text/plain" in resp.mimetype
         for name in expected:
             assert name in body, f"指标 {name} 未在 /metrics 输出中找到"
-
-    def test_debug_workflow_sse(self, monkeypatch):
-        from internal.service import WorkflowService
-
-        account = SimpleNamespace(id=uuid4())
-        monkeypatch.setattr(support, "_load_account", lambda _aid: account)
-        _mock_resolve_account(monkeypatch, account)
-        monkeypatch.setattr(
-            support,
-            "_get_service",
-            lambda cls: _FakeWorkflowDebugService() if cls is WorkflowService else None,
-        )
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    f"/workflows/{uuid4()}/debug?account_id={uuid4()}",
-                    json={"query": "运行"},
-                )
-                body = await resp.get_data(as_text=True)
-                return resp, body
-
-        resp, body = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert resp.mimetype == "text/event-stream"
-        assert "workflow_started" in body
-
 class _FakeWebAppService:
 
     def __init__(self):
