@@ -762,3 +762,49 @@ class TestClarificationIsNotFailure:
             agent_id="a", task_id="t", awaiting_user=True, blocked=True
         )
         assert result.failed is False
+
+
+class TestAwaitingUserFieldPropagation:
+    """awaiting_user 必须跨「序列化 / 归一化」两层完整传递。
+
+    2026-12-04 三端审计发现：`OrchestratedAgentResult.from_dict`（协调器用它
+    重建结果）与 `AgentResultNormalizer._normalize_from_entity` 都没搬这个字段，
+    导致子 Agent 主动澄清时合成层认为「没有产出」，最终答案退化成
+    「当前任务暂时无法完成」，而不是把澄清问题交给用户。
+    """
+
+    def test_from_dict_carries_awaiting_user(self):
+        from internal.entity.execution_orchestration_entity import (
+            OrchestratedAgentResult,
+        )
+
+        rebuilt = OrchestratedAgentResult.from_dict({
+            "agent_id": "a", "task_id": "t", "answer": "",
+            "awaiting_user": True,
+        })
+
+        assert rebuilt.awaiting_user is True
+        assert rebuilt.failed is False
+
+    def test_from_dict_defaults_awaiting_user_false(self):
+        from internal.entity.execution_orchestration_entity import (
+            OrchestratedAgentResult,
+        )
+
+        rebuilt = OrchestratedAgentResult.from_dict({"agent_id": "a", "task_id": "t"})
+        assert rebuilt.awaiting_user is False
+
+    def test_normalizer_carries_awaiting_user(self):
+        from internal.entity.execution_orchestration_entity import (
+            OrchestratedAgentResult,
+        )
+        from internal.service.result.agent_result_normalizer import AgentResultNormalizer
+
+        normalized = AgentResultNormalizer().normalize(
+            OrchestratedAgentResult(
+                agent_id="a", task_id="t", answer="", awaiting_user=True
+            )
+        )
+
+        assert normalized.awaiting_user is True
+        assert normalized.failed is False

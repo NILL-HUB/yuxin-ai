@@ -33,6 +33,10 @@ class AgentResultNormalizer:
             # 「无法完成：…」被当成正常答复写进最终答案）。
             blocked=bool(getattr(result, "blocked", False)),
             blocking_reason=str(getattr(result, "blocking_reason", "") or ""),
+            # awaiting_user 同理必须搬：子 Agent 主动澄清时它是「等用户补充」的
+            # 终态；归一化丢掉会让合成层认为这个轮次没有产出，最终答案退化成
+            # 「当前任务暂时无法完成」，而不是把澄清问题交给用户。
+            awaiting_user=bool(getattr(result, "awaiting_user", False)),
         )
 
     @staticmethod

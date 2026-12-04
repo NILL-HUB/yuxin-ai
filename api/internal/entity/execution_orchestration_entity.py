@@ -139,6 +139,11 @@ class OrchestratedAgentResult:
             errors=_unique_text_list(data.get("errors")),
             blocked=bool(data.get("blocked")),
             blocking_reason=_text(data.get("blocking_reason")),
+            # awaiting_user 必须一起搬：协调器用 from_dict 重建结果（
+            # execution_coordinator_service.py:525），丢了这个字段会让澄清轮次
+            # 重新被当成「无有效结果」，合成层退化成「当前任务暂时无法完成」的
+            # 泛化文案，而不是把澄清问题交给用户。
+            awaiting_user=bool(data.get("awaiting_user")),
             cost=data.get("cost") if isinstance(data.get("cost"), dict) else {},
             metadata=data.get("metadata") if isinstance(data.get("metadata"), dict) else {},
         )
