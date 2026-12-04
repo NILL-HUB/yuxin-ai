@@ -321,8 +321,17 @@ def run_scenario(token, scenario, timeout_s=600):
 
 
 def _compact_trace(thoughts, limit=60):
+    """压缩轨迹。
+
+    **保留末尾**：多轮会话的同一条 message 会累积整条会话的事件，本轮动作在最后；
+    取开头会把本轮的关键调用截掉，导致评审误判（2026-12-04 实测）。
+    """
     lines = []
-    for item in thoughts[:limit]:
+    omitted = max(0, len(thoughts) - limit)
+    visible = thoughts[omitted:] if omitted else thoughts
+    if omitted:
+        lines.append(f"...（此前 {omitted} 条历史轮次轨迹略）")
+    for item in visible:
         event = item.get("event") or ""
         tool = item.get("tool") or ""
         if event == "agent_progress":
@@ -338,8 +347,8 @@ def _compact_trace(thoughts, limit=60):
             lines.append(f"[{'思考' if tool == 'reasoning' else '工具 ' + tool} {latency}s] {text}")
         elif tool:
             lines.append(f"[{event} {tool}] {(item.get('observation') or '')[:200]}")
-    if len(thoughts) > limit:
-        lines.append(f"...（另有 {len(thoughts) - limit} 条轨迹略）")
+    if lines:
+        lines.append("（以上按时间顺序，**最后几条才是本轮的动作**）")
     return "\n".join(lines) if lines else "（无轨迹）"
 
 
@@ -359,13 +368,20 @@ def _format_artifacts(artifacts):
 
 def build_review_prompt(turn_record):
     messages = turn_record.get("messages") or []
-    answer = ""
-    thoughts = []
-    artifacts = []
-    for message in messages:
-        answer = answer or message.get("answer") or ""
-        thoughts = message.get("agent_thoughts") or thoughts
-        artifacts = message.get("artifacts") or artifacts
+    # **只取本轮那条消息**：`/assistant-agent/messages` 返回的是整个会话，取「第一条
+    # 有 answer 的」会拿到**上一轮**的内容与轨迹。多轮场景下评审于是看错材料——
+    # 例如用户说「把 200 改成 250」，本轮调了 update，但取到上一轮的 add 200，
+    # 评审判「声称已改实际没改」（2026-12-04 实测，误判率极高）。
+    # 优先按 run 的 message_id 精确匹配，退化取最后一条。
+    target_id = str(((turn_record.get("poll") or {}).get("state") or {}).get("message_id") or "")
+    message = None
+    if target_id:
+        message = next((m for m in messages if str(m.get("id") or "") == target_id), None)
+    if message is None and messages:
+        message = messages[-1]
+    answer = str((message or {}).get("answer") or "")
+    thoughts = (message or {}).get("agent_thoughts") or []
+    artifacts = (message or {}).get("artifacts") or []
     poll = turn_record.get("poll") or {}
     state = poll.get("state") or {}
     elapsed = None
