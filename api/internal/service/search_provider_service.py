@@ -32,7 +32,25 @@ SEARCH_CONSUME_DESCRIPTION = "网页搜索"
 
 # 供应商 seed：(provider, display_name, quality_tier, cost_per_call 元/次)
 # priority = int(quality_tier × 10)；成本仅用于毛利/对账（售价统一）。
+#
+# ## 成本口径（易踩坑，2026-12-05 实测核对）
+#
+# 这里写的是**单次成本**（元），不是「千次价格」。换算时别把币种/单位搞混：
+#
+# | provider | 官方报价 | 折合元/次 | 折合元/千次 |
+# |---|---|---|---|
+# | bocha | ¥3.6/千次（seed 历史值） | **0.0036** | 3.6 |
+# | deepseek | $0.75/千次（≈¥5.4 @7.2） | **0.0054** | 5.4 |
+# | brave | $0.005/次 | 0.005 | 5.0 |
+# | tavily | $0.0105/次 | 0.0105 | 10.5 |
+# | serpapi | $0.036/次 | 0.036 | 36 |
+#
+# ⚠️ **DeepSeek 比博查贵**（5.4 vs 3.6 元/千次）。曾被误认为「DeepSeek 5 元
+# 比博查 36 元便宜」——那个 36 是 **serpapi** 的价格，博查是 3.6。
+# 接入 DeepSeek 的理由是**质量**（rerank_score + authority + 长 summary），
+# 不是价格。定价时别把成本写低，否则毛利核算是假的。
 SEARCH_PROVIDER_SEEDS: tuple[tuple[str, str, str, str], ...] = (
+    ("deepseek", "DeepSeek 搜索", "4.5", "0.0054"),
     ("bocha", "博查网页搜索", "5.0", "0.0036"),
     ("tavily", "Tavily 搜索", "3.5", "0.0105"),
     ("serpapi", "SerpAPI 搜索", "3.5", "0.036"),
@@ -125,27 +143,35 @@ def list_candidates() -> list[dict[str, Any]]:
     return candidates
 
 
-def resolve_key(provider: str) -> tuple[str, str]:
+def resolve_key(provider: str, resource_kind: str | None = None) -> tuple[str, str]:
     """KEY 池取该 provider 的 API key：active、未超额（tenant_quota），余额升序轮换。
 
     返回 (key_id, 明文密钥)；无可用 key 返回 ("", "")。
     解密经 admin_model_pool_service.decrypt_key_value（Fernet，与模型 KEY 同一体系）。
+
+    ## `resource_kind`（2026-12-05 加）
+
+    同一 provider 可能有多条不同类型的 KEY（如 `deepseek` 既有 `chat` 的
+    模型 KEY，也有 `web_search` 的搜索 KEY）。不区分类型会取错：
+    模型 KEY 的失败计数/额度会累加进搜索的熔断统计。
+
+    搜索链路传 `"web_search"`。**向后兼容**：不传时行为不变
+    （历史调用方按 provider 取第一把可用 key）。
     """
     from internal.model.model_pool_entity import ModelKeyConfig
     from internal.service.admin_model_pool_service import decrypt_key_value
 
-    key = (
-        _session()
-        .query(ModelKeyConfig)
-        .filter(
-            ModelKeyConfig.provider == provider,
-            ModelKeyConfig.status == "active",
-            (ModelKeyConfig.tenant_quota <= 0)
-            | (ModelKeyConfig.used_credits < ModelKeyConfig.tenant_quota),
-        )
-        .order_by(ModelKeyConfig.used_credits.asc(), ModelKeyConfig.created_at.asc())
-        .first()
+    query = _session().query(ModelKeyConfig).filter(
+        ModelKeyConfig.provider == provider,
+        ModelKeyConfig.status == "active",
+        (ModelKeyConfig.tenant_quota <= 0)
+        | (ModelKeyConfig.used_credits < ModelKeyConfig.tenant_quota),
     )
+    if resource_kind:
+        query = query.filter(ModelKeyConfig.resource_kind == resource_kind)
+    key = query.order_by(
+        ModelKeyConfig.used_credits.asc(), ModelKeyConfig.created_at.asc()
+    ).first()
     if key is None:
         return "", ""
     return str(key.id), decrypt_key_value(key.key_value_encrypted)

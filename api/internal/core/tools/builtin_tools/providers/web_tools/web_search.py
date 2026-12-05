@@ -117,6 +117,76 @@ def _bocha_search(query: str, max_results: int, api_key: str) -> list[dict] | No
         return None
 
 
+def _normalize_deepseek(items: list[dict]) -> list[dict]:
+    """DeepSeek 结果归一化。
+
+    **优先 `summary` 而非 `snippet`**：官方对两者的定位是——
+    `snippet` 100–200 字「适合 UI 展示」，`summary` 600–800 字「供模型阅读」。
+    我们把这个结果交给模型，所以该取 `summary`（信息量是 snippet 的 4 倍）。
+    """
+    normalized = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        normalized.append({
+            "title": str(item.get("title") or ""),
+            "url": str(item.get("url") or ""),
+            "snippet": str(item.get("summary") or item.get("snippet") or ""),
+        })
+    return normalized
+
+
+def _deepseek_search(query: str, max_results: int, api_key: str) -> list[dict] | None:
+    """DeepSeek 官方搜索（`POST /v1/tools/search`，独立端点）。
+
+    ## 为什么是独立端点（不需要配合 chat completions）
+
+    官方把搜索做成 **Tools 类 API**：请求体没有 `model` 字段，返回结构化
+    `results[]`，与对话模型完全解耦。所以可以直接当「搜索供应商」接进来，
+    不需要先调一次 chat completions。
+
+    ## 与 server-side 搜索的区别（计费）
+
+    - **本适配器走的是 client 直调**：$0.75/千次**成功**请求（空结果/失败/超时不计费）
+    - server-side tool（`deepseek_web_search`）自 2026-11-18 起**不单独计费**，
+      只计模型 token。但那条路必须经过 DeepSeek 的模型，会把检索绑死在
+      某一家模型上——与平台「模型可换、搜索可换」的解耦设计冲突，故不采用。
+
+    ## 返回语义
+
+    - `[]`（空列表）= 搜索成功但零结果 → **不计费**，且不该被降级链当故障
+    - `None` = 本次供应商不可用（HTTP 错误/超时）→ 交给降级链试下一家
+    """
+    if not api_key:
+        return None
+    try:
+        from internal.lib import http_compat as requests
+
+        resp = requests.post(
+            "https://api.deepseek.com/v1/tools/search",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "query": str(query or "")[:128],
+                # 官方参数是 count（1–50），不是 max_results
+                "count": min(max(int(max_results or 10), 1), 50),
+                # need_content=False：正文由 web_extract 单独取，
+                # 开着会让单次响应体积暴涨（每篇全文）
+                "need_content": False,
+            },
+            timeout=20,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return _normalize_deepseek(data.get("results") or [])
+    except Exception as exc:
+        # 402 = 余额不足；408/429/5xx 可重试（交给降级链换家即可，不在这里重试）
+        logger.warning("DeepSeek 搜索失败，尝试下一个 provider: %s", exc)
+        return None
+
+
 def _tavily_search(query: str, max_results: int, api_key: str) -> list[dict] | None:
     if not api_key:
         return None
@@ -231,6 +301,12 @@ class SearchProviderAdapter:
 SEARCH_PROVIDER_ADAPTERS: dict[str, SearchProviderAdapter] = {
     adapter.name: adapter
     for adapter in (
+        # DeepSeek 官方搜索（2026-12-05）：质量分 4.5——介于博查(5.0)与
+        # tavily/serpapi(3.5) 之间。定这个值的依据是它独有的
+        # `rerank_score`(0-3，≥1.5 为高质量) + `authority`(-1~4，≥3 为高权威)
+        # + `summary`(600-800 字，专为模型阅读) 三项元数据。
+        # 成本 $0.75/千次 ≈ ¥5.4/千次（**比博查 ¥3.6 贵**，别被"5块钱"误导）。
+        SearchProviderAdapter("deepseek", "DeepSeek 搜索", True, 4.5, _deepseek_search),
         SearchProviderAdapter("bocha", "博查", True, 5.0, _bocha_search),
         SearchProviderAdapter("tavily", "Tavily", True, 3.5, _tavily_search),
         SearchProviderAdapter("serpapi", "SerpAPI", True, 3.5, _serpapi_search),
@@ -271,7 +347,15 @@ class WebSearchTool(BaseTool):
         for item in search_provider_service.list_candidates():
             row = item["row"]
             adapter = item["adapter"]
-            key_id, api_key = search_provider_service.resolve_key(row.provider)
+            # 限定 web_search 类型的 KEY：同 provider 可能还有 chat 的模型 KEY
+            # （如 deepseek），不区分会取错并污染失败计数/额度统计。
+            key_id, api_key = search_provider_service.resolve_key(
+                row.provider, resource_kind="web_search"
+            )
+            if adapter.requires_key and not api_key:
+                # 兼容：部分 provider（如 deepseek）历史上把 KEY 登记成 chat 类型，
+                # 但同一把 key 确实可用于搜索（已实测）。仅在严格类型查不到时回退。
+                key_id, api_key = search_provider_service.resolve_key(row.provider)
             if adapter.requires_key and not api_key:
                 attempted.append({"provider": row.provider, "reason": "no_key"})
                 continue
