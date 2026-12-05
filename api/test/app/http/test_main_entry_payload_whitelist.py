@@ -124,24 +124,43 @@ class TestSchemaFieldsHaveDownstreamConsumer:
     }
 
     def test_each_field_referenced_downstream(self):
+        """每个 schema 字段必须真的被读取（防止「声明了但没人用」）。
+
+        ⚠️ 读取点可能在两个地方（2026-12-05 重构后）：
+        1. `assistant_agent_service`（主链路的直接消费）
+        2. `internal/core/agent/attachment_context.py`（附件字段的统一入口，
+           主链路/应用调试/公开应用三个入口共用）
+
+        只查 service 会把已搬迁到共享模块的字段误判为死字段。
+        """
+        from internal.core.agent import attachment_context as ctx_mod
         from internal.service import assistant_agent_service as svc_mod
 
-        source = inspect.getsource(svc_mod)
+        sources = (inspect.getsource(svc_mod), inspect.getsource(ctx_mod))
         schema_fields = _schema_field_names()
 
         missing = []
         for field in sorted(schema_fields):
             if field in self.CONSUMED_OUTSIDE_SERVICE:
                 continue
-            # 两种读取形态都认：req.field / req.field.data / getattr(req, "field"
-            if re.search(rf'req\.{re.escape(field)}\b', source):
-                continue
-            if re.search(rf'getattr\(req,\s*"{re.escape(field)}"', source):
-                continue
-            missing.append(field)
+            found = False
+            for src in sources:
+                # 三种形态都认：req.field / .field.data / _field_data(req, "field"
+                if re.search(rf'req\.{re.escape(field)}\b', src):
+                    found = True
+                    break
+                if re.search(rf'getattr\(req,\s*"{re.escape(field)}"', src):
+                    found = True
+                    break
+                if re.search(rf'_field_data\(req,\s*"{re.escape(field)}"', src):
+                    found = True
+                    break
+            if not found:
+                missing.append(field)
 
         assert not missing, (
-            f"这些 schema 字段在 assistant_agent_service 里从未被读取：{missing}\n"
+            f"这些 schema 字段在 assistant_agent_service 与 attachment_context 里"
+            f"都从未被读取：{missing}\n"
             "它们现在是死字段（前端发了也没用）。要么补上消费逻辑，"
             "要么从 schema 删掉，不要留着误导。"
         )

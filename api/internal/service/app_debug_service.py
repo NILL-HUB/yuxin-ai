@@ -316,6 +316,43 @@ class AppDebugService(BaseService):
             message_limit=draft_app_config["dialog_round"],
         )
 
+        # 6.05 附件预处理（2026-12-05 审计补）：音频/视频/文档交给视觉模型/ASR
+        # 写成文字，主 LLM 只吃精炼文本 + 少量关键帧。
+        #
+        # 此前本入口**只认 image_urls**，而 `DebugChatReq` 声明了
+        # audio/video/file_urls、前端也在发 —— 用户上传 PDF/PPT/Word 后
+        # Agent 读不到内容，且因为不触发 digest，连「解析失败」提示都不出。
+        # 现与首页助手共用唯一实现（`attachment_context.prepare_attachment_context`）。
+        from internal.core.agent.attachment_context import prepare_attachment_context
+
+        attachment_ctx = prepare_attachment_context(
+            req=req,
+            account_id=str(account.id),
+            # 调试入口不绑设备：本机文件（local://）在这里不可达（用户没选过设备）
+            device_id="",
+            session_id=str(debug_conversation.id),
+        )
+        if attachment_ctx.notes:
+            # 让用户知道附件被如何处理（摘要/部分失败），而不是静默
+            try:
+                yield "event: attachment_notes\ndata:" + json.dumps(
+                    {"notes": attachment_ctx.notes}, ensure_ascii=False
+                ) + "\n\n"
+            except Exception:
+                logger.debug("下发附件处理说明失败（忽略）", exc_info=True)
+        # 附件文本拼在本轮 query 之前（与首页助手同一口径）；无附件时为空串
+        effective_query = (
+            f"{attachment_ctx.text}\n\n{req.query.data}"
+            if attachment_ctx.text else req.query.data
+        )
+        if attachment_ctx.keyframes:
+            try:
+                req.image_urls.data = list(req.image_urls.data or []) + list(
+                    attachment_ctx.keyframes
+                )
+            except Exception:
+                logger.debug("关键帧并入 image_urls 失败（忽略）", exc_info=True)
+
         # 6.0 记忆读回闭环：与应用工具插件/配置上下文并列，向 Agent 注入用户长期记忆。
         #     与应用调试/我的应用共用同一召回策略（fail-open，绝不阻断对话）。
         #     机密记忆确认卡片暂只接入首页助手/管理端对话；此处保留召回文本提示。
@@ -399,13 +436,13 @@ class AppDebugService(BaseService):
                     tools=tools,
                     llm=llm,
                     history=history,
-                    query=req.query.data,
+                    query=effective_query,
                     long_term_memory=self._debug_summary(debug_conversation.id),
                     user_memory=user_memory_text,
                     subtask_registry=self.subtask_registry_service,
                 )
                 yield from executor.execute(
-                    query=req.query.data,
+                    query=effective_query,
                     conversation=debug_conversation,
                     message=message,
                     execution_mode=execution_mode,
@@ -417,7 +454,7 @@ class AppDebugService(BaseService):
                     account=account,
                     draft_app_config=draft_app_config,
                     llm=llm,
-                    query=req.query.data,
+                    query=effective_query,
                     image_urls=req.image_urls.data,
                     history=history,
                     long_term_memory=self._debug_summary(debug_conversation.id),

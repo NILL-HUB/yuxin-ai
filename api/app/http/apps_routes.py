@@ -552,6 +552,11 @@ def register_routes(quart_app):
                 entry_kind="app_debug",
                 entry_payload={"app_id": str(app_id), "skip_owner_check": True},
                 image_urls=list(payload.get("image_urls") or []),
+                # 附件全量透传（2026-12-05 审计补）：此前只传 image_urls，
+                # audio/video/file 在 run 化入口消失 —— 与主入口同一根因。
+                audio_urls=list(payload.get("audio_urls") or []),
+                video_urls=list(payload.get("video_urls") or []),
+                file_urls=list(payload.get("file_urls") or []),
                 reasoning_effort=str(payload.get("reasoning_effort") or ""),
                 dispatch_source="my_app",
             )
@@ -628,6 +633,10 @@ def register_routes(quart_app):
                 entry_kind="web_app",
                 entry_payload={"token": str(token)},
                 image_urls=list(payload.get("image_urls") or []),
+                # 附件全量透传（2026-12-05 审计补）：与 my_app 同一处修复。
+                audio_urls=list(payload.get("audio_urls") or []),
+                video_urls=list(payload.get("video_urls") or []),
+                file_urls=list(payload.get("file_urls") or []),
                 reasoning_effort=str(payload.get("reasoning_effort") or ""),
                 dispatch_source="web_app",
             )

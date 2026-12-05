@@ -47,6 +47,10 @@ def _build_req(payload: dict) -> SimpleNamespace:
         image_urls=_Field(list(payload.get("image_urls") or [])),
         audio_urls=_Field(list(payload.get("audio_urls") or [])),
         video_urls=_Field(list(payload.get("video_urls") or [])),
+        # 文档附件（2026-12-05 审计补）：外部入口（app_debug / web_app）的
+        # schema 都声明了 file_urls、前端也在发，但这里不装配的话
+        # `prepare_attachment_context` 读到的永远是空列表 → 文档读不到内容。
+        file_urls=_Field(list(payload.get("file_urls") or [])),
         reasoning_effort=_Field(str(payload.get("reasoning_effort") or "")),
     )
 

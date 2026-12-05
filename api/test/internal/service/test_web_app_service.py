@@ -413,7 +413,17 @@ class TestWebAppService:
         assert created[1][0] is Message
         assert len(events) == 4
         assert events[0].startswith("event: ping")
-        assert len(captured_agent_factory["tools"]) == 3
+        # 工具数：应用配置的 3 个（builtin/dataset/workflow）+ 记忆工具。
+        # 2026-11-28 `eeee0d8f` 给 4 个对话入口统一注入 memory_add/replace/remove，
+        # 但当时没同步这条断言（记 3 个）。这里改为「至少含应用配置的 3 个」，
+        # 不写死总数——否则以后再加内置工具又要改一次。
+        tool_names = [
+            getattr(t, "name", str(t)) for t in captured_agent_factory["tools"]
+        ]
+        assert "builtin-tool" in tool_names
+        assert "dataset-tool" in tool_names
+        assert "workflow-tool" in tool_names
+        assert len(tool_names) >= 3
         assert captured_agent_factory["reasoning_effort"] == "max"
         assert captured_agent_factory["invoke_from"] == InvokeFrom.WEB_APP.value
         assert len(retrieval_capture["knowledge_base_ids"]) == 1

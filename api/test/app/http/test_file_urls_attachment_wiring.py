@@ -80,15 +80,20 @@ class TestExternalEntryCarriesFileUrls:
     本测试用 skip 保留「已知缺口」的事实记录，避免被误认为已修。
     """
 
-    @pytest.mark.skip(
-        reason="P1 待修：外部入口（app_debug/web_app）的 file_urls 消费链路"
-               "未打通，见 docs/superpowers/plans/ 的审计记录"
-    )
     def test_chat_run_tasks_builds_file_urls(self):
+        """run 化外部入口的 req 装配也要带 file_urls（2026-12-05 已修）。
+
+        外部入口（app_debug / web_app）走 `chat_run_tasks._build_req`，
+        它此前只装配 image/audio/video/reasoning_effort —— 附件在 run 化入口
+        彻底消失。现与主入口对齐。
+        """
         from internal.task import chat_run_tasks as mod
 
         source = inspect.getsource(mod)
-        assert "file_urls" in source
+        assert "file_urls" in source, (
+            "chat_run_tasks._build_req 没装配 file_urls —— "
+            "外部入口上传的文档读不到（与主入口同一根因）"
+        )
 
 
 class TestDigestAttachmentTriggeredForPureDocument:
@@ -99,12 +104,75 @@ class TestDigestAttachmentTriggeredForPureDocument:
     """
 
     def test_attachment_urls_extraction_includes_file(self):
+        """纯文档请求必须能触发附件解析（否则连失败提示都没有）。
+
+        2026-12-05 重构：抽取逻辑从 `assistant_agent_service` 内联搬到
+        `internal/core/agent/attachment_context.py`（唯一实现）。本断言随之
+        指向新位置——它验的是「file_urls 确实进入 digest」，不是「写在哪个文件」。
+        """
+        from internal.core.agent import attachment_context as mod
+
+        source = inspect.getsource(mod)
+        assert 'file_urls=file_urls' in source, (
+            "附件预处理没把 file_urls 传给 digest——"
+            "纯文档请求不会触发解析，用户连「解析失败」提示都看不到"
+        )
+        assert '_field_data(req, "file_urls")' in source, (
+            "没有从 req 读取 file_urls"
+        )
+
+
+class TestSharedAttachmentContextIsSingleSource:
+    """三个入口必须共用 `attachment_context.prepare_attachment_context`。
+
+    ## 为什么（2026-12-05 审计）
+
+    附件 digest 原本内联在 `AssistantAgentService.chat()`，于是两个外部入口
+    从未实现文档解析：`app_debug_service` 只认 `image_urls`，
+    `web_app_service` 只在记忆写入用到 audio/video、`file_urls` 完全没读。
+
+    三套 schema 都声明了 `file_urls`、前端也在发 → 用户在外部队列上传文档
+    后 Agent 读不到内容，而且是**静默**的。
+
+    修复口径：抽取 `internal/core/agent/attachment_context.py` 作为唯一实现，
+    三个入口都调它。本测试锁定「没有人再写第二套」。
+    """
+
+    def test_main_entry_uses_shared_helper(self):
         from internal.service import assistant_agent_service as mod
 
         source = inspect.getsource(mod)
-        # 定位 _attachment_urls 构建处
-        idx = source.find('"file": list(getattr(getattr(req, "file_urls"')
-        assert idx > 0, (
-            "未找到 file_urls 的抽取逻辑（可能被改名/删除）——"
-            "若确实移除了，请同步删除本测试并确认文档附件功能已下线"
+        assert "prepare_attachment_context" in source, (
+            "主链路没走共享附件预处理——会出现「首页与应用调试行为不一致」"
+        )
+
+    def test_app_debug_uses_shared_helper(self):
+        from internal.service import app_debug_service as mod
+
+        source = inspect.getsource(mod)
+        assert "prepare_attachment_context" in source, (
+            "应用调试入口没有附件预处理——上传的 PDF/PPT/Word 读不到内容（静默失效）"
+        )
+
+    def test_web_app_uses_shared_helper(self):
+        from internal.service import web_app_service as mod
+
+        source = inspect.getsource(mod)
+        assert "prepare_attachment_context" in source, (
+            "公开应用入口没有附件预处理——上传的 PDF/PPT/Word 读不到内容（静默失效）"
+        )
+
+    def test_helper_is_the_only_digest_call_site(self):
+        """除共享模块外，service 层不应再有直接 `digest_attachments(` 调用。"""
+        from internal.service import assistant_agent_service as svc_mod
+        from internal.service import app_debug_service as debug_mod
+        from internal.service import web_app_service as web_mod
+
+        offenders = []
+        for mod in (svc_mod, debug_mod, web_mod):
+            if "digest_attachments(" in inspect.getsource(mod):
+                offenders.append(mod.__name__)
+        assert not offenders, (
+            f"这些模块直接调了 digest_attachments：{offenders}——"
+            "应统一走 attachment_context.prepare_attachment_context（唯一实现）"
         )

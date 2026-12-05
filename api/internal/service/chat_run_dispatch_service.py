@@ -69,6 +69,10 @@ class ChatRunDispatchService(BaseService):
         image_urls: Optional[list[str]] = None,
         audio_urls: Optional[list[str]] = None,
         video_urls: Optional[list[str]] = None,
+        # 文档附件（2026-12-05 审计补）：外部入口（app_debug / web_app）的
+        # schema 都声明了 file_urls，但 dispatch 此前不接收 → 附件在 run 化
+        # 入口彻底消失。
+        file_urls: Optional[list[str]] = None,
         device_id: Optional[str] = None,
         reasoning_effort: str = "",
         queue_item_id: str = "",
@@ -100,6 +104,7 @@ class ChatRunDispatchService(BaseService):
             "image_urls": list(image_urls or []),
             "audio_urls": list(audio_urls or []),
             "video_urls": list(video_urls or []),
+            "file_urls": list(file_urls or []),
             "device_id": device_id,
             "reasoning_effort": str(reasoning_effort or ""),
             "new_conversation": False,

@@ -250,6 +250,43 @@ class WebAppService(BaseService):
             message_limit=app_config["dialog_round"],
         )
 
+        # 7.5 附件预处理（2026-12-05 审计补）：音频/视频/文档交给视觉模型/ASR
+        # 写成文字，主 LLM 只吃精炼文本 + 少量关键帧。
+        #
+        # 此前本入口只在**记忆写入**用到 audio/video（见 `_write_memory`），
+        # 本轮上下文里完全没有附件内容，`file_urls` 更是从未被读 ——
+        # 而 `WebAppChatReq` 声明了它们、前端也在发。
+        # 现与首页助手共用唯一实现（`attachment_context.prepare_attachment_context`）。
+        from internal.core.agent.attachment_context import prepare_attachment_context
+
+        attachment_ctx = prepare_attachment_context(
+            req=req,
+            account_id=str(account.id),
+            # 公开应用在浏览器里跑：没有绑定的桌面设备，本机文件不可达
+            device_id="",
+            session_id=str(conversation.id),
+        )
+        if attachment_ctx.notes:
+            # 让用户知道附件被如何处理（摘要/部分失败），而不是静默
+            try:
+                yield "event: attachment_notes\ndata:" + json.dumps(
+                    {"notes": attachment_ctx.notes}, ensure_ascii=False
+                ) + "\n\n"
+            except Exception:
+                logger.debug("下发附件处理说明失败（忽略）", exc_info=True)
+        # 附件文本拼在本轮 query 之前（与首页助手同一口径）；无附件时为空串
+        effective_query = (
+            f"{attachment_ctx.text}\n\n{req.query.data}"
+            if attachment_ctx.text else req.query.data
+        )
+        if attachment_ctx.keyframes:
+            try:
+                req.image_urls.data = list(req.image_urls.data or []) + list(
+                    attachment_ctx.keyframes
+                )
+            except Exception:
+                logger.debug("关键帧并入 image_urls 失败（忽略）", exc_info=True)
+
         # 8.根据应用配置构建运行时工具
         # 传递 runtime_context 包含 conversation_id 和 message_id，供治理审计写入路由日志
         # governance_account_id 使用 app owner 的 account_id（FK 有效），
@@ -357,7 +394,9 @@ class WebAppService(BaseService):
             with app_ctx, session_scope():
                 try:
                     for agent_thought in agent.stream({
-                        "messages": [llm.convert_to_human_message(req.query.data, req.image_urls.data)],
+                        # effective_query 已含附件文本（prepare_attachment_context 渲染）；
+                        # 落库与记忆写入仍用 req.query.data（用户原文），不要混用。
+                        "messages": [llm.convert_to_human_message(effective_query, req.image_urls.data)],
                         "history": history,
                         "long_term_memory": long_term_memory,
                         "user_memory": user_memory_text,

@@ -1015,7 +1015,7 @@ class AssistantAgentService(BaseService):
             f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
         )
 
-    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", invoke_from: str = "", cancel_token: CancelToken | None = None, history: list | None = None, distant_summary: str = ""):
+    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", invoke_from: str = "", cancel_token: CancelToken | None = None, history: list | None = None, distant_summary: str = "", attachment_text: str = "", attachment_document_names: list[str] | None = None):
         """direct_answer 路径：真流式 LLM 调用，逐 token yield SSE 事件。
 
         如果指挥官已给出 direct_answer 内容（routing_decision.task_plan_summary.direct_answer），
@@ -1092,6 +1092,9 @@ class AssistantAgentService(BaseService):
                 image_urls=req.image_urls.data,
                 history=history or [],
                 distant_summary=distant_summary,
+                # 非图片附件（音频/视频/文档）经视觉模型转成的文字块：
+                # 拼在用户问题前，模型据此回答（此前音频/视频只写记忆、本轮读不到）
+                attachment_text=attachment_text,
             )
             # 真流式改造：逐帧转发 executor.stream()，LLM 生成时即可逐 token yield
             # 绕过 coordinator.execute() 的同步收集，避免"等完整答案再假分块"的延迟
@@ -1244,6 +1247,7 @@ class AssistantAgentService(BaseService):
                     video_urls=list(
                         getattr(getattr(req, "video_urls", None), "data", []) or []
                     ),
+                    document_names=list(attachment_document_names or []),
                 )
         except Exception:
             logger.warning("direct_answer 真流式执行失败", exc_info=True)
@@ -1346,6 +1350,8 @@ class AssistantAgentService(BaseService):
         execution_target: ExecutionTarget | None = None,
         soft_deadline: float = 0.0,
         resume: bool = False,
+        attachment_text: str = "",
+        attachment_document_names: list[str] | None = None,
     ):
         """单 Agent 执行路径：经 ExecutionCoordinatorService 编排。"""
         from internal.entity.billing_metering_entity import BillingEventType
@@ -1424,6 +1430,8 @@ class AssistantAgentService(BaseService):
                 history=history or [],
                 query=getattr(req, "agent_query", req.query.data),
                 image_urls=req.image_urls.data,
+                # 附件文字块：与直答路径同源，让 Agent 模式也能读到附件内容
+                attachment_text=attachment_text,
                 long_term_memory=distant_summary,
                 user_memory=user_memory_text,
                 subtask_registry=self.subtask_registry_service,
@@ -1603,6 +1611,7 @@ class AssistantAgentService(BaseService):
                     video_urls=list(
                         getattr(getattr(req, "video_urls", None), "data", []) or []
                     ),
+                    document_names=list(attachment_document_names or []),
                 )
         except Exception as e:
             logger.warning("单智能体经协调器执行失败: %s", e, exc_info=True)
@@ -1669,6 +1678,8 @@ class AssistantAgentService(BaseService):
         tool_context: dict[str, str] | None = None,
         execution_target: ExecutionTarget | None = None,
         soft_deadline: float = 0.0,
+        attachment_text: str = "",
+        attachment_document_names: list[str] | None = None,
     ):
         """multi_agent 路径：经 MultiAgentExecutor 按 TaskPlan 执行多个子任务。"""
         from internal.entity.billing_metering_entity import BillingEventType
@@ -1724,6 +1735,8 @@ class AssistantAgentService(BaseService):
                 history=history or [],
                 query=getattr(req, "agent_query", req.query.data),
                 image_urls=req.image_urls.data,
+                # 附件文字块：拆成多子任务时每个子任务都能看到附件内容
+                attachment_text=attachment_text,
                 long_term_memory=distant_summary,
                 user_memory=user_memory_text,
                 subtask_registry=self.subtask_registry_service,
@@ -1838,6 +1851,7 @@ class AssistantAgentService(BaseService):
                     video_urls=list(
                         getattr(getattr(req, "video_urls", None), "data", []) or []
                     ),
+                    document_names=list(attachment_document_names or []),
                 )
         except Exception as e:
             logger.warning("多智能体经协调器执行失败: %s", e, exc_info=True)
@@ -2375,6 +2389,7 @@ class AssistantAgentService(BaseService):
         image_urls: list[str] | None = None,
         audio_urls: list[str] | None = None,
         video_urls: list[str] | None = None,
+        document_names: list[str] | None = None,
     ):
         """对话后自动写入记忆，无需用户确认。降级时跳过。
 
@@ -2413,9 +2428,17 @@ class AssistantAgentService(BaseService):
                 # 线程数无上限。账号/子会话校验与技能涌现钩子已随任务一起迁移
                 # （见 internal/task/memory_write_tasks.py），此处只负责派发。
                 is_schedule = str(invoke_from or "") == InvokeFrom.SCHEDULE.value
+                # 文档附件：记忆侧不需要二进制，只需要「用户发过哪些文档」这个事实。
+                # 拼进 query 尾部而不是塞进 audio/video 通道——后者会被 ASR/抽帧处理，
+                # 文档 key 送进去只会被当音频 URL 下载失败。
+                memory_query = str(query or "")
+                if document_names:
+                    names = "、".join(str(n) for n in document_names if str(n).strip())
+                    if names:
+                        memory_query = f"{memory_query}\n（附带了文档：{names}）"
                 MemoryWriteDispatcher.enqueue_user(
                     account_id=str(account.id),
-                    query=query,
+                    query=memory_query,
                     ai_response=ai_response,
                     conversation_id=str(conversation_id),
                     allow_long_term=not is_schedule,
@@ -4391,6 +4414,54 @@ class AssistantAgentService(BaseService):
                 ).strip("；")
         execution_mode = routing_decision.get("execution_mode") if routing_decision else None
 
+        # 6.5 附件预处理（2026-12-04）：音频/视频/文档交给「视觉模型看完写成文字」，
+        # 主 LLM 只吃精炼文本 + 少量关键帧。三条执行路径共用同一份 digest，
+        # 避免「直答能读到附件、Agent 模式读不到」的分叉。
+        #
+        # 为什么放在这里：附件解析要调视觉模型/ASR（几秒到几分钟），必须在开始下发
+        # SSE 帧之前算完，否则用户会先看到「开始思考」再长时间卡住。
+        attachment_text = ""
+        attachment_notes: list[str] = []
+        # 文档附件的显示名（供记忆写入记录「用户发过哪些文档」）；解析失败时用 key 兜底
+        attachment_document_names: list[str] = []
+        # 统一走 `attachment_context.prepare_attachment_context`（**唯一实现**）：
+        # 主链路 / 应用调试 / 公开应用三个入口共用同一份解析逻辑，避免
+        # 「首页能读文档、应用调试读不到」这类分叉（2026-12-05 审计）。
+        from internal.core.agent.attachment_context import prepare_attachment_context
+
+        _attachment_ctx = prepare_attachment_context(
+            req=req,
+            account_id=str(account.id),
+            # 设备侧本地文件（local:// 前缀）需要 device_id 才能取字节；
+            # 桌面端选中的本机大文件走这条路径，不上传原文件
+            device_id=bound_device_id or "",
+            # 会话授权：用户主动选的本机文件会登记「所在目录」为该会话的
+            # 可读范围（带 TTL），worker 侧据此放行
+            session_id=str(conversation.id),
+        )
+        attachment_text = _attachment_ctx.text
+        attachment_notes = list(_attachment_ctx.notes)
+        attachment_document_names = list(_attachment_ctx.document_names)
+        # 关键帧并入本轮图片：让主模型能看到少量关键画面
+        if _attachment_ctx.keyframes:
+            try:
+                _existing_images = list(
+                    getattr(getattr(req, "image_urls", None), "data", []) or []
+                )
+                req.image_urls.data = _existing_images + list(_attachment_ctx.keyframes)
+            except Exception:
+                logger.debug("关键帧并入 image_urls 失败（忽略）", exc_info=True)
+
+        if attachment_notes:
+            # 让用户知道附件被如何处理（摘要/部分失败），而不是静默
+            try:
+                yield "event: attachment_notes\ndata:" + json.dumps(
+                    {"notes": attachment_notes}, ensure_ascii=False
+                ) + "\n\n"
+            except Exception:
+                logger.debug("下发附件处理说明失败（忽略）", exc_info=True)
+
+
         if routing_decision is not None:
             if not routing_decision.get("cost_policy", {}).get("allowed", True):
                 insufficient_text = "账户余额不足，无法执行此任务。请充值或兑换会员后再试。"
@@ -4416,7 +4487,7 @@ class AssistantAgentService(BaseService):
                 )
                 return
             if execution_mode == "direct_answer":
-                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text, invoke_from=invoke_from or "", cancel_token=cancel_token, history=history, distant_summary=distant_summary)
+                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text, invoke_from=invoke_from or "", cancel_token=cancel_token, history=history, distant_summary=distant_summary, attachment_text=attachment_text, attachment_document_names=attachment_document_names)
                 # 与 single_agent 分支一致：从 message._collected_thoughts 读取流式期间
                 # 收集的 AgentThought（推理链/工具调用等），避免 reload 时思考内容丢失
                 collected_thoughts = getattr(message, '_collected_thoughts', None) or []
@@ -4452,6 +4523,8 @@ class AssistantAgentService(BaseService):
                         tool_context=tool_context,
                         execution_target=execution_target,
                         soft_deadline=soft_deadline,
+                        attachment_text=attachment_text,
+                        attachment_document_names=attachment_document_names,
                     ):
                         self._collect_thought_from_frame(
                             _chunk, sse_collected_thoughts
@@ -4572,6 +4645,8 @@ class AssistantAgentService(BaseService):
                 execution_target=execution_target,
                 soft_deadline=soft_deadline,
                 resume=resume,
+                attachment_text=attachment_text,
+                attachment_document_names=attachment_document_names,
             )
         finally:
             # 直接调用方断开（GeneratorExit）或异常时才写跨进程停止标记；
