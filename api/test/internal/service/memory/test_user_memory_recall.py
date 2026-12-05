@@ -34,14 +34,22 @@ def test_empty_query_returns_empty():
 def test_owner_key_is_user_scoped(monkeypatch):
     """判别性：主体键必须是 for_user 形态（裸 UUID）。
 
-    ⚠️ 必须显式给足 `max_wait_seconds`：召回是**守护线程 + 超时兜底**的实现
-    （设计上 fail-open，超时返回已就绪的画像摘要）。不传时用
-    `MemoryRecallPolicy` 的分档预算（普通 6s），在 Docker 冷启动等慢机器上
-    偶发超时 → `_retrieve_memory` 根本没被调到 → `captured["owner_key"]`
-    KeyError（2026-12-05 观察到抖动；同文件单跑/重跑均通过，确认非逻辑缺陷）。
+    ## 为什么必须短路 `MemoryRecallGate`
+
+    召回实现是「守护线程 + 超时 fail-open」，而 `result()` 用的是
+    `MemoryRecallPolicy` 的分档预算（普通 6s），**这个预算比外部
+    `max_wait_seconds` 优先**（见 `start_user_memory_recall` 的 `budget_seconds`）。
+    而 `gate.judge()` 内部会调**真实 LLM**（`TIMEOUT_SECONDS=8s`），
+    在满载并发/冷启动的机器上会吃掉整个预算 → `_retrieve_memory` 根本没被调到
+    → `captured["owner_key"]` KeyError。
+
+    2026-12-05 追加 `max_wait_seconds=30.0` 仍复现（全量跑时 1882 passed 1 failed），
+    说明调大外部预算无效——**必须让 gate 短路**，这也是本测试该有的口径：
+    它验的是「主体键形态」，不该依赖真实 LLM 的响应速度。
     """
     from internal.entity.memory_owner_entity import MemoryOwnerKey
     from internal.service.memory import user_memory_recall
+    from internal.service.memory.recall_gate import NEED_FULL, MemoryRecallGate, RecallNeed
 
     account_id = uuid4()
     captured = {}
@@ -51,6 +59,14 @@ def test_owner_key_is_user_scoped(monkeypatch):
         return MemoryRecallOutcome(text="召回文本")
 
     monkeypatch.setattr(user_memory_recall, "_retrieve_memory", _fake_text)
+    # gate 直接返回 full（不调 LLM）——本测试不验判定逻辑，只验主体键。
+    # 注意 `MemoryRecallGate` 是**函数内导入**的（`_do_retrieve` 里），
+    # 模块级没有该属性，所以必须 patch 类本身而不是模块属性。
+    monkeypatch.setattr(
+        MemoryRecallGate,
+        "judge",
+        lambda self, *a, **kw: RecallNeed(NEED_FULL, "test stub", source="rule"),
+    )
 
     outcome = user_memory_recall.recall_user_memory_for_chat(
         account_id=account_id, query="我的偏好", max_wait_seconds=30.0

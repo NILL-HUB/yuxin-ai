@@ -51,10 +51,26 @@ def _run_recall(monkeypatch, *, need: str, retrieved: str = "检索到的历史�
     )
     monkeypatch.setattr(memory_settings, "memory_engine_enabled", True, raising=False)
 
+    # ⚠️ 超时口径（2026-12-05）：`handle.result(timeout=...)` 的入参只是**上限**，
+    # 实际取 `min(传入, MemoryRecallPolicy 分档预算=6s)`（见 `start_user_memory_recall`
+    # 的 `budget_seconds`）。满载并发的全量回归里 6s 可能不够守护线程跑完
+    # （`digest_partial_outcome` 会查 DB）→ 返回预置兜底结果而非真实召回，
+    # 表现为 `calls["full"] == 0` 的**假失败**（单跑必过、全量偶发）。
+    # 这里把分档预算放宽到 30s——本测试验的是「need 分档走哪条路径」，不是真实延迟。
+    # 注意 `MemoryRecallPolicy` 是**函数内导入**的（`start_user_memory_recall` 里），
+    # 必须 patch 类本身，不能 patch `mod` 上的同名属性。
+    from internal.service.memory.recall_policy import MemoryRecallPolicy
+
+    monkeypatch.setattr(
+        MemoryRecallPolicy,
+        "recall_budget_for_plan",
+        staticmethod(lambda plan: 30.0),
+    )
+
     handle = mod.start_user_memory_recall(
         account_id=str(uuid4()), query="帮我写个快速排序", conversation_id=""
     )
-    return handle.result(timeout=5.0), calls
+    return handle.result(timeout=30.0), calls
 
 
 def test_profile_need_injects_digest_only(monkeypatch):
