@@ -108,3 +108,44 @@ class TestCreateChatRunWhitelistPassesThrough:
         assert '"file_urls"' in block, (
             "task_payload 白名单没带 file_urls（P0-1 回归）"
         )
+
+
+class TestDispatchSourceIsReadableViaStatusEndpoints:
+    """`dispatch_source` 是**诊断字段**，通过 status 响应体整体返回。
+
+    ## 为什么记这条
+
+    审计时静态扫描「`dispatch_source` 全仓零显式读取」会得出「只写不读=死字段」
+    的结论。但它的实际消费途径是**随 status 一起返回**：
+
+    - `GET /admin/chat-runs/<run_id>` —— 管理端排障看「谁触发了这次 run」
+    - `GET /assistant-agent/chat/runs/<run_id>` —— 前端轮询
+
+    两者都是 `_ok(status)` 直接返回整个 dict，没有 `status["dispatch_source"]`
+    这样的显式下标访问。所以「零显式读取」≠ 死字段。
+
+    本测试锁定「status 接口原样返回完整 dict」这个契约——若将来有人改成
+    白名单式挑字段，`dispatch_source` 会真的变成死字段，这条会失败提醒。
+    """
+
+    def test_admin_run_status_returns_full_status_dict(self):
+        from app.http import admin_routes_1 as mod
+
+        source = inspect.getsource(mod)
+        # 找到 admin_chat_run_status 里返回 status 的那行
+        idx = source.find("admin_chat_run_status")
+        assert idx > 0
+        window = source[idx: idx + 1200]
+        assert "a._ok(status)" in window, (
+            "管理端 run 查询不再原样返回 status dict —— "
+            "dispatch_source / queue_item_id 等诊断字段会真的变死字段"
+        )
+
+    def test_user_run_status_returns_full_status_dict(self):
+        from app.http import schedule_assistant_routes as mod
+
+        source = inspect.getsource(mod)
+        idx = source.find("async_assistant_agent_chat_run_status")
+        assert idx > 0
+        window = source[idx: idx + 1200]
+        assert "_ok(status)" in window

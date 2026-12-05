@@ -269,7 +269,27 @@ class ChatRunService:
         return None
 
     def set_dispatch_info(self, run_id: str, **fields) -> Optional[dict]:
-        """记录派发来源（队列项 id / 触发来源），供审计与重复派发排查。"""
+        """记录派发来源（队列项 id / 触发来源），供审计与重复派发排查。
+
+        ## 这些字段怎么被"读"（2026-12-05 审计澄清）
+
+        `dispatch_source` / `queue_item_id` **没有业务逻辑显式读取**——它们的
+        消费途径是**随整个 status 一起返回**：
+
+        | 读取方 | 用途 |
+        |---|---|
+        | `GET /admin/chat-runs/<run_id>`（`admin_routes_1`） | 管理端排障：看这次 run 是谁触发的 |
+        | `GET /assistant-agent/chat/runs/<run_id>` | 前端/移动端轮询（不展示该字段，但接口返回完整 status） |
+        | `GET /assistant-agent/conversations/<id>/queue` | 队列视图读 `queue_item_id` 关联活跃项 |
+
+        取值含义（`dispatch_source`）：
+        `api`（主入口 SSO）/ `my_app`（我的应用）/ `web_app`（公开应用）/
+        `admin_debug`（管理端调试）/ `queue`（会话队列自动派发）。
+
+        ⚠️ 审计提示：静态扫描「零读取」会把这类**诊断字段**误判为死字段。
+        判断死代码时先确认「是否随响应体整体返回」，而不是只看有没有
+        `status["dispatch_source"]` 这类显式下标访问。
+        """
         status = self.get(run_id)
         if status is None:
             return None
