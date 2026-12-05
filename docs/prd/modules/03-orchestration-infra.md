@@ -402,6 +402,7 @@ UI 展示原则：
 > - 执行编排：`ConductorPlan` 经 `to_task_plan()` 转为 `TaskPlan`，由 **ExecutionCoordinatorService** 按并行/波次/串行分派执行；执行失败经 `repair_plan()` 修复（`_build_plan_repairer`，见 `assistant_agent_service.py`，**与主路由同一门控：`ENABLE_ORCHESTRATOR` 开启时启用**）。
 > - **计划校验与 Agent 池同源（2026-10-06 根修）**：`ConductorPlanValidator` 的 `agent_pool` 白名单由硬编码常量改为**以 Agent 池注册表为唯一权威来源**（`conductor_entity.resolve_valid_agent_pools()` → `AgentSubPoolRegistry`，DB 优先、内置兜底；`BUILTIN_VALID_AGENT_POOLS` 仅作注册表不可用时的兜底）。修复前：校验白名单（general/coding/office/…）与 DB 实际池（tenant/general/code/translation/knowledge）**脱节**，模型按提示词资源区合法输出 `knowledge` 等池却被判非法，导致计划校验失败、整链回退 fallback；同时提示词 `conductor.yaml` 的池列表改为动态引用「可用资源」区块（消除第三处硬编码）。
 > - **计划校验失败回喂重试（2026-10-06）**：`ConductorService.plan()` 对硬约束校验失败会**把失败原因附回提示词重试一次**，仅在重试后仍失败时才回退 fallback 计划（防御未来其他类型的校验失败；池同源修复后主因已消除）。回归用例：`test_conductor_service.py::test_resolve_valid_agent_pools_matches_registry` / `test_validator_accepts_pool_name_from_registry` / `test_conductor_plan_retries_once_with_validation_feedback`。
+> - **`research` 池漂移与搜索垂类（2026-12-05）**：迁移 `i5d6e7f8a9b2` seed 的 `research` 池在 2026-07-24 被重写掉（DB 实际为 `tenant/general/code/translation/knowledge`），而代码里三处仍引用它（内置常量、`builtin:strong_reasoning` 的 `primary_pool`、`_live_info_plan` 的搜索池）。`AgentSubPoolRegistry._load_pools_from_db()` 一旦查到行就**完全替代**内置常量，所以搜索请求永久回落 `general`。现由 `sub_pool_seed_service.ensure_required_agent_pools()` 启动幂等补齐（只补不删），并由 `search_agent_seed_service.ensure_search_agent()` 创建「小钰搜索」平台 Agent（`primary_pool=research`、`routing_priority=100`、预挂载 web_search/web_extract/browser_action、关闭长期记忆与知识库检索）。**Agent 池是路由标签，不是「一池一 Agent」**——执行者是已发布 App，按 `metadata.primary_pool`（score=1.0）匹配。详见 [§13.6.5](#1365-搜索垂类-agentresearch-池2026-12-05)。
 > - 执行器真实现分部：`internal/service/executors/` 下为 `single_agent_executor.py` / `multi_agent_executor.py` / `direct_answer_executor.py`；`AgentTaskExecutor`（`agent_task_executor.py`）位于 `internal/service/` 根目录（不在 `executors/`），负责具体子任务执行，并在 `_resolve_query` 中把上游子任务结果（`upstream_results`）拼进 query。
 > - DAGEngine 时代遗留（`dag_entity` / `dag_engine_service` / `agent_instance_pool` / `test_dag_engine`）已于 2026-08-26 删除，统一为 `TaskPlan + ExecutionCoordinatorService`。
 
@@ -912,6 +913,113 @@ ConductorPlan.agents[i].required_capabilities
 使 `ToolPolicyFilter.agent_pool_not_allowed` 从死代码变成活代码。
 
 详见 [01-agent-tool-pool.md §9A.9](01-agent-tool-pool.md)。
+
+#### 13.6.5 搜索垂类 Agent（research 池，2026-12-05）
+
+**先分清一件事：Agent 池是路由标签，不是「一个池对应一个 Agent」。**
+`AgentCandidateCollector.collect()` 把**已发布的 App** 收集为候选，
+`_match_candidate` 按以下优先级匹配到池：
+
+| 优先级 | 依据 | semantic_score |
+|---|---|---|
+| 1 | `metadata.primary_pool` ∈ 请求池 | 1.0 |
+| 2 | `capabilities` 命中查询 | 0.85 |
+| 3 | `task_types` 命中查询 | 0.75 |
+| 4 | `secondary_pools` ∈ 请求池 | 0.7 |
+| 5 | name/description 含池名 | 0.5 |
+| 6 | `primary_pool == "general"` | 0.2（backup） |
+| 7 | 池名不可识别 | 0.1（`fallback_unknown_pool`） |
+
+所以**垂类 Agent 的载体是 App**（`preset_prompt` + `tools` + `skills` +
+`model_config` + `retrieval_config`），不是池定义本身。
+
+##### 断链与修复
+
+| 层 | 内容 |
+|---|---|
+| 迁移 `i5d6e7f8a9b2` seed | 含 `research`（`task_keywords: 调研/搜索/竞品/行业/报告`） |
+| **DB 实际（2026-07-24 被重写）** | `tenant/general/code/translation/knowledge` |
+| `agent_pool_service._BUILTIN_AGENTS` | `builtin:strong_reasoning` 的 `primary_pool="research"` |
+| `conductor_service._live_info_plan` | `pool = "research" if "research" in pools else "general"` |
+
+`AgentSubPoolRegistry._load_pools_from_db()` 查到行就**完全替代**内置常量
+（`pools = db_pools if db_pools is not None else BUILTIN_AGENT_SUB_POOLS`），
+DB 缺 research → 内置定义彻底失效 → 搜索请求永久回落 `general`。
+
+修复两件：
+
+1. **`sub_pool_seed_service.ensure_required_agent_pools()`**（启动幂等）
+   补齐缺失的池，**只补不删**（不覆盖管理员改过的 label/keywords/enabled）。
+   与 `PublicAIFeatureService.ensure_builtin_features()` 同模式：避免迁移只跑一次
+   导致各环境漂移，也避免迁移链多 head。
+   只补 `research`——`coding`/`office`/`data` 在代码里没有引用，补它们等于凭空造池。
+2. **`search_agent_seed_service.ensure_search_agent()`**（启动幂等）创建「小钰搜索」：
+
+| 字段 | 值 | 理由 |
+|---|---|---|
+| `primary_pool` | `research` | 路由第一优先级（score=1.0） |
+| `routing_priority` | 100 | 高于 strong_reasoning(20) 与对标拆解(88)，池内排第一 |
+| `capabilities` | search / research / web_search / fact_check | 也参与 capabilities 匹配 |
+| `tools` | web_search / web_extract / browser_action | 只挂检索必需（检索三件套） |
+| `long_term_memory` | `enabled=False` | 搜索只面向外部事实，不混入个人历史 |
+| `retrieval_config` | `retrieval_strategy="off"` | 不查用户知识库 |
+
+模型**运行时从模型池取**（tier 升序第一个 active 的 chat/multimodal），
+不硬编码——否则模型下线后 seed 永久失败。
+
+##### 检索方法论提示词（`search_agent_system_prompt`）
+
+与 `freshness_policy` **分工明确，不重复**：
+
+| 关注点 | 归属 |
+|---|---|
+| 哪些问题**必须**检索 | `freshness_policy`（既有） |
+| 检索**怎么做得好** | `search_agent_system_prompt`（新增） |
+
+七条：先拆再搜（2–4 个独立检索点）、查询改写成检索友好形式、
+交叉验证（关键事实至少两源，单一来源要标注）、时效落地到具体日期、
+**失败不编造**（最高优先级）、不浪费检索额度、交付便于核对（来源清单）。
+
+##### 路由两处修正
+
+**a) complexity 词表不匹配（既有缺陷）**
+
+`ConductorPlan.complexity` 取值域是 `simple | moderate | complex`
+（`conductor_entity.py` 与 `ConductorPlanModel` 的 Field 描述），但
+`CostPolicyService.build_policy` 只判断 `"complex"` 与 **`"medium"`**：
+
+```python
+if task_complexity == "complex":  ... max_tool_count=10
+if task_complexity == "medium":   ... max_tool_count=6
+return {... max_tool_count=3}     # 所有非上面两个值
+```
+
+**`moderate` 落进兜底分支** → 拿到 `simple` 的 3 个工具名额。
+任何判为 moderate 的计划实际都按 simple 执行，成本策略形同虚设。
+修复：`{"moderate", "medium"}` 同档。
+
+**b) 搜索类提档 + 时间查询不派 search 垂类**
+
+| 类别 | complexity | 池 | 理由 |
+|---|---|---|---|
+| `news` / `search` / `fresh_domain` / `english_fresh` / `current_event` / `search_domain` | `moderate`（6 工具） | `research` | 搜索常需「搜索+读正文+浏览器」三件套；simple 的 3 个名额没有余量容纳 `current_time`（回答"今天"必须有它） |
+| `time` | `simple`（3 工具） | **`general`** | 实测「现在几点」也派 research → 执行者是专职检索员，它会去检索而不是用 `current_time`，既慢又浪费额度 |
+
+##### 实测（重启后）
+
+```
+resolve_valid_agent_pools: [code, general, knowledge, research, tenant, translation]
+
+看看今天的热搜    pool=research  complexity=moderate  caps=['web_search']
+今天上海天气怎么样  pool=research  complexity=moderate  caps=['web_search']
+帮我调研一下竞品    pool=research  complexity=moderate  caps=['web_search']
+现在几点         pool=general   complexity=simple    caps=['web_search']
+
+research 池候选排序: 小钰搜索(100) > 对标账号拆解助手(88) > 强推理 Agent(20)
+```
+
+回归：`test_search_vertical_agent.py`（31 条：池存在性、路由派发、工具预算、
+complexity 词表对齐、seed 契约、排序、时间查询不误派）。
 
 ## 14. ResultSynthesizer 设计
 

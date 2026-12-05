@@ -853,6 +853,25 @@ Agent 池第一阶段复用现有 App：
 
 回归：`test_skill_recall_precision.py`（100 条）、`test_tool_pool_structural_fix.py::TestEnglishKeywordNeedsWordBoundary`。
 
+### 9A.11 搜索垂类 Agent（research 池，2026-12-05）
+
+工具池修好后，搜索请求需要**专职执行者**而非 `general` 通才 Agent。
+
+关键认知：**Agent 池是路由标签，不是「一个池对应一个 Agent」**。
+`AgentCandidateCollector` 把**已发布 App** 收集为候选，按
+`metadata.primary_pool`（score=1.0）/ `capabilities`（0.85）/ `task_types`（0.75）
+匹配到池。所以垂类 Agent 的载体是 **App**（`preset_prompt` + `tools` + `model_config`）。
+
+| 组件 | 作用 |
+|---|---|
+| `sub_pool_seed_service.ensure_required_agent_pools()` | 启动幂等补齐 `research` 池（DB 里 2026-07-24 被重写掉，而代码三处仍引用） |
+| `search_agent_seed_service.ensure_search_agent()` | 创建「小钰搜索」App：`primary_pool=research`、`routing_priority=100`、预挂载 web_search/web_extract/browser_action、关闭长期记忆与知识库检索 |
+| `search_agent_system_prompt`（`system_prompts.yaml`） | 检索方法论：先拆再搜、查询改写、交叉验证、标注日期、失败不编造、不浪费额度 |
+| `_live_info_plan` 修正 | 搜索类 `complexity=moderate`（6 工具）；`time` 类别**留 general**（实测「现在几点」派 research 会让检索员去搜时间） |
+
+实测：`小钰搜索(100) > 对标账号拆解助手(88) > 强推理 Agent(20)`。
+详见 [03-orchestration-infra.md §13.6.5](03-orchestration-infra.md)。
+
 ---
 
 ## 9B. 工具结果压缩（防上下文被大结果撑爆，2026-10-14 收编 admin）
