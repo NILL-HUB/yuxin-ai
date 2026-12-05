@@ -678,6 +678,12 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
     req.image_urls.data = list(payload.get("image_urls") or [])
     req.audio_urls.data = list(payload.get("audio_urls") or [])
     req.video_urls.data = list(payload.get("video_urls") or [])
+    # 文档附件（PDF/PPT/Word/Excel）：`AssistantAgentService.chat` 的
+    # `_attachment_urls["file"]` 从 `req.file_urls.data` 读。不装配这里，
+    # 即便主入口透传了 file_urls，worker 侧也读不到文档内容——而且因为
+    # `_attachment_urls` 三键全空，`digest_attachments` 分支根本不进，
+    # 用户连「附件解析失败」的提示都看不到（2026-12-05 审计）。
+    req.file_urls.data = list(payload.get("file_urls") or [])
     req.device_id.data = payload.get("device_id")
     req.reasoning_effort.data = str(payload.get("reasoning_effort") or "")
     # 断点续跑必须沿用原会话，不能再次强制新建。

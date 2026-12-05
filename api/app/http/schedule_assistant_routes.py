@@ -44,6 +44,12 @@ async def _create_chat_run(account, payload: dict):
         "image_urls": list(payload.get("image_urls") or []),
         "audio_urls": list(payload.get("audio_urls") or []),
         "video_urls": list(payload.get("video_urls") or []),
+        # 文档附件（PDF/PPT/Word/Excel）：schema 有校验（≤5 条）、前端确实在发
+        # （`shared/services/assistant-agent.ts`）、下游 `digest_attachments`
+        # 也消费它——唯独这份白名单漏了，导致用户上传的文档 Agent 读不到。
+        # 2026-12-05 审计补；同类断点见 `assistant_agent_tasks` 的 req 装配
+        # 与 `chat_run_tasks._build_req`（外部入口）。
+        "file_urls": list(payload.get("file_urls") or []),
         "device_id": payload.get("device_id"),
         "reasoning_effort": str(payload.get("reasoning_effort") or ""),
         "resume": bool(payload.get("resume")),
