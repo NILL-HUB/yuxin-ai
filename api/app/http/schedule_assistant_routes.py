@@ -149,6 +149,9 @@ async def _create_chat_run(account, payload: dict):
                     "image_urls": task_payload["image_urls"],
                     "audio_urls": task_payload["audio_urls"],
                     "video_urls": task_payload["video_urls"],
+                    # 文档附件（2026-12-05 审计补）：work item 续跑快照要与
+                    # task_payload 同源，否则从工作项恢复时丢文档。
+                    "file_urls": task_payload["file_urls"],
                     "device_id": task_payload["device_id"],
                     "reasoning_effort": task_payload["reasoning_effort"],
                     "new_conversation": task_payload["new_conversation"],
@@ -871,6 +874,9 @@ def register_routes(quart_app):
                 image_urls=list(payload.get("image_urls") or []),
                 audio_urls=list(payload.get("audio_urls") or []),
                 video_urls=list(payload.get("video_urls") or []),
+                # 文档附件（2026-12-05 审计补）：此前排队不接收 file_urls，
+                # 用户带 PDF 选择「排队等待」时文档被静默丢弃。
+                file_urls=list(payload.get("file_urls") or []),
                 device_id=conversation.desktop_device_id,
                 reasoning_effort=str(payload.get("reasoning_effort") or ""),
                 entry_kind=_infer_queue_entry_kind(conversation),

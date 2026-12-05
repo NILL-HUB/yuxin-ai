@@ -158,6 +158,9 @@ class ChatQueueService:
         image_urls: Optional[list[str]] = None,
         audio_urls: Optional[list[str]] = None,
         video_urls: Optional[list[str]] = None,
+        # 文档附件（2026-12-05 审计补）：主入口已支持 file_urls，但排队路径
+        # 不接收 → 用户带 PDF 选择「排队等待」时文档被静默丢弃。
+        file_urls: Optional[list[str]] = None,
         device_id: Optional[str] = None,
         reasoning_effort: str = "",
         entry_kind: str = "assistant_agent",
@@ -189,6 +192,7 @@ class ChatQueueService:
             "image_urls": [str(url) for url in (image_urls or []) if str(url).strip()],
             "audio_urls": [str(url) for url in (audio_urls or []) if str(url).strip()],
             "video_urls": [str(url) for url in (video_urls or []) if str(url).strip()],
+            "file_urls": [str(url) for url in (file_urls or []) if str(url).strip()],
             "device_id": str(device_id) if device_id else None,
             "reasoning_effort": str(reasoning_effort or ""),
             "entry_kind": str(entry_kind or "assistant_agent"),

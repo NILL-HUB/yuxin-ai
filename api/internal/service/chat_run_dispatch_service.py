@@ -195,6 +195,9 @@ class ChatRunDispatchService(BaseService):
                 image_urls=list(item.get("image_urls") or []),
                 audio_urls=list(item.get("audio_urls") or []),
                 video_urls=list(item.get("video_urls") or []),
+                # 队列项里的文档附件（2026-12-05 审计补）：
+                # enqueue 已存 file_urls，派发不传等于入队时白存。
+                file_urls=list(item.get("file_urls") or []),
                 device_id=item.get("device_id"),
                 reasoning_effort=str(item.get("reasoning_effort") or ""),
                 queue_item_id=str(item.get("id") or ""),

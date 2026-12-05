@@ -229,3 +229,51 @@ class TestResumePreservesAttachments:
         assert 'status.get("file_urls")' in window, (
             "resume 路由没从 status 读回 file_urls —— 带文档续跑会丢文档"
         )
+
+
+class TestQueuePreservesAttachments:
+    """会话队列必须保留文档附件（2026-12-05 前端审计发现）。
+
+    ## 断链
+
+    `ChatQueueService.enqueue()` 只有 image/audio/video；队列入队路由也不透传
+    `file_urls`；`dispatch_next_from_queue` 从队列项派发时不读它。
+
+    **用户可见后果**：带 PDF 选择「排队等待」（上一轮还在跑）时，
+    文档被**静默丢弃** —— 下一轮 Agent 看不到文档，用户以为传上去了。
+
+    这条链路有三段，缺一不可：
+    enqueue（存）→ 路由（透传）→ dispatch（派发时读回）。
+    """
+
+    def test_enqueue_accepts_file_urls(self):
+        from internal.service.chat_queue_service import ChatQueueService
+
+        params = inspect.signature(ChatQueueService.enqueue).parameters
+        assert "file_urls" in params, "enqueue 不接收 file_urls —— 排队时文档被丢弃"
+
+    def test_enqueue_item_stores_file_urls(self):
+        from internal.service.chat_queue_service import ChatQueueService
+
+        source = inspect.getsource(ChatQueueService.enqueue)
+        assert '"file_urls"' in source, "enqueue 的 item 没有存 file_urls"
+
+    def test_dispatch_reads_file_urls_from_queue_item(self):
+        from internal.service import chat_run_dispatch_service as mod
+
+        source = inspect.getsource(mod)
+        assert 'item.get("file_urls")' in source, (
+            "dispatch_next_from_queue 没从队列项读 file_urls —— 入队时存了也白存"
+        )
+
+    def test_queue_route_passes_file_urls(self):
+        from app.http import schedule_assistant_routes as mod
+
+        source = inspect.getsource(mod)
+        # 队列入队调用处
+        idx = source.find("service.enqueue")
+        assert idx > 0
+        window = source[idx: idx + 900]
+        assert 'payload.get("file_urls")' in window, (
+            "队列入队路由没透传 file_urls"
+        )
