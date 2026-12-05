@@ -953,8 +953,14 @@ router.beforeEach(async (to) => {
   // `?shell=desktop` 可强制留在桌面端。桌面浏览器行为不变。
   // 注意用 `to.path`（不含 query）判断——`to.fullPath` 会把 `?shell=…` 带进来
   // 导致 `=== '/'` 永远不成立（曾因此让 `?shell=mobile` 静默失效）。
+  //
+  // 落点必须是 `/m/home`（极简首屏），不是 `/m/chat`（会话列表）：
+  // → PRD `docs/prd/modules/11-mobile-client.md` §1.2 明确「`/m/home`，默认入口」，
+  //   那套「按住说话 + 指代路由（home-route）+ 说法默认新会话」的设计只有在用户
+  //   真正落到首屏时才生效。此前跳 `/m/chat` 让新用户第一次打开网址直接看到
+  //   会话列表，整块首屏能力在首次入口上是白做的（2026-12-06 用户确认改回）。
   if ((to.path === '/' || to.path === '/home') && shouldUseMobileShell()) {
-    return { path: '/m/chat' as const }
+    return { path: '/m/home' as const }
   }
 
   // 桌面端启动回填：localStorage 无凭证但主进程 safeStorage 存有 token 时，
