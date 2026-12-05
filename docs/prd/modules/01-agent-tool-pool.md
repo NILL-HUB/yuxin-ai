@@ -1576,13 +1576,42 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
 
 | 层 | 承载物 | 内容 |
 | --- | --- | --- |
-| 配置层 | `model_pool_config`（`model_type='web_search'`） | 供应商开关/优先级（质量映射）/按次价格；6 家 seed（`search_provider_service.ensure_provider_rows`，启动幂等补齐） |
-| 凭证层 | `model_key_config`（KEY 池） | API key（Fernet）、免费额度（`tenant_quota`）、熔断（`failure_count`）、轮换（`used_credits` 升序） |
+| 配置层 | `model_pool_config`（`model_type='web_search'`） | 供应商开关/优先级（质量映射）/按次价格；7 家 seed（`search_provider_service.ensure_provider_rows`，启动幂等补齐） |
+| 凭证层 | `model_key_config`（KEY 池） | API key（Fernet）、免费额度（`tenant_quota`）、熔断（`failure_count`）、轮换（`used_credits` 升序）；**按 `resource_kind` 隔离**（见下） |
 | 执行层 | `SEARCH_PROVIDER_ADAPTERS`（代码） | HTTP 请求与字段归一化（`{title,url,snippet}`）；只登记已实装家 |
 
-已 seed 供应商：博查(50) / Tavily、SerpAPI(35) / Exa、Brave(30) / DuckDuckGo(20)，
+已 seed 供应商：**DeepSeek(45)** / 博查(50) / Tavily、SerpAPI(35) / Exa、Brave(30) / DuckDuckGo(20)，
 括号内为 `priority`（= 质量等级 ×10），降级按 priority 降序；统一售价 **0.02 元/次**，成本差异化（仅对账/毛利）。
 **统一售价理由**：用户不应感知后端用哪家搜索；算力粒度 1 算力=0.01 元，0.02 元与博查成本（0.0036→1 算力）留出可见毛利。
+
+**成本口径对照（2026-12-05 核对，易踩坑）**：
+
+| provider | 官方报价 | 折合元/次 | 元/千次 |
+| --- | --- | --- | --- |
+| bocha | seed 历史值 | 0.0036 | **3.6** |
+| deepseek | $0.75/千次（≈¥5.4 @7.2） | 0.0054 | **5.4** |
+| brave | $0.005/次 | 0.005 | 5.0 |
+| tavily | $0.0105/次 | 0.0105 | 10.5 |
+| serpapi | $0.036/次 | 0.036 | **36** |
+
+⚠️ 曾有「DeepSeek 5 元比博查 36 元便宜」的误解——那个 36 是 **serpapi**，
+博查是 3.6。**DeepSeek 实际比博查贵**（5.4 vs 3.6）。接入 DeepSeek 的理由是
+**质量**：`rerank_score`(0-3，≥1.5 高质量) + `authority`(-1~4，≥3 高权威)
++ `summary`(600-800 字，官方定位「供模型阅读」，比博查 snippet 信息量大 4 倍)
++ 支持 `site:` / `-site:` / 精确短语 / `lang:` / `after:` / `before:` 算子。
+
+**DeepSeek 官方搜索（2026-12-05 接入）**：`POST https://api.deepseek.com/v1/tools/search`，
+`Authorization: Bearer <KEY>`，body `{query, count(1-50), ori_question, localization, need_content}`。
+**独立 Tools 类端点，请求体无 `model` 字段**——不需要配合 chat completions，
+可直接当搜索供应商用。计费 $0.75/千次**成功**请求（空结果/失败/超时不计费），限流 100 QPS。
+（另一条路 server-side tool `deepseek_web_search` 自 2026-11-18 起不单独计费只计
+模型 token，但会把检索绑死在 DeepSeek 模型上，与「模型可换、搜索可换」的解耦设计
+冲突，故不采用。）适配器归一化**优先 `summary` 而非 `snippet`**。
+
+**KEY 类型隔离（2026-12-05 修）**：`resolve_key(provider)` 此前不区分
+`resource_kind`，同 provider 的 `chat` 模型 KEY 会被当搜索 KEY 用，把模型 KEY 的
+失败计数/额度污染进搜索熔断统计。现支持 `resolve_key(provider, resource_kind="web_search")`；
+搜索链路限定类型，严格类型查不到时才回退 provider 级（DeepSeek 同一 Key 两用，已实测）。
 
 - **按次计价（模型池一等能力，2026-10-10 落地，2026-10-21 形态化）**：`pricing_mode='per_call'` + `price_per_call`/`cost_per_call`（元/次）；
   `PricingEngine` 按次分支（`billing_basis='per_call'`，Decimal 计算防浮点进位）；图片/视频/TTS/ASR/OCR
