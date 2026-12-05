@@ -195,6 +195,30 @@ def test_fact_anchor_detection():
     assert is_fact_anchor("看了个电影挺好看") is False
 
 
+def test_fact_anchor_detects_fact_category_without_value():
+    """含**事实类别**但无具体值的提问，同样是事实锚点（2026-12-05 补）。
+
+    实测事故：`我上次跟你说过我的身份证号是多少？` 不含数字/编号，被当成
+    纯流水归档 → 用户再问只剩泛化摘要「用户多日重复询问…身份证号」，
+    拿不到具体答案。巩固后 active 里仅剩 3 条含"身份证"的记忆。
+
+    判据：提问点名了一类个人事实（身份证/手机号/密码/地址…），
+    说明这条流水承载着"某类事实存在"的信号，压掉就断了索引链。
+    """
+    from internal.service.memory.topic_aggregate import is_fact_anchor
+
+    # 事实类别关键词（无具体值也必须保留）
+    assert is_fact_anchor("我上次跟你说过我的身份证号是多少？") is True
+    assert is_fact_anchor("你还记得我的手机号吗") is True
+    assert is_fact_anchor("我的银行卡是哪张") is True
+    assert is_fact_anchor("密码是什么来着") is True
+    assert is_fact_anchor("我家地址你记得吗") is True
+    assert is_fact_anchor("我的生日是哪天") is True
+    # 纯描述仍可归档（不误伤）
+    assert is_fact_anchor("今天有点累") is False
+    assert is_fact_anchor("感觉还不错") is False
+
+
 def test_pick_archive_members_skips_fact_anchors():
     """即使度数足够，事实锚点也不得进入归档集合。"""
     from internal.service.memory.topic_aggregate import pick_archive_members
