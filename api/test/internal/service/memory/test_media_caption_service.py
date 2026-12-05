@@ -137,22 +137,17 @@ def test_build_content_includes_video_descriptions():
     assert "[视频] 语音：欢迎使用阿里云；画面：海边沙滩" in content
 
 
-def test_describe_videos_limit_and_failure(monkeypatch):
+def test_legacy_describe_videos_removed():
+    """旧版 `describe_videos` 已删除（2026-12-05 审计清理）。
+
+    它是「抽帧 + ASR → 文本」的第一版实现，零生产调用方；现行链路统一走
+    `describe_videos_detailed` → `_describe_video_asset`（时间轴 + 整体摘要）。
+    同能力留两套实现时，改描述逻辑极易只改一套，故删除。
+    """
     service = mod.MediaCaptionService()
-
-    def _fake_describe(url: str) -> str:
-        if "bad" in url:
-            raise RuntimeError("frame extract failed")
-        return "语音：明天开会；画面：一间会议室"
-
-    monkeypatch.setattr(service, "_describe_one_video", _fake_describe)
-
-    # 最多处理 2 段：a 成功、bad 失败被跳过（c 超出上限）
-    assert service.describe_videos(["a.mp4", "bad.mp4", "c.mp4"]) == [
-        "语音：明天开会；画面：一间会议室",
-    ]
-    assert service.describe_videos(None) == []
-    assert service.describe_videos([]) == []
+    assert not hasattr(service, "describe_videos")
+    assert not hasattr(service, "_describe_one_video")
+    assert hasattr(service, "describe_videos_detailed")
 
 
 def test_transcribe_with_segments_and_duration(monkeypatch):

@@ -184,105 +184,12 @@ class MediaCaptionService:
                 break
         return raw, (mime or "application/octet-stream").split(";")[0].strip()
 
-    def describe_videos(self, video_urls: list[str] | None) -> list[str]:
-        """视频 → 文本：抽音轨 ASR + 抽帧视觉描述（不做全片理解）。
+    # 2026-12-05 审计清理：`describe_videos` / `_describe_one_video` 已删除。
+    # 它们是「抽帧 + ASR → 文本」的旧实现，零生产调用方；现行链路统一走
+    # `describe_videos_detailed` → `_describe_video_asset`（时间轴 + 整体摘要，
+    # 见 attachment_digest / memory_write_service）。同一能力留两套实现时，
+    # 改描述逻辑极易只改一套。
 
-        为什么不做全片：逐秒理解成本过高（历史实测单任务百万 token）；
-        记忆只需要「这段视频讲了什么/画面里有什么」这一层信息。
-        """
-        urls = [str(url or "").strip() for url in (video_urls or [])]
-        urls = [url for url in urls if url][:MAX_VIDEO_ITEMS]
-        if not urls:
-            return []
-
-        results: list[str] = []
-        for url in urls:
-            try:
-                text = self._describe_one_video(url)
-                if text:
-                    results.append(text)
-            except Exception:
-                logger.warning(
-                    "视频记忆描述失败（跳过该段）url=%s", url[:120], exc_info=True
-                )
-        return results
-
-    def _describe_one_video(self, url: str) -> str:
-        import base64
-        import os
-        import tempfile
-        from pathlib import Path
-
-        from internal.core.vision.vision_invoke import (
-            extract_video_audio,
-            extract_video_frames_with_offsets,
-            invoke_vision_model,
-            probe_duration_sec,
-        )
-        from werkzeug.datastructures import FileStorage
-
-        raw, mime = self._download_media(url, MAX_VIDEO_BYTES)
-        suffix = {"video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm"}.get(
-            mime, ".mp4"
-        )
-        parts: list[str] = []
-        with tempfile.TemporaryDirectory(prefix="mem_video_") as tmp:
-            video_path = os.path.join(tmp, "input" + suffix)
-            Path(video_path).write_bytes(raw)
-
-            duration = 0.0
-            try:
-                duration = float(probe_duration_sec(video_path) or 0.0)
-            except Exception:
-                duration = 0.0
-            if duration > MAX_VIDEO_SECONDS:
-                return f"用户发送了 1 段约 {int(duration)} 秒的视频（超出 {MAX_VIDEO_SECONDS} 秒处理上限，仅记录时长）"
-
-            # 1) 音轨 → ASR
-            try:
-                wav_path = os.path.join(tmp, "audio.wav")
-                extract_video_audio(video_path, wav_path)
-                from app.http.module import injector
-                from internal.service.audio_service import AudioService
-
-                with open(wav_path, "rb") as fp:
-                    text = str(
-                        injector.get(AudioService).audio_to_text(
-                            FileStorage(stream=fp, filename="video.wav", content_type="audio/wav")
-                        )
-                        or ""
-                    ).strip()
-                text = " ".join(text.split())[:MAX_TRANSCRIPT_CHARS]
-                if text:
-                    parts.append("语音：" + text)
-            except Exception:
-                logger.info("视频无音轨或音轨转写失败（继续抽帧）url=%s", url[:120])
-
-            # 2) 抽帧 → 视觉描述
-            try:
-                frames = extract_video_frames_with_offsets(
-                    video_path, os.path.join(tmp, "frames"), MAX_VIDEO_FRAMES
-                )
-                caps: list[str] = []
-                for frame in frames[:MAX_VIDEO_FRAMES]:
-                    data = Path(frame.path).read_bytes()
-                    data_uri = (
-                        "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
-                    )
-                    caption = str(
-                        invoke_vision_model(data_uri, VIDEO_FRAME_PROMPT) or ""
-                    ).strip()
-                    caption = " ".join(caption.split())[:MAX_CAPTION_CHARS]
-                    if caption:
-                        caps.append(caption)
-                if caps:
-                    parts.append("画面：" + "；".join(caps))
-            except Exception:
-                logger.info("视频抽帧描述失败（保留音轨信息）url=%s", url[:120], exc_info=True)
-
-        return "；".join(parts)
-
-    @staticmethod
     def _memory_llm():
         from internal.service.language_model_service import LanguageModelService
 
