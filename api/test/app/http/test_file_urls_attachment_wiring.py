@@ -176,3 +176,56 @@ class TestSharedAttachmentContextIsSingleSource:
             f"这些模块直接调了 digest_attachments：{offenders}——"
             "应统一走 attachment_context.prepare_attachment_context（唯一实现）"
         )
+
+
+class TestResumePreservesAttachments:
+    """断点续跑必须保留原附件（2026-12-05 前端审计发现）。
+
+    ## 断链
+
+    resume 路由重建 payload 时写死：
+
+    ```python
+    payload = {
+        "query": ..., "conversation_id": ...,
+        "image_urls": [],       # ← 空
+        "device_id": None,      # ← 空
+        "reasoning_effort": "", "resume": True,
+    }
+    ```
+
+    且 `/assistant-agent/chat/runs/<id>/resume` 的 payload 里**完全没有**
+    audio/video/file_urls。而 `set_request` 只存了 `query` + `conversation_id`。
+
+    **用户可见后果**：带图/带附件的任务失败后点「继续执行」，
+    原附件全部丢失 —— Agent 在"没有素材"的状态下重跑，往往直接失败或答非所问。
+
+    ## 修复口径
+
+    `set_request` 与 `dispatch` 同源记录附件（image/audio/video/file + device_id），
+    resume 路由把它们读回来。
+    """
+
+    def test_set_request_records_attachments(self):
+        from internal.service.chat_run_service import ChatRunService
+
+        source = inspect.getsource(ChatRunService.set_request)
+        for field in ("image_urls", "audio_urls", "video_urls", "file_urls"):
+            assert field in source, (
+                f"set_request 没有记录 {field} —— "
+                "续跑时无法恢复附件（带素材的任务续跑会丢素材）"
+            )
+
+    def test_resume_payload_reads_back_attachments(self):
+        from app.http import schedule_assistant_routes as mod
+
+        source = inspect.getsource(mod)
+        idx = source.find('"resume": True')
+        assert idx > 0
+        window = source[max(0, idx - 900): idx + 900]
+        assert "image_urls" in window and 'status.get("image_urls")' in window, (
+            "resume 路由没从 status 读回 image_urls —— 带图续跑会丢图"
+        )
+        assert 'status.get("file_urls")' in window, (
+            "resume 路由没从 status 读回 file_urls —— 带文档续跑会丢文档"
+        )

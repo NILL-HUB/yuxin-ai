@@ -312,8 +312,27 @@ class ChatRunService:
         *,
         query: str = "",
         conversation_id: str = "",
+        image_urls: list[str] | None = None,
+        audio_urls: list[str] | None = None,
+        video_urls: list[str] | None = None,
+        file_urls: list[str] | None = None,
+        device_id: str | None = None,
     ) -> Optional[dict]:
-        """记录本轮请求：失败后「从断点继续」需要原始目标与会话定位。"""
+        """记录本轮请求：失败后「从断点继续」需要原始目标、会话定位**与附件**。
+
+        ## 为什么附件也要存（2026-12-05 审计）
+
+        resume 路由此前重建 payload 时写死 `image_urls: []`、`device_id: None`，
+        且完全没有 audio/video/file_urls —— 因为**没有地方能读回来**：
+        本方法只存了 query + conversation_id。
+
+        后果：带图/带文档的任务失败后点「继续执行」，**原附件全部丢失**，
+        Agent 在「没有素材」的状态下重跑，往往直接失败或答非所问。
+
+        存的是**引用**（对象存储 key / `local://` 路径），不是字节；
+        体积可控（≤5 条 × 短字符串），且续跑时按原样重新解析即可
+        （`prepare_attachment_context` 幂等）。
+        """
         status = self.get(run_id)
         if status is None:
             return None
@@ -321,6 +340,19 @@ class ChatRunService:
             status["query"] = str(query)[:4000]
         if conversation_id:
             status["conversation_id"] = str(conversation_id)
+        # 附件与设备绑定：只在调用方显式传了（非 None）时写入，
+        # 避免二次调用把已有值清空。
+        attachments = {
+            "image_urls": image_urls,
+            "audio_urls": audio_urls,
+            "video_urls": video_urls,
+            "file_urls": file_urls,
+        }
+        for key, value in attachments.items():
+            if value is not None:
+                status[key] = [str(item) for item in value if str(item or "").strip()]
+        if device_id is not None:
+            status["device_id"] = str(device_id)
         return self._save(status)
 
     # ------------------------------------------------------------------

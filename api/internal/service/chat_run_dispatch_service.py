@@ -92,6 +92,14 @@ class ChatRunDispatchService(BaseService):
             run_id,
             query=query,
             conversation_id=str(conversation_id or ""),
+            # 附件与设备绑定一并落进 run status：失败后「从断点继续」要复原它们。
+            # 不存的话 resume 只能给空列表，带素材的任务续跑会丢素材
+            # （2026-12-05 审计）。
+            image_urls=list(image_urls or []),
+            audio_urls=list(audio_urls or []),
+            video_urls=list(video_urls or []),
+            file_urls=list(file_urls or []),
+            device_id=device_id,
         )
         run_service.set_dispatch_info(
             run_id,

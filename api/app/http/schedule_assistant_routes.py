@@ -1403,8 +1403,17 @@ def register_routes(quart_app):
         payload = {
             "query": str(status.get("query") or ""),
             "conversation_id": conversation_id,
-            "image_urls": [],
-            "device_id": None,
+            # 附件与设备绑定从 run status 读回（2026-12-05 审计补）。
+            #
+            # 此前这里写死 `image_urls: []` / `device_id: None`，且完全没有
+            # audio/video/file_urls —— 带图/带文档的任务失败后点「继续执行」，
+            # 原附件全部丢失，Agent 在「没有素材」的状态下重跑。
+            # 现在 `set_request` 落库了这些字段，这里原样复原。
+            "image_urls": list(status.get("image_urls") or []),
+            "audio_urls": list(status.get("audio_urls") or []),
+            "video_urls": list(status.get("video_urls") or []),
+            "file_urls": list(status.get("file_urls") or []),
+            "device_id": status.get("device_id"),
             "reasoning_effort": "",
             "resume": True,
             # 断点续跑的**权威线程标识**（2026-12-05 审计补）。
