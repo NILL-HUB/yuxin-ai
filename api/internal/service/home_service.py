@@ -29,6 +29,11 @@ class HomeService(BaseService):
     db: SQLAlchemy
     intent_recognition_service: IntentRecognitionService
     language_model_service: LanguageModelService
+    # Agent 治理链（唯一串起 AgentPolicyFilter + AgentRanker 的入口）。
+    # 2026-12-05 审计：首页推荐此前裸用 AgentCandidateCollector，绕过了治理。
+    # 声明为可注入依赖（而非方法内 injector.get），便于测试注入替身——
+    # 手工构造 HomeService 时该字段可为 None，方法内会回退 injector。
+    agent_subset_builder: Any = None
 
     RECENT_MESSAGES_LIMIT = 8
     RECENT_MEMORIES_LIMIT = 10
@@ -229,14 +234,35 @@ class HomeService(BaseService):
         matched_tool_pools: list[str] = []
 
         # 1. 推荐 Agent：按子池 + query 打分取 Top 3
+        #
+        # ⚠️ 必须走 `CrossPoolAgentSubsetBuilder`（2026-12-05 审计修复）：
+        # 此前直接用 `AgentCandidateCollector.collect_by_pools()` 裸取候选再切片，
+        # **绕过了两个治理件**：
+        #   - `AgentPolicyFilter`：禁用 / 未发布 / high 风险需确认 / 成本超预算 /
+        #     权限不匹配的 Agent 应被硬过滤 —— 修复前**完全不生效**，
+        #     被管理员禁用的 Agent 仍会出现在首页推荐里（用户点进去才失败）；
+        #   - `AgentRanker`：能力/语义/质量/成本/延迟/优先级六维打分 ——
+        #     修复前用的是裸 `semantic_score`，与编排主链路的排序口径不一致。
+        # builder 是唯一串起这两个治理件的入口（`app/http/module.py` 已绑定）。
         try:
-            from .agent_pool_service import AgentCandidateCollector
+            builder = self.agent_subset_builder
+            if builder is None:
+                # 手工构造路径（测试/脚本）：回退 injector 取生产实例
+                from app.http.module import injector
+                from .agent_pool_service import CrossPoolAgentSubsetBuilder
 
-            collector = AgentCandidateCollector(session=self.db.session)
-            candidates = collector.collect_by_pools(
-                user.id, matched_agent_pools, query=query
+                builder = injector.get(CrossPoolAgentSubsetBuilder)
+            built = builder.build(
+                user.id, pools=list(matched_agent_pools or []),
             )
-            for candidate in candidates[: self.RECOMMENDED_AGENTS_LIMIT]:
+            agents_result = builder.build_subset_from_candidates(
+                built.get("candidates") or [],
+                matched_pools=list(matched_agent_pools or []),
+                max_agent_count=self.RECOMMENDED_AGENTS_LIMIT,
+            )
+            for candidate in (agents_result.get("selected_agents") or [])[
+                : self.RECOMMENDED_AGENTS_LIMIT
+            ]:
                 metadata = candidate.get("metadata") or {}
                 recommended_agents.append(
                     {
@@ -249,7 +275,11 @@ class HomeService(BaseService):
                         "app_id": str(candidate.get("app_id") or ""),
                         "pool": str(candidate.get("pool") or metadata.get("primary_pool") or ""),
                         "match_reason": str(candidate.get("match_reason") or ""),
-                        "score": float(candidate.get("semantic_score") or 0.0),
+                        "score": float(
+                            candidate.get("score")
+                            or candidate.get("semantic_score")
+                            or 0.0
+                        ),
                     }
                 )
         except Exception:

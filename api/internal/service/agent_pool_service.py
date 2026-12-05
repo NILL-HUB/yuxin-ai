@@ -460,22 +460,44 @@ class CrossPoolAgentSubsetBuilder:
         account_id: UUID,
         *,
         primary_pool: str | None = None,
+        pools: list[str] | None = None,
         allow_confirmation: bool = False,
     ) -> dict[str, object]:
-        """收集候选 → AgentPolicyFilter 硬过滤 → 按 primary_pool 裁剪排序。
+        """收集候选 → AgentPolicyFilter 硬过滤 → 按池裁剪排序。
 
         治理链路：collect_raw() 保留 app ORM 对象，使 AgentPolicyFilter 能读取
         app.status / is_public 等字段执行真实过滤（collect() 的序列化结果不含 app，
         直接传入 filter 会被当作无 app 候选全部放行——历史实现即通过该路径
         完全绕过了 AgentPolicyFilter）。
+
+        Args:
+            primary_pool: 只保留 `metadata.primary_pool` 等于该值的候选（单池场景）。
+            pools: 多池场景（如首页推荐命中多个意图池）——保留
+                `metadata.primary_pool` ∈ pools 的候选；与 `primary_pool` 互斥，
+                同时传时以 `pools` 为准。
+
+        ⚠️ 2026-12-05 审计：首页「为你推荐 Agent」此前直接用
+        `AgentCandidateCollector.collect_by_pools()` 裸取候选再切片，
+        **绕过了 `AgentPolicyFilter` 与 `AgentRanker`** ——
+        被禁用的 / high 风险需确认的 / 成本超预算的 Agent 仍会出现在推荐里。
+        现统一走本方法（与编排主链路同源）。
         """
         candidates = self.collector.collect_raw(account_id)
         filtered = self.policy_filter.filter(
             candidates, allow_confirmation=allow_confirmation
         )
-        return self._filter_serialized_candidates(
+        result = self._filter_serialized_candidates(
             filtered["candidates"], primary_pool=primary_pool
-        ) | {"filtered_out_agents": filtered["filtered_out_agents"]}
+        )
+        if pools:
+            # 多池过滤在**已治理**的候选上做，保证不会把被过滤的候选带回来
+            allowed = set(pools)
+            result["candidates"] = [
+                c for c in result["candidates"]
+                if (c.get("metadata") or {}).get("primary_pool") in allowed
+            ]
+        return result | {"filtered_out_agents": filtered["filtered_out_agents"]}
+
 
     def build_subset(
         self,

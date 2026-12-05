@@ -194,43 +194,44 @@ class TestHomeService:
         service,
         monkeypatch,
     ):
-        """测试推荐 Agent / 工具由候选收集器真实产出（而非写死占位）"""
-        from internal.service.agent_pool_service import AgentCandidateCollector
+        """测试推荐 Agent / 工具由治理链真实产出（而非写死占位）。
+
+        2026-12-05 审计：首页改为走 `CrossPoolAgentSubsetBuilder`（串起
+        `AgentPolicyFilter` + `AgentRanker`），不再裸调 `collect_by_pools`。
+        本测试相应改为注入 builder 替身。
+        """
         from internal.service.tool_inventory_service import ToolCandidateCollector
         from internal.service.tool_selector_service import ToolSelectorService
 
-        monkeypatch.setattr(
-            AgentCandidateCollector,
-            "collect_by_pools",
-            lambda self, account_id, pools, *, query="": [
-                {
-                    "agent_id": "app-1",
-                    "name": "通用助手",
-                    "description": "处理通用任务",
-                    "icon": "robot",
-                    "source_scope": "own",
-                    "source_type": "app",
-                    "app_id": "app-1",
-                    "pool": "general",
-                    "match_reason": "primary_pool:general",
-                    "semantic_score": 1.0,
-                    "metadata": {"primary_pool": "general"},
-                },
-                {
-                    "agent_id": "app-2",
-                    "name": "代码工坊",
-                    "description": "写代码",
-                    "icon": "code",
-                    "source_scope": "public",
-                    "source_type": "app",
-                    "app_id": "app-2",
-                    "pool": "coding",
-                    "match_reason": "primary_pool:coding",
-                    "semantic_score": 0.9,
-                    "metadata": {"primary_pool": "coding"},
-                },
-            ],
-        )
+        class _FakeBuilder:
+            def build(self, account_id, *, pools=None, **kwargs):
+                return {
+                    "candidates": [
+                        {
+                            "agent_id": "app-1", "name": "通用助手",
+                            "description": "处理通用任务", "icon": "robot",
+                            "source_scope": "own", "source_type": "app",
+                            "app_id": "app-1", "pool": "general",
+                            "match_reason": "primary_pool:general",
+                            "semantic_score": 1.0,
+                            "metadata": {"primary_pool": "general"},
+                        },
+                        {
+                            "agent_id": "app-2", "name": "代码工坊",
+                            "description": "写代码", "icon": "code",
+                            "source_scope": "public", "source_type": "app",
+                            "app_id": "app-2", "pool": "coding",
+                            "match_reason": "primary_pool:coding",
+                            "semantic_score": 0.9,
+                            "metadata": {"primary_pool": "coding"},
+                        },
+                    ]
+                }
+
+            def build_subset_from_candidates(self, candidates, *, matched_pools, **kwargs):
+                return {"selected_agents": list(candidates)}
+
+        service.agent_subset_builder = _FakeBuilder()
         monkeypatch.setattr(
             ToolCandidateCollector,
             "collect",
@@ -289,14 +290,16 @@ class TestHomeService:
         monkeypatch,
     ):
         """测试无工具候选时 matched_tool_pools 兜底为 general"""
-        from internal.service.agent_pool_service import AgentCandidateCollector
         from internal.service.tool_inventory_service import ToolCandidateCollector
 
-        monkeypatch.setattr(
-            AgentCandidateCollector,
-            "collect_by_pools",
-            lambda self, account_id, pools, *, query="": [],
-        )
+        class _EmptyBuilder:
+            def build(self, account_id, *, pools=None, **kwargs):
+                return {"candidates": []}
+
+            def build_subset_from_candidates(self, candidates, *, matched_pools, **kwargs):
+                return {"selected_agents": []}
+
+        service.agent_subset_builder = _EmptyBuilder()
         monkeypatch.setattr(
             ToolCandidateCollector,
             "collect",
