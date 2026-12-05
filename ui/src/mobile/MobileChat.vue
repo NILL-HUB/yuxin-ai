@@ -81,6 +81,26 @@
       </div>
     </div>
 
+    <!-- 机密记忆确认 / 模糊提问澄清（2026-12-05 前端审计补）：
+         这两个 prompt 三端共用解析（chat-stream），此前只有 PC 渲染卡片，
+         移动端用户命中机密记忆时只能"不允许"，记忆永不注入。 -->
+    <div v-if="memoryConfirmationPrompt" class="m-chat__prompt">
+      <MemoryConfirmationCard
+        :items="memoryConfirmationPrompt.items"
+        :status="memoryConfirmationPrompt.status"
+        :loading="memoryConfirmationLoading"
+        @allow="handleAllowMemoryConfirmation"
+        @deny="handleDenyMemoryConfirmation"
+      />
+    </div>
+    <div v-if="clarifyPrompt" class="m-chat__prompt">
+      <ChatClarifyCard
+        :prompt="clarifyPrompt as never"
+        @select="handleSelectClarify"
+        @custom="handleCustomClarify"
+      />
+    </div>
+
     <div class="m-chat__composer">
       <ChatComposer
         v-model="query"
@@ -178,6 +198,16 @@ import {
 } from '@/shared/services/assistant-agent'
 import { probeConversationActiveRun } from '@/shared/utils/active-run'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
+// 机密记忆确认 / 模糊提问澄清（2026-12-05 前端审计补）：
+// 卡片组件本来就在 `shared/components`（跨端可复用），只是移动端没接。
+// 此前移动端用户命中机密记忆时**没有卡片可点**，只能"不允许"，
+// 记忆永远注入不了。
+import MemoryConfirmationCard from '@/shared/components/MemoryConfirmationCard.vue'
+import ChatClarifyCard from '@/shared/components/chat/ChatClarifyCard.vue'
+import {
+  cancelMemoryConfirmation,
+  confirmMemoryConfirmation,
+} from '@/user/services/memory-confirmation'
 import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
 import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
 import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
@@ -284,6 +314,23 @@ const artifactPreviewVisible = ref(false)
 
 // 当前轮次的 SSE 中止器：用户点停止时同时中止订阅（任务本身由 run stop 取消）
 let activeStreamAbortController: AbortController | null = null
+
+// 机密记忆确认 / 模糊提问澄清卡片的状态（2026-12-05 前端审计补）。
+// 这两个 prompt 由 `applyChatStreamEvent` 写进 streamState，此前移动端
+// **从不取出渲染** → 用户命中机密记忆时没有卡片可点，只能"不允许"。
+const memoryConfirmationPrompt = ref<{
+  confirmation_id: string
+  items: Array<Record<string, unknown>>
+  count: number
+  status: string
+} | null>(null)
+const memoryConfirmationLoading = ref(false)
+const clarifyPrompt = ref<{
+  reason: string
+  options: Array<Record<string, unknown>>
+} | null>(null)
+// 「允许读取」后要重发的那一问（与 PC 同语义：卡片只出现在追问链路里）
+const pendingClarifyQuery = ref('')
 
 // 任务化对话：SSE 断开后任务仍在跑，用 run_id 轮询状态并回填结果
 const runId = ref('')
@@ -462,6 +509,9 @@ const startRunPolling = () => {
 const send = async () => {
   const text = query.value.trim()
   if (!text && imageUrls.value.length === 0) return
+  // 记住这一问：机密记忆确认卡「允许」后要重发它（授权后同一批记忆才注入）。
+  // 在 send 入口统一记录，覆盖手动输入与澄清卡回填两种来源。
+  if (text) pendingClarifyQuery.value = text
   if (busy.value) {
     // 运行中提交：不直接丢弃，弹「立即发送（打断）/ 排队等待」。
     chatQueue.openChoice({ query: text, imageUrls: [...imageUrls.value] })
@@ -546,6 +596,16 @@ const send = async () => {
         )
         streamState = result.state
 
+        // 机密记忆确认 / 模糊提问澄清（2026-12-05 前端审计补）：
+        // `applyChatStreamEvent` 已把这两个 prompt 写进 state，三端共用解析，
+        // 但此前只有 PC 取出来渲染。移动端在这里取出并交给模板。
+        if (streamState.memoryConfirmationPrompt) {
+          memoryConfirmationPrompt.value = streamState.memoryConfirmationPrompt as never
+        }
+        if (streamState.clarifyPrompt) {
+          clarifyPrompt.value = streamState.clarifyPrompt as never
+        }
+
         if (streamState.task_id && !taskId.value) taskId.value = streamState.task_id
 
         // 首轮由服务端建会话：同步路由与标题，便于刷新/分享
@@ -614,7 +674,70 @@ const send = async () => {
   }
 }
 
-const stop = async (options: { pauseQueue?: boolean } = {}) => {
+// ── 机密记忆确认（2026-12-05 前端审计补）────────────────────────────
+// 后端在召回命中机密记忆时下发 `memory_confirmation_required`，用户授权后
+// 同一批记忆才会注入。此前移动端没有卡片 → 只能"不允许"，记忆永不注入。
+const handleAllowMemoryConfirmation = async () => {
+  const prompt = memoryConfirmationPrompt.value
+  if (!prompt) return
+  memoryConfirmationLoading.value = true
+  try {
+    await confirmMemoryConfirmation(prompt.confirmation_id)
+    memoryConfirmationPrompt.value = { ...prompt, status: 'confirmed' } as never
+    // 授权后需要**重发原问题**让后端带着已授权的记忆重跑。
+    // 移动端把待重发的提问存在 `pendingClarifyQuery`（在 send 里写入）。
+    const retry = pendingClarifyQuery.value.trim()
+    if (retry) {
+      query.value = retry
+      await send()
+    } else {
+      // 极少数情况（如刷新后卡片仍在但原提问已丢）：提示用户重问一次
+      memoryConfirmationPrompt.value = null
+      Message.success(t('memoryConfirmation.allowed'))
+    }
+  } catch {
+    Message.error(t('common.request.requestFailed'))
+  } finally {
+    memoryConfirmationLoading.value = false
+    // 重发结束收起已允许态卡片；若新轮次又命中，卡片会以新的 pending 出现
+    if (memoryConfirmationPrompt.value?.status === 'confirmed') {
+      memoryConfirmationPrompt.value = null
+    }
+  }
+}
+
+const handleDenyMemoryConfirmation = async () => {
+  const prompt = memoryConfirmationPrompt.value
+  if (!prompt) return
+  memoryConfirmationLoading.value = true
+  try {
+    await cancelMemoryConfirmation(prompt.confirmation_id)
+  } catch {
+    Message.warning(t('memoryConfirmation.expired'))
+  } finally {
+    memoryConfirmationLoading.value = false
+    memoryConfirmationPrompt.value = null
+  }
+}
+
+// 模糊提问澄清：选中候选 → 作为新提问发出（与 PC 同语义）
+const handleSelectClarify = async (option: Record<string, unknown>) => {
+  const text = String(option?.query ?? option?.label ?? option?.text ?? '').trim()
+  clarifyPrompt.value = null
+  if (!text) return
+  query.value = text
+  await send()
+}
+
+const handleCustomClarify = async (text: string) => {
+  clarifyPrompt.value = null
+  const value = String(text || '').trim()
+  if (!value) return
+  query.value = value
+  await send()
+}
+
+
   const pauseQueue = options.pauseQueue !== false
   userStopped = true
   if (pauseQueue) void chatQueue.pause()
@@ -1153,5 +1276,10 @@ onUnmounted(() => {
 .m-chat__composer {
   flex: 0 0 auto;
   padding: 6px 12px calc(10px + env(safe-area-inset-bottom, 0));
+}
+/* 机密记忆确认 / 澄清卡：贴在输入区上方（2026-12-05 前端审计补） */
+.m-chat__prompt {
+  flex: 0 0 auto;
+  padding: 8px 12px 0;
 }
 </style>

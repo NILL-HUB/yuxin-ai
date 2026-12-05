@@ -77,3 +77,37 @@ describe("移动端流式渲染必须走响应式代理", () => {
     ).toBe(false);
   });
 });
+
+describe('移动端必须渲染机密记忆确认卡 / 澄清卡（2026-12-05 前端审计补）', () => {
+  /**
+   * 后端在召回命中机密记忆时下发 `memory_confirmation_required`，
+   * 用户授权后同一批记忆才注入。`chat-stream` 三端共用解析并写进 state，
+   * 但此前**只有 PC 渲染卡片** —— 移动端用户只能"不允许"，记忆永不注入。
+   *
+   * 这是「端能力缺失」而非设计如此：卡片组件本身就在 `shared/components`
+   * （跨端可复用），只是移动端没 import。
+   */
+  it('imports and renders MemoryConfirmationCard', () => {
+    const src = source();
+    expect(src).toContain("MemoryConfirmationCard");
+    expect(src).toContain("<MemoryConfirmationCard");
+  });
+
+  it('imports and renders ChatClarifyCard', () => {
+    const src = source();
+    expect(src).toContain("ChatClarifyCard");
+    expect(src).toContain("<ChatClarifyCard");
+  });
+
+  it('wires allow/deny handlers to the memory confirmation service', () => {
+    const src = source();
+    expect(src).toContain("confirmMemoryConfirmation");
+    expect(src).toContain("cancelMemoryConfirmation");
+  });
+
+  it('extracts prompts from stream state', () => {
+    const src = source();
+    expect(src).toContain("streamState.memoryConfirmationPrompt");
+    expect(src).toContain("streamState.clarifyPrompt");
+  });
+});
