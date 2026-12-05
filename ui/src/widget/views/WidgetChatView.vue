@@ -39,6 +39,11 @@
 
       <p v-if="routing" class="wc-routing">{{ t('mobile.home.routing') }}</p>
 
+      <!-- 发送/加载失败提示（2026-12-05 审计补）：此前 composable 维护了
+           `error`（historyFailed / failed），但本组件既不解构也不渲染 →
+           组件模式下网络中断/接口 5xx 时占位卡停在 loading，用户看不到任何原因。 -->
+      <p v-if="error" class="wc-error">{{ t(`widget.chat.${error}`) }}</p>
+
       <div v-if="candidates.length" class="wc-clarify">
         <p class="wc-clarify-title">{{ t('mobile.home.clarifyTitle') }}</p>
         <button
@@ -291,6 +296,9 @@ const {
   historyLoading,
   displayMessages,
   streaming,
+  // 失败提示（2026-12-05 审计补）：composable 一直维护它，此前这里没解构 →
+  // 组件模式网络中断/5xx 时占位卡停在 loading，零失败反馈。
+  error,
   loadHistory,
   messageCreditsById,
   sessionCredits,
@@ -512,6 +520,14 @@ onUnmounted(() => {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--aicss-accent-text);
+}
+/* 失败提示（2026-12-05 审计补）：用 danger 语义 token，与 routing 同尺寸 */
+.wc-error {
+  margin: 8px 0;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--aicss-danger);
 }
 .wc-clarify {
   margin-top: 4px;
