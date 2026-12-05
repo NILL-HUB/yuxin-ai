@@ -1075,3 +1075,26 @@ describe('attachment_notes 事件（2026-12-05 补）', () => {
     expect(result.state.attachmentNotes).toEqual(['有效说明'])
   })
 })
+
+describe('schedule_suggestion 事件（2026-12-05 补）', () => {
+  /**
+   * 后端在重复任务检测命中时无条件下发该事件。此前 `chat-stream` 没有分支，
+   * 落入兜底 `thoughts.push(...)` 但所有渲染白名单都不含它 → 非 PC 端
+   * 完全看不到「要不要建定时任务」的建议。
+   */
+  it('writes suggestion into state and does not pollute thoughts', () => {
+    const message = createMessage()
+    const result = applyChatStreamEvent(
+      message,
+      {
+        event: 'schedule_suggestion',
+        data: { title: '每日行业简报', schedule: '0 9 * * *' },
+      },
+      createState(),
+    )
+
+    expect(result.state.scheduleSuggestion).toMatchObject({ title: '每日行业简报' })
+    const thoughts = (message.agent_thoughts ?? []) as Array<{ event?: string }>
+    expect(thoughts.some((t) => t.event === 'schedule_suggestion')).toBe(false)
+  })
+})

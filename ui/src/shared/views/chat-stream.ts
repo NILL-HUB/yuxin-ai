@@ -352,6 +352,10 @@ export type StreamState = {
   // （分层摘要 / 部分页识别失败 / 解析整体失败）。2026-12-05 补——
   // 此前前端零消费，用户看不到任何降级说明（文档明令禁止「静默跳过」）。
   attachmentNotes?: string[]
+  // 定时任务建议（schedule_suggestion 事件）：后端在重复任务检测命中时下发。
+  // 2026-12-05 补——此前只有 PC 在自己的 onStreamEvent 里拦截，其他端落入
+  // 兜底 thought 但无渲染白名单，用户看不到。
+  scheduleSuggestion?: Record<string, unknown> | null
 }
 
 export type StreamApplyResult = {
@@ -798,6 +802,19 @@ export const applyChatStreamEvent = (
         count: Number(nextState.memoryConfirmationPrompt?.count || 0),
       },
     )
+    return { state: nextState, didUpdate: true }
+  } else if (event === QueueEvent.scheduleSuggestion) {
+    // 定时任务建议（2026-12-05 前端审计补）：后端在 `TaskDedupService` 命中时
+    // 无条件下发 `{title, schedule, ...}`。
+    //
+    // 此前这里没有分支 → 落入兜底 `thoughts.push(...)`（下方 else），
+    // 而所有渲染白名单都不含 `schedule_suggestion` → **用户完全看不到**
+    // 「要不要建定时任务」的建议。PC 之所以能看到，是它在自己的
+    // `onStreamEvent` 里单独拦截（HomeView:1915），属单端补丁。
+    //
+    // 现收进 state 供各端渲染；**不 push thought**（它不是执行步骤，混进
+    // 时间线会污染进度卡）。
+    nextState.scheduleSuggestion = (data as unknown as Record<string, unknown>) || null
     return { state: nextState, didUpdate: true }
   } else {
     nextState.position += 1
