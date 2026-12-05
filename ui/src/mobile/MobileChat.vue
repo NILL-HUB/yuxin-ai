@@ -737,7 +737,7 @@ const handleCustomClarify = async (text: string) => {
   await send()
 }
 
-
+const stop = async (options: { pauseQueue?: boolean } = {}) => {
   const pauseQueue = options.pauseQueue !== false
   userStopped = true
   if (pauseQueue) void chatQueue.pause()
@@ -767,8 +767,37 @@ const handleCustomClarify = async (text: string) => {
   }
 }
 
+/**
+ * 返回上一页（按真实来路，不在会话↔列表间打转）。
+ *
+ * ## 修的是什么（2026-12-06 用户实测）
+ *
+ * 此前硬编码 `router.push({ path: '/m/chat' })`：
+ * 用户从 `/m/home`（或 `/m/approvals`、`/m/mine`）进会话 → 返回被送到
+ * `/m/chat`（会话列表）→ 点回同一会话 → 返回又回列表 → **无限打转**，
+ * 永远回不到原始上层页面。
+ *
+ * ## 判断依据用 `history.state.back` 而不是 `history.length`
+ *
+ * `history.length` 是**浏览器全局**历史长度：从地址栏直接打开
+ * `/m/session/xxx` 时也可能是 2+（标签页自身 + 上一站点），
+ * 会误判「有站内历史」→ 调 `router.back()` 把用户送出站外。
+ *
+ * `history.state.back` 由 vue-router 维护，只在**站内**导航时被设置为
+ * 上一条路由的完整路径；直接打开页面时为 `null`。
+ *
+ * ## 兜底目标 `/m/home`（不是 `/m/chat`）
+ *
+ * 深链直达会话时（推送通知点进来）「返回」的语义是回极简首屏，
+ * 而不是会话列表——列表本身要从首屏的胶囊进入。
+ */
 const goBack = () => {
-  void router.push({ path: '/m/chat' })
+  const back = (window.history.state as { back?: string | null } | null)?.back
+  if (back) {
+    router.back()
+    return
+  }
+  void router.replace('/m/home')
 }
 
 /* ---------------- 对话排队（与桌面同源） ---------------- */
