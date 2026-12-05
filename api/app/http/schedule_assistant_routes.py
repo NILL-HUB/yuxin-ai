@@ -53,6 +53,10 @@ async def _create_chat_run(account, payload: dict):
         "device_id": payload.get("device_id"),
         "reasoning_effort": str(payload.get("reasoning_effort") or ""),
         "resume": bool(payload.get("resume")),
+        # 断点续跑的权威线程标识：resume 路由从 `resume_token["thread_id"]`
+        # 取出来放进 payload，**必须在这里再过一遍**——本函数是第二层白名单，
+        # 漏掉就等于又断一次（2026-12-05 审计：这层白名单已经丢过 file_urls）。
+        "checkpoint_thread_id": str(payload.get("checkpoint_thread_id") or ""),
         # 用户显式新建会话：后端据此强制建新会话，而不是复用账号当前会话。
         "new_conversation": bool(payload.get("new_conversation")),
     }
@@ -1403,6 +1407,14 @@ def register_routes(quart_app):
             "device_id": None,
             "reasoning_effort": "",
             "resume": True,
+            # 断点续跑的**权威线程标识**（2026-12-05 审计补）。
+            #
+            # 此前只把 resume_token 当「存在性判断」（能不能点继续），
+            # 里面记录的 thread_id 整个丢掉 —— 下游只能靠
+            # `_is_checkpoint_by_conversation_enabled()` 重新推导
+            # `conv:<id>`，一旦 checkpoint 开关关闭或推导路径变化，
+            # 续跑就退化成「新会话重跑」（已完成步骤全部重做）。
+            "checkpoint_thread_id": str(resume_token.get("thread_id") or ""),
         }
         run, new_run_service, error = await _create_chat_run(account, payload)
         if error is not None:

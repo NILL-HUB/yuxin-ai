@@ -325,6 +325,11 @@ def _execute_chat_run(
             req,
             account,
             invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
+            # 断点续跑的权威线程标识（2026-12-05 审计补）：由 resume 路由从
+            # `resume_token["thread_id"]` 透传过来。不传的话 service 只能靠
+            # `_is_checkpoint_by_conversation_enabled()` 重新推导，
+            # checkpoint 开关关闭时续跑会退化成新会话重跑（步骤全部重做）。
+            checkpoint_thread_id=str(payload.get("checkpoint_thread_id") or ""),
             resume=resume,
         )
 
