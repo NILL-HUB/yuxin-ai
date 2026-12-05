@@ -877,6 +877,42 @@ schema 未声明这四个字段，导致即便后端产出也会被 marshmallow 
 （外部事实必须继续走工具选择 4 条）、`test_tool_selector_service.py::TestFreshnessQueryMountsRetrievalTool`
 （10 条）、`test_freshness_policy.py`（`opted_out_search` 8 条）。
 
+#### 13.6.4 `required_capabilities` 契约贯通（2026-12-05）
+
+`ConductorService._live_info_plan()` 为时效查询硬编码
+`required_capabilities=["web_search"]`，该值进入
+`RoutingDecision.agent_subset["selected_agents"][i]`，但
+`OrchestratorService.build_tool_subset(account_id, query, max_tools)` **签名不接收**
+——契约在路由层与工具装配层之间断了，工具层只能靠关键词/向量碰运气。
+
+现贯通链路：
+
+```
+ConductorPlan.agents[i].required_capabilities
+  → RoutingDecision.agent_subset["selected_agents"][i]
+  → OrchestratorService._resolve_required_capabilities(decision)   （并集）
+  → build_tool_subset(..., required_capabilities=[...])
+  → ToolSelectorService.select_tools_with_ranking(..., required_capabilities=[...])
+  ├→ _narrow_candidates_by_vector：命中必备能力的候选**免于缩窄**
+  └→ _finalize_selection → _pin_required_capabilities：无条件钉最前
+```
+
+`match_type` 区分来源，便于观测「正常通道 vs 安全网」占比：
+
+| match_type | 含义 |
+|---|---|
+| `keyword` / `llm` | 关键词/语义通道正常命中 |
+| `required_capability` | 指挥官声明的必备能力，契约钉位 |
+| `freshness` | `classify_freshness` 兜底（契约未给出时的安全网） |
+
+**优先序**：用户明确拒绝联网（`opted_out_search`）> 必备能力契约 > 时效兜底。
+
+同时 `agent_pool` 也接了线（`_resolve_primary_agent_pool` →
+`build_tool_subset(..., agent_pool=...)` → `CrossPoolToolSubsetBuilder.build(...)`），
+使 `ToolPolicyFilter.agent_pool_not_allowed` 从死代码变成活代码。
+
+详见 [01-agent-tool-pool.md §9A.9](01-agent-tool-pool.md)。
+
 ## 14. ResultSynthesizer 设计
 
 ### 14.1 输入

@@ -793,6 +793,66 @@ Agent 池第一阶段复用现有 App：
 回归：`test_tool_selector_service.py::TestFreshnessQueryMountsRetrievalTool`（10 条）、
 `test_freshness_policy.py`（`opted_out_search` 8 条）、`test_recall_gate.py`（`is_pure_social` 12 条）。
 
+### 9A.9 工具池的四个结构缺口（2026-12-05 根治）
+
+用户质疑：「为什么 226 个工具会全部进 Agent 工具池？子池分类没生效，
+进列表前的语义筛选也没生效？」
+
+实测确认：**偏离点在类型层面——工具池治理的骨架（参数、元数据字段、过滤器）全都建好了，
+但没有任何一条调用链真正把它们接起来**。四个缺口：
+
+| # | 缺口 | 证据 | 状态 |
+|---|---|---|---|
+| ① | `agent_pool` 从未传入 | `build(account_id)` 是唯一生产调用点，`tool_pool`/`agent_pool` 全为 None → `ToolPolicyFilter` 的 `agent_pool_not_allowed` 是永不执行的代码 | **已修**：`build_tool_subset(..., agent_pool=...)` 从 `agent_subset["selected_agents"][0]` 取值透传。当前 261 个候选的 `allowed_agent_pools` 全为 `[]`（不限制），故**当前不改行为**，是让既有规则从死代码变活代码 |
+| ② | `required_capabilities` 是死载荷 | Conductor 写 `['web_search']`，`build_tool_subset` **签名不接收** | **已修**：签名接收 + `_pin_required_capabilities` 无条件钉最前（`match_type="required_capability"`，与兜底的 `"freshness"` 区分） |
+| ③ | 向量缩窄全局混排 | top80 里 mcp 36 + skill 28 + builtin **16**；`web_search` 在 builtin 内排 19/42 | **已修**：`_allocate_by_source_quota` 按来源配额（builtin 0.40/skill 0.30/mcp 0.25/knowledge 0.05），未用满回流 |
+| ④ | 凭证缺失工具进池 | **误判**——`_collect_builtin_tools` 已有过滤（`not_configured` → `continue`），实测 10 个凭证缺失工具全部不在候选池 | **无需修复**（初版审计查的是 DB 原始状态而非收集器过滤后结果） |
+
+**另外两处一并修**：
+
+| 问题 | 机制 |
+|---|---|
+| 合并层抹平选择器顺序 | `_merge_llm_selection_with_ranked` 按候选池顺序收集，把 `[web_search, current_time]` 变成 `[current_time, web_search]`。改为按 `selected` 顺序输出（选择器顺序有语义，`ToolRanker` 默认排序是无查询感知的启发式） |
+| 关键词裸子串误命中 | `one` ⊂ `iPhone` → "查 iPhone 价格"召回 4 个代码技能；`IP` ⊂ `iPhone` → 召回 `ip_lookup`。见 §9A.10 |
+
+**实测效果（真实 261 候选）**：
+
+| 指标 | 修复前 | 修复后 |
+|---|---|---|
+| top80 中 builtin | 16~23 | **32** |
+| 热搜场景 `web_search` | 第 91（靠兜底） | **第 1** |
+| 天气场景 `web_search` | 第 115（靠兜底） | **第 1** |
+| 热搜场景参数化入围（不靠契约） | 否 | **是（第 66）** |
+
+**关键结论**：③ 单独不够（天气场景 builtin 内排 42，32 个名额仍进不去），
+**② 才是根本**——契约保送让必备工具不再参与余弦竞争。
+
+计划与完整数据：`docs/superpowers/plans/2026-12-05-tool-pool-structural-fix.md`。
+回归：`test_tool_pool_structural_fix.py`（16 条）。
+
+### 9A.10 关键词匹配：中文用子串、英文用词边界（2026-12-05）
+
+**事故**：「帮我查一下最新的 iPhone 价格」召回 6 个无关技能，其中 4 个靠 `one`
+（`one` ⊂ `iPhone`），2 个靠裸子串（`phone`/`IP` ⊂ `iPhone`）。
+
+**两层根因**：
+
+1. **指纹生成**把通用词写进了 `task_keywords`：`_EN_STOPWORDS` 只挡功能词，
+   `one`/`list`/`check`/`code`/`show`/`name` 全部入表。修复：
+   - 停用词表扩充到覆盖高频通用动词 + 泛化名词（约 90 词）
+   - 英文 token 最短长度 3 → **4**（`_MIN_EN_KEYWORD_LEN`）
+   - `_METADATA_FIELD_NAMES` 过滤 YAML 误配的字段名（`task_keywords` 本身）
+2. **匹配层**用裸子串：`_keyword_hits_query` 改为
+   **中文子串**（正确做法：「记笔记」⊂「帮我记笔记一下」）+
+   **英文词边界**（`(?<![a-z0-9])kw(?![a-z0-9])`）。
+
+**平行实现收敛**：`skill_service._derive_local_task_keywords` 曾另有一份
+`_EN_KEYWORD_STOPWORDS` + 相同拆词逻辑，现统一委托 `_merge_task_keywords`（单一权威）。
+
+**存量数据**：174 个技能包的 `task_keywords` 已用同一套规则清洗。
+
+回归：`test_skill_recall_precision.py`（100 条）、`test_tool_pool_structural_fix.py::TestEnglishKeywordNeedsWordBoundary`。
+
 ---
 
 ## 9B. 工具结果压缩（防上下文被大结果撑爆，2026-10-14 收编 admin）
