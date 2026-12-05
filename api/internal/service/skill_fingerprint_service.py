@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -151,6 +152,128 @@ def _clip_manual(manual: str, *, limit: int = MANUAL_MAX_CHARS) -> str:
     return f"{head}\n\n...（原文较长，此处省略正文；以下是全文标题骨架）...\n{heading_block}"
 
 
+def _extract_balanced_object(text: str, start: int) -> str | None:
+    """从 `start` 处的 `{` 起，取第一个**平衡**的 JSON 对象文本。
+
+    必须**跳过字符串内部的花括号**——实测 LLM 会在 capabilities 里写
+    「把 {变量} 替换掉」这类带花括号的短语，朴素计深会提前收口、拿到半截 JSON。
+
+    Returns:
+        平衡的 `{...}` 文本；扫到结尾仍未闭合（被截断）时返回 None。
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    return None
+
+
+def _repair_truncated_json(fragment: str) -> str | None:
+    """补全被截断的 JSON（LLM 撞 max_tokens 时常见）。
+
+    做法：
+    1. 若末尾停在字符串中间 → 先闭合引号；
+    2. 按**栈**补齐缺失的 `]` / `}`；
+    3. 去掉末尾可能悬空的 `,` / `:`。
+
+    为什么值得救：截断前往往已经产出了完整的 positioning 与前几条
+    capabilities——直接丢弃等于白花一次 LLM 调用（实测全量回填 7/176 失败，
+    重试能成功，说明就是偶发截断）。
+    """
+    if not fragment or not fragment.lstrip().startswith("{"):
+        return None
+
+    stack: list[str] = []
+    in_string = False
+    escaped = False
+    last_significant = ""
+
+    for char in fragment:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+            last_significant = char
+        elif char in "{[":
+            stack.append(char)
+            last_significant = char
+        elif char == "}":
+            if stack and stack[-1] == "{":
+                stack.pop()
+            last_significant = char
+        elif char == "]":
+            if stack and stack[-1] == "[":
+                stack.pop()
+            last_significant = char
+        elif not char.isspace():
+            last_significant = char
+
+    repaired = fragment.rstrip()
+
+    # 1) 停在字符串中间 → 先闭合
+    if in_string:
+        if escaped:
+            repaired += "\\"
+        repaired += '"'
+
+    # 3) 去掉悬空的逗号/冒号（在补齐括号之前——`{"a":1,` 补成 `{"a":1,}` 仍是非法）
+    repaired = repaired.rstrip()
+    while repaired and repaired[-1] in ",:":
+        repaired = repaired[:-1].rstrip()
+
+    # 2) 按栈补齐（逆序：先关最内层）
+    for opener in reversed(stack):
+        repaired += "]" if opener == "[" else "}"
+
+    return repaired
+
+
+def _normalize_loose_json(fragment: str) -> str:
+    """把常见的宽松写法归一成标准 JSON（单引号、尾逗号、裸键）。
+
+    只做**低风险**变换，不试图修所有方言——指纹解析宁可失败也不能解析出
+    结构错乱的结果（错指纹会直接误导召回）。
+    """
+    text = fragment
+
+    # 尾逗号：`,]` / `,}` → `]` / `}`
+    text = re.sub(r",\s*([\]}])", r"\1", text)
+
+    # 单引号包裹的键/值 → 双引号（只在没有双引号时做，避免破坏正常内容）
+    if '"' not in text and "'" in text:
+        text = text.replace("'", '"')
+
+    # Python 风格 True/False/None
+    text = re.sub(r"\bTrue\b", "true", text)
+    text = re.sub(r"\bFalse\b", "false", text)
+    text = re.sub(r"\bNone\b", "null", text)
+
+    return text
+
+
 class SkillFingerprintService:
     """生成并回填技能能力指纹。"""
 
@@ -262,9 +385,19 @@ class SkillFingerprintService:
 
     @staticmethod
     def _parse_payload(raw_text: str) -> dict[str, Any] | None:
-        """从 LLM 输出里抠出 JSON 对象。
+        """从 LLM 输出里抠出 JSON 对象（尽量不放弃）。
 
-        容忍三种常见包装：裸 JSON、```json 代码块、前后有解释文字。
+        依次尝试五种情况（2026-12-05 加固，全量回填 7/176 失败后）：
+
+        1. 裸 JSON
+        2. ```json 代码块包装
+        3. 前后有解释文字（抠平衡的 `{...}`）
+        4. **截断的 JSON**（LLM 撞 max_tokens 时常见）：补全缺失的 `]`/`}` 再解析
+        5. **单引号/尾逗号**（部分模型不严格）：归一后重试
+
+        第 4 条最关键——实测失败样本多是"输出到一半被截断"，
+        这时内容往往**已经包含完整的 positioning 与前几条 capabilities**，
+        直接丢弃等于白花一次 LLM 调用。
         """
         text = str(raw_text or "").strip()
         if not text:
@@ -281,30 +414,46 @@ class SkillFingerprintService:
                     text = candidate
                     break
 
-        # 2) 裸 JSON
-        try:
-            parsed = json.loads(text)
-            return parsed if isinstance(parsed, dict) else None
-        except json.JSONDecodeError:
-            pass
+        def _try(candidate: str) -> dict[str, Any] | None:
+            try:
+                parsed = json.loads(candidate)
+                return parsed if isinstance(parsed, dict) else None
+            except json.JSONDecodeError:
+                return None
 
-        # 3) 抠第一个平衡的 {...}
+        # 2) 裸 JSON
+        parsed = _try(text)
+        if parsed is not None:
+            return parsed
+
+        # 3) 抠第一个平衡的 {...}（逐字符扫，跳过字符串内的花括号）
         start = text.find("{")
         if start < 0:
             return None
-        depth = 0
-        for index in range(start, len(text)):
-            char = text[index]
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-                if depth == 0:
-                    try:
-                        parsed = json.loads(text[start : index + 1])
-                        return parsed if isinstance(parsed, dict) else None
-                    except json.JSONDecodeError:
-                        return None
+        balanced = _extract_balanced_object(text, start)
+        if balanced is not None:
+            parsed = _try(balanced)
+            if parsed is not None:
+                return parsed
+
+        # 4) 截断补全：从 start 到末尾，补齐未闭合的 []/{} 与末尾字符串
+        if balanced is None:
+            repaired = _repair_truncated_json(text[start:])
+            if repaired is not None:
+                parsed = _try(repaired)
+                if parsed is not None:
+                    logger.info(
+                        "指纹 JSON 被截断，已补全后解析（原始 %d 字符）", len(text)
+                    )
+                    return parsed
+
+        # 5) 单引号 / 尾逗号归一后重试
+        normalized = _normalize_loose_json(text[start:])
+        parsed = _try(normalized)
+        if parsed is not None:
+            logger.info("指纹 JSON 做了引号/尾逗号归一后解析成功")
+            return parsed
+        return None
         return None
 
     # ------------------------------------------------------------------

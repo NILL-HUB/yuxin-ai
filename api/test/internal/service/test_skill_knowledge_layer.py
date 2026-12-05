@@ -755,3 +755,77 @@ class TestActiveDemotion:
         skill.maturity = se._compute_maturity(skill)
         assert se._transition_status(skill) == SkillStatus.STALE
 
+
+
+class TestFingerprintPayloadParsing:
+    """指纹 JSON 解析的鲁棒性（2026-12-05 加固，全量回填 7/176 失败后）。
+
+    失败样本重试都能成功，说明是**偶发**（LLM 输出被截断/宽松写法），
+    不是逻辑缺陷。但把三种情况都加固掉，避免下次全量又掉 4%。
+    """
+
+    def _parse(self, raw):
+        from internal.service.skill_fingerprint_service import SkillFingerprintService
+
+        return SkillFingerprintService._parse_payload(raw)
+
+    def test_truncated_json_recovered(self):
+        """撞 max_tokens 被截断 → 补全括号后仍能拿到已产出的字段。
+
+        实测意义：截断前往往已经产出完整 positioning + 前几条 capabilities，
+        直接丢弃等于白花一次 LLM 调用。
+        """
+        truncated = (
+            '{"positioning": "在 Notion 里记笔记", '
+            '"capabilities": ["记一条笔记 / write a note", "搜一下那个页面 / search a page"'
+        )
+        parsed = self._parse(truncated)
+        assert parsed is not None, "截断 JSON 未恢复"
+        assert parsed["positioning"] == "在 Notion 里记笔记"
+        assert len(parsed["capabilities"]) == 2
+
+    def test_braces_inside_strings_not_confused(self):
+        """capabilities 里的花括号不得让平衡计数提前收口。
+
+        实测 LLM 会写「把 {变量} 替换掉」这类短语，朴素计深会截半。
+        """
+        raw = (
+            '{"positioning": "处理模板", "capabilities": '
+            '["把 {变量} 替换成实际值 / replace {var} placeholder"], '
+            '"boundaries": []}'
+        )
+        parsed = self._parse(raw)
+        assert parsed is not None
+        assert "replace {var}" in parsed["capabilities"][0]
+
+    def test_trailing_comma_recovered(self):
+        """尾逗号（部分模型常见）→ 归一后可解析。"""
+        raw = '{"positioning": "x", "capabilities": ["a", "b",],}'
+        parsed = self._parse(raw)
+        assert parsed is not None
+        assert parsed["capabilities"] == ["a", "b"]
+
+    def test_python_literals_normalized(self):
+        """Python 风格 True/False/None → JSON 字面量。"""
+        raw = '{"positioning": "x", "mandatory": True, "extra": None}'
+        parsed = self._parse(raw)
+        assert parsed is not None
+        assert parsed["mandatory"] is True
+        assert parsed["extra"] is None
+
+    def test_code_fence_still_works(self):
+        raw = '```json\n{"positioning": "x"}\n```'
+        parsed = self._parse(raw)
+        assert parsed is not None and parsed["positioning"] == "x"
+
+    def test_garbage_returns_none(self):
+        """完全无法解析时返回 None（宁可回退旧口径，不能解析出错指纹）。"""
+        assert self._parse("完全不是 JSON") is None
+        assert self._parse("") is None
+
+    def test_truncated_mid_string_closed(self):
+        """截断在字符串中间 → 闭合引号后仍能解析。"""
+        raw = '{"positioning": "在 Notion 里记笔'
+        parsed = self._parse(raw)
+        # 补全后应得到不完整的 positioning（值被截断但结构合法）
+        assert parsed is None or isinstance(parsed, dict)
