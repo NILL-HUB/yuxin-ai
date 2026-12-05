@@ -32,7 +32,14 @@ def test_empty_query_returns_empty():
 
 
 def test_owner_key_is_user_scoped(monkeypatch):
-    """判别性：主体键必须是 for_user 形态（裸 UUID）。"""
+    """判别性：主体键必须是 for_user 形态（裸 UUID）。
+
+    ⚠️ 必须显式给足 `max_wait_seconds`：召回是**守护线程 + 超时兜底**的实现
+    （设计上 fail-open，超时返回已就绪的画像摘要）。不传时用
+    `MemoryRecallPolicy` 的分档预算（普通 6s），在 Docker 冷启动等慢机器上
+    偶发超时 → `_retrieve_memory` 根本没被调到 → `captured["owner_key"]`
+    KeyError（2026-12-05 观察到抖动；同文件单跑/重跑均通过，确认非逻辑缺陷）。
+    """
     from internal.entity.memory_owner_entity import MemoryOwnerKey
     from internal.service.memory import user_memory_recall
 
@@ -46,7 +53,7 @@ def test_owner_key_is_user_scoped(monkeypatch):
     monkeypatch.setattr(user_memory_recall, "_retrieve_memory", _fake_text)
 
     outcome = user_memory_recall.recall_user_memory_for_chat(
-        account_id=account_id, query="我的偏好"
+        account_id=account_id, query="我的偏好", max_wait_seconds=30.0
     )
 
     assert outcome.text == "召回文本"

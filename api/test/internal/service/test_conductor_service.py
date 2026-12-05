@@ -106,7 +106,14 @@ def _fake_model(**kwargs):
 
 
 def test_build_model_summary_reads_active_models_directly():
-    """模型摘要直查 model_pool_config（不再走向量索引快照），且 cost_tier 取真实档位。"""
+    """模型摘要直查 model_pool_config（不再走向量索引快照），且 cost_tier 取真实档位。
+
+    口径更新（2026-12-02 实现改为「按 model_type 分组配额」后本测试未同步）：
+    - 不再调用 `.limit()`——改为一次查回全部可见类型，再在 Python 侧按
+      `model_type` 分组各取前 `top_k`（见 `_build_model_summary` docstring）；
+    - 因而「断言 limit 被调用」是过时口径，改为断言**没有**分页截断、
+      且可见类型过滤已下推 SQL。
+    """
     from internal.service import conductor_service as conductor_mod
 
     fake_model = _fake_model(
@@ -138,7 +145,10 @@ def test_build_model_summary_reads_active_models_directly():
             "model_type": "chat",
         }
     ]
-    query_chain.limit.assert_called_once_with(5)
+    # 分组配额在 Python 侧完成：链式查询必须**不**调用 limit
+    query_chain.limit.assert_not_called()
+    # 可见类型过滤必须下推 SQL（否则 embedding/rerank 等内部资源也会被捞回来）
+    query_chain.filter.assert_called_once()
 
 
 def test_build_model_summary_degrades_to_empty_on_failure():
