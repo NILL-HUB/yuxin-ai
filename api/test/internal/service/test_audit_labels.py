@@ -17,6 +17,10 @@ from internal.service.audit_labels import (
 RESOURCE_SNAPSHOT = [
     "admin_user", "agent_draft", "agent_proposal", "app", "audit", "billing_config",
     "builtin_tool", "customer_user", "distribution_relation", "failed_run",
+    # 2026-12-05 补：`audit_log.resource_type='cli'` 已在生产数据里出现
+    # （CLI 工具创建/删除会写审计），但本快照按 2026-11-29 时点手写、未收录，
+    # 于是守卫全绿而用户面显示「其他资源（cli）」。补进来防止再次脱节。
+    "cli",
     "mcp", "memory", "payment_provider_config", "plan", "purchase_order",
     "return_request", "role", "routing_log", "schedule_task", "skill", "storage_file",
     "system_knowledge", "tool", "tool_acquisition_proposal", "tool_governance_policy",

@@ -34,6 +34,12 @@ RESOURCE_LABELS: dict[str, str] = {
     "agent_proposal": "Agent 提案",
     "agent_draft": "Agent 草稿",
     "mcp": "MCP",
+    # CLI 资源（`source_type='cli'` 的工具，见 internal/core/agent/tool_runtime）
+    # 2026-12-05 审计发现：`audit_log.resource_type` 已有 `cli` 实际数据，
+    # 但此表未定义 → 用户面显示「其他资源（cli）」（英文枚举裸出）。
+    # 守卫 `test_audit_labels.py::RESOURCE_SNAPSHOT` 当时也没收录该值（快照
+    # 按 2026-11-29 时点手写，DB 后来产生了新枚举却没同步）——两处一并补。
+    "cli": "CLI 工具",
     "audit": "审计",
     "storage": "存储",
     "storage_file": "存储文件",
