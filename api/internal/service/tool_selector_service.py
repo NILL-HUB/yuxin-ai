@@ -641,6 +641,13 @@ class ToolSelectorService:
             return result
 
         # 规范化传入的候选（全 source_type）
+        #
+        # ⚠️ 这里是**白名单式重建**——新字段必须显式透传，否则会在这一层被静默丢弃。
+        # 2026-12-05 事故：`fingerprint` 没加进来，导致技能包的能力指纹
+        # （用户视角的 positioning/capabilities）到不了 LLM 提示，
+        # 实测「记录一下这个想法」无法召回 notion（LLM 只看到
+        # "Notion API + ntn CLI: pages, databases..."这种技术描述）。
+        # 自重：本仓库「中间层丢字段」是高频失效模式，新增字段先检查这里。
         normalized = []
         for cand in candidates:
             if not isinstance(cand, dict):
@@ -648,14 +655,25 @@ class ToolSelectorService:
             source_type = str(cand.get("source_type", ""))
             if not source_type:
                 continue
-            normalized.append({
+            entry: dict[str, object] = {
                 "source_type": source_type,
                 "provider_id": str(cand.get("provider_id", "")),
                 "provider_name": str(cand.get("provider_name", "")),
                 "tool_name": str(cand.get("name", "")),
                 "description": str(cand.get("description", "")),
                 "task_keywords": list(cand.get("task_keywords") or []),
-            })
+            }
+            # 技能包专有字段（选择器需要，见 _format_tools_for_llm / 排序）
+            fingerprint = cand.get("fingerprint")
+            if isinstance(fingerprint, dict) and fingerprint:
+                entry["fingerprint"] = fingerprint
+            executor_type = str(cand.get("executor_type", "") or "")
+            if executor_type:
+                entry["executor_type"] = executor_type
+            category = str(cand.get("category", "") or "")
+            if category:
+                entry["category"] = category
+            normalized.append(entry)
         return normalized
 
     @staticmethod

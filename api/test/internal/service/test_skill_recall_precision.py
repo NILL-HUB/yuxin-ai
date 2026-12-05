@@ -259,3 +259,70 @@ class TestNoFalsePositiveOnShortNoise:
     def test_minimal_query_no_hit(self, query: str):
         # 极短查询不含任何能力短语
         assert not _hit(query, NOTION_FINGERPRINT + VIDEO_FINGERPRINT)
+
+
+class TestNormalizeCandidatesPassthrough:
+    """候选归一化必须透传 `fingerprint`（2026-12-05 事故）。
+
+    `_normalize_candidates` 是**白名单式重建**——新字段不显式加进去就被静默丢弃。
+    实测事故：`fingerprint` 漏在这一层，导致技能的能力指纹到不了 LLM 提示，
+    「记录一下这个想法」无法召回 notion（LLM 只看到技术描述）。
+    """
+
+    def test_fingerprint_survives_normalization(self):
+        from internal.service.tool_selector_service import ToolSelectorService
+
+        svc = ToolSelectorService(language_model_service=None)
+        raw = [
+            {
+                "source_type": "skill",
+                "name": "notion",
+                "provider_id": "p1",
+                "description": "Notion API + ntn CLI",
+                "task_keywords": ["Notion"],
+                "fingerprint": {
+                    "positioning": "在 Notion 里记笔记",
+                    "capabilities": ["记一条笔记 / write a note"],
+                    "boundaries": ["发邮件"],
+                },
+                "executor_type": "prompt",
+                "category": "协作",
+            }
+        ]
+        norm = svc._normalize_candidates(raw)
+        assert len(norm) == 1
+        assert norm[0]["fingerprint"]["positioning"] == "在 Notion 里记笔记"
+        assert norm[0]["executor_type"] == "prompt"
+        assert norm[0]["category"] == "协作"
+
+    def test_fingerprint_reaches_llm_prompt(self):
+        """透传后必须真的出现在渲染文本里（端到端串起来）。"""
+        from internal.service.tool_selector_service import ToolSelectorService
+
+        svc = ToolSelectorService(language_model_service=None)
+        raw = [
+            {
+                "source_type": "skill",
+                "name": "notion",
+                "provider_id": "p1",
+                "description": "Notion API + ntn CLI",
+                "fingerprint": {
+                    "positioning": "在 Notion 里记笔记、整理资料",
+                    "capabilities": ["记录想法 / capture ideas"],
+                },
+            }
+        ]
+        norm = svc._normalize_candidates(raw)
+        rendered = ToolSelectorService._format_tools_for_llm(norm)
+        assert "在 Notion 里记笔记" in rendered, "positioning 未进入 LLM 提示"
+        assert "记录想法" in rendered, "capabilities 未进入 LLM 提示"
+
+    def test_empty_fingerprint_not_injected(self):
+        """空指纹不塞进候选（避免 `{}` 被当有效指纹）。"""
+        from internal.service.tool_selector_service import ToolSelectorService
+
+        svc = ToolSelectorService(language_model_service=None)
+        norm = svc._normalize_candidates(
+            [{"source_type": "builtin", "name": "x", "fingerprint": {}}]
+        )
+        assert "fingerprint" not in norm[0]
