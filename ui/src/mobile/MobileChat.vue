@@ -91,10 +91,9 @@
         :image-urls="imageUrls"
         :audio-urls="audioUrls"
         :audio-upload-loading="audioUploadFileLoading"
-        :audio-input-ref-setter="setAudioInputRef"
         :video-urls="videoUrls"
+        :document-names="documentNames"
         :video-upload-loading="videoUploadFileLoading"
-        :video-input-ref-setter="setVideoInputRef"
         :file-input-ref-setter="setFileInputRef"
         :show-image-previews="true"
         :upload-loading="uploadFileLoading"
@@ -114,14 +113,11 @@
         @remove-queued="chatQueue.remove"
         @resume-queue="chatQueue.resume"
         @upload="triggerFileInput"
-        @file-change="onFileChange"
+        @file-change="onAttachmentChange"
         @remove-image="removeImage"
-        @upload-audio="triggerAudioInput"
-        @audio-file-change="(event) => handleAudioFileChange(event)"
         @remove-audio="(index) => audioUrls.splice(index, 1)"
-        @upload-video="triggerVideoInput"
-        @video-file-change="(event) => handleVideoFileChange(event)"
         @remove-video="(index) => videoUrls.splice(index, 1)"
+        @remove-document="removeDocument"
         @start-record="startRecord"
         @stop-record="stopRecord"
       />
@@ -130,7 +126,8 @@
         @queue="handleQueueChoice"
         @interrupt="handleQueueInterrupt"
       />
-      <input ref="fileInput" type="file" accept="image/*" class="m-hidden" @change="onFileChange" />
+      <!-- 唯一附件入口：不限类型，按扩展名分流（与桌面端一致） -->
+      <input ref="fileInput" type="file" multiple class="m-hidden" @change="onAttachmentChange" />
     </div>
 
     <MobilePlacePicker v-model:visible="pickerVisible" @select="onPickPlace" />
@@ -184,12 +181,16 @@ import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
 import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
 import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
 import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
-import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
-import { useChatAudioUpload } from '@/shared/hooks/use-chat-audio-upload'
-import { useChatVideoUpload } from '@/shared/hooks/use-chat-video-upload'
-import { uploadAudio, uploadImage, uploadVideo } from '@/shared/services/upload-file'
-import { getConversationName } from '@/shared/services/conversation'
-import { listDesktopDevices } from '@/shared/services/desktop-device'
+import { uploadAudio, uploadDocument, uploadImage, uploadVideo } from '@/shared/services/upload-file'
+import {
+  ATTACHMENT_CHUNKED_THRESHOLD,
+  ATTACHMENT_MAX_BYTES,
+  attachmentExtension,
+  checkAttachment,
+  classifyFiles,
+} from '@/shared/hooks/use-chat-attachment-upload'
+import { uploadAttachmentChunked } from '@/shared/services/chunked-upload'
+import { getConversationName, getConversationPlacements } from '@/shared/services/conversation'
 import MobileArtifactPreview, { type MobileArtifact } from './MobileArtifactPreview.vue'
 import MobilePlacePicker from './MobilePlacePicker.vue'
 import {
@@ -234,49 +235,23 @@ const {
   activeMessageId: chatQueueActiveMessageId,
   activeQueueQuery: chatQueueActiveQuery,
 } = chatQueue
-// 图片附件：与桌面 HomeView 共用 useChatImageUpload / uploadImage
+// 图片附件状态（上传由统一入口 onAttachmentChange 分流处理，见下方附件区）
 const imageUrls = ref<string[]>([])
 const uploadFileLoading = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
-const { triggerFileInput, handleFileChange } = useChatImageUpload({
-  imageUrls,
-  uploadFileLoading,
-  fileInput,
-  uploadImage,
-  onError: (message) => Message.error(message),
-  onSuccess: (message) => Message.success(message),
-})
+// 附件触发：直接用 input.click()（统一分流在 onAttachmentChange 里做）
+const triggerFileInput = () => fileInput.value?.click()
 const audioUrls = ref<string[]>([])
 const audioUploadFileLoading = ref(false)
-const audioFileInput = ref<HTMLInputElement | null>(null)
 const videoUrls = ref<string[]>([])
 const videoUploadFileLoading = ref(false)
-const videoFileInput = ref<HTMLInputElement | null>(null)
-const setAudioInputRef = (element: HTMLInputElement | null) => {
-  audioFileInput.value = element
-}
+// 文档附件（upload_file key + 显示名）
+const documentKeys = ref<string[]>([])
+const documentNames = ref<string[]>([])
+const documentUploadLoading = ref(false)
 const setFileInputRef = (element: HTMLInputElement | null) => {
   fileInput.value = element
 }
-const setVideoInputRef = (element: HTMLInputElement | null) => {
-  videoFileInput.value = element
-}
-const { triggerAudioInput, handleAudioFileChange } = useChatAudioUpload({
-  audioUrls,
-  uploadFileLoading: audioUploadFileLoading,
-  fileInput: audioFileInput,
-  uploadAudio,
-  onError: (message) => Message.error(message),
-  onSuccess: (message) => Message.success(message),
-})
-const { triggerVideoInput, handleVideoFileChange } = useChatVideoUpload({
-  videoUrls,
-  uploadFileLoading: videoUploadFileLoading,
-  fileInput: videoFileInput,
-  uploadVideo,
-  onError: (message) => Message.error(message),
-  onSuccess: (message) => Message.success(message),
-})
 // 语音输入：录音库与桌面端一致（WAV → /audio/audio-to-text）
 const { loading: audioToTextLoading, text: audioText, handleAudioToText } = useAudioToText()
 const isRecording = ref(false)
@@ -493,6 +468,13 @@ const send = async () => {
     return
   }
   const sendingImages = [...imageUrls.value]
+  // 音频/视频/文档同样先快照：此前只把 image_urls 发给后端，
+  // 音视频上传成功后从未到过服务端（2026-12-04 修断链）
+  const sendingAttachments = {
+    audio_urls: [...audioUrls.value],
+    video_urls: [...videoUrls.value],
+    file_urls: [...documentKeys.value],
+  }
   userStopped = false
   runId.value = ''
   stopRunPolling()
@@ -502,8 +484,8 @@ const send = async () => {
     conversation_id: conversationId.value,
     query: text,
     image_urls: sendingImages,
-    audio_urls: [...audioUrls.value],
-    video_urls: [...videoUrls.value],
+    audio_urls: sendingAttachments.audio_urls,
+    video_urls: sendingAttachments.video_urls,
     answer: '',
     answer_parts: [] as unknown[],
     artifacts: [] as unknown[],
@@ -513,11 +495,25 @@ const send = async () => {
     loading: true,
     render_id: createChatRenderId('mobile-chat'),
   } as unknown as Record<string, unknown> & { answer: string; agent_thoughts: unknown[] }
-  activeStreamingMessage = streaming
-
+  // ⚠️ 必须用**数组里的那个元素**（Vue 包出来的 Proxy），不能留 `streaming` 原始对象。
+  // Vue 3 的响应式只拦截经 Proxy 的写入：`messages.value = [streaming]` 之后，
+  // 数组元素是 Proxy，而 SSE 帧若改原始对象，界面不会更新 —— 表现是「正文和
+  // 工具进度不逐字出现，只在队列轮询/loading 结束时整块跳变」。
+  // 同一文件的 run 接管路径（下方 `messages.value[0] ?? placeholder`）已有此注释，
+  // 手动发送路径此前漏了（2026-12-05 审计）。
   messages.value = [streaming as never, ...(messages.value as never[])]
+  const reactiveStreamingMessage = messages.value[0] as unknown as {
+    answer: string
+    loading?: boolean
+  }
+  activeStreamingMessage = reactiveStreamingMessage
   query.value = ''
   imageUrls.value = []
+  // 附件同样清空（此前移动端提交后不清空，会导致下一轮重复带上同一批附件）
+  audioUrls.value = []
+  videoUrls.value = []
+  documentKeys.value = []
+  documentNames.value = []
   taskId.value = ''
   await scrollToBottom()
 
@@ -542,7 +538,9 @@ const send = async () => {
         const eventData = eventResponse.data as { run_id?: string } | undefined
         if (eventData?.run_id) runId.value = String(eventData.run_id)
         const result = applyChatStreamEvent(
-          streaming as never,
+          // 必须传 Proxy（数组元素），不能传 `streaming` 原始对象——
+          // 否则帧收到了但界面永不更新（Vue 3 只拦截经 Proxy 的写入）。
+          (messages.value[0] ?? reactiveStreamingMessage) as never,
           eventResponse as never,
           streamState,
         )
@@ -574,6 +572,7 @@ const send = async () => {
       controller.signal,
       undefined,
       !conversationId.value,
+      sendingAttachments,
     )
   } catch {
     streaming.loading = false
@@ -807,12 +806,107 @@ const onPickPlace = (payload: { type: 'cloud' | 'device'; deviceId: string }) =>
 
 /* ---------------- 附件 / 语音 / 产物预览 ---------------- */
 
-const onFileChange = (event: Event) => {
-  void handleFileChange(event)
+/**
+ * 统一附件入口（2026-12-04）：与桌面 HomeView 同一套分流规则。
+ * 移动端此前只有一个 accept="image/*" 的 input，文档/音视频根本传不了。
+ */
+const onAttachmentChange = async (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  if (files.length === 0) return
+  const grouped = classifyFiles(files)
+  for (const file of grouped.unsupported) {
+    Message.warning(
+      t('chat.composer.unsupportedType', {
+        extension: attachmentExtension(file.name) || '未知',
+      }),
+    )
+  }
+  const run = async (
+    kind: 'image' | 'audio' | 'video' | 'document',
+    list: File[],
+  ) => {
+    for (const file of list) {
+      const current =
+        kind === 'image'
+          ? imageUrls.value.length
+          : kind === 'audio'
+            ? audioUrls.value.length
+            : kind === 'video'
+              ? videoUrls.value.length
+              : documentKeys.value.length
+      if (checkAttachment(file, current)) {
+        // 具体原因由 checkAttachment 给出，这里统一提示「超限/过大」
+        Message.warning(
+          t('chat.composer.fileTooLarge', {
+            name: file.name,
+            limit: Math.round(
+              ATTACHMENT_MAX_BYTES[
+                kind as Exclude<typeof kind, never>
+              ] / (1024 * 1024),
+            ),
+          }),
+        )
+        continue
+      }
+      try {
+        if (kind === 'image') {
+          uploadFileLoading.value = true
+          const resp = await uploadImage(file)
+          const url = String(resp?.data?.image_url || '')
+          if (url) imageUrls.value.push(url)
+        } else if (kind === 'audio') {
+          audioUploadFileLoading.value = true
+          const resp = await uploadAudio(file)
+          const url = String(resp?.data?.audio_url || '')
+          if (url) audioUrls.value.push(url)
+        } else if (kind === 'video') {
+          videoUploadFileLoading.value = true
+          const resp = await uploadVideo(file)
+          const url = String(resp?.data?.video_url || '')
+          if (url) videoUrls.value.push(url)
+        } else {
+          documentUploadLoading.value = true
+          // 手机端优先分片：content:// 文件没有稳定路径（Android Scoped Storage），
+          // 服务端无法按路径读；而手机视频/PPT 动辄几百 MB，单次 multipart 传不了。
+          // 小文件仍走单次上传（少一次 init/complete 往返）。
+          if (file.size > ATTACHMENT_CHUNKED_THRESHOLD) {
+            const result = await uploadAttachmentChunked(file, file.name)
+            documentKeys.value.push(result.key)
+            documentNames.value.push(result.name || file.name)
+          } else {
+            const resp = await uploadDocument(file)
+            const key = String(resp?.data?.key || '')
+            if (key) {
+              documentKeys.value.push(key)
+              documentNames.value.push(String(resp?.data?.name || file.name))
+            }
+          }
+        }
+      } catch {
+        Message.error(t('chat.composer.uploadFailedNamed', { name: file.name }))
+      } finally {
+        uploadFileLoading.value = false
+        audioUploadFileLoading.value = false
+        videoUploadFileLoading.value = false
+        documentUploadLoading.value = false
+      }
+    }
+  }
+  await run('image', grouped.image)
+  await run('audio', grouped.audio)
+  await run('video', grouped.video)
+  await run('document', grouped.document)
 }
 
 const removeImage = (index: number) => {
   imageUrls.value.splice(index, 1)
+}
+
+const removeDocument = (index: number) => {
+  documentKeys.value.splice(index, 1)
+  documentNames.value.splice(index, 1)
 }
 
 const startRecord = async () => {
@@ -880,11 +974,15 @@ const loadDevice = async () => {
     deviceOnline.value = true
     return
   }
+  // 在线态只读位置聚合（服务端按机器身份归并）：旧 device_id 被解绑、机器以
+  // 新身份在线时仍应显示「在线」，不能拿设备列表按 device_id 自行比对。
   try {
-    const resp = await listDesktopDevices()
-    const target = (resp.data || []).find((device) => device.device_id === deviceId.value)
-    deviceName.value = target?.name || ''
-    deviceOnline.value = target?.status === 'online'
+    const resp = await getConversationPlacements()
+    const placement = (resp.data || []).find(
+      (item) => item.type === 'device' && item.device_id === deviceId.value,
+    )
+    deviceName.value = placement?.name || ''
+    deviceOnline.value = placement ? Boolean(placement.online) : false
   } catch {
     deviceName.value = ''
     deviceOnline.value = true
