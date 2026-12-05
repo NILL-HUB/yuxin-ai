@@ -348,6 +348,10 @@ export type StreamState = {
   // error 事件的兜底文案：不直接写 message.answer（后端在余额拦截等场景会紧接着补发
   // agent_message 正文，直接写会与正文叠加成两遍）；流结束时若正文仍为空才回填。
   errorFallback?: string
+  // 附件处理说明（attachment_notes 事件）：后端说明附件被怎样处理
+  // （分层摘要 / 部分页识别失败 / 解析整体失败）。2026-12-05 补——
+  // 此前前端零消费，用户看不到任何降级说明（文档明令禁止「静默跳过」）。
+  attachmentNotes?: string[]
 }
 
 export type StreamApplyResult = {
@@ -685,6 +689,46 @@ export const applyChatStreamEvent = (
     const timeoutText = String(data.observation ?? data.message ?? '').trim()
     message.answer = timeoutText || '本次执行等待超时，没能拿到结果。可以重试，或把任务拆小一些再试。'
     shouldRefreshOutputParts = true
+  } else if (event === QueueEvent.attachmentNotes) {
+    // 附件处理说明（2026-12-05 补）：后端在附件被分层摘要 / 部分页识别失败 /
+    // 解析整体失败时下发 `{notes: string[]}`。此前前端**零消费**，用户看不到
+    // 任何降级说明——`docs/api/conversation-attachments-api.md` 明确要求
+    // 「不允许静默跳过」。
+    //
+    // 同时做两件事：
+    // 1. 写进 `nextState.attachmentNotes`（供各端做即时提示）；
+    // 2. **追加一条 `agent_thought`**（event=attachment_notes）——复用既有的
+    //    消息时间线渲染链，三端自动生效，且刷新后能从历史消息恢复
+    //    （后端把该事件随消息一起落库）。
+    const rawNotes = (data as { notes?: unknown }).notes
+    const notes = Array.isArray(rawNotes)
+      ? rawNotes.map((item) => String(item ?? '').trim()).filter(Boolean)
+      : []
+    if (notes.length > 0) {
+      nextState.attachmentNotes = notes
+      const eventId = String((data as { id?: unknown }).id || 'attachment_notes')
+      const existing = thoughts.find(
+        (item) => String(item.id || '') === eventId
+          && item.event === QueueEvent.attachmentNotes,
+      )
+      if (existing) {
+        existing.observation = notes.join('\n')
+      }
+      else {
+        nextState.position += 1
+        thoughts.push({
+          id: eventId,
+          position: nextState.position,
+          event: QueueEvent.attachmentNotes,
+          thought: '',
+          observation: notes.join('\n'),
+          tool: '',
+          tool_input: {},
+          latency: 0,
+          created_at: 0,
+        } as never)
+      }
+    }
   } else if (
     event === QueueEvent.billingStarted ||
     event === QueueEvent.billingDelta ||

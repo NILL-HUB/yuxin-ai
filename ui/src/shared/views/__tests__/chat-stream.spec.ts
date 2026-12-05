@@ -1007,3 +1007,71 @@ describe('chat-stream', () => {
     expect(message.answer).toBe('综合后的最终答案')
   })
 })
+
+describe('attachment_notes 事件（2026-12-05 补）', () => {
+  /**
+   * 后端 `assistant_agent_service` 在附件被分层摘要 / 部分页识别失败 /
+   * 解析整体失败时下发 `event: attachment_notes` + `{notes: string[]}`。
+   * 此前前端**零消费** —— 用户看不到任何降级说明，正是
+   * `docs/api/conversation-attachments-api.md` 明令禁止的「静默跳过」。
+   */
+  it('writes notes into state for rendering', () => {
+    const message = createMessage()
+    const result = applyChatStreamEvent(
+      message,
+      {
+        event: 'attachment_notes',
+        data: { notes: ['文档较长，已做分层摘要', '第 3 页图片识别失败'] },
+      },
+      createState(),
+    )
+
+    expect(result.state.attachmentNotes).toEqual([
+      '文档较长，已做分层摘要',
+      '第 3 页图片识别失败',
+    ])
+  })
+
+  it('ignores empty or malformed notes', () => {
+    const message = createMessage()
+    const empty = applyChatStreamEvent(
+      message,
+      { event: 'attachment_notes', data: { notes: [] } },
+      createState(),
+    )
+    expect(empty.state.attachmentNotes).toBeUndefined()
+
+    const malformed = applyChatStreamEvent(
+      message,
+      { event: 'attachment_notes', data: { notes: 'not-an-array' } },
+      createState(),
+    )
+    expect(malformed.state.attachmentNotes).toBeUndefined()
+  })
+
+  it('appends an agent_thought so all three ends can render it', () => {
+    // 只写 state 不够：三端渲染链读的是 message.agent_thoughts。
+    // 追加一条 event=attachment_notes 的 thought，复用既有时间线渲染，
+    // 且刷新后能从历史消息恢复（后端把该事件随消息落库）。
+    const message = createMessage()
+    applyChatStreamEvent(
+      message,
+      { event: 'attachment_notes', data: { notes: ['已做分层摘要'] } },
+      createState(),
+    )
+    const thoughts = (message.agent_thoughts ?? []) as Array<{ event?: string, observation?: string }>
+    const note = thoughts.find((t) => t.event === 'attachment_notes')
+    expect(note).toBeTruthy()
+    expect(note?.observation).toContain('已做分层摘要')
+  })
+
+  it('filters blank entries', () => {
+    const message = createMessage()
+    const result = applyChatStreamEvent(
+      message,
+      { event: 'attachment_notes', data: { notes: ['  有效说明  ', '', null, '  '] } },
+      createState(),
+    )
+    expect(result.state.attachmentNotes).toEqual(['有效说明'])
+  })
+})

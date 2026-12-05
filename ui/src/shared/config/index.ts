@@ -271,4 +271,9 @@ export const QueueEvent = {
   memoryConfirmationRequired: 'memory_confirmation_required',
   memoryClarifyRequired: 'memory_clarify_required',
   scheduleSuggestion: 'schedule_suggestion',
+  // 附件处理说明（2026-12-05 补）：后端 `assistant_agent_service` 在附件被
+  // 分层摘要 / 部分页识别失败 / 解析整体失败时下发 `{notes: string[]}`。
+  // 此前前端**零消费** → 用户看不到任何降级说明，正是文档
+  // `docs/api/conversation-attachments-api.md` 明令禁止的「静默跳过」。
+  attachmentNotes: 'attachment_notes',
 }
