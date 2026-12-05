@@ -326,10 +326,15 @@ def _execute_chat_run(
             account,
             invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
             # 断点续跑的权威线程标识（2026-12-05 审计补）：由 resume 路由从
-            # `resume_token["thread_id"]` 透传过来。不传的话 service 只能靠
-            # `_is_checkpoint_by_conversation_enabled()` 重新推导，
-            # checkpoint 开关关闭时续跑会退化成新会话重跑（步骤全部重做）。
-            checkpoint_thread_id=str(payload.get("checkpoint_thread_id") or ""),
+            # `resume_token["thread_id"]` 透传过来，在 `run_assistant_agent_chat`
+            # 装配 req 时挂在 `req.checkpoint_thread_id` 上。
+            # 不传的话 service 只能靠 `_is_checkpoint_by_conversation_enabled()`
+            # 重新推导，checkpoint 开关关闭时续跑会退化成新会话重跑（步骤全部重做）。
+            # ⚠️ 本函数作用域没有 `payload`（它只接收已装配好的 req），
+            # 所以只能从 req 读——此前误写成 `payload.get(...)` 会直接 NameError。
+            checkpoint_thread_id=str(
+                getattr(req, "checkpoint_thread_id", "") or ""
+            ),
             resume=resume,
         )
 
@@ -691,6 +696,12 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
     req.file_urls.data = list(payload.get("file_urls") or [])
     req.device_id.data = payload.get("device_id")
     req.reasoning_effort.data = str(payload.get("reasoning_effort") or "")
+    # 断点续跑的权威线程标识（2026-12-05 审计补）：由 resume 路由从
+    # `resume_token["thread_id"]` 透传过来，经 `_create_chat_run` 白名单进 payload。
+    # 挂到 req 上供 `_execute_chat_run` 读（那里没有 payload 变量）。
+    # 不传的话 service 只能靠 `_is_checkpoint_by_conversation_enabled()` 重新推导，
+    # checkpoint 开关关闭时续跑会退化成新会话重跑（步骤全部重做）。
+    req.checkpoint_thread_id = str(payload.get("checkpoint_thread_id") or "")
     # 断点续跑必须沿用原会话，不能再次强制新建。
     req.new_conversation.data = bool(payload.get("new_conversation")) and not bool(payload.get("resume"))
 

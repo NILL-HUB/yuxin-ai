@@ -219,7 +219,12 @@ class _ChatService:
         self.unmarked = []
         self.closed = False
 
-    def chat(self, req, account, invoke_from="", resume=False):
+    def chat(self, req, account, invoke_from="", resume=False, **kwargs):
+        # `**kwargs` 必须留着：真实 service 的 chat() 还有 checkpoint_thread_id /
+        # pre_authorized_tools 等关键字参数（2026-12-05 P0-2 加了
+        # checkpoint_thread_id）。替身写死签名会让所有执行测试在
+        # TypeError 上失败，而不是测到真实行为。
+        self.extra_kwargs = dict(kwargs)
         def gen():
             try:
                 for frame in self.frames:
@@ -305,7 +310,7 @@ def test_execute_chat_run_timeout_watchdog_force_finishes(monkeypatch):
     )
 
     class _BlockingChatService(_ChatService):
-        def chat(self, req, account, invoke_from="", resume=False):
+        def chat(self, req, account, invoke_from="", resume=False, **kwargs):
             def gen():
                 yield 'event: agent_start\ndata:{"message_id":"m-1","conversation_id":"c-1"}\n\n'
                 deadline = _time.monotonic() + 1.5
@@ -400,9 +405,13 @@ def test_execute_chat_run_parses_resume_token_and_passes_resume_flag():
     service.resume_seen = None
 
     original_chat = service.chat
-    def _chat(req, account, invoke_from="", resume=False):
+    def _chat(req, account, invoke_from="", resume=False, **kwargs):
+        # `**kwargs` 透传：真实 chat() 还有 checkpoint_thread_id 等参数
+        # （2026-12-05 P0-2 新增）。替身写死签名会 TypeError。
         service.resume_seen = resume
-        return original_chat(req, account, invoke_from=invoke_from, resume=resume)
+        return original_chat(
+            req, account, invoke_from=invoke_from, resume=resume, **kwargs
+        )
     service.chat = _chat
 
     _execute_chat_run(

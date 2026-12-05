@@ -149,3 +149,69 @@ class TestDispatchSourceIsReadableViaStatusEndpoints:
         assert idx > 0
         window = source[idx: idx + 1200]
         assert "_ok(status)" in window
+
+
+class TestCheckpointThreadIdVariableResolves:
+    """守卫加强：不能只断言"源码里出现该字符串"，必须能真正解析到变量。
+
+    ## 教训（2026-12-05 我自己的 P0-2 修复引入的 bug）
+
+    上一轮的守卫只写 `assert "checkpoint_thread_id" in source`，于是我把
+    `service.chat(checkpoint_thread_id=str(payload.get(...)))` 加进
+    `_execute_chat_run` 时——**那个函数作用域根本没有 `payload`**——
+    测试照样绿，但运行到 `resume` 路径直接 `NameError`。
+
+    更糟的是：`_execute_chat_run` 是**所有**对话的主执行段（不只 resume），
+    所以常规对话也会炸。5 个 `test_chat_run_service` 测试当场红。
+
+    本测试用 AST 做变量作用域检查：`_execute_chat_run` 里引用 `payload`
+    即失败。
+    """
+
+    def test_execute_chat_run_does_not_reference_payload(self):
+        import ast
+
+        from internal.task import assistant_agent_tasks as mod
+
+        source = inspect.getsource(mod._execute_chat_run)
+        tree = ast.parse(
+            source.replace("def _execute_chat_run(", "def _execute_chat_run(", 1)
+        )
+        # `_execute_chat_run` 的参数名集合
+        fn = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_execute_chat_run"
+        )
+        params = {
+            arg.arg for arg in (
+                fn.args.args + fn.args.kwonlyargs
+                + ([fn.args.vararg] if fn.args.vararg else [])
+                + ([fn.args.kwarg] if fn.args.kwarg else [])
+            )
+        }
+        assert "payload" not in params, "函数签名变了，本守卫需要更新"
+
+        # 函数体内对 `payload` 的读取（Name 且非 Store）
+        offenders = [
+            node.lineno for node in ast.walk(fn)
+            if isinstance(node, ast.Name)
+            and node.id == "payload"
+            and isinstance(node.ctx, ast.Load)
+        ]
+        assert not offenders, (
+            f"_execute_chat_run 内第 {offenders} 行引用了 `payload`，"
+            "但它不在函数作用域里（签名只有 req）→ 运行时会 NameError。"
+            "应从 `req.checkpoint_thread_id` 等属性读。"
+        )
+
+    def test_checkpoint_thread_id_read_from_req(self):
+        """必须从 req 读（它在 run_assistant_agent_chat 里装配）。"""
+        from internal.task import assistant_agent_tasks as mod
+
+        source = inspect.getsource(mod)
+        assert 'getattr(req, "checkpoint_thread_id"' in source, (
+            "没有从 req 读 checkpoint_thread_id"
+        )
+        assert 'req.checkpoint_thread_id = str(payload.get("checkpoint_thread_id")' in source, (
+            "req 装配时没有把 payload 里的 checkpoint_thread_id 挂上去"
+        )
