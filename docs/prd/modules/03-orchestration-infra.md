@@ -852,6 +852,31 @@ schema 未声明这四个字段，导致即便后端产出也会被 marshmallow 
 注入指挥官上下文；`routing/conductor.yaml` 明确“时效查询禁止 direct_answer”。
 回归用例：`test_freshness_policy.py`（矩阵）、`test_conductor_service.py`、`test_orchestrator_service.py`。
 
+#### 13.6.3 两处语义误用（2026-12-05 修）
+
+`classify_freshness()` 的消费链此前只到**路由层**就断了，工具挂载层与记忆层各自把
+「是否需要实时信息」当成了别的东西。两处修正：
+
+| 误用 | 现象（实测） | 修正 |
+|---|---|---|
+| 工具选择复用 `recall_gate.rule_need().skip` | 「搜一下最新 AI 新闻」被判 `need=none, reason='纯外部事实，无需个人记忆'` → **整轮工具选择被跳过** → TOP3 全是 current_time/ledger/read_document，`web_search` 没进候选 | 新增 `recall_gate.is_pure_social()` 作为「是否需要**任何工具**」的唯一权威（剥掉问候/确认外壳后是否还剩内容）；orchestrator 改用它，**不再靠 reason 字符串判断**（reason 文案一改就失效） |
+| 工具挂载层不消费 `classify_freshness()` | 见 [01-agent-tool-pool.md §9A.8](01-agent-tool-pool.md)：时效查询不挂检索工具 | `ToolSelectorService` 在唯一收口 `_finalize_selection()` 里消费该权威，确定性前置 `web_search` |
+
+`is_trivial` / `is_pure_social` 的分工（同为规则快路径，语义不同，**不可互换**）：
+
+| 函数 | 回答的问题 | 纯外部事实（新闻/天气） | 使用方 |
+|---|---|---|---|
+| `rule_need()` / `is_trivial()` | 需不需要**个人记忆** | `none`（skip） | 记忆召回门 |
+| `is_pure_social()` | 需不需要**任何工具** | **不 skip**（需要 web_search） | 工具选择（`OrchestratorService.build_tool_subset`） |
+
+`FreshnessDecision` 同日新增 `opted_out_search` 字段：把「用户**明确拒绝联网**」与
+「只是不需要实时信息」区分开——此前关键词通道会把「不用**搜索**」里的「搜索」当命中，
+硬挂 `web_search`，与用户指令正好相反；现在工具选择层会主动摘除。
+
+回归：`test_recall_gate.py`（`is_pure_social` 12 条）、`test_orchestrator_service.py`
+（外部事实必须继续走工具选择 4 条）、`test_tool_selector_service.py::TestFreshnessQueryMountsRetrievalTool`
+（10 条）、`test_freshness_policy.py`（`opted_out_search` 8 条）。
+
 ## 14. ResultSynthesizer 设计
 
 ### 14.1 输入

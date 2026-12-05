@@ -757,6 +757,44 @@ Agent 池第一阶段复用现有 App：
 
 ---
 
+### 9A.8 时效性查询的检索工具确定性挂载（2026-12-05，修断链）
+
+**断的是什么**：`internal/core/agent/freshness_policy.classify_freshness()` 早就是「这条查询是否
+需要实时信息」的**单一权威**（见 [03-orchestration-infra.md §13.6.2](03-orchestration-infra.md)），
+路由层（Conductor `_live_info_plan`）已用它强制 `required_capabilities=["web_search"]`。
+但**工具挂载层完全没消费它**——路由层说「必须联网」，工具层只按 `task_keywords` 碰运气：
+
+| 查询 | 修复前实际挂载 | 原因 |
+|---|---|---|
+| 看看今天的热搜 | 无检索工具（只剩 current_time/ledger/read_document） | `web_search.yaml` 关键词有「新闻」没「热搜」；LLM 语义通道返回 `[]` |
+| 今天上海天气怎么样 | `web_extract` + `browser_action` | 二者只能打开**已知 URL**，不能搜索 → Agent 无从下手 |
+| 搜一下最新 AI 新闻 | `fetch` | 同上 |
+
+结果 Agent 要么用训练知识冒充实时信息，要么绕远路。
+
+**修复**：`ToolSelectorService._ensure_retrieval_tool()`，在**唯一收口**
+`_finalize_selection()`（原 4 条返回分支统一收敛于此）里消费该权威：
+
+| 判定 | 行为 |
+|---|---|
+| `requires_live_info=True` | 把 `_RETRIEVAL_TOOL_NAMES`（当前 `{web_search}`，与 Conductor 的 `required_capabilities` 对齐）**确定性前置**到 selected 首位；已在列表里则只提位、保留原 reason（便于观测来源） |
+| `opted_out_search=True`（用户说「不用搜索/凭你的知识回答」） | **主动摘除**检索工具。此前关键词通道把「不用**搜索**」里的「搜索」当命中，与用户指令正好相反 |
+| 其他 | 原样返回，不干预 |
+
+候选池里没有检索工具（租户未配置搜索供应商）时**安静降级**，不抛错。
+判定权威仍是 `classify_freshness`——本模块**不新写关键词表**，`_RETRIEVAL_TOOL_NAMES` 只回答
+「该能力由哪个工具提供」。
+
+**配套的语义拆分**（同日）：`recall_gate.is_pure_social()` 与 `rule_need()` 分开——
+前者判「是否需要**任何工具**」（工具选择用），后者判「是否需要**个人记忆**」（记忆召回用）。
+此前工具选择复用 `rule_need().skip`，「纯外部事实」也被跳过 → 整轮工具选择没发生
+（详见 [03-orchestration-infra.md §13.6.3](03-orchestration-infra.md)）。
+
+回归：`test_tool_selector_service.py::TestFreshnessQueryMountsRetrievalTool`（10 条）、
+`test_freshness_policy.py`（`opted_out_search` 8 条）、`test_recall_gate.py`（`is_pure_social` 12 条）。
+
+---
+
 ## 9B. 工具结果压缩（防上下文被大结果撑爆，2026-10-14 收编 admin）
 
 工具返回的长内容（网页 JSON、MCP 大结果、沙箱日志）此前**没有任何生效的通用防护**：`context_compression` 层已实现但默认关闭，原兜底 `ToolInvokerService._truncate_tool_output`（12000 字符）随零调用方的孤儿服务一并清理。本次让压缩层真正生效：
