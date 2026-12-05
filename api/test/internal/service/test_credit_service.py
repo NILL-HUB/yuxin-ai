@@ -109,13 +109,15 @@ def _consume_stubs(credit_account, membership):
 
 
 class TestCreditService:
-    def test_compute_units_should_round_up_per_1000_tokens(self):
-        assert CreditService.compute_units_from_tokens(0) == 0
-        assert CreditService.compute_units_from_tokens(1) == 1
-        assert CreditService.compute_units_from_tokens(999) == 1
-        assert CreditService.compute_units_from_tokens(1000) == 1
-        assert CreditService.compute_units_from_tokens(1001) == 2
-        assert CreditService.compute_units_from_tokens(2500) == 3
+    def test_old_hardcoded_token_formula_is_gone(self):
+        """旧公式已删除，防止有人再加回来误当现行口径（2026-12-05 清理）。
+
+        现行换算只看 `billing_config.code='credits_per_1k_tokens'`（运营可调）；
+        历史上那个「1000 token = 1 算力」的硬编码公式零生产调用方，
+        留着会让后来者误判汇率来源。
+        """
+        assert not hasattr(CreditService, "compute_units_from_tokens")
+        assert not hasattr(CreditService, "TOKENS_PER_COMPUTE_UNIT")
 
     def test_consume_should_refresh_quota_when_cycle_due(self):
         account_id = uuid4()

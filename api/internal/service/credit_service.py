@@ -11,7 +11,17 @@ from internal.service.membership_resolver import resolve_current_membership
 
 
 class CreditService:
-    TOKENS_PER_COMPUTE_UNIT = 1000
+    """算力账本与消费。
+
+    ⚠️ 换算口径：token → 算力**只看** `billing_config.code='credits_per_1k_tokens'`
+    （见 `_credits_per_1k_tokens`），不再有硬编码的 `TOKENS_PER_COMPUTE_UNIT`。
+
+    历史说明（2026-12-05 清理）：此前有一个
+    `compute_units_from_tokens(token_count)` 类方法与 `TOKENS_PER_COMPUTE_UNIT=1000`
+    常量，是「1000 token = 1 算力」的旧公式；实际计费早已改走 billing_config
+    （运营可调），该方法零生产调用方。留着会让后来者误以为是现行汇率口径，
+    故删除（守卫：本模块不应再出现 TOKENS_PER_COMPUTE_UNIT）。
+    """
 
     def __init__(self, session=None, pricing_engine=None):
         self.session = session or db.session
@@ -20,13 +30,6 @@ class CreditService:
     @staticmethod
     def _now() -> datetime:
         return datetime.now(UTC).replace(tzinfo=None)
-
-    @classmethod
-    def compute_units_from_tokens(cls, token_count: int) -> int:
-        token_count = int(token_count or 0)
-        if token_count <= 0:
-            return 0
-        return math.ceil(token_count / cls.TOKENS_PER_COMPUTE_UNIT)
 
     def _credits_per_1k_tokens(self) -> int:
         """统一汇率：billing_config.code='credits_per_1k_tokens'（每 1k token 消耗的算力值）。

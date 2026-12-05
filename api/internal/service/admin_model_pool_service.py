@@ -441,9 +441,15 @@ class AdminModelPoolService:
 
     @staticmethod
     def _default_billing_unit(model_type: str) -> str:
+        """按模型类型推断默认计量单位（与实际计价口径一致）。
+
+        视频生成**按秒**计价（Seedance 3.02 元/秒），不是「元/条」——此前默认
+        `video` 会让不填单位的模型显示「元/条」而实际按秒扣，单位与口径不符。
+        前端 `ModelsView.DEFAULT_BILLING_UNIT_BY_TYPE` 与此处保持同源。
+        """
         return {
             "image_generation": "image",
-            "video_generation": "video",
+            "video_generation": "second",
             "tts": "second",
             "asr": "second",
             "ocr": "image",
@@ -950,11 +956,6 @@ class AdminModelPoolService:
             raise ConflictException(f"仍有 {ref_count} 个模型引用该档位，请先迁移后再删除")
         self.session.delete(policy)
         self.session.commit()
-
-    def get_tier_name_map(self) -> dict[str, str]:
-        """返回 {tier_code: tier_name} 映射，用于前端下拉选择和显示。"""
-        policies = self.session.query(ModelTierPolicy).all()
-        return {p.tier_code: p.tier_name for p in policies}
 
     def _get_model_or_raise(self, model_id: UUID) -> ModelPoolConfig:
         model = self.session.query(ModelPoolConfig).filter(ModelPoolConfig.id == model_id).one_or_none()
