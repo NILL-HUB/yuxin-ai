@@ -897,15 +897,31 @@ class ConductorService:
         direct_answer，模型只能凭训练知识回答，必然产生过时信息。
         """
         pools = resolve_valid_agent_pools()
-        pool = "research" if "research" in pools else "general"
-        if pool not in pools and pools:
-            pool = sorted(pools)[0]
         effort = "low" if category in {
             "news", "time", "fresh_domain", "search", "english_fresh",
         } else "medium"
-        complexity = "moderate" if category in {
-            "current_event", "search_domain",
-        } else "simple"
+        # 工具名额（2026-12-05）：搜索类查询要从「主 Agent + 检索工具」升级为
+        # 「主 Agent + 搜索三件套」，`simple` 只给 3 个名额（cost_policy 的
+        # max_tool_count），刚好够 web_search + web_extract + browser_action 但
+        # **没有余量**容纳其他必要工具（如 current_time 判断"今天"到底哪天）。
+        # 实测「今天上海天气怎么样」在 simple 下 selected=3 个，其中 2 个是
+        # web_extract/browser_action，current_time 被挤掉——而回答"今天"必须有它。
+        #
+        # `time` 保持 simple：问时间的查询不需要检索三件套，提档纯属浪费成本。
+        _SEARCH_LIKE = {"news", "search", "fresh_domain", "english_fresh",
+                        "current_event", "search_domain"}
+        complexity = "moderate" if category in _SEARCH_LIKE else "simple"
+        # 池分配（2026-12-05）：只有**真正需要检索**的类别才派给 research 垂类；
+        # 纯时间查询（`time`）留在 general。
+        #
+        # 为什么：`research` 池的执行者是「小钰搜索」（专职检索员，
+        # 提示词是拆解/交叉验证/来源标注那套），让它回答「现在几点」是错配——
+        # 它会去检索而不是直接用 current_time 答，既慢又浪费搜索额度。
+        # 搜索池缺失时仍回落 general（fail-open，不阻断）。
+        needs_retrieval = category in _SEARCH_LIKE
+        pool = "research" if needs_retrieval and "research" in pools else "general"
+        if pool not in pools and pools:
+            pool = sorted(pools)[0]
         return ConductorPlan(
             execution_mode=ConductorMode.SINGLE_AGENT.value,
             intent="实时信息查询",

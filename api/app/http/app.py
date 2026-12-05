@@ -127,6 +127,30 @@ def run_startup_sync_initialization() -> None:
         except Exception:
             logging.exception("启动时补齐分身能力包失败")
 
+    # 启动时补齐必需的 Agent 池定义（只补缺失，不覆盖管理员编辑）
+    # 2026-12-05：DB 的 agent 池曾被重写为 tenant/general/code/translation/knowledge，
+    # 丢掉了代码里仍在引用的 `research`（strong_reasoning 的 primary_pool +
+    # _live_info_plan 的搜索池），导致搜索请求永久回落 general。
+    if os.getenv("MODE", "api") != "celery":
+        try:
+            from internal.service.sub_pool_seed_service import ensure_required_agent_pools
+
+            inserted = ensure_required_agent_pools()
+            if inserted > 0:
+                logging.info("启动时补齐 Agent 池定义 %d 条", inserted)
+        except Exception:
+            logging.exception("启动时补齐 Agent 池定义失败")
+
+    # 启动时补齐搜索垂类 Agent（research 池的执行者；缺失则搜索退回 general）
+    if os.getenv("MODE", "api") != "celery":
+        try:
+            from internal.service.search_agent_seed_service import ensure_search_agent
+
+            if ensure_search_agent():
+                logging.info("启动时已创建搜索垂类 Agent")
+        except Exception:
+            logging.exception("启动时创建搜索垂类 Agent 失败")
+
     # 启动时补齐并同步编排 Feature Flag 默认元数据
     if os.getenv("MODE", "api") != "celery":
         try:

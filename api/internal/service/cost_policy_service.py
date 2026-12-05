@@ -19,6 +19,26 @@ class CostPolicyService:
         balance_credits: float,
         reasoning_effort: str = "medium",
     ) -> dict:
+        """按复杂度/预算产出成本策略。
+
+        ## 复杂度词表（2026-12-05 修名称不匹配）
+
+        `ConductorPlan.complexity` 的取值域是 **`simple | moderate | complex`**
+        （见 `conductor_entity.py` 与 `conductor_service.ConductorPlanModel` 的
+        Field 描述），但本方法此前只判断 `"complex"` 与 **`"medium"`**：
+
+        ```python
+        if task_complexity == "complex":  ... max_tool_count=10
+        if task_complexity == "medium":   ... max_tool_count=6
+        return {... max_tool_count=3}     # 所有非上面两个值
+        ```
+
+        **`moderate` 落进了兜底分支** → 拿到 `simple` 的 3 个工具名额。
+        任何判为 `moderate` 的计划实际都按 `simple` 执行，成本策略形同虚设。
+
+        `"medium"` 作为历史写法保留（`home_service` 等调用方用过），
+        两种写法映射到同一档。
+        """
         effort = normalize_reasoning_effort(reasoning_effort, default="medium")
         if balance_credits < self.minimum_balance_credits:
             return {
@@ -47,7 +67,7 @@ class CostPolicyService:
                 "reasoning_effort": effort if effort in {"high", "max"} else "high",
                 "reason": "complex_task_full_reasoning",
             }
-        if task_complexity == "medium":
+        if task_complexity in {"moderate", "medium"}:
             return {
                 "allowed": True,
                 "model_tier": "2",
