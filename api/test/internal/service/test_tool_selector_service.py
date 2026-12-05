@@ -989,7 +989,10 @@ def test_selector_flow_narrows_before_llm(monkeypatch):
     service = ToolSelectorService(language_model_service=llm_service)
     narrowed_calls: list[int] = []
 
-    def _spy(query, candidates):
+    def _spy(query, candidates, **kwargs):
+        # `**kwargs` 必须留着：缩窄接口新增了 required_capabilities / top_k
+        # （2026-12-05 结构修复），签名写死会让这个**接线验证**测试失效——
+        # 它验的是「缩窄有没有被调用」，不是「缩窄的签名是什么」。
         narrowed_calls.append(len(candidates))
         return candidates
 

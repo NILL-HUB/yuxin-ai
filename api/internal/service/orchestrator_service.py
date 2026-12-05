@@ -168,6 +168,13 @@ class OrchestratorService:
                         ctx.account_id,
                         query=ctx.query,
                         max_tools=(decision.cost_policy or {}).get("max_tool_count"),
+                        # 契约贯通（2026-12-05）：指挥官在
+                        # `agent_subset["selected_agents"][0]` 里明确声明了
+                        # 「这个任务需要什么能力、属于哪个 Agent 池」，
+                        # 但此前 build_tool_subset 不接收 → 契约断在这里，
+                        # 工具层只能靠关键词/向量碰运气。
+                        required_capabilities=self._resolve_required_capabilities(decision),
+                        agent_pool=self._resolve_primary_agent_pool(decision),
                     )
 
                 decision.routing_log_id = str(routing_log_id) if routing_log_id else None
@@ -534,6 +541,9 @@ class OrchestratorService:
         account_id=None,
         query: str = "",
         max_tools: int | None = None,
+        *,
+        required_capabilities: list[str] | None = None,
+        agent_pool: str | None = None,
     ) -> dict:
         """构建工具子集（方案A：关键词快通道 + LLM 兜底）。
 
@@ -547,6 +557,18 @@ class OrchestratorService:
         Args:
             max_tools: 工具数量上限，来自 cost_policy.max_tool_count（随复杂度档位
                 变化）；为 None / 非正数时回退 _DEFAULT_MAX_TOOLS。
+            required_capabilities: 指挥官声明的**必备能力**（如时效查询的
+                `["web_search"]`）。命中的候选免于向量缩窄并保证进入 selected。
+                **2026-12-05 新增**：此前 Conductor 写死
+                `required_capabilities=["web_search"]` 却没有任何消费方——
+                契约在路由层与装配层之间断了（详见
+                `docs/superpowers/plans/2026-12-05-tool-pool-structural-fix.md`）。
+            agent_pool: 发起请求的 Agent 池名（general/code/translation/...）。
+                透传给候选收集层，使 `ToolPolicyFilter` 的
+                `agent_pool_not_allowed` 规则真正生效（此前 `build(account_id)`
+                不传该参数，规则是一段永不执行的代码）。
+                **注意**：当前全部候选的 `allowed_agent_pools` 为空（不限制），
+                所以本参数暂时不改变行为——它是为将来填写池归属铺路。
         """
         if not self._flag_enabled("ENABLE_TOOL_POOL_RETRIEVAL", default=True):
             return self._empty_tool_subset("feature_flag_disabled")
@@ -560,7 +582,9 @@ class OrchestratorService:
         candidates = []
         if account_id is not None:
             try:
-                collected = self.tool_subset_builder.build(account_id)
+                collected = self.tool_subset_builder.build(
+                    account_id, agent_pool=agent_pool
+                )
                 candidates = collected.get("candidates", []) if isinstance(collected, dict) else []
             except Exception as exc:
                 # ⚠️ 必须 rollback：SQLAlchemy 里任何 DB 错误（statement timeout /
@@ -651,6 +675,7 @@ class OrchestratorService:
             try:
                 ranked = self.tool_selector_service.select_tools_with_ranking(
                     query, candidates=candidates, max_tools=effective_max,
+                    required_capabilities=required_capabilities,
                 )
                 selected = ranked.get("selected") or []
                 near_miss = ranked.get("near_miss") or []
@@ -672,6 +697,63 @@ class OrchestratorService:
             candidates, max_tool_count=effective_max
         )
         return self._attach_tool_awareness(subset, candidates, near_miss)
+
+    @staticmethod
+    def _resolve_required_capabilities(decision) -> list[str] | None:
+        """从决策里提取指挥官声明的必备能力（多个 Agent 取并集）。
+
+        ## 为什么从 `agent_subset` 取而不是给 RoutingDecision 加字段
+
+        `ConductorService` 已经把 `required_capabilities` 填进
+        `RoutingDecision.agent_subset["selected_agents"][i]`
+        （`orchestrator_service.py` 的 `_simple_fallback_decision` 与
+        `conductor_service` 的 plan 转换都写了这个字段）。再往
+        `RoutingDecision` 上加一个平级字段，等于同一事实存两份，
+        后续必然分叉（本仓库「禁止新建平行机制」）。
+
+        ## 失败语义
+
+        任何异常/字段缺失都返回 None（不阻断工具选择）——必备能力是**增强**，
+        不是前置条件；`classify_freshness` 兜底仍在。
+        """
+        try:
+            subset = getattr(decision, "agent_subset", None)
+            if not isinstance(subset, dict):
+                return None
+            agents = subset.get("selected_agents") or []
+            merged: list[str] = []
+            for agent in agents:
+                if not isinstance(agent, dict):
+                    continue
+                for cap in agent.get("required_capabilities") or []:
+                    text = str(cap).strip()
+                    if text and text not in merged:
+                        merged.append(text)
+            return merged or None
+        except Exception:
+            logger.debug("提取 required_capabilities 失败（忽略）", exc_info=True)
+            return None
+
+    @staticmethod
+    def _resolve_primary_agent_pool(decision) -> str | None:
+        """从决策里提取主 Agent 池名（用于候选池过滤）。
+
+        取 `selected_agents[0].agent_pool`（单 Agent 链路就是唯一那个；
+        多 Agent 各子任务在 `_resolve_tool_resolver` 里按自己的描述自检索，
+        不走这条）。缺失时返回 None（= 不过滤，fail-open）。
+        """
+        try:
+            subset = getattr(decision, "agent_subset", None)
+            if not isinstance(subset, dict):
+                return None
+            agents = subset.get("selected_agents") or []
+            if not agents or not isinstance(agents[0], dict):
+                return None
+            pool = str(agents[0].get("agent_pool") or "").strip()
+            return pool or None
+        except Exception:
+            logger.debug("提取 agent_pool 失败（忽略）", exc_info=True)
+            return None
 
     def _attach_tool_awareness(
         self,
@@ -765,49 +847,82 @@ class OrchestratorService:
         选中的工具（关键词或 LLM 命中）排在前面，其余按默认排序补充。
         使用 (source_type, provider_id, tool_name) 三元组 key 匹配，
         适配全 source_type（builtin/mcp/skill/workflow/api_tool）。
+
+        ## 顺序口径（2026-12-05 修）
+
+        此前 `matched_tools` 是**按候选池顺序**收集的（遍历 `all_tools` 命中就 append），
+        于是选择器辛苦排好的顺序（必备能力钉最前、检索工具前置）在合并层被抹平。
+        实测：「看看今天的热搜」选择器给出 `[web_search, current_time, ...]`，
+        合并后变成 `[current_time, web_search, ...]`——search 掉到第 2 位。
+
+        现在按 **`selected` 的顺序**输出（`order` 映射），因为：
+        - 选择器的顺序是有语义的（必备能力 > 语义命中 > 兜底）；
+        - `ToolRanker` 的默认排序是「无查询感知」的成本/延迟启发式，
+          不该覆盖查询感知的决策。
         """
         ranked = self.tool_subset_builder.build_ranked_subset(candidates)
         all_tools = ranked.get("selected_tools", []) + ranked.get("backup_tools", [])
 
-        # 构建选中工具的三元组 key 查找表
-        selected_keys: set[tuple[str, str, str]] = set()
-        for sel in selected:
-            selected_keys.add((
-                str(sel.get("source_type", "")),
-                str(sel.get("provider_id", "")),
-                str(sel.get("tool_name", "")),
-            ))
-
-        # 分离选中的工具和其他工具
-        matched_tools = []
-        other_tools = []
+        # 三元组 key → 候选（同一工具可能在不同来源下出现，key 必须含 source_type）
+        by_key: dict[tuple[str, str, str], dict] = {}
         for tool in all_tools:
             if not isinstance(tool, dict):
                 continue
-            key = (
+            by_key[(
                 str(tool.get("source_type", "")),
                 str(tool.get("provider_id", "")),
                 str(tool.get("name", "")),
+            )] = tool
+
+        # 按 selected 的顺序输出（这是选择器的语义顺序）
+        top_selected: list[dict] = []
+        used_keys: set[tuple[str, str, str]] = set()
+        for sel in selected:
+            key = (
+                str(sel.get("source_type", "")),
+                str(sel.get("provider_id", "")),
+                str(sel.get("tool_name", "")),
             )
-            if key in selected_keys:
-                matched_tools.append(tool)
-            else:
-                other_tools.append(tool)
+            tool = by_key.get(key)
+            if tool is None or key in used_keys:
+                continue
+            used_keys.add(key)
+            top_selected.append(tool)
+            if len(top_selected) >= max_tools:
+                break
 
-        # 选中的工具排在前面
-        top_selected = matched_tools[:max_tools]
-        # 用其他工具补充到 max_tools
+        # 用其他工具补充到 max_tools（按默认排序：无查询信号时的合理启发式）
         if len(top_selected) < max_tools:
-            top_selected.extend(other_tools[:max_tools - len(top_selected)])
+            for tool in all_tools:
+                if len(top_selected) >= max_tools:
+                    break
+                if not isinstance(tool, dict):
+                    continue
+                key = (
+                    str(tool.get("source_type", "")),
+                    str(tool.get("provider_id", "")),
+                    str(tool.get("name", "")),
+                )
+                if key in used_keys:
+                    continue
+                used_keys.add(key)
+                top_selected.append(tool)
 
-        backup = all_tools[max_tools:] if len(all_tools) > max_tools else []
+        backup = [
+            tool for tool in all_tools
+            if isinstance(tool, dict) and (
+                str(tool.get("source_type", "")),
+                str(tool.get("provider_id", "")),
+                str(tool.get("name", "")),
+            ) not in used_keys
+        ]
 
         return {
             "selected_tools": top_selected,
             "backup_tools": backup,
             "filtered_out_tools": ranked.get("filtered_out_tools", []),
             "selection_reason": "keyword_fast_path_then_llm_then_ranked",
-            "matched_count": len(matched_tools),
+            "matched_count": len(used_keys),
         }
 
     @staticmethod

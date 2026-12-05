@@ -18,6 +18,7 @@
 import json
 import logging
 import math
+import re
 from typing import Any
 
 from injector import inject
@@ -42,6 +43,36 @@ _DEFAULT_VECTOR_TOP_K = 80
 #: 只回答「谁提供这个能力」，不参与「是否需要实时信息」的判定——那个判定
 #: 的唯一权威是 `internal/core/agent/freshness_policy.classify_freshness()`。
 _RETRIEVAL_TOOL_NAMES = frozenset({"web_search"})
+
+#: 向量缩窄的**来源配额**（2026-12-05 修「web_search 被第三方工具挤出」）。
+#:
+#: ## 为什么必须按来源分（实测数据）
+#:
+#: 全局取前 K 时，数量多、描述泛化的第三方工具会占满名额：
+#:
+#: | 查询 | top80 里 mcp | skill | builtin |
+#: |---|---|---|---|
+#: | 看看今天的热搜 | 36 | 28 | **16** |
+#: | 今天上海天气怎么样 | 28 | 29 | **23** |
+#:
+#: builtin（80 个）只拿到 16~23 个位子，而 `web_search` 在 builtin 内部排
+#: 第 19/42 → 第二个查询直接被砍，搜索能力从候选里消失。
+#:
+#: ## 配额口径
+#:
+#: 比例 × top_k 算名额，**每个来源至少 1 个**；未用满的配额按剩余候选的
+#: 相似度回流（避免小来源把名额浪费掉）。
+#:
+#: 说明：这些比例是「保证各来源都有发言权」的下限保护，不是精度裁剪线——
+#: 真正的精度由向量相似度 + LLM 语义判断决定。
+_SOURCE_QUOTA_RATIO: dict[str, float] = {
+    "builtin": 0.40,   # 系统内置：搜索/文件/OS/视频等核心能力
+    "skill": 0.30,     # 技能：用户/平台的作业手册
+    "mcp": 0.25,       # MCP 第三方工具
+    "knowledge": 0.05,  # 知识库检索（通常只有个位数候选）
+}
+#: 未在表里声明的来源（api_tool / workflow / 未来新增）的兜底比例
+_SOURCE_QUOTA_DEFAULT_RATIO = 0.15
 
 
 def _get_vector_recall_settings() -> tuple[bool, int]:
@@ -123,12 +154,19 @@ class ToolSelectorService:
         candidates: list[dict[str, object]] | None = None,
         max_tools: int = 5,
         near_miss_limit: int = 6,
+        required_capabilities: list[str] | None = None,
     ) -> dict[str, list[dict[str, str]]]:
         """选择工具，并额外返回「近失候选」（语义排名紧随其后但未挂载的工具）。
 
         为什么要披露近失候选：只挂载 top-N 时，Agent 看不到"平台还有什么"，
         缺能力时不会申请，而是用通用工具（沙箱/终端）绕远路。近失候选以一行一条
         附在系统提示词里（约百 token），让预算从"硬天花板"变成"软提示"。
+
+        Args:
+            required_capabilities: 指挥官声明的**必备能力**（如时效查询的
+                `["web_search"]`）。命中的候选**免于向量缩窄**并保证进入
+                selected——这是「指挥官定契约、工具层执行契约」的落地口
+                （2026-12-05 修：此前该参数在 `build_tool_subset` 签名处就断了）。
 
         Returns:
             {"selected": [...挂载用...], "near_miss": [...仅披露...]}
@@ -187,6 +225,7 @@ class ToolSelectorService:
                 return self._finalize_selection(
                     ordered, max_tools, near_miss_limit,
                     query=normalized_query, all_candidates=all_candidates,
+                    required_capabilities=required_capabilities,
                 )
 
             logger.info(
@@ -197,11 +236,13 @@ class ToolSelectorService:
                 normalized_query, all_candidates,
                 max_tools=max_tools + max(0, near_miss_limit),
                 exclude_keys={self._candidate_key(h) for h in keyword_hits},
+                required_capabilities=required_capabilities,
             )
             merged = list(strong_hits) + list(llm_selected) + list(weak_hits)
             return self._finalize_selection(
                 self._prioritize_native_tools(merged), max_tools, near_miss_limit,
                 query=normalized_query, all_candidates=all_candidates,
+                required_capabilities=required_capabilities,
             )
 
         if weak_hits:
@@ -213,11 +254,13 @@ class ToolSelectorService:
                 normalized_query, all_candidates,
                 max_tools=max_tools + max(0, near_miss_limit),
                 exclude_keys={self._candidate_key(h) for h in keyword_hits},
+                required_capabilities=required_capabilities,
             )
             merged = list(llm_selected) + list(weak_hits)
             return self._finalize_selection(
                 self._prioritize_native_tools(merged), max_tools, near_miss_limit,
                 query=normalized_query, all_candidates=all_candidates,
+                required_capabilities=required_capabilities,
             )
 
         # 3. 关键词完全未命中，走 LLM 语义兜底（覆盖全 source_type）
@@ -228,10 +271,12 @@ class ToolSelectorService:
         selected = self._select_with_llm(
             normalized_query, all_candidates,
             max_tools=max_tools + max(0, near_miss_limit),
+            required_capabilities=required_capabilities,
         )
         return self._finalize_selection(
             self._prioritize_native_tools(selected), max_tools, near_miss_limit,
             query=normalized_query, all_candidates=all_candidates,
+            required_capabilities=required_capabilities,
         )
 
     def _finalize_selection(
@@ -242,14 +287,16 @@ class ToolSelectorService:
         *,
         query: str,
         all_candidates: list[dict[str, object]],
+        required_capabilities: list[str] | None = None,
     ) -> dict[str, list[dict[str, str]]]:
-        """最终切分（单一收口）：时效性检索工具确定性前置 + 挂载/近失分段。
+        """最终切分（单一收口）：必备能力工具前置 + 挂载/近失分段。
 
         为什么收口在最后而不是塞进上面 4 条返回分支：分支内各加一次判断就是
         4 份重复逻辑，后续改口径必然漏一处（本仓库历史高发）。
         """
         hits = self._ensure_retrieval_tool(
-            hits, query=query, all_candidates=all_candidates
+            hits, query=query, all_candidates=all_candidates,
+            required_capabilities=required_capabilities,
         )
         return self._split_selection(hits, max_tools, near_miss_limit)
 
@@ -259,8 +306,20 @@ class ToolSelectorService:
         *,
         query: str,
         all_candidates: list[dict[str, object]],
+        required_capabilities: list[str] | None = None,
     ) -> list[dict[str, str]]:
-        """时效性查询必须挂载检索工具并排在最前（2026-12-05 断链修复）。
+        """必备能力工具 / 时效检索工具必须挂载并排在最前（2026-12-05）。
+
+        ## 两条判定来源（优先级从高到低）
+
+        1. **指挥官声明的 `required_capabilities`**（契约优先）：这是路由层的
+           明确意图，工具层必须执行。例如时效查询的 `["web_search"]`。
+        2. **`classify_freshness(query)`**（隐含意图）：用户没被路由层识别为
+           时效查询、但句子本身明显要实时信息时，仍兜底前置检索工具。
+
+        两者都收敛到本方法，输出同一个结果形状（`match_type` 区分来源）。
+        契约路径命中时记为 `match_type="required_capability"`，
+        兜底路径记为 `"freshness"`，便于观测「正常通道 vs 安全网」的占比。
 
         ## 断的是什么
 
@@ -292,12 +351,12 @@ class ToolSelectorService:
             decision = classify_freshness(query)
         except Exception:
             logger.debug("时效性判定失败，跳过检索工具前置", exc_info=True)
-            return hits
+            decision = None
 
-        if decision.opted_out_search:
-            # 用户明确说「不用搜索/凭你的知识回答」：主动**摘掉**检索工具。
-            # 关键词通道会把「不用搜索」里的「搜索」当命中（实测），
-            # 与用户指令正好相反，必须在这里纠正。
+        # ⚠️ 用户明确拒绝联网时**无条件**摘除（优先于必备能力）：
+        # 这是用户指令，高过任何路由层契约。关键词通道会把「不用搜索」里的
+        # 「搜索」当命中（实测），与用户意图正好相反，必须在这里纠正。
+        if decision is not None and decision.opted_out_search:
             kept = [
                 h for h in hits
                 if str(h.get("tool_name") or "") not in _RETRIEVAL_TOOL_NAMES
@@ -308,7 +367,16 @@ class ToolSelectorService:
                 )
             return kept
 
-        if not decision.requires_live_info:
+        # ── 路径 1：指挥官声明的必备能力（契约优先）───────────────────
+        if required_capabilities:
+            pinned = self._pin_required_capabilities(
+                hits, all_candidates, required_capabilities
+            )
+            if pinned is not None:
+                return pinned
+
+        # ── 路径 2：时效性兜底（隐含意图）─────────────────────────────
+        if decision is None or not decision.requires_live_info:
             return hits
 
         # 已在选中/近失列表里 → 只把它拎到最前（保留原 reason，便于观测来源）
@@ -346,6 +414,74 @@ class ToolSelectorService:
             "时效性查询但候选池无检索工具，按原选择继续 query=%s", str(query or "")[:50]
         )
         return hits
+
+    def _pin_required_capabilities(
+        self,
+        hits: list[dict[str, str]],
+        all_candidates: list[dict[str, object]],
+        required_capabilities: list[str],
+    ) -> list[dict[str, str]] | None:
+        """把**指挥官声明的必备能力**对应工具钉在最前（契约执行）。
+
+        ## 为什么需要（断链修复 2026-12-05）
+
+        `ConductorService._live_info_plan()` 写死
+        `required_capabilities=["web_search"]`，该值进入
+        `RoutingDecision.agent_subset["selected_agents"][0]`，但
+        `build_tool_subset()` 签名不接收它——**契约在路由层与装配层之间断了**。
+        工具层于是只能靠关键词/向量碰运气，或者靠 `classify_freshness` 兜底。
+
+        现在契约接上了：命中必备能力的工具**无条件**进入 selected 且排最前。
+
+        ## 返回值语义
+
+        - `None`：必备能力在候选池里**一个都没有**（如租户未配搜索供应商）→
+          调用方继续走时效性兜底，给用户一个可用的替代路径（如 `browser_action`）
+        - `list`：已处理完毕，直接作为最终顺序返回
+
+        ## 为什么钉最前而不是"补到末尾"
+
+        名额有限（simple 档 `max_tool_count=3`）时排在后面会被近失切掉；
+        而指挥官说「必须有它」时，它就是**主工具**，不该给别的工具让位。
+        """
+        matched = self._match_required_capabilities(all_candidates, required_capabilities)
+        if not matched:
+            return None
+
+        matched_names = {
+            str(c.get("tool_name") or c.get("name") or "") for c in matched
+        } - {""}
+        if not matched_names:
+            return None
+
+        # 已在 hits 里的（关键词/LLM 已选中）→ 提位并保留其原始 reason
+        pinned = [h for h in hits if str(h.get("tool_name") or "") in matched_names]
+        others = [h for h in hits if str(h.get("tool_name") or "") not in matched_names]
+
+        # hits 里没有但候选池里有的必备工具 → 从候选池补进（不管关键词/LLM 看法）
+        present = {str(h.get("tool_name") or "") for h in pinned}
+        for cand in matched:
+            name = str(cand.get("tool_name") or cand.get("name") or "")
+            if not name or name in present:
+                continue
+            pinned.append({
+                "source_type": str(cand.get("source_type", "")),
+                "provider_id": str(cand.get("provider_id", "")),
+                "tool_name": name,
+                "reason": (
+                    "required_capability:"
+                    + ",".join(str(c) for c in required_capabilities)
+                ),
+                "match_type": "required_capability",
+                "executor_type": str(cand.get("executor_type", "") or ""),
+            })
+            present.add(name)
+
+        logger.info(
+            "必备能力确定性钉位 required=%s pinned=%s",
+            list(required_capabilities), sorted(present),
+        )
+        return pinned + others
 
     # ------------------------------------------------------------------
     # 关键词快通道
@@ -398,23 +534,24 @@ class ToolSelectorService:
             for kw in task_keywords:
                 if not isinstance(kw, str) or len(kw) < 2:
                     continue
-                if kw.lower() in query_lower:
-                    key = self._candidate_key(cand)
-                    if key in seen_keys:
-                        continue
-                    seen_keys.add(key)
-                    hits.append({
-                        "source_type": str(cand.get("source_type", "")),
-                        "provider_id": str(cand.get("provider_id", "")),
-                        "tool_name": str(cand.get("tool_name", "")),
-                        "reason": f"keyword_hit:{kw}",
-                        "match_type": "keyword",
-                        "executor_type": str(cand.get("executor_type", "") or ""),
-                        # 具体度：命中关键词的长度 + 池内稀有度（见 _rank_keyword_hits）
-                        "_kw_len": len(kw),
-                        "_kw": kw.lower(),
-                    })
-                    break  # 同一工具只命中一次
+                if not self._keyword_hits_query(kw, query_lower):
+                    continue
+                key = self._candidate_key(cand)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                hits.append({
+                    "source_type": str(cand.get("source_type", "")),
+                    "provider_id": str(cand.get("provider_id", "")),
+                    "tool_name": str(cand.get("tool_name", "")),
+                    "reason": f"keyword_hit:{kw}",
+                    "match_type": "keyword",
+                    "executor_type": str(cand.get("executor_type", "") or ""),
+                    # 具体度：命中关键词的长度 + 池内稀有度（见 _rank_keyword_hits）
+                    "_kw_len": len(kw),
+                    "_kw": kw.lower(),
+                })
+                break  # 同一工具只命中一次
 
         # Pass 2: tool_name 直接出现
         for cand in candidates:
@@ -524,6 +661,44 @@ class ToolSelectorService:
         return {"selected": selected, "near_miss": near_miss}
 
     @staticmethod
+    def _keyword_hits_query(keyword: str, query_lower: str) -> bool:
+        """关键词是否命中查询（**中文用子串、英文用词边界**）。
+
+        ## 为什么英文必须加词边界（2026-12-05 实测事故）
+
+        「帮我查一下最新的 iPhone 价格」召回了 3 个无关工具：
+
+        | 工具 | 命中关键词 | 机制 |
+        |---|---|---|
+        | `ip_lookup` | `IP` | `ip` ⊂ `iPhone` |
+        | `imessage` | `phone` | `phone` ⊂ `iPhone` |
+        | `findmy` | `iphone` | 字面命中但能力不同（定位 vs 查价格） |
+
+        `IP` 只有 2 个字母，裸子串几乎命中任何含该组合的词
+        （`iPhone`/`ship`/`clip`/`skip` 全中）。
+
+        ## 为什么中文继续用子串
+
+        中文没有词边界概念，且中文子串匹配**就是正确做法**：
+        「记笔记」⊂「帮我记笔记一下」是真实语义命中。给中文加边界会
+        直接把有效召回挡掉。
+
+        ## 判定口径
+
+        关键词是**纯 ASCII**（字母/数字/空格/连字符）时按词边界；
+        含任何非 ASCII（汉字等）时按子串。
+        """
+        kw = str(keyword or "").strip().lower()
+        if not kw:
+            return False
+        is_ascii = all(ord(ch) < 128 for ch in kw)
+        if not is_ascii:
+            return kw in query_lower
+        # 英文：前后必须是词边界（非字母数字），避免 ip ⊂ iPhone
+        pattern = r"(?<![a-z0-9])" + re.escape(kw) + r"(?![a-z0-9])"
+        return re.search(pattern, query_lower) is not None
+
+    @staticmethod
     def _candidate_key(cand: dict[str, object]) -> str:
         """生成候选唯一键，用于去重。"""
         return f"{cand.get('source_type', '')}:{cand.get('provider_id', '')}:{cand.get('tool_name', '')}"
@@ -539,6 +714,7 @@ class ToolSelectorService:
         *,
         max_tools: int = 5,
         exclude_keys: set[str] | None = None,
+        required_capabilities: list[str] | None = None,
     ) -> list[dict[str, str]]:
         """LLM 语义选择：覆盖全 source_type。
 
@@ -559,8 +735,12 @@ class ToolSelectorService:
         if not llm_candidates:
             return []
 
-        # 向量召回通道：缩窄 LLM 候选集（fail-open，不可用时原样返回全量）
-        llm_candidates = self._narrow_candidates_by_vector(query, llm_candidates)
+        # 向量召回通道：缩窄 LLM 候选集（fail-open，不可用时原样返回全量）。
+        # required_capabilities 透传：必备能力对应的工具免于缩窄，
+        # 否则指挥官说「必须有 web_search」也救不回被余弦相似度砍掉的它。
+        llm_candidates = self._narrow_candidates_by_vector(
+            query, llm_candidates, required_capabilities=required_capabilities,
+        )
 
         # 构造工具列表文本（全 source_type）
         tools_text = self._format_tools_for_llm(llm_candidates)
@@ -603,18 +783,45 @@ class ToolSelectorService:
         self,
         query: str,
         candidates: list[dict[str, object]],
+        *,
+        required_capabilities: list[str] | None = None,
+        top_k: int | None = None,
     ) -> list[dict[str, object]]:
         """向量粗召回：把 LLM 候选缩到 top-K（未启用/失败时原样返回，fail-open）。
 
-        为什么在 LLM 选择前缩窄：全量候选（当前 ~285）进 LLM prompt 既贵又稀释
+        为什么在 LLM 选择前缩窄：全量候选（当前 ~261）进 LLM prompt 既贵又稀释
         注意力；向量按语义相似度取出 top-K 后，LLM 在更小的集合里精挑——选择更准、
         成本更低。缩窄只影响「LLM 看到的候选」，关键词通道与最终挂载不受影响；
         若缩窄导致漏召回，管理员可在 admin 调大 top_k 或关闭该通道。
+
+        ## 三个收口（2026-12-05，修「web_search 被挤出」根因）
+
+        **1. 必备能力免缩窄**（`required_capabilities`）
+
+        指挥官已声明「这个任务必须有 web_search」时，它不该再参与 261 个候选的
+        余弦竞争。实测：「今天上海天气怎么样」时 `web_search` 相似度 0.4339，
+        排第 115/261，被 top_k=80 砍掉；而指挥官早就说了必须有它——
+        契约断在 `build_tool_subset` 签名（不接收该参数）。
+
+        **2. 来源配额**（`_SOURCE_QUOTA_RATIO`）
+
+        实测 top80 的来源分布：`mcp 36 + skill 28 + builtin 16`。
+        第三方工具占掉 60%+ 名额，builtin 只剩 16~23 个位子，
+        而 `web_search` 在 builtin 内部排第 19/42——第一个查询勉强能进，
+        第二个直接被砍。配额保证每种来源都有发言权。
+
+        **3. 未用满的配额回流**
+
+        小来源（如只有 1 个 knowledge 候选）用不完配额时，剩余名额回流给
+        其他来源，避免「按比例分配」变成「按比例浪费」。
         """
-        enabled, top_k = _get_vector_recall_settings()
+        enabled, configured_top_k = _get_vector_recall_settings()
+        if top_k is None:
+            top_k = configured_top_k
         if not enabled or top_k <= 0:
             return candidates
         if len(candidates) <= top_k:
+            # 候选已经少于目标 → 无需缩窄（但必备能力无需处理，它们本来就在）
             return candidates
         # ⚠️ 缩窄幅度太小就别做：向量缩窄的成本是**全量候选的 embedding 计算**
         # （实测 83 个候选 = 6.27s），若只砍掉寥寥几个候选，纯属净亏损。
@@ -650,15 +857,166 @@ class ToolSelectorService:
                 key=lambda item: self._cosine_similarity(query_vector, item[1]),
                 reverse=True,
             )
-            narrowed = [candidate for candidate, _ in scored[:top_k]]
+            narrowed = self._allocate_by_source_quota(scored, top_k)
+            # 必备能力最后强制并入（即便配额内也没轮到它）
+            narrowed = self._ensure_required_capabilities_present(
+                narrowed, scored, required_capabilities
+            )
             logger.info(
-                "ToolSelector 向量召回缩窄候选 query=%s candidates=%d->%d",
+                "ToolSelector 向量召回缩窄候选 query=%s candidates=%d->%d"
+                " required_caps=%s",
                 str(query or "")[:50], len(candidates), len(narrowed),
+                list(required_capabilities or []),
             )
             return narrowed
         except Exception:
             logger.warning("ToolSelector 向量召回失败，回退全量候选", exc_info=True)
             return candidates
+
+    @staticmethod
+    def _candidate_source_type(candidate: dict[str, object]) -> str:
+        return str(candidate.get("source_type") or "unknown")
+
+    def _allocate_by_source_quota(
+        self,
+        scored: list[tuple[dict[str, object], Any]],
+        top_k: int,
+    ) -> list[dict[str, object]]:
+        """按来源配额从已按相似度降序的候选里取名额（未用满的配额回流）。
+
+        ## 为什么必须按来源配额（2026-12-05 实测）
+
+        | 查询 | top80 里 mcp | skill | builtin |
+        |---|---|---|---|
+        | 看看今天的热搜 | 36 | 28 | **16** |
+        | 今天上海天气怎么样 | 28 | 29 | **23** |
+
+        全局取前 K 时，数量多且描述泛化的第三方工具会占满名额，
+        内置工具（80 个）只拿到 16~23 个位子。而 `web_search` 在 builtin
+        内部排第 19/42 → 第二个查询直接被砍，搜索能力不可用。
+
+        ## 配额口径
+
+        `_SOURCE_QUOTA_RATIO` 给出各来源的**名额比例**；按「该来源在候选池里的
+        实际条数 × 比例」算配额，但**每个来源至少 1 个**（不能因为池大就完全饿死）。
+        未用满的配额按「剩余候选的相似度」回流，保证总名额尽量填满 top_k。
+        """
+        from collections import defaultdict
+
+        if top_k <= 0 or not scored:
+            return []
+
+        groups: dict[str, list[dict[str, object]]] = defaultdict(list)
+        for candidate, _vector in scored:
+            groups[self._candidate_source_type(candidate)].append(candidate)
+
+        selected: list[dict[str, object]] = []
+        used: set[str] = set()   # 用对象 id 去重（候选可能同名字段重复）
+        quotas: dict[str, int] = {}
+        for source_type, items in groups.items():
+            ratio = _SOURCE_QUOTA_RATIO.get(source_type, _SOURCE_QUOTA_DEFAULT_RATIO)
+            quota = max(1, int(round(top_k * ratio)))
+            quotas[source_type] = quota
+            take = items[:quota]
+            for item in take:
+                used.add(str(id(item)))
+                selected.append(item)
+
+        # 未用满的配额回流：按原始相似度顺序补齐（跳过已选）
+        if len(selected) < top_k:
+            for candidate, _vector in scored:
+                if len(selected) >= top_k:
+                    break
+                if str(id(candidate)) in used:
+                    continue
+                used.add(str(id(candidate)))
+                selected.append(candidate)
+
+        # 回到相似度序（配额只决定「谁入选」，不改变 LLM 看到的排序口径）
+        order = {str(id(candidate)): rank for rank, (candidate, _) in enumerate(scored)}
+        selected.sort(key=lambda c: order.get(str(id(c)), 0))
+        logger.info(
+            "ToolSelector 来源配额分配 top_k=%d quotas=%s 实际=%s",
+            top_k, quotas,
+            {k: sum(1 for c in selected if self._candidate_source_type(c) == k)
+             for k in groups},
+        )
+        return selected
+
+    def _ensure_required_capabilities_present(
+        self,
+        narrowed: list[dict[str, object]],
+        scored: list[tuple[dict[str, object], Any]],
+        required_capabilities: list[str] | None,
+    ) -> list[dict[str, object]]:
+        """把必备能力对应的候选强制并入缩窄结果（已在其中则不动）。
+
+        这是 ③「接上 required_capabilities 契约」的落地点：指挥官声明
+        「必须有 web_search」后，它就**不再参与余弦竞争**，直接被保送到
+        LLM 可见候选里。
+        """
+        if not required_capabilities:
+            return narrowed
+        present_ids = {str(id(c)) for c in narrowed}
+        present_names = {str(c.get("tool_name") or "") for c in narrowed}
+        for candidate, _vector in scored:
+            name = str(candidate.get("tool_name") or "")
+            if not name or name in present_names:
+                continue
+            if not self._candidate_matches_capabilities(candidate, required_capabilities):
+                continue
+            if str(id(candidate)) in present_ids:
+                continue
+            logger.info(
+                "ToolSelector 必备能力保送进候选 tool=%s required=%s",
+                name, list(required_capabilities),
+            )
+            narrowed = [candidate] + narrowed
+            present_ids.add(str(id(candidate)))
+            present_names.add(name)
+        return narrowed
+
+    def _match_required_capabilities(
+        self,
+        candidates: list[dict[str, object]],
+        required_capabilities: list[str] | None,
+    ) -> list[dict[str, object]]:
+        """筛选出满足必备能力的候选（供上面保送与外部诊断复用）。"""
+        if not required_capabilities:
+            return []
+        return [
+            c for c in candidates
+            if self._candidate_matches_capabilities(c, required_capabilities)
+        ]
+
+    @staticmethod
+    def _candidate_matches_capabilities(
+        candidate: dict[str, object],
+        required_capabilities: list[str],
+    ) -> bool:
+        """候选是否提供任一必备能力。
+
+        能力标识有两个来源（都认，避免中间层丢字段）：
+        - `metadata.capabilities`（builtin 候选在这里写 `[tool.name]`）
+        - `task_keywords`（工具/技能自带的关键词）
+
+        刻意**不看 description 子串**：能力声明是结构化契约，
+        description 是给人看的文案，用后者匹配会把语义判断变成打地鼠。
+        """
+        wanted = {str(c).strip().lower() for c in required_capabilities if str(c).strip()}
+        if not wanted:
+            return False
+        metadata = candidate.get("metadata")
+        caps: list[str] = []
+        if isinstance(metadata, dict):
+            caps = [str(c) for c in (metadata.get("capabilities") or []) if c]
+        keywords = candidate.get("task_keywords") or []
+        if isinstance(keywords, list):
+            caps.extend(str(k) for k in keywords if k)
+        tool_name = str(candidate.get("tool_name") or candidate.get("name") or "")
+        if tool_name:
+            caps.append(tool_name)
+        return any(str(c).strip().lower() in wanted for c in caps)
 
     def _get_cached_embeddings(self) -> Any | None:
         """获取带缓存的 embedding 实例。

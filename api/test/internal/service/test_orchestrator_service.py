@@ -43,8 +43,12 @@ class _ToolSubsetBuilder:
     def __init__(self):
         self.build_called = False
 
-    def build(self, account_id):
+    def build(self, account_id, *, agent_pool=None, **kwargs):
+        # agent_pool 是 2026-12-05 结构修复新增的透传参数（让 ToolPolicyFilter 的
+        # `agent_pool_not_allowed` 规则从死代码变成活代码）。替身接受它并记录，
+        # 便于断言「参数真的传下来了」，而不是默默吞掉（中间层丢字段高发点）。
         self.build_called = True
+        self.last_agent_pool = agent_pool
         return {
             "candidates": [
                 {
