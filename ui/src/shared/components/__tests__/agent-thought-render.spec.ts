@@ -95,3 +95,37 @@ describe("AgentThought AICSS render", () => {
     expect(wrapper.text()).toContain("先检查磁盘空间，再生成清理计划");
   });
 });
+
+describe("AgentThought 渲染 attachment_notes（2026-12-05 审计补）", () => {
+  /**
+   * 后端在附件被分层摘要 / 部分页识别失败 / 解析整体失败时下发
+   * `event: attachment_notes` + `{notes: string[]}`。
+   *
+   * 修复前的断链：`chat-stream.ts` 已把 notes 写进 `agent_thoughts`，
+   * 但 `AgentThought.vue` 的渲染白名单**不含该事件** → 仍然静默。
+   * 这条测试锁定「白名单包含它且能渲染出文案」。
+   */
+  it("renders attachment notes as a visible card", () => {
+    const wrapper = mountThought({
+      agent_thoughts: [
+        {
+          id: "n1",
+          event: "attachment_notes",
+          observation: "文档较长，已做分层摘要\n第 3 页图片识别失败",
+        },
+      ],
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain("分层摘要")
+    expect(text).toContain("识别失败")
+  })
+
+  it("does not render an empty attachment_notes card", () => {
+    // 空 observation 的卡片会变成「只有标题没有内容」的噪声，与既有过滤口径一致
+    const wrapper = mountThought({
+      agent_thoughts: [{ id: "n2", event: "attachment_notes", observation: "" }],
+    })
+    expect(wrapper.findAll(".agent-thought-card")).toHaveLength(0)
+  })
+})

@@ -87,6 +87,11 @@ const thoughtItems = computed(() =>
         QueueEvent.agentThought,
         QueueEvent.datasetRetrieval,
         QueueEvent.agentAction,
+        // 附件处理说明（2026-12-05 审计补）：后端在附件被分层摘要 / 部分页
+        // 识别失败 / 解析整体失败时下发该事件。此前 `chat-stream.ts` 已写入
+        // agent_thoughts，但**白名单不含它** → 用户仍然看不到任何降级说明
+        // （`docs/api/conversation-attachments-api.md` 明令禁止「静默跳过」）。
+        QueueEvent.attachmentNotes,
         // agent_message（"回复"卡片）与答案气泡内容重复，不再单独渲染卡片
       ].includes(event) &&
       // 过滤无实际内容的思考条目，避免渲染只有标题+耗时的空卡片。
