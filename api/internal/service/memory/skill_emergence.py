@@ -89,7 +89,16 @@ class Skill(BaseModel):
 SKILL_TRANSITIONS: dict[SkillStatus, list[SkillStatus]] = {
     SkillStatus.CANDIDATE: [SkillStatus.EMERGING, SkillStatus.DEPRECATED],
     SkillStatus.EMERGING: [SkillStatus.ACTIVE, SkillStatus.CANDIDATE, SkillStatus.DEPRECATED],
-    SkillStatus.ACTIVE: [SkillStatus.STALE, SkillStatus.DEPRECATED],
+    # ACTIVE 可**回退**到 EMERGING（2026-12-05 补）：
+    # 成熟度公式修正后，靠"反复出现"升上来的技能会掉回 0.378，
+    # 但没有回退路径就一直挂在 ACTIVE（实测：20 个全部 stuck）。
+    # 回退到 EMERGING 而非 DEPRECATED 是正确的语义——技能仍可能被用起来，
+    # 只是"尚未验证"，不该直接判死。
+    SkillStatus.ACTIVE: [
+        SkillStatus.STALE,
+        SkillStatus.EMERGING,
+        SkillStatus.DEPRECATED,
+    ],
     SkillStatus.STALE: [SkillStatus.ACTIVE, SkillStatus.DEPRECATED],
     SkillStatus.DEPRECATED: [],
 }
@@ -1057,13 +1066,37 @@ class SkillEmergence:
     def _compute_maturity(self, skill: Skill) -> float:
         """计算技能成熟度（[0, 1] 范围）。
 
-        freq_factor = log1p(frequency) / log(10)
-        usage_factor = log1p(use_count) / log(20)
-        recency_factor = 0.9 ** days_since_last_use
-        raw = freq_factor * 0.4 + usage_factor * 0.4 + recency_factor * 0.2
-        return sigmoid(5 * (raw - 0.5))
+        公式（2026-12-05 修正与 docstring 对齐 + 修未使用反加分）::
+
+            freq_factor   = log1p(frequency) / log(10)
+            usage_factor  = log1p(use_count) / log(20)
+            recency_factor = 0.9 ** days_since_last_use（从未使用 = 0）
+            raw = freq_factor * 0.4 + usage_factor * 0.4 + recency_factor * 0.2
+            maturity = sigmoid(5 * (raw - 0.5))
+
+        ## 为什么改权重（0.5/0.3 → 0.4/0.4）
+
+        docstring 一直写的是 0.4/0.4，实现却是 0.5/0.3——频次盖过真实使用。
+        实测（2026-12-05）：`freq=20, use_count=0`（**一次都没被用过**）算出
+        maturity=0.859，直接越过 0.7 门槛升 ACTIVE。20 个涌现技能里 19 个
+        靠"反复出现"就升了级，"用得多才成熟"的语义完全失效。
+
+        ## 为什么从未使用 recency 改为 0
+
+        原实现 `last_used_at is None → recency_factor = 1.0`（满分行）——
+        语义反了：**没被用过**反而拿到最高的新鲜度分。改为 0 后，
+        `freq=20, use=0` 的成熟度降到 0.536，不会升 ACTIVE；
+        而 `use=5` 能到 0.912。这才符合"技能要被真正用起来才算成熟"。
+
+        注：`freq` 仍保留 0.4 的权重——高频出现说明用户的**行为模式稳定**，
+        具备成为技能的潜力，只是"有潜力"不等于"已验证"。
         """
-        freq_factor = math.log1p(skill.frequency) / math.log(10)
+        # freq_factor 封顶到 1.0：log1p(10)/log(10)=1.04 已到顶，
+        # 即"出现 10 次以上"在**频次维度**算满分，再高不再加分。
+        # 为什么必须封顶（2026-12-05 实测）：不封顶时 freq=50 → 1.70，
+        # 单靠这一项就 0.68 > 0.5 中点，`use=0` 也能算出 0.714 升 ACTIVE。
+        # 封顶后 freq 的作用是"够不够格成为候选"，把"是否已验证"交给 usage_factor。
+        freq_factor = min(math.log1p(skill.frequency) / math.log(10), 1.0)
 
         usage_factor = math.log1p(skill.use_count) / math.log(20)
 
@@ -1075,9 +1108,10 @@ class SkillEmergence:
                 days_since = 0
             recency_factor = 0.9 ** days_since
         else:
-            recency_factor = 1.0
+            # 从未使用：不给新鲜度分（原实现给 1.0 是反的，见 docstring）
+            recency_factor = 0.0
 
-        raw = freq_factor * 0.5 + usage_factor * 0.3 + recency_factor * 0.2
+        raw = freq_factor * 0.4 + usage_factor * 0.4 + recency_factor * 0.2
         maturity = 1.0 / (1.0 + math.exp(-5.0 * (raw - 0.5)))
 
         return max(0.0, min(1.0, maturity))
@@ -1103,6 +1137,20 @@ class SkillEmergence:
                 if days_since > self._config.stale_days:
                     if SkillStatus.STALE in SKILL_TRANSITIONS.get(current, []):
                         return SkillStatus.STALE
+
+        # ACTIVE + 成熟度跌破门槛 → 回退 EMERGING（2026-12-05 补）
+        #
+        # 语义：`ACTIVE` 的含义是"已被真实使用验证"；若重算后成熟度掉到
+        # `maturity_active_threshold` 以下（典型：从未被用过、或久未使用衰减），
+        # 它就不该再顶着 ACTIVE 参与召回——应回到"候选待验证"。
+        #
+        # 为什么不直接 DEPRECATED：技能本身可能仍是对的，只是证据不足；
+        # 判死会丢掉用户积累的行为模式。回退 EMERGING 后，下一次被用到
+        # 就能凭 usage_factor 重新升回 ACTIVE。
+        if current == SkillStatus.ACTIVE:
+            if skill.maturity < self._config.maturity_active_threshold:
+                if SkillStatus.EMERGING in SKILL_TRANSITIONS.get(current, []):
+                    return SkillStatus.EMERGING
 
         # STALE + 最近 24h 内使用 → ACTIVE
         if current == SkillStatus.STALE and skill.last_used_at is not None:

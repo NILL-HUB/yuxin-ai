@@ -610,3 +610,133 @@ class TestConsolidationPlatformBorne:
         assert feat["billable"] is False, (
             "记忆巩固属平台成本：每日 03:00 定时跑，用户不在工作不该被扣费"
         )
+
+
+class TestSkillMaturitySemantics:
+    """技能成熟度必须反映**真实使用**（2026-12-05 实测发现的缺陷）。
+
+    实测证据：`freq=20, use_count=0`（一次都没被用过）算出 maturity=0.859，
+    越过 0.7 门槛直接升 ACTIVE。当时 20 个涌现技能里 19 个靠"反复出现"
+    就升了级——「用得多才成熟」的语义完全失效。
+
+    两个成因：
+    1. 权重被改成 0.5/0.3（docstring 一直写的是 0.4/0.4）——频次盖过使用
+    2. `last_used_at is None → recency_factor = 1.0`——**从未使用拿满分**
+    """
+
+    def _maturity(self, freq: int, use: int, last_used_days_ago=None):
+        from datetime import UTC, datetime, timedelta
+
+        from internal.service.memory.skill_emergence import Skill, SkillEmergence
+
+        last_used = (
+            datetime.now(UTC) - timedelta(days=last_used_days_ago)
+            if last_used_days_ago is not None
+            else None
+        )
+        skill = Skill(
+            skill_id="s", name="x", frequency=freq, use_count=use, last_used_at=last_used
+        )
+        return SkillEmergence()._compute_maturity(skill)
+
+    def test_never_used_does_not_reach_active_threshold(self):
+        """从未使用的高频技能**不得**升 ACTIVE（核心回归）。"""
+        threshold = 0.7  # SkillConfig.maturity_active_threshold 默认值
+        for freq in (10, 20, 50, 100):
+            value = self._maturity(freq, 0)
+            assert value < threshold, (
+                f"freq={freq} use=0 算出 {value:.3f} ≥ {threshold}："
+                "从未用过的技能不该被判成熟"
+            )
+
+    def test_used_skill_reaches_active_threshold(self):
+        """真正用过（并有近期使用）的技能应当能升 ACTIVE。"""
+        value = self._maturity(20, 5, last_used_days_ago=1)
+        assert value >= 0.7, f"用得多的技能应达门槛，实际 {value:.3f}"
+
+    def test_more_usage_increases_maturity(self):
+        """同频次下，用得多 > 用得少 > 从未用。"""
+        never = self._maturity(20, 0)
+        few = self._maturity(20, 3, last_used_days_ago=1)
+        many = self._maturity(20, 20, last_used_days_ago=1)
+        assert never < few < many, f"单调性被破坏：{never:.3f} / {few:.3f} / {many:.3f}"
+
+    def test_stale_usage_decays_maturity(self):
+        """久未使用会衰减（recency 因子）。"""
+        fresh = self._maturity(20, 10, last_used_days_ago=0)
+        old = self._maturity(20, 10, last_used_days_ago=60)
+        assert old < fresh, f"久未使用应衰减：{old:.3f} vs {fresh:.3f}"
+
+    def test_docstring_matches_implementation_weights(self):
+        """docstring 写的权重必须与实现一致（此前 0.4/0.4 文档 vs 0.5/0.3 代码）。"""
+        import inspect
+
+        from internal.service.memory import skill_emergence as module
+
+        src = inspect.getsource(module.SkillEmergence._compute_maturity)
+        assert "freq_factor * 0.4 + usage_factor * 0.4 + recency_factor * 0.2" in src
+        assert "freq_factor * 0.5" not in src
+
+
+class TestActiveDemotion:
+    """ACTIVE 必须能回退到 EMERGING（2026-12-05 补）。
+
+    实测：成熟度公式修正后，靠"反复出现"升上来的技能重算降到 0.378，
+    但 `SKILL_TRANSITIONS[ACTIVE]` 只有 `[STALE, DEPRECATED]`——
+    没有回退路径，20 个技能全部 stuck 在 ACTIVE（curate 报 transitioned=0）。
+    """
+
+    def test_active_demotes_when_below_threshold(self):
+        from internal.service.memory.skill_emergence import (
+            Skill,
+            SkillEmergence,
+            SkillStatus,
+        )
+
+        se = SkillEmergence()
+        skill = Skill(
+            skill_id="s", name="x", frequency=23, use_count=0,
+            status=SkillStatus.ACTIVE, last_used_at=None,
+        )
+        skill.maturity = se._compute_maturity(skill)  # ≈0.378 < 0.7
+        assert skill.maturity < 0.7
+        assert se._transition_status(skill) == SkillStatus.EMERGING
+
+    def test_active_stays_when_verified(self):
+        """真正用过的技能不会因一次重算被误降。"""
+        from datetime import UTC, datetime, timedelta
+
+        from internal.service.memory.skill_emergence import (
+            Skill,
+            SkillEmergence,
+            SkillStatus,
+        )
+
+        se = SkillEmergence()
+        skill = Skill(
+            skill_id="s", name="x", frequency=20, use_count=10,
+            status=SkillStatus.ACTIVE,
+            last_used_at=datetime.now(UTC) - timedelta(days=1),
+        )
+        skill.maturity = se._compute_maturity(skill)
+        assert skill.maturity >= 0.7
+        assert se._transition_status(skill) == SkillStatus.ACTIVE
+
+    def test_stale_takes_precedence_over_demotion(self):
+        """久未使用优先判 STALE（比回退 EMERGING 更严重）。"""
+        from datetime import UTC, datetime, timedelta
+
+        from internal.service.memory.skill_emergence import (
+            Skill,
+            SkillEmergence,
+            SkillStatus,
+        )
+
+        se = SkillEmergence()
+        skill = Skill(
+            skill_id="s", name="x", frequency=20, use_count=10,
+            status=SkillStatus.ACTIVE,
+            last_used_at=datetime.now(UTC) - timedelta(days=200),
+        )
+        skill.maturity = se._compute_maturity(skill)
+        assert se._transition_status(skill) == SkillStatus.STALE
