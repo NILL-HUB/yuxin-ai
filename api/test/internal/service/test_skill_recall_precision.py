@@ -180,7 +180,11 @@ class TestChineseEnglishMixed:
         [
             "帮我把这个 note 记一下",
             "在 Notion 里 write a note",
-            "把这个 doc 整理一下",
+            # ⚠️ 原用例「把这个 doc 整理一下」已移除：`doc` 是 3 字母词，
+            # 2026-12-05 起英文 token 最短长度收紧到 4（`doc` ⊂ `docker`
+            # 会让「查 Docker 镜像」也命中 notion）。中文说法「整理成文档」
+            # 仍由中文关键词命中，能力不受影响。
+            "帮我把这个 note 整理一下",
         ],
     )
     def test_mixed_language_recalled(self, query: str):
@@ -215,11 +219,17 @@ class TestKeywordQuality:
         assert "记一条笔记" in keywords
 
     def test_english_split_into_words(self):
-        """英文按词拆（"write a note" 进不了短查询）。"""
+        """英文按词拆（"write a note" 进不了短查询）。
+
+        最短长度 4（2026-12-05 收紧，此前 3）：`one`/`now`/`get` 这类 3 字母
+        通用词作为子串会命中任何包含它的更长单词（`one` ⊂ `iPhone`），
+        实测导致「查 iPhone 价格」召回 4 个无关代码技能。
+        业务词（write/note/notes）都是 4+ 字母，不受影响。
+        """
         keywords = _merge_task_keywords([], ["write a note"])
         assert "write" in keywords
         assert "note" in keywords
-        assert "a" not in keywords  # 单字符噪声
+        assert "a" not in keywords          # 单字符噪声
 
     def test_stopwords_filtered(self):
         """英文停用词不进关键词（遍地都是，无区分度）。"""
@@ -326,3 +336,143 @@ class TestNormalizeCandidatesPassthrough:
             [{"source_type": "builtin", "name": "x", "fingerprint": {}}]
         )
         assert "fingerprint" not in norm[0]
+
+
+class TestNormalizeIdempotency:
+    """归一化必须**幂等**（2026-12-05 修）。
+
+    外部调用方可能先把候选过一遍 `_normalize_candidates` 再传给
+    `select_tools_with_ranking(candidates=...)`，而内部还会再归一化一次。
+    若第二次只读 `name`（已归一化的 dict 只有 `tool_name`），
+    所有候选的 tool_name 会变成空串——实测表现为
+    `SELECTED=['', '']`，选什么都拿不到名字，等于整条链路全废。
+    """
+
+    def test_double_normalization_preserves_tool_name(self):
+        from internal.service.tool_selector_service import ToolSelectorService
+
+        svc = ToolSelectorService(language_model_service=None)
+        raw = [{"source_type": "builtin", "name": "web_search", "description": "搜索网页"}]
+        once = svc._normalize_candidates(raw)
+        twice = svc._normalize_candidates(once)
+        assert once[0]["tool_name"] == "web_search"
+        assert twice[0]["tool_name"] == "web_search", "二次归一化丢了 tool_name"
+
+    def test_double_normalization_preserves_fingerprint(self):
+        from internal.service.tool_selector_service import ToolSelectorService
+
+        svc = ToolSelectorService(language_model_service=None)
+        raw = [{
+            "source_type": "skill",
+            "name": "notion",
+            "fingerprint": {"positioning": "记笔记", "capabilities": ["记一条笔记"]},
+        }]
+        twice = svc._normalize_candidates(svc._normalize_candidates(raw))
+        assert twice[0]["fingerprint"]["positioning"] == "记笔记"
+
+    def test_end_to_end_select_after_normalize(self):
+        """端到端：已归一化的候选传给 select，必须能选出非空 tool_name。"""
+        from internal.service.tool_selector_service import ToolSelectorService
+
+        svc = ToolSelectorService(language_model_service=None)
+        raw = [
+            {
+                "source_type": "builtin",
+                "name": "web_search",
+                "description": "统一网页搜索工具",
+                "task_keywords": ["搜索", "查资料", "web search"],
+            }
+        ]
+        norm = svc._normalize_candidates(raw)
+        # 用真实说法（关键词"搜索"是它的子串）；测试重点是**归一化幂等**，
+        # 不在这里考语义召回——关键词命中"搜一下"本就不该期望（"搜索"不是它的子串）。
+        result = svc.select_tools_with_ranking(
+            "帮我搜索最新的 AI 新闻", candidates=norm, max_tools=8
+        )
+        names = [t.get("tool_name") for t in result.get("selected", [])]
+        assert "web_search" in names, f"归一化后选不出 web_search：{names}"
+
+
+class TestGenericEnglishWordsDoNotCauseFalseRecall:
+    """高频英文通用词不得进入 task_keywords（2026-12-05 实测事故）。
+
+    ## 事故
+
+    「帮我查一下最新的 iPhone 价格」召回了 6 个完全无关的技能：
+
+    | 技能 | 命中关键词 | 问题 |
+    |---|---|---|
+    | `findmy` | `iphone` | 字面重合，但能力完全不同（定位 vs 查价格） |
+    | `imessage` | `phone` | `iPhone` 含 `phone` 子串 |
+    | 代码解释器 | **`one`** | `iPhone` 含 `one` 子串 |
+    | simplify-code | **`one`** | 同上 |
+    | Dockerfile 优化 | **`one`** | 同上 |
+    | songsee | **`one`** | 同上 |
+
+    4 个技能靠 `one` 这个 3 字母通用词被召回。中文子串匹配对中文有效，
+    但英文短词做子串匹配会命中任何包含该词的更长单词（`one` ⊂ `iPhone`）。
+
+    ## 修复口径
+
+    停用词表必须覆盖**高频通用英文词**（动作/指示/泛化名词），
+    且英文 token 的最短长度提到 4（`one` 这类 3 字母词区分度太低）。
+    """
+
+    @pytest.mark.parametrize(
+        "generic_word",
+        [
+            "one", "list", "check", "code", "show", "name", "find", "last",
+            "now", "right", "make", "help", "task", "item", "items", "thing",
+            "things", "step", "steps", "way", "part", "parts", "some", "else",
+            "look", "want", "need", "give", "take", "line", "text", "file",
+            "files", "page", "pages", "data", "value", "point", "level",
+        ],
+    )
+    def test_generic_word_filtered_from_keywords(self, generic_word: str):
+        keywords = _merge_task_keywords([], [f"do something with {generic_word}"])
+        assert generic_word not in keywords, (
+            f"通用词 {generic_word!r} 不该进 task_keywords——"
+            "英文子串匹配会让它命中任何包含它的更长单词（one ⊂ iPhone）"
+        )
+
+    def test_iphone_query_does_not_hit_generic_one(self):
+        """回归：`one` 不得让「查 iPhone 价格」命中代码类技能。"""
+        code_skill_caps = [
+            "一句话总结这段代码 / summarize in one sentence",
+            "列出关键函数 / list key functions",
+            "检查依赖与副作用 / check dependencies",
+        ]
+        assert not _hit("帮我查一下最新的 iPhone 价格", code_skill_caps), (
+            "「iPhone」中的 one 命中了代码技能（英文子串匹配的经典陷阱）"
+        )
+
+    def test_domain_words_still_kept(self):
+        """反向：有区分度的业务词必须保留（不能因为过滤过狠而失效）。"""
+        keywords = _merge_task_keywords(
+            [], ["定位我的设备 / locate my devices", "查 AirTag 位置 / find AirTag"]
+        )
+        for word in ("devices", "locate", "airtag"):
+            assert word in keywords, f"业务词 {word!r} 不该被过滤"
+
+
+class TestMetadataFieldNamesNotKeywords:
+    """元数据字段名不得成为关键词（2026-12-05 实测）。
+
+    `代码解释器` / `Dockerfile 优化` 的 task_keywords 末尾都出现了
+    `task_keywords` 这个词——源 YAML 把**字段名**误当成能力短语写了。
+    它作为关键词会命中任何提及该词的查询，纯噪声。
+    """
+
+    @pytest.mark.parametrize(
+        "field_name",
+        ["task_keywords", "task_keyword", "capabilities", "fingerprint",
+         "boundaries", "positioning", "executor_type"],
+    )
+    def test_field_name_filtered(self, field_name: str):
+        keywords = _merge_task_keywords([field_name], ["记一条笔记"])
+        assert field_name not in keywords, f"字段名 {field_name!r} 不该成为关键词"
+
+    def test_capability_still_kept(self):
+        keywords = _merge_task_keywords(["task_keywords"], ["记一条笔记", "write a note"])
+        assert "记一条笔记" in keywords
+        assert "write" in keywords

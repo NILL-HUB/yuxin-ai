@@ -160,7 +160,10 @@ class TestChineseSemanticHit:
         assert isinstance(hits, list)
 
     def test_english_phrases_split_into_keywords(self):
-        """英文短语拆成单词入关键词（"write a note" 进不了短查询）。"""
+        """英文短语拆成单词入关键词（"write a note" 进不了短查询）。
+
+        最短长度 4（2026-12-05 收紧）：见 `_MIN_EN_KEYWORD_LEN` 注释。
+        """
         keywords = _merge_task_keywords([], ["save notes", "write a note"])
         assert "notes" in keywords
         assert "write" in keywords

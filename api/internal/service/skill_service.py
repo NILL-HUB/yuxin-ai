@@ -98,64 +98,20 @@ def _derive_local_task_keywords(local_package: LocalSkillPackage) -> list[str]:
             if isinstance(fingerprint, dict)
             else getattr(fingerprint, "capabilities", None)
         )
-        for phrase in capabilities or []:
-            raw = str(phrase or "").strip()
-            if not raw:
-                continue
-            # 中英双语拆分：`中文 / English`
-            parts = [part.strip() for part in raw.split("/") if part.strip()]
-            for part in parts or [raw]:
-                if _contains_cjk(part):
-                    _add(part)
-                else:
-                    for token in _EN_KEYWORD_SPLIT.split(part.lower()):
-                        if len(token) >= 3 and token not in _EN_KEYWORD_STOPWORDS:
-                            _add(token)
+        # ⚠️ 单一权威（2026-12-05）：能力短语 → 关键词的拆分/停用词规则
+        # 只在 `skill_fingerprint_service._merge_task_keywords` 维护一份。
+        # 此前本文件另有一份 `_EN_KEYWORD_STOPWORDS` + 相同的拆词逻辑，
+        # 两份都只挡 the/and/for 这类功能词，于是 `one`/`list`/`check` 这些
+        # 通用词进入关键词表——英文走子串匹配，`one` ⊂ `iPhone`，
+        # 「帮我查一下最新的 iPhone 价格」召回了 6 个无关技能（4 个靠 `one`）。
+        # 现统一委托给该函数，禁止在本文件重写第二套。
+        from internal.service.skill_fingerprint_service import _merge_task_keywords
+
+        merged = _merge_task_keywords(list(keywords), list(capabilities or []))
+        return merged
     return keywords
 
 
-#: 英文能力短语的切分符（空格/连字符/标点）
-_EN_KEYWORD_SPLIT = re.compile(r"[\s\-_/,.()（）]+")
-
-#: 英文停用词：这些词在候选池里遍地都是，作为关键词毫无区分度
-_EN_KEYWORD_STOPWORDS = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "with",
-        "from",
-        "into",
-        "this",
-        "that",
-        "your",
-        "you",
-        "use",
-        "using",
-        "can",
-        "not",
-        "are",
-        "was",
-        "will",
-        "would",
-        "should",
-        "could",
-        "have",
-        "has",
-        "had",
-        "them",
-        "they",
-        "its",
-        "our",
-        "out",
-        "get",
-        "set",
-        "all",
-        "any",
-        "via",
-        "per",
-    }
-)
 
 
 def _contains_cjk(text: str) -> bool:

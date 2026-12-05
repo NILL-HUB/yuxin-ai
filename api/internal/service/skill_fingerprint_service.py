@@ -71,12 +71,60 @@ MAX_TASK_KEYWORDS = 60
 _MIN_KEYWORD_LEN = 2
 
 #: 英文停用词（与 skill_service 保持同一集合；短语拆词后过滤）
+#:
+#: ## 为什么必须覆盖「高频通用词」（2026-12-05 实测事故）
+#:
+#: 此前只挡功能词（the/and/for），于是 `one`/`list`/`check`/`code` 等
+#: 通用词全部进了 `task_keywords`。而关键词通道走的是**子串匹配**：
+#: `one` ⊂ `iPhone` → 「帮我查一下最新的 iPhone 价格」召回了 6 个无关技能
+#: （`代码解释器`/`simplify-code`/`Dockerfile 优化`/`songsee` 全靠 `one` 命中）。
+#:
+#: 中文子串匹配是有效的（「记一条笔记」⊂「帮我记一条笔记」），但英文短词
+#: 做子串会命中任何包含它的更长单词。所以英文侧必须**双重收紧**：
+#: ① 停用词表覆盖通用动词/泛化名词；② 最短 token 长度 4（`_MIN_EN_KEYWORD_LEN`）。
 _EN_STOPWORDS = frozenset(
     {
+        # 功能词 / 介词 / 代词
         "the", "and", "for", "with", "from", "into", "this", "that", "your",
         "you", "use", "using", "can", "not", "are", "was", "will", "would",
         "should", "could", "have", "has", "had", "them", "they", "its", "our",
-        "out", "get", "set", "all", "any", "via", "per",
+        "out", "get", "set", "all", "any", "via", "per", "but", "when", "how",
+        "what", "which", "who", "why", "where", "than", "then", "there", "here",
+        "also", "just", "only", "more", "most", "very", "much", "many", "some",
+        "each", "every", "both", "either", "other", "another", "same", "such",
+        # 高频通用动词（出现在任何能力描述里，零区分度）
+        "one", "two", "make", "help", "find", "show", "list", "check", "look",
+        "want", "need", "give", "take", "keep", "know", "think", "seem", "come",
+        "went", "done", "does", "did", "doing", "runs",
+        "add", "remove", "update", "change", "edit", "delete", "create", "send",
+        "start", "stop", "open", "close", "save", "load", "puts", "calls",
+        # 泛化名词（不指向任何具体能力）
+        "task", "item", "items", "thing", "things", "step", "steps", "way",
+        "part", "parts", "else", "line", "lines", "text", "file", "files",
+        "page", "pages", "data", "value", "values", "point", "points",
+        "level", "levels", "code", "codes", "name", "names", "time", "times",
+        "now", "right", "last", "first", "next", "new", "old", "good", "bad",
+        "big", "small", "long", "short", "high", "low", "based", "like",
+        "well", "back", "over", "under", "through", "between", "along",
+        "onto", "upon", "within", "without", "again", "still", "want",
+    }
+)
+
+#: 英文 token 的最短长度。**4 而非 3**（2026-12-05）：3 字母词（one/now/
+#: get/set）作为子串会命中任何包含它的更长单词，区分度太低；
+#: 业务词（devices/airtag/dockerfile/iphone）都 ≥4。
+_MIN_EN_KEYWORD_LEN = 4
+
+#: 元数据字段名：YAML/manifest 里误把字段名当能力短语写进去时，
+#: 它会变成关键词（`task_keywords` ⊂ 任何含该词的查询，零区分度）。
+#: 2026-12-05 实测：`代码解释器` 与 `Dockerfile 优化` 的关键词末尾都有
+#: `task_keywords`，来自源 YAML 的字段名污染。
+_METADATA_FIELD_NAMES = frozenset(
+    {
+        "task_keywords", "task_keyword", "keywords", "keyword",
+        "capabilities", "capability", "fingerprint", "boundaries",
+        "positioning", "required_capabilities", "name", "label",
+        "description", "executor_type", "category", "manifest", "metadata",
     }
 )
 
@@ -97,6 +145,10 @@ def _merge_task_keywords(existing: list[str], capabilities: list[str]) -> list[s
         text = str(value or "").strip()
         if len(text) < _MIN_KEYWORD_LEN:
             return
+        # 元数据字段名不可能是「能力描述」（YAML 误配会把字段名当短语）；
+        # `task_keywords` 作为关键词会命中任何提及该词的查询，纯噪声。
+        if text.lower() in _METADATA_FIELD_NAMES:
+            return
         if text not in result:
             result.append(text)
 
@@ -114,7 +166,7 @@ def _merge_task_keywords(existing: list[str], capabilities: list[str]) -> list[s
                 _add(part)
             else:
                 for token in splitter.split(part.lower()):
-                    if len(token) >= 3 and token not in _EN_STOPWORDS:
+                    if len(token) >= _MIN_EN_KEYWORD_LEN and token not in _EN_STOPWORDS:
                         _add(token)
         if len(result) >= MAX_TASK_KEYWORDS:
             break
