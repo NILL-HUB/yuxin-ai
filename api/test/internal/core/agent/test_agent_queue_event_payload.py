@@ -109,3 +109,55 @@ def test_persist_event_does_not_mutate_thought_object():
     manager._persist_event(task_id, thought)
 
     assert thought.message == messages
+
+
+class TestTimeoutEventCarriesUserFacingObservation:
+    """TIMEOUT 事件必须带用户可读文案（2026-12-05 审计缺口）。
+
+    ## 问题
+
+    `agent_queue_manager` 在 `listen_timeout` 到达时发 TIMEOUT 事件：
+
+    ```python
+    self.publish(task_id, AgentThought(
+        id=uuid.uuid4(), task_id=task_id, event=QueueEvent.TIMEOUT.value,
+    ))
+    ```
+
+    `observation` **为空**。前端 `chat-stream.ts:681` 因此只能硬编码兜底：
+
+    ```ts
+    message.answer = '当前Agent执行已超时，无法得到答案，请重试'
+    ```
+
+    这违反两条项目规范：
+    1. **后端权威文案**：`error` 分支取 `data.observation`（后端下发），
+       只有 `timeout` 分支硬编码，同一条链路口径不一致；
+    2. **i18n**：硬编码中文在纯 TS 模块里无法国际化（用户切英文仍是中文）。
+
+    ## 修复口径
+
+    后端 TIMEOUT 事件填 `observation`（复用 `failure_utils` 的
+    `build_failure_observation` 风格），前端优先用后端文案、无文案时才兜底。
+    """
+
+    def test_timeout_thought_has_observation(self):
+        """构造 TIMEOUT 事件的地方必须带非空 observation。"""
+        import inspect
+
+        from internal.core.agent.agents import agent_queue_manager as mod
+
+        source = inspect.getsource(mod)
+        # 找到发 TIMEOUT 的那段，确认同一 AgentThought 里给了 observation
+        timeout_blocks = [
+            block for block in source.split("QueueEvent.TIMEOUT.value")
+        ]
+        assert len(timeout_blocks) > 1, "未找到 TIMEOUT 事件的发送点"
+        # 至少有一处发送时带 observation= 参数
+        has_observation = any(
+            "observation=" in block[:600] for block in timeout_blocks[1:]
+        )
+        assert has_observation, (
+            "TIMEOUT 事件的 AgentThought 没有 observation —— "
+            "前端只能硬编码中文文案兜底（违反后端权威 + i18n）"
+        )

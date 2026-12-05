@@ -18,6 +18,16 @@ logger = logging.getLogger(__name__)
 
 _QUEUE_WAIT = object()
 
+#: 监听超时（`listen_timeout` 到达）时下发给用户的说明文案。
+#:
+#: 2026-12-05 审计补：此前 TIMEOUT 事件的 `observation` 为空，前端
+#: `shared/views/chat-stream.ts` 只能硬编码中文兜底。而同一链路的 `error`
+#: 事件是从 `data.observation` 读后端文案——两条终态口径不一致，且硬编码
+#: 中文无法随语言切换。现改由后端下发，前端优先使用（无文案时才兜底）。
+TIMEOUT_OBSERVATION = (
+    "本次执行等待超时，没能拿到结果。可以重试，或把任务拆小一些再试。"
+)
+
 
 class AgentQueueManager:
     """智能体队列管理器"""
@@ -81,10 +91,15 @@ class AgentQueueManager:
             ))
             last_ping_time = int(elapsed_time // 10)
         if elapsed_time >= listen_timeout:
+            # 用户可读文案由后端下发（2026-12-05 补）：此前 observation 为空，
+            # 前端 `chat-stream.ts` 只能硬编码中文兜底——同一条链路上 `error`
+            # 事件取 `data.observation`（后端权威），只有 timeout 走前端常量，
+            # 口径不一致且无法 i18n。
             self.publish(task_id, AgentThought(
                 id=uuid.uuid4(),
                 task_id=task_id,
                 event=QueueEvent.TIMEOUT.value,
+                observation=TIMEOUT_OBSERVATION,
             ))
         if self._is_stopped(task_id):
             self.publish(task_id, AgentThought(

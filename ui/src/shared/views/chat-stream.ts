@@ -678,7 +678,12 @@ export const applyChatStreamEvent = (
     if (errorText) message.answer = errorText
     shouldRefreshOutputParts = true
   } else if (event === QueueEvent.timeout) {
-    message.answer = '当前Agent执行已超时，无法得到答案，请重试'
+    // 文案优先取**后端下发**的 observation（与 error 分支同口径，后端权威）；
+    // 仅在旧版本后端没带文案时才用前端兜底常量。
+    // 2026-12-05 审计：此前无论后端有没有文案都硬编码中文，既与 error 分支
+    // 不一致，也让这段文案无法随语言切换（chat-stream 是纯 TS 模块，不走 i18n）。
+    const timeoutText = String(data.observation ?? data.message ?? '').trim()
+    message.answer = timeoutText || '本次执行等待超时，没能拿到结果。可以重试，或把任务拆小一些再试。'
     shouldRefreshOutputParts = true
   } else if (
     event === QueueEvent.billingStarted ||

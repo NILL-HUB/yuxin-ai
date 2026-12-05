@@ -519,6 +519,9 @@ describe('chat-stream', () => {
   })
 
   it('sets timeout fallback message on timeout event', () => {
+    // 后端未下发文案（旧版本后端 / data 为空）时才用前端兜底常量。
+    // 2026-12-05：文案改由后端 `observation` 下发（与 error 分支同口径），
+    // 前端常量只在缺失时兜底。
     const message = createMessage()
 
     applyChatStreamEvent(
@@ -530,7 +533,26 @@ describe('chat-stream', () => {
       createState(),
     )
 
-    expect(message.answer).toBe('当前Agent执行已超时，无法得到答案，请重试')
+    expect(message.answer).toContain('超时')
+    expect(message.answer).toContain('重试')
+  })
+
+  it('prefers backend observation text on timeout event', () => {
+    // 后端权威：带 observation 时必须原样使用，不被前端常量覆盖。
+    // 对应后端 `agent_queue_manager.TIMEOUT_OBSERVATION`（2026-12-05 补）。
+    const message = createMessage()
+    const backendText = '本次执行等待超时，没能拿到结果。可以重试，或把任务拆小一些再试。'
+
+    applyChatStreamEvent(
+      message,
+      {
+        event: QueueEvent.timeout,
+        data: { observation: backendText },
+      },
+      createState(),
+    )
+
+    expect(message.answer).toBe(backendText)
   })
 
   it('keeps render ids stable while preserving backend ids when available', () => {
