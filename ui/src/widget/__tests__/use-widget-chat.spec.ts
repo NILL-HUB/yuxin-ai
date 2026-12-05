@@ -147,3 +147,72 @@ describe('useWidgetChat 换端接管进行中的 run', () => {
     releaseStream?.()
   })
 })
+
+describe('组件侧 agent_progress 兜底必须覆盖「接管 run」路径', () => {
+  /**
+   * ## 为什么单独测这条
+   *
+   * 2026-11-23 GUI 实测：组件收到 SSE 的 `agent_progress`（6 条）却没有任何进度卡，
+   * 而同一事件在主面板正常渲染。为此在**新发消息**路径加了
+   * `ensureProgressThought` 兜底（见 use-widget-chat.ts 注释）。
+   *
+   * 但**换端接管进行中的 run**（`loadHistory` → `connectRunStream`）是另一条
+   * 独立的事件消费路径，当时没有同步加兜底 → 换端接管时进度卡仍可能丢失。
+   *
+   * 本测试锁定：两条路径都必须把 `agent_progress` 写进 `agent_thoughts`。
+   */
+  let releaseStream: (() => void) | null = null
+
+  beforeEach(() => {
+    mocks.messages = []
+    mocks.loadMessages.mockImplementation(async () => {})
+    mocks.activeRun.mockReset()
+    mocks.runStatus.mockReset()
+    mocks.runStream.mockReset()
+    releaseStream = null
+    // 捕获 onEvent 回调，手动喂一帧 agent_progress
+    mocks.runStream.mockImplementation(
+      (opts: { onEvent?: (event: unknown) => void }) => {
+        releaseStream = () => {}
+        // 喂一帧进度事件（模拟服务端回放的帧）
+        opts.onEvent?.({
+          event: 'agent_progress',
+          data: {
+            id: 'evt-1',
+            thought: '正在检索',
+            tool_input: {
+              progress: {
+                stage: 'search',
+                status: 'running',
+                event_id: 'evt-1',
+                tool_label: '网页搜索',
+              },
+            },
+          },
+        })
+        return Promise.resolve()
+      },
+    )
+  })
+
+  it('接管 run 时 agent_progress 进入 agent_thoughts', async () => {
+    mocks.messages = [{ id: 'msg-1', query: '已有提问', agent_thoughts: [] }]
+    mocks.activeRun.mockImplementation(async () => ({ runId: 'run-1', messageId: 'msg-1' }))
+
+    const chat = useWidgetChat()
+    await chat.loadHistory('conv-1')
+    await vi.waitFor(() => {
+      expect(mocks.runStream).toHaveBeenCalled()
+    })
+
+    const target = chat.displayMessages.value.find((item) => String(item.id) === 'msg-1')
+    expect(target).toBeTruthy()
+    const thoughts = (target?.agent_thoughts ?? []) as Array<{ event?: string, id?: string }>
+    const progressRows = thoughts.filter((t) => t.event === 'agent_progress')
+    expect(
+      progressRows.length,
+      '接管 run 的路径没有把 agent_progress 写进 agent_thoughts（组件端进度卡会丢）',
+    ).toBeGreaterThan(0)
+    releaseStream?.()
+  })
+})
