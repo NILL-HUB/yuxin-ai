@@ -664,6 +664,21 @@ const doSseFetch = async <TData, TResponse>(
         response: json,
       })
     }
+    // 业务错误必须抛出（2026-12-05 审计补）：后端对对话主入口的**失败**返回
+    // JSON 而非 SSE —— 429 并发超限（带可读排队位次）、503 队列不可用、
+    // 400 query 校验失败。此前这里直接 `return json`，而所有调用方
+    // （use-assistant-agent / HomeView / MobileChat / widget）都丢弃返回值
+    // → 用户只看到一条空消息 + loading 消失，后端特意做的提示没人展示。
+    // 口径与 `request()` 一致：code 非 success 即抛 RequestError，
+    // 调用方 catch 后按 `message` 展示。
+    if (isApiResponse(json) && json.code !== httpCode.success) {
+      throw createRequestError({
+        message: String(json.message || t('common.request.requestFailed')),
+        code: json.code,
+        status: response.status,
+        response: json,
+      })
+    }
     return json as TResponse
   }
 

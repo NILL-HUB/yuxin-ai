@@ -26,6 +26,10 @@ export const useAssistantAgentChat = () => {
   const route = useRoute()
 
   // 2.定义辅助Agent会话处理器
+  //
+  // 第 8 个参数起改用 options 对象（2026-12-04）：位置参数已经到 7 个，
+  // 再加附件会变成「第 9 个布尔是什么」的维护灾难。新参数一律走 options，
+  // 原位置参数保持兼容（既有调用方无需改动）。
   const handleAssistantAgentChat = async (
     query: string,
     image_urls: string[] = [],
@@ -34,6 +38,7 @@ export const useAssistantAgentChat = () => {
     signal?: AbortSignal,
     execution_device_id?: string,
     new_conversation: boolean = false,
+    attachments: { audio_urls?: string[]; video_urls?: string[]; file_urls?: string[] } = {},
   ) => {
     // 会话级设备绑定：
     // - 显式 override（HomeView 的位置选择器）优先，空串=切回云端/解绑；
@@ -60,7 +65,25 @@ export const useAssistantAgentChat = () => {
         deviceId,
         signal,
         new_conversation,
+        attachments,
       )
+    } catch (err) {
+      // 业务错误必须让用户看到（2026-12-05 审计补）。
+      //
+      // 后端对主入口的失败返回 **JSON 而非 SSE**：429 并发超限（带可读排队
+      // 位次）、503 队列不可用、400 校验失败。`ssePost` 现在会把这些抛成
+      // RequestError，但若这里只留 `finally`，抛出的错误会变成未捕获 rejection
+      // —— 用户仍然只看到空消息。
+      //
+      // 用户主动中断（AbortError）不提示：那是正常操作。
+      const aborted =
+        (err as { name?: string })?.name === 'AbortError'
+        || (err as { name?: string })?.name === 'CanceledError'
+      if (!aborted) {
+        const text = String((err as { message?: string })?.message || '').trim()
+        if (text) Message.error(text)
+      }
+      throw err
     } finally {
       activeRequestCount.value = Math.max(activeRequestCount.value - 1, 0)
     }
