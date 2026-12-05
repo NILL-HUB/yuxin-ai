@@ -29,6 +29,12 @@ class FreshnessDecision:
     requires_live_info: bool
     category: str = ""
     reason: str = ""
+    #: 用户**明确要求不联网**（「不用搜索/凭你的知识回答」）。
+    #: 与「不需要实时信息」区分：前者要求**主动不挂检索工具**，
+    #: 后者只是"没这个需求"（工具选择仍可自由选）。
+    #: 2026-12-05 加：工具选择层曾因关键词表里有「搜索」而把
+    #: 「不用搜索」的查询硬塞 web_search，与用户指令相反。
+    opted_out_search: bool = False
 
 
 # 用户主动放弃联网：命中后不强制搜索，尊重“凭你的知识回答”的明确指令。
@@ -88,8 +94,19 @@ _EN_DOMAIN_RE = re.compile(
 )
 
 
-def _decision(flag: bool, category: str = "", reason: str = "") -> FreshnessDecision:
-    return FreshnessDecision(requires_live_info=flag, category=category, reason=reason)
+def _decision(
+    flag: bool,
+    category: str = "",
+    reason: str = "",
+    *,
+    opted_out_search: bool = False,
+) -> FreshnessDecision:
+    return FreshnessDecision(
+        requires_live_info=flag,
+        category=category,
+        reason=reason,
+        opted_out_search=opted_out_search,
+    )
 
 
 def classify_freshness(query: str) -> FreshnessDecision:
@@ -101,7 +118,7 @@ def classify_freshness(query: str) -> FreshnessDecision:
     if not text:
         return _decision(False)
     if _NO_SEARCH_RE.search(text):
-        return _decision(False, reason="用户明确要求不联网")
+        return _decision(False, reason="用户明确要求不联网", opted_out_search=True)
 
     if _META_ABOUT_SEARCH_RE.search(text) and not _FRESH_DOMAIN_RE.search(text):
         return _decision(False, reason="在询问搜索功能本身，不是检索内容")

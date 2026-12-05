@@ -37,6 +37,12 @@ logger = logging.getLogger(__name__)
 _DEFAULT_VECTOR_RECALL_ENABLED = True
 _DEFAULT_VECTOR_TOP_K = 80
 
+#: 「实时信息检索」能力由哪些工具提供（与 Conductor `_live_info_plan` 的
+#: `required_capabilities=["web_search"]` 对齐）。
+#: 只回答「谁提供这个能力」，不参与「是否需要实时信息」的判定——那个判定
+#: 的唯一权威是 `internal/core/agent/freshness_policy.classify_freshness()`。
+_RETRIEVAL_TOOL_NAMES = frozenset({"web_search"})
+
 
 def _get_vector_recall_settings() -> tuple[bool, int]:
     """读取向量召回开关与 top_k（admin 权威 → 内置默认）。
@@ -178,7 +184,10 @@ class ToolSelectorService:
                     normalized_query[:50], len(strong_hits),
                 )
                 ordered = self._prioritize_native_tools(strong_hits)
-                return self._split_selection(ordered, max_tools, near_miss_limit)
+                return self._finalize_selection(
+                    ordered, max_tools, near_miss_limit,
+                    query=normalized_query, all_candidates=all_candidates,
+                )
 
             logger.info(
                 "ToolSelector 关键词快通道部分命中 query=%s strong=%d weak=%d，补充 LLM 选择",
@@ -190,7 +199,10 @@ class ToolSelectorService:
                 exclude_keys={self._candidate_key(h) for h in keyword_hits},
             )
             merged = list(strong_hits) + list(llm_selected) + list(weak_hits)
-            return self._split_selection(self._prioritize_native_tools(merged), max_tools, near_miss_limit)
+            return self._finalize_selection(
+                self._prioritize_native_tools(merged), max_tools, near_miss_limit,
+                query=normalized_query, all_candidates=all_candidates,
+            )
 
         if weak_hits:
             logger.info(
@@ -203,7 +215,10 @@ class ToolSelectorService:
                 exclude_keys={self._candidate_key(h) for h in keyword_hits},
             )
             merged = list(llm_selected) + list(weak_hits)
-            return self._split_selection(self._prioritize_native_tools(merged), max_tools, near_miss_limit)
+            return self._finalize_selection(
+                self._prioritize_native_tools(merged), max_tools, near_miss_limit,
+                query=normalized_query, all_candidates=all_candidates,
+            )
 
         # 3. 关键词完全未命中，走 LLM 语义兜底（覆盖全 source_type）
         logger.info(
@@ -214,7 +229,123 @@ class ToolSelectorService:
             normalized_query, all_candidates,
             max_tools=max_tools + max(0, near_miss_limit),
         )
-        return self._split_selection(self._prioritize_native_tools(selected), max_tools, near_miss_limit)
+        return self._finalize_selection(
+            self._prioritize_native_tools(selected), max_tools, near_miss_limit,
+            query=normalized_query, all_candidates=all_candidates,
+        )
+
+    def _finalize_selection(
+        self,
+        hits: list[dict[str, str]],
+        max_tools: int,
+        near_miss_limit: int,
+        *,
+        query: str,
+        all_candidates: list[dict[str, object]],
+    ) -> dict[str, list[dict[str, str]]]:
+        """最终切分（单一收口）：时效性检索工具确定性前置 + 挂载/近失分段。
+
+        为什么收口在最后而不是塞进上面 4 条返回分支：分支内各加一次判断就是
+        4 份重复逻辑，后续改口径必然漏一处（本仓库历史高发）。
+        """
+        hits = self._ensure_retrieval_tool(
+            hits, query=query, all_candidates=all_candidates
+        )
+        return self._split_selection(hits, max_tools, near_miss_limit)
+
+    def _ensure_retrieval_tool(
+        self,
+        hits: list[dict[str, str]],
+        *,
+        query: str,
+        all_candidates: list[dict[str, object]],
+    ) -> list[dict[str, str]]:
+        """时效性查询必须挂载检索工具并排在最前（2026-12-05 断链修复）。
+
+        ## 断的是什么
+
+        `internal/core/agent/freshness_policy.classify_freshness()` 是
+        「这条查询是否需要实时信息」的**单一权威**；路由层（Conductor
+        `_live_info_plan`）已用它强制 `required_capabilities=["web_search"]`。
+        但工具挂载层完全没消费它，于是路由层说「必须联网」，工具层只按
+        task_keywords 碰运气：
+
+        - 「看看今天的热搜」→ 关键词未命中（web_search 的关键词表里有「新闻」
+          没有「热搜」），LLM 语义通道返回 `[]` → 一个检索工具都没挂；
+        - 「今天上海天气怎么样」→ LLM 选了 `web_extract` / `browser_action`
+          （只能打开**已知 URL**，不能搜索）→ Agent 无从下手。
+
+        结果 Agent 要么用训练知识冒充实时信息，要么绕远路。
+
+        ## 为什么前置而不是"选得不够就补"
+
+        名额有限时排在后面的检索工具会被近失切掉；而用户明确问实时信息时，
+        搜索工具就是**主工具**，不该给别的工具让位。
+
+        判定权威仍是 `classify_freshness`（不在此新写关键词表）；
+        `_RETRIEVAL_TOOL_NAMES` 只回答「该能力由哪个工具提供」，与 Conductor 的
+        `required_capabilities=["web_search"]` 对齐。
+        """
+        try:
+            from internal.core.agent.freshness_policy import classify_freshness
+
+            decision = classify_freshness(query)
+        except Exception:
+            logger.debug("时效性判定失败，跳过检索工具前置", exc_info=True)
+            return hits
+
+        if decision.opted_out_search:
+            # 用户明确说「不用搜索/凭你的知识回答」：主动**摘掉**检索工具。
+            # 关键词通道会把「不用搜索」里的「搜索」当命中（实测），
+            # 与用户指令正好相反，必须在这里纠正。
+            kept = [
+                h for h in hits
+                if str(h.get("tool_name") or "") not in _RETRIEVAL_TOOL_NAMES
+            ]
+            if len(kept) != len(hits):
+                logger.info(
+                    "用户明确拒绝联网，摘除检索工具 query=%s", str(query or "")[:50]
+                )
+            return kept
+
+        if not decision.requires_live_info:
+            return hits
+
+        # 已在选中/近失列表里 → 只把它拎到最前（保留原 reason，便于观测来源）
+        retrieval = [
+            h for h in hits if str(h.get("tool_name") or "") in _RETRIEVAL_TOOL_NAMES
+        ]
+        if retrieval:
+            others = [
+                h for h in hits
+                if str(h.get("tool_name") or "") not in _RETRIEVAL_TOOL_NAMES
+            ]
+            return retrieval + others
+
+        # 完全没被选中 → 从候选池强制取一个（不依赖关键词/LLM 是否看好它）
+        for cand in all_candidates:
+            name = str(cand.get("tool_name") or "")
+            if name not in _RETRIEVAL_TOOL_NAMES:
+                continue
+            forced = {
+                "source_type": str(cand.get("source_type", "")),
+                "provider_id": str(cand.get("provider_id", "")),
+                "tool_name": name,
+                "reason": f"freshness_forced:{decision.category or decision.reason}",
+                "match_type": "freshness",
+                "executor_type": str(cand.get("executor_type", "") or ""),
+            }
+            logger.info(
+                "时效性查询确定性挂载检索工具 query=%s tool=%s reason=%s",
+                str(query or "")[:50], name, decision.reason,
+            )
+            return [forced] + list(hits)
+
+        # 候选池里没有检索工具（租户未配置搜索供应商）：安静降级，不抛错
+        logger.info(
+            "时效性查询但候选池无检索工具，按原选择继续 query=%s", str(query or "")[:50]
+        )
+        return hits
 
     # ------------------------------------------------------------------
     # 关键词快通道
@@ -655,11 +786,17 @@ class ToolSelectorService:
             source_type = str(cand.get("source_type", ""))
             if not source_type:
                 continue
+            # 工具名兼容两种形态：原始候选用 `name`，已归一化的用 `tool_name`。
+            # **幂等性**（2026-12-05 修）：外部调用方可能先把候选过一遍本函数再传进来
+            # （如 `select_tools_with_ranking(candidates=norm)`），而内部还会再归一化一次。
+            # 若只读 `name`，第二次会拿到空串 → 所有候选的 tool_name 变 ''，
+            # 实测表现为 `SELECTED=['', '']`（选什么都没名字，等于全废）。
+            tool_name = str(cand.get("name") or cand.get("tool_name") or "")
             entry: dict[str, object] = {
                 "source_type": source_type,
                 "provider_id": str(cand.get("provider_id", "")),
                 "provider_name": str(cand.get("provider_name", "")),
-                "tool_name": str(cand.get("name", "")),
+                "tool_name": tool_name,
                 "description": str(cand.get("description", "")),
                 "task_keywords": list(cand.get("task_keywords") or []),
             }

@@ -52,3 +52,41 @@ def test_non_time_sensitive_queries_do_not_force_search(query):
 def test_explicit_no_search_wins_over_freshness_words():
     """用户明确拒绝联网时，尊重用户选择，不强制检索。"""
     assert requires_live_information("不用搜索，直接告诉我今天的新闻") is False
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "不用搜索，凭你的知识回答什么是 RPC",
+        "不用搜索，直接告诉我今天的新闻",
+        "别联网，就说说明天上海天气",
+        "无需查，凭你的记忆说一下最近的 AI 进展",
+    ],
+)
+def test_opt_out_flag_is_exposed(query):
+    """主动拒绝联网必须**可区分**于「只是不需要实时信息」（2026-12-05 加）。
+
+    为什么需要这个字段：工具选择层的关键词通道会把「不用**搜索**」里的
+    「搜索」当成命中，从而**硬塞 web_search**，与用户指令正好相反。
+    只靠 `requires_live_info=False` 无法区分「没需求」和「明确拒绝」，
+    工具层就没法纠正——所以判定结果必须显式暴露 `opted_out_search`。
+    """
+    decision = classify_freshness(query)
+
+    assert decision.requires_live_info is False
+    assert decision.opted_out_search is True, f"「{query}」应标记为主动拒绝联网"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "今天上海天气怎么样",
+        "看看今天的热搜",
+        "帮我写个快速排序",
+        "你好",
+    ],
+)
+def test_opt_out_flag_false_for_other_queries(query):
+    decision = classify_freshness(query)
+
+    assert decision.opted_out_search is False

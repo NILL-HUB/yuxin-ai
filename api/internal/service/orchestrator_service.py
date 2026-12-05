@@ -620,16 +620,24 @@ class OrchestratorService:
         # 实测（2026-11-30 生产）：「你好，用一句话介绍你自己」总耗时 58.3s，
         # 其中 build_tool_subset 占 9.17s，是纯浪费——用户只是打个招呼。
         # 复用记忆侧的规则判定（单一权威），不另写一套寒暄识别。
+        #
+        # **2026-12-05 修：不能直接用 `rule_need().skip` 判「不需要工具」**
+        #
+        # `rule_need` 判的是「**是否需要检索个人记忆**」，与「是否需要工具」
+        # 不是一回事。典型反例（实测）：
+        #   rule_need("搜一下最新 AI 新闻") → need='none',
+        #   reason='纯外部事实，无需个人记忆' → skip=True
+        # 而这句话**最需要 web_search**！照搬 skip 会跳过整个工具选择，
+        # 实测结果 TOP3 全是 current_time/ledger/read_document，搜索工具完全没进候选。
+        #
+        # 所以只把「**纯社交**」的判定结果用于跳过。语义权威在
+        # `recall_gate.is_pure_social()`（判「是否需要**任何工具**」），
+        # 这里不再自己看 reason 字符串（reason 文案一改就失效）。
         social_only = False
         try:
-            from internal.service.memory.recall_gate import rule_need as _rule_need
+            from internal.service.memory.recall_gate import is_pure_social
 
-            _ruled = _rule_need(query)
-            # 用 skip 语义而非 reason 文案匹配：rule_need 对「纯确认/寒暄/礼貌收尾/
-            # 时间天气」等都判 need=none（skip=True），这些查询同样不可能用到工具，
-            # 都应跳过工具语义选择。不要匹配 reason 字符串——那是会变的展示文案
-            # （实测：reason 写的是「确认/礼貌收尾，无新信息」，不含「寒暄」二字）。
-            social_only = bool(_ruled is not None and getattr(_ruled, "skip", False))
+            social_only = is_pure_social(query)
         except Exception:
             logger.debug("寒暄判定失败，按需继续工具选择", exc_info=True)
         if social_only:

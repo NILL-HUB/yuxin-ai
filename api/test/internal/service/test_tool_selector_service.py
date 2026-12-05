@@ -1139,3 +1139,140 @@ class TestVectorNarrowSkipWhenLowBenefit:
 
         assert calls["embed"] == 0
         assert len(result) == 285
+
+
+# ---------------------------------------------------------------------------
+# 时效性查询必须挂载检索工具（2026-12-05 断链修复）
+# ---------------------------------------------------------------------------
+#
+# ## 问题
+#
+# `internal/core/agent/freshness_policy.classify_freshness()` 是「这条查询是否
+# 需要实时信息」的**单一权威**（路由层 Conductor 用它强制走带工具 Agent，
+# `required_capabilities=["web_search"]`）。但工具挂载层
+# （`build_tool_subset` → 本选择器）**完全没消费它**，导致：
+#
+# - 路由层说「必须联网」，工具层却只按 task_keywords 碰运气；
+# - `web_search.yaml` 的 task_keywords 里有「新闻」「搜索」但没有「热搜」「天气」；
+# - LLM 语义通道在「看看今天的热搜」上直接返回 `[]`，
+#   在「今天上海天气怎么样」上选了 `browser_action` / `web_extract`
+#   （这两个只能打开**已知 URL**，不能搜索）。
+#
+# 结果：时效性查询挂载了一堆非检索工具，Agent 要么绕远路、要么用训练知识瞎答。
+#
+# ## 修复口径
+#
+# 选择器消费既有权威（不新写第二套关键词表）：`classify_freshness().requires_live_info`
+# 为真时，把搜索类工具**确定性前置**到 selected 里（不论关键词/LLM 是否选中它）。
+
+
+def _search_candidates() -> list[dict]:
+    """模拟真实候选池里的检索相关工具（keyword 覆盖与生产一致）。"""
+    return [
+        _make_candidate(
+            name="web_search",
+            provider_id="web",
+            description="统一网页搜索工具：按供应商优先级自动降级",
+            task_keywords=["搜索", "查资料", "搜索网页", "web search", "时事", "新闻",
+                           "事实核实", "调研"],
+        ),
+        _make_candidate(
+            name="web_extract",
+            provider_id="web",
+            description="读取指定网页并返回可读正文文本",
+            task_keywords=["网页", "读取网页", "提取内容", "抓取", "正文"],
+        ),
+        _make_candidate(
+            name="browser_action",
+            provider_id="browser",
+            description="在受控浏览器中打开网页、读取页面与可交互元素",
+            task_keywords=["打开网页", "浏览器", "网页操作", "browser"],
+        ),
+        _make_candidate(
+            name="current_time",
+            provider_id="time",
+            description="获取当前系统时间",
+            task_keywords=["时间", "几点"],
+        ),
+        _make_candidate(
+            name="ledger",
+            provider_id="memory",
+            description="记账",
+            task_keywords=["记账"],
+        ),
+    ]
+
+
+class TestFreshnessQueryMountsRetrievalTool:
+    """时效性查询必须挂载 `web_search`（不论关键词/LLM 是否选中）。
+
+    这是**路由层与工具层的契约**：路由层已用 `classify_freshness` 判定「需要实时
+    信息、必须检索」，工具层若不给搜索工具，这个判定就是空的。
+    """
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "看看今天的热搜",          # 关键词未命中 + LLM 返回 []（实测）
+            "今天上海天气怎么样",      # LLM 选了 web_extract（只能打开已知 URL）
+            "搜一下最新 AI 新闻",
+            "帮我查一下最新的 iPhone 价格",
+            "今天有什么大事发生",
+            "what's the latest AI news today",
+        ],
+    )
+    def test_search_tool_force_mounted(self, query):
+        svc = _build_service()
+        candidates = svc._normalize_candidates(_search_candidates())
+
+        result = svc.select_tools_with_ranking(query, candidates=candidates, max_tools=5)
+        names = [t.get("tool_name") for t in result["selected"]]
+
+        assert "web_search" in names, (
+            f"时效性查询「{query}」未挂载 web_search，实际={names}"
+        )
+
+    def test_search_tool_ranked_first(self):
+        """不只是"在列表里"，还必须排第一（名额有限时不能被别的工具挤掉）。"""
+        svc = _build_service()
+        candidates = svc._normalize_candidates(_search_candidates())
+
+        result = svc.select_tools_with_ranking(
+            "看看今天的热搜", candidates=candidates, max_tools=3
+        )
+        assert result["selected"][0]["tool_name"] == "web_search"
+
+    def test_non_freshness_query_not_force_mounted(self):
+        """反向断言：非时效查询不能被硬塞搜索工具（否则每轮都挂 web_search）。"""
+        svc = _build_service()
+        candidates = svc._normalize_candidates(_search_candidates())
+
+        result = svc.select_tools_with_ranking("帮我写个快速排序", candidates=candidates,
+                                               max_tools=5)
+        names = [t.get("tool_name") for t in result["selected"]]
+        assert "web_search" not in names, f"非时效查询误挂 web_search：{names}"
+
+    def test_user_opt_out_respected(self):
+        """用户明确说「不用搜索」时不强制挂载（尊重 `_NO_SEARCH_RE`）。"""
+        svc = _build_service()
+        candidates = svc._normalize_candidates(_search_candidates())
+
+        result = svc.select_tools_with_ranking(
+            "今天天气怎么样，不用搜索，凭你的知识回答",
+            candidates=candidates,
+            max_tools=5,
+        )
+        names = [t.get("tool_name") for t in result["selected"]]
+        assert "web_search" not in names, f"用户已拒绝联网，仍挂载：{names}"
+
+    def test_no_search_tool_in_pool_does_not_crash(self):
+        """候选池里没有搜索工具时（如租户未配置供应商）必须安静降级。"""
+        svc = _build_service()
+        candidates = svc._normalize_candidates([
+            _make_candidate(name="current_time", provider_id="time",
+                            description="获取当前系统时间"),
+        ])
+
+        result = svc.select_tools_with_ranking("看看今天的热搜", candidates=candidates,
+                                               max_tools=3)
+        assert isinstance(result["selected"], list)  # 不抛异常即可

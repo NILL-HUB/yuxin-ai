@@ -180,3 +180,57 @@ def test_strip_social_shells_keeps_inner_content():
     assert strip_social_shells("你好，我不开心") == ("我不开心", True, False)
     assert strip_social_shells("收到，谢谢") == ("", False, True)
     assert strip_social_shells("好的，收到，谢谢") == ("", False, True)
+
+
+# ---------------------------------------------------------------------------
+# is_pure_social：工具选择专用语义（2026-12-05）
+#
+# `is_trivial` 判「不需要**个人记忆**」，包含纯外部事实（新闻/天气）；
+# `is_pure_social` 判「不需要**任何工具**」。工具选择只能复用后者。
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "你好",
+        "您好！",
+        "hi",
+        "在吗",
+        "谢谢",
+        "收到",
+        "好的，收到，辛苦了",
+        "   ",
+        "",
+    ],
+)
+def test_pure_social_is_true_for_greetings_and_acks(query):
+    from internal.service.memory.recall_gate import is_pure_social
+
+    assert is_pure_social(query) is True, f"「{query}」应为纯社交"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # ⚠️ 核心反例：纯外部事实**需要工具**（web_search），不能因为
+        # rule_need 判了 need=none 就在工具侧跳过（2026-12-05 实测事故）
+        "搜一下最新 AI 新闻",
+        "帮我搜索最新的 AI 新闻",
+        "看看今天的热搜",
+        "今天上海天气怎么样",
+        "今天几号了",
+        "现在几点",
+        # 问候外壳 + 有内容：壳剥完还剩信息需求
+        "你好，帮我查一下明天的天气",
+        "你好，我不开心",
+        # 通用任务
+        "帮我写个快速排序",
+        "把这段代码改成异步",
+    ],
+)
+def test_pure_social_is_false_when_content_remains(query):
+    """剥掉社交外壳后仍有内容 = 可能有工具需求，不能跳过工具选择。"""
+    from internal.service.memory.recall_gate import is_pure_social
+
+    assert is_pure_social(query) is False, f"「{query}」不该判为纯社交"

@@ -10,6 +10,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
 
+import pytest
+
 from internal.entity.orchestrator_entity import ExecutionMode, RoutingDecision
 from internal.service.orchestrator_service import OrchestratorService
 
@@ -297,8 +299,11 @@ def test_multi_agent_flag_is_passed_to_conductor_as_planning_input():
     decision = service.decide("分析市场并写报告")
 
     assert conductor.kwargs["allow_multi_agent"] is False
-    # 替身 Conductor 不执行策略收敛，因此这里保持其原始返回；真实 Conductor 会输出单 Agent。
-    assert decision.execution_mode == ExecutionMode.MULTI_AGENT_PARALLEL.value
+    # 编排器会把 multi_agent_parallel 归一成「主代理派单」（见 decide 中的
+    # 「路由归一」段：并行统一交主代理 spawn_subagent，保持单一并行路径）。
+    # 断言的是**归一后的终态**，不是 Conductor 替身的原始返回。
+    assert decision.execution_mode == ExecutionMode.SINGLE_AGENT_WITH_TOOLS.value
+    assert decision.needs_multi_agent is False
 
 
 def test_multi_agent_flag_enabled_passes_true_to_conductor():
@@ -392,14 +397,19 @@ class TestSocialQuerySkipsToolSelectionLlm:
     根因：`select_tools_with_ranking` 的「完全未命中」分支必调 LLM，
     而寒暄必然完全未命中（没有工具会匹配「你好」）。
 
-    注意口径：只有**纯社交**（`rule_need.skip = True`）才跳过。
-    「你好，用一句话介绍你自己」含实际请求，rule_need 判 None，仍走正常选择——
+    注意口径：只有**纯社交**（剥掉问候/确认外壳后为空）才跳过。
+    「你好，用一句话介绍你自己」含实际请求，仍走正常选择——
     这是正确的，不能一刀切。
 
-    ## 修复的口径
+    ## 修复的口径（2026-12-05 修正）
 
-    复用记忆侧 `recall_gate.rule_need`（单一权威），判定 `need=none` 且
-    原因是寒暄 → 直接用默认排序，不调 LLM。
+    **不能**用 `rule_need().skip` 判「不需要工具」：`rule_need` 判的是
+    「是否需要个人记忆」，纯外部事实（新闻/天气）也会 skip=True，
+    而这类查询恰恰最需要 web_search。实测事故：
+    `rule_need("搜一下最新 AI 新闻")` → `need=none` → 整个工具选择被跳过
+    → TOP3 全是 current_time/ledger/read_document，web_search 完全没进候选。
+
+    语义权威改为 `recall_gate.is_pure_social()`（判「是否需要**任何工具**」）。
     """
 
     def _service(self, monkeypatch):
@@ -456,5 +466,36 @@ class TestSocialQuerySkipsToolSelectionLlm:
         service.build_tool_subset(
             account_id=uuid4(), query="帮我算一下80平米刷漆要多少漆"
         )
+
+        selector.select_tools_with_ranking.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            # ⚠️ 2026-12-05 回归：纯外部事实必须走工具选择，否则 web_search 永远上不了场
+            "搜一下最新 AI 新闻",
+            "帮我搜索最新的 AI 新闻",
+            "看看今天的热搜",
+            "今天上海天气怎么样",
+        ],
+    )
+    def test_external_fact_query_still_calls_tool_selector(self, query):
+        """纯外部事实（news/weather）不能被当寒暄跳过。
+
+        `rule_need` 对这些查询返回 `need=none`（不需要个人记忆），
+        但工具侧必须继续选择——它们的正确答案来自 web_search。
+        """
+        service = self._service(None)
+        selector = MagicMock()
+        selector.select_tools_with_ranking.return_value = {
+            "selected": [{"source_type": "builtin", "provider_id": "p", "tool_name": "web_search"}],
+            "near_miss": [],
+        }
+        service.tool_selector_service = selector
+        service._merge_llm_selection_with_ranked = (
+            lambda candidates, selected, max_tools: {"selected_tools": selected}
+        )
+
+        service.build_tool_subset(account_id=uuid4(), query=query)
 
         selector.select_tools_with_ranking.assert_called_once()

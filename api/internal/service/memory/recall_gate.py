@@ -172,6 +172,32 @@ def is_trivial(query: str) -> bool:
     return bool(need and need.skip)
 
 
+def is_pure_social(query: str) -> bool:
+    """是否**纯社交**（寒暄/确认/礼貌收尾），因此不可能用到任何工具。
+
+    与 `is_trivial` 的关键区别（2026-12-05 加）：
+    - `is_trivial` 判「不需要**个人记忆**」，**包含纯外部事实**（新闻/天气）
+    - `is_pure_social` 判「不需要**任何工具**」，**只有**剥掉社交外壳后
+      什么都不剩的情况
+
+    ## 为什么必须分开（实测事故）
+
+    工具选择曾直接复用 `rule_need().skip` 来跳过选择（省一次 LLM 调用），
+    实测「搜一下最新 AI 新闻」被 `rule_need` 判为
+    `need=none, reason='纯外部事实，无需个人记忆'` → skip=True →
+    **整个工具选择被跳过** → TOP3 全是 current_time/ledger/read_document，
+    `web_search` 完全没进候选。
+
+    而「纯外部事实」恰恰最需要 web_search。所以工具侧只能用本函数。
+    """
+    text = str(query or "").strip()
+    if not text:
+        return True
+    content, _greeting, _ack = strip_social_shells(text)
+    # 剥掉问候/确认外壳后为空 = 纯社交；还剩内容就可能有信息需求
+    return not content.strip()
+
+
 def parse_need(raw: str) -> tuple[str, str]:
     """解析 LLM 输出 → (need, reason)。非法输出返回空 need（由调用方 fail-open）。"""
     text = str(raw or "").strip()
