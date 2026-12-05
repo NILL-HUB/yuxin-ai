@@ -135,11 +135,17 @@ def build_resume_context(
 
     - ``thread_id``：进程级 checkpoint 线程标识（会话开启 checkpoint 时可据此续跑、不重放已完成工具）；
     - ``user_query``：触发该轮的用户原始诉求，复活指令据此延续任务语义；
-    - ``suspended``：**由挂起实现置 True**（阶段 2b 的最后一块）。当前恒为 False，
-      因此复活分发器不会被触发——与现有「Agent 阻塞等待确认」行为并存时，
-      杜绝同一工具被重复执行（双保险：开关默认关 + 未挂起）。
+    - ``suspended``：**创建时恒为 False**（本轮仍在阻塞等待确认），由
+      :func:`mark_confirmation_suspended` 在**超时挂起时**置 True
+      （阶段 2b 已落地，调用方 `FunctionCallAgent._try_suspend_confirmation`）。
+      `ApprovalResumeService` 据此判断是否走复活轨道：`suspended=False` 的确认
+      （用户当场批准）不触发复活，避免同一工具被重复执行。
 
     挂起实现与创建路径共用本函数，保持单一事实源。
+
+    ⚠️ 注释订正（2026-12-05 审计）：此前这里写「``suspended`` 当前恒为 False，
+    因此复活分发器不会被触发」——那是阶段 2b 落地**之前**的口径。现在挂起已实现，
+    照旧注释理解会误判「审批挂起是死功能」。
     """
     return {
         "suspended": False,
