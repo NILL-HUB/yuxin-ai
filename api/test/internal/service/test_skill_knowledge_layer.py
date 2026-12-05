@@ -677,6 +677,20 @@ class TestSkillMaturitySemantics:
         assert "freq_factor * 0.4 + usage_factor * 0.4 + recency_factor * 0.2" in src
         assert "freq_factor * 0.5" not in src
 
+    def test_used_but_missing_timestamp_not_treated_as_never_used(self):
+        """有 use_count 但缺 last_used_at（老数据/Redis flush 未带时间）不得当"从未使用"。
+
+        回归：`frequency=3, use_count=7, last_used_at=None` 若按 recency=0 算
+        只得 0.485，会把用过 7 次的技能误判为不成熟（既有测试因此失败）。
+        正确取中值 0.5（"用过但新鲜度未知"）。
+        """
+        value = self._maturity(3, 7)  # last_used_days_ago=None
+        assert value > self._maturity(3, 0, last_used_days_ago=None), (
+            "use_count>0 应当高于 use_count=0"
+        )
+        assert value > 0.5, f"用过 7 次不该低于中点，实际 {value:.3f}"
+
+
 
 class TestActiveDemotion:
     """ACTIVE 必须能回退到 EMERGING（2026-12-05 补）。
@@ -740,3 +754,4 @@ class TestActiveDemotion:
         )
         skill.maturity = se._compute_maturity(skill)
         assert se._transition_status(skill) == SkillStatus.STALE
+

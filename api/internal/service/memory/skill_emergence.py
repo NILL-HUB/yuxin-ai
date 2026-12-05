@@ -1107,8 +1107,14 @@ class SkillEmergence:
             else:
                 days_since = 0
             recency_factor = 0.9 ** days_since
+        elif int(skill.use_count or 0) > 0:
+            # 有使用记录但缺 last_used_at（老数据/计数来自 Redis flush 未带时间）：
+            # 不能当"从未使用"处理——那样会把用过 7 次的技能判成不成熟。
+            # 取中值 0.5 表示"用过但新鲜度未知"，避免误伤。
+            recency_factor = 0.5
         else:
-            # 从未使用：不给新鲜度分（原实现给 1.0 是反的，见 docstring）
+            # 真正从未使用（use_count=0 且无时间）：不给新鲜度分。
+            # 原实现给 1.0 是反的（没被用过反而拿满分），见 docstring。
             recency_factor = 0.0
 
         raw = freq_factor * 0.4 + usage_factor * 0.4 + recency_factor * 0.2
