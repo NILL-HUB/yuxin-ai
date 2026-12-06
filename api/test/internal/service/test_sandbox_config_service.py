@@ -11,6 +11,7 @@ import pytest
 
 from internal.core.agent.backends.endpoint_utils import is_placeholder_endpoint
 from internal.core.agent.entities.sandbox_runtime_entity import (
+    BACKEND_ALIYUN_SANDBOX,
     BACKEND_BAIDU_CFC,
     BACKEND_DISABLED,
     BACKEND_E2B_CLOUD,
@@ -109,13 +110,29 @@ def _set_e2b(monkeypatch, present: bool):
 
 
 # --------------------------------------------------------------------------- #
-#  env 兜底（行为零变化）
+#  env 兜底（仅 DB 无 active 记录时生效；后端按凭据域名推导，不写死）
 # --------------------------------------------------------------------------- #
-def test_env_fallback_maps_e2b_presence_to_baidu_cfc(monkeypatch):
+def test_env_fallback_infers_e2b_backend_from_domain(monkeypatch):
+    """E2B 协议族三个后端共用同一套凭据，具体是哪个由域名决定。
+
+    历史缺陷：这里曾硬编码返回 `BAIDU_CFC`——env 配的是阿里云域名会被激活成
+    百度 CFC（配置与实现错配）；且新增 E2B 协议后端时必须回来改这里。
+    """
     monkeypatch.delenv("SKILL_SCF_URL", raising=False)
     monkeypatch.delenv("SANDBOX_URL", raising=False)
-    _set_e2b(monkeypatch, True)
-    assert _service().get_active_backend(CAPABILITY_CODE_INTERPRETER) == BACKEND_BAIDU_CFC
+
+    cases = (
+        ("cn-beijing.sandbox.aliyuncs.com", BACKEND_ALIYUN_SANDBOX),
+        ("sandbox.baidu.example.com", BACKEND_BAIDU_CFC),
+        ("e2b.dev", BACKEND_E2B_CLOUD),
+        ("sandbox.example.com", BACKEND_E2B_CLOUD),  # 未知域名按官方 E2B 对待
+    )
+    for domain, expected in cases:
+        monkeypatch.setenv("E2B_API_KEY", "k")
+        monkeypatch.setenv("E2B_DOMAIN", domain)
+        assert (
+            _service().get_active_backend(CAPABILITY_CODE_INTERPRETER) == expected
+        ), f"domain={domain} 应推导为 {expected}"
 
     _set_e2b(monkeypatch, False)
     assert _service().get_active_backend(CAPABILITY_CODE_INTERPRETER) == BACKEND_DISABLED
@@ -400,10 +417,20 @@ def test_ensure_default_config_is_idempotent(monkeypatch):
 
 
 def test_ensure_default_config_activates_env_inferred_backend(monkeypatch):
-    _set_e2b(monkeypatch, True)
+    """首启兜底：env 只有通用 E2B 凭据时按域名推导后端（未知域名 = 官方 E2B 云）。"""
+    _set_e2b(monkeypatch, True)  # E2B_DOMAIN=sandbox.example.com（未知域名）
     service = _service()
     service.ensure_default_config()
-    assert service.get_active_backend(CAPABILITY_CODE_INTERPRETER) == BACKEND_BAIDU_CFC
+    assert service.get_active_backend(CAPABILITY_CODE_INTERPRETER) == BACKEND_E2B_CLOUD
+
+
+def test_ensure_default_config_activates_aliyun_when_domain_is_aliyun(monkeypatch):
+    """env 配阿里云域名时必须激活 aliyun_sandbox，不能被写死的 baidu_cfc 顶替。"""
+    monkeypatch.setenv("E2B_API_KEY", "k")
+    monkeypatch.setenv("E2B_DOMAIN", "cn-beijing.sandbox.aliyuncs.com")
+    service = _service()
+    service.ensure_default_config()
+    assert service.get_active_backend(CAPABILITY_CODE_INTERPRETER) == BACKEND_ALIYUN_SANDBOX
 
 
 # --------------------------------------------------------------------------- #

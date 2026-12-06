@@ -570,13 +570,29 @@ class SandboxConfigService:
         return ""
 
     def _infer_backend_from_env(self, capability: str) -> str:
-        """按当前 env 推断该能力域的激活后端（无 DB 记录时的兜底）。"""
+        """按当前 env 推断该能力域的激活后端（**仅** DB 无 active 记录时的兜底）。
+
+        这是「env-only 部署 / 全新环境首启」的迁移期兜底；有 DB 记录时一律以
+        admin 配置为准（`get_active_backend` 先查 active 行）。
+
+        `code_interpreter` 的后端**按凭据域名推导**，不写死具体后端名：
+        E2B 协议族的三个后端共用同一套凭据键（`E2B_API_KEY` / `E2B_DOMAIN`），
+        差异只在域名。此前这里硬编码 `BAIDU_CFC`，导致「env 配的是阿里云域名、
+        却被激活成百度 CFC」——配置与实现错配，且新增 E2B 协议后端时必须回来改这里
+        （历史教训：同类硬编码在 `SkillSandboxExecutor` 也犯过一次，见
+        `E2B_PROTOCOL_BACKENDS` 的注释）。
+        """
         if capability == CAPABILITY_CODE_INTERPRETER:
-            has_credentials = bool(
-                str(os.getenv("E2B_API_KEY") or "").strip()
-                and str(os.getenv("E2B_DOMAIN") or "").strip()
-            )
-            return BACKEND_BAIDU_CFC if has_credentials else BACKEND_DISABLED
+            api_key = str(os.getenv("E2B_API_KEY") or "").strip()
+            domain = str(os.getenv("E2B_DOMAIN") or "").strip().lower()
+            if not (api_key and domain):
+                return BACKEND_DISABLED
+            # 域名 → E2B 协议族后端；未知域名按官方 E2B 云对待（协议相同，仅域名不同）
+            if "aliyuncs.com" in domain:
+                return BACKEND_ALIYUN_SANDBOX
+            if "baidu" in domain or "bcebos.com" in domain or "cfc" in domain:
+                return BACKEND_BAIDU_CFC
+            return BACKEND_E2B_CLOUD
         endpoint = self._env_endpoint(capability)
         return BACKEND_DISABLED if is_placeholder_endpoint(endpoint) else BACKEND_HTTP_SANDBOX
 
