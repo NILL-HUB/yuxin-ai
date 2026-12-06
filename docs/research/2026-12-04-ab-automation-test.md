@@ -394,3 +394,39 @@ env 配阿里云域名会被激活成百度 CFC（配置与实现错配），新
 同时清理 `api/.env` 里 5 个零代码引用的死配置（`SANDBOX_PROFILE` /
 `SANDBOX_TEMPLATE_ALIAS` / `SANDBOX_FALLBACK_TEMPLATE_ALIAS` / `SANDBOX_TIMEOUT_SECONDS` /
 `SANDBOX_EXECUTE_TIMEOUT_SECONDS`），保留唯一仍在用的 `SANDBOX_URL` 并注明用途。
+
+---
+
+## 10. 收尾时的两个实测问题（方法论补充）
+
+### 10.1 评审模型会被禁用，导致全量重评静默失败
+
+收尾用 `final_review.py --all` 做「同一把尺子量到底」的重评时，出现 **125 个空评审**
+（`overall=None`、`raw` 为空），且进程不报错、只是不断跳过。
+
+根因：原评审模型 `modelscope/Qwen/Qwen3.8-27B` 在模型池里已变成 `status=disabled`，
+而 `reviewer.py` 只在构造时检查「模型是否存在」，**没有检查 status**，
+`_instantiate_model_from_pool_config` 返回 `None` 后调用 `.invoke()` 抛异常，
+被 `review_run` 的 retry 吞掉。
+
+**教训**：
+- 评审模型必须来自**可用**（active）池，且与被测模型**不同源**；换模型要显式传
+  `AB_REVIEW_MODEL_ID`，不能依赖历史默认值（会随模型池调整失效）。
+- 评审失败要**区分于「真的 0 分」**（本脚本已做 `review_failed` 标记），
+  否则静默污染会得出错误结论。
+- 重评前先探测一次模型可用性（一条 `只回复两个字：可用` 的调用），比事后补救便宜。
+
+本次换用 `tongyi/qwen3.8-omni-flash`（与生产 `commandcode/deepseek-v4.1-flash` 不同源）重跑。
+
+### 10.2 分层统计才有意义
+
+把全部 482 个有效样本混在一起算「平均分 8.5」会失真——因为它混了
+**修复前基线（第 1-2 轮）**、**规则调整期（第 3-4 轮）**、**修复收敛后（第 5-11 轮）**，
+以及**测试噪声**（`auth_failed` / `poll_timeout` 这类我自己造成的链路中断）。
+
+正确做法（本报告采用）：
+1. **先剔除噪声样本**：终态不是 `completed` 的一律不计分；
+2. **按轮次分层**：修复前 vs 修复后分开看；
+3. **缺陷按 `category|title` 去重**后看类目数，而不是看总条数。
+
+按此口径，第 1 轮 7.43 → 第 5-11 轮稳定在 **8.85~9.22**。
