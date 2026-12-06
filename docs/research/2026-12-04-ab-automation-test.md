@@ -202,3 +202,195 @@ python tmp/ab_test/watchdog.py --interval 600 --until "2026-12-05 09:00"
 | 过程轨迹（工具类问题） | 落库 1 条（合成伪记录） | 落库 **12 条**（7 进度+2 动作+1 思考+1 记忆+1 回答） |
 | 隐私问题 | 可能「你现在发给我，我加密存一份」 | 不再索要，改为如实说没有记录 |
 | 规划类请求 | 一句反问「你想往哪个方向做？」 | 1656 字完整方案（定位+10 选题+节奏） |
+
+---
+
+## 7. 三端覆盖：哪些缺陷修一处即三端同步，哪些必须逐端验
+
+三个端（用户端 Web 首页 / 移动端 / 桌面组件 widget）**主对话入口是同一条后端链路**，
+所以本次基础设施级修复天然覆盖三端；但仍有必须逐端验证的分叉点。
+
+### 7.1 三端主对话链路（完全同一入口）
+
+| 端 | 前端入口 | 共享 service | HTTP | Celery task |
+|---|---|---|---|---|
+| 用户端 Web | `ui/src/user/views/pages/HomeView.vue:1843` | `shared/services/assistant-agent.ts` | `POST /assistant-agent/chat` | `run_assistant_agent_chat` |
+| 移动端 | `ui/src/mobile/MobileChat.vue:568` | 同上（+`shared/hooks/use-assistant-agent`） | 同上 | 同上 |
+| 桌面 widget | `ui/src/widget/use-widget-chat.ts:289` | 同上 | 同上 | 同上 |
+
+三端只差 `device_id` / `new_conversation` 参数；后端无 `client_type` 执行分叉
+（`client_type` 只用于设备绑定）。全仓**没有** mobile/widget 专用对话路由或 task。
+
+→ **本次 6 项修复的三端覆盖**：
+
+| 修复 | 覆盖 | 依据 |
+|---|---|---|
+| 直答过程轨迹收集 | 三端 | `assistant_agent_service.py:1133`（service 内） |
+| 主入口空洞答案兜底 | 三端 | `assistant_agent_tasks.py:551`（task 内） |
+| 主动澄清 `awaiting_user` | 三端 | `agent_task_executor.py` + 编排实体 |
+| 工具产物回传 | 三端主对话 | 工具层共享；但外部应用链路只注入 `account_id`（缺 message_id），产物会降级 |
+| 并行批次计数 | 三端 | `function_call_agent.py:3791` |
+| 事件日志剥离 message | 三端 | `agent_queue_manager.py:317`（唯一队列管理器） |
+
+### 7.2 真正的分叉点（**必须逐端验证**）
+
+| 分叉 | Web 首页 | 移动端 / widget |
+|---|---|---|
+| 历史读取接口 | `/assistant-agent/messages` | `/conversations/{id}/messages` |
+| 序列化器 | `assistant_agent_schema.py`（含 `outcome`/`end_reason`，做脱敏） | `conversation_schema.py`（无这两字段，不脱敏） |
+| 进度卡兜底 | 共享实现 | widget 独有 `ensureProgressThought` |
+| 轮询收口 | 手动 `getChatRunStatus` | 移动端独有 `startRunPolling`；widget 无轮询 |
+| 队列/打断 | 有 | 移动端有；widget **不支持队列** |
+| checkpoint 续跑 | **仅首页**有 `resumeAssistantAgentChat` | 无 |
+
+**最容易漏的一处**：改 `assistant_agent_schema` 只影响 Web 首页；改 `conversation_schema`
+只影响移动和 widget。两者都调 `helper.build_output_payload`（产物重建一致），
+但**字段集与脱敏不一致**。
+
+### 7.3 完全独立的另外 4 条链路（不共享本次修复）
+
+| 链路 | 入口 | 是否共享 |
+|---|---|---|
+| `run_external_chat` | 我的应用 / Web App / admin 调试 | 复用 Agent 层，但**不共用**主入口兜底（有自己的 `chat_run_tasks.py:217`） |
+| 公开应用 A2A | `POST /public/apps/{id}/a2a/messages` | 同步执行，**无 backfill 兜底** |
+| 管理端 Agent 对话 | `POST /admin/agents/{id}/chat` | 手写 LLM 循环，**不用** FunctionCallAgent |
+| 定时任务 / 语音 / 短信 | 直连 `AssistantAgentService.chat()` | 共享直答修复，**不共享**主入口兜底 |
+
+### 7.4 巡检清单（以后修这类 bug 必查）
+
+**会天然影响三端**（共享链路，改一处三端同步）：
+`AssistantAgentService.chat` 及其 `_stream_*` / `assistant_agent_tasks._execute_chat_run` /
+`AgentTaskExecutor` 与编排实体 / `FunctionCallAgent`（含 ReACT、DeepThinking）/
+`AgentQueueManager` / `ConversationService.save_agent_thoughts` / `helper.build_output_payload`
+/ 工具实现本身与 `build_builtin_tool` 构造约定。
+
+**只影响单端**（必须逐端验）：两套历史接口与序列化器、三端页面级编排
+（占位消息/loading/停止/恢复/队列/轮询）、widget 的 `ensureProgressThought`、
+移动端 `startRunPolling` 与 `MobileArtifactPreview`、首页 checkpoint 续跑。
+
+**最小回归矩阵**：每个修复在三端各做一次「同一问题 → 刷新 → 换端打开」，
+重点确认 `thoughts` 与 `artifacts` 能在历史里重建。
+
+---
+
+## 8. 内存优化：从 4.8GB 压到 3.8GB（实测）
+
+### 8.1 一个必须先说的发现：已有优化从未生效
+
+`docker/docker-compose.yaml` 在 2026-11-30 就提交了 `CELERY_WORKER_CLASS: threads`
+（注释里带完整实测数据「4 并发 814MB → 8 线程 430MB」），但**容器创建于 11-21，
+从未重建**——所以线上一直跑 prefork。
+
+判据：
+```bash
+docker inspect llmops-celery --format '{{.Created}}'        # 2026-11-21
+docker logs llmops-celery | grep 'concurrency'              # 之前: prefork
+docker exec llmops-celery printenv CELERY_WORKER_CLASS      # 之前: 空
+```
+
+**结论：改 compose 的 environment 后必须 `--force-recreate`，`docker restart` 不会重读。**
+
+### 8.2 切换效果（实测）
+
+```bash
+docker compose -f docker/docker-compose.yaml up -d --force-recreate \
+    llmops-celery llmops-celery-memory
+```
+
+| 容器 | 切换前（prefork） | 切换后（threads） | 变化 |
+|---|---|---|---|
+| llmops-celery | 1366 MB | **793 MB**（压测后）/ 436 MB（空载） | -573 MB |
+| llmops-celery-memory | 1007 MB | **495 MB** | -512 MB |
+| **总占用** | **4790 MB** | **3809 MB** | **-981 MB（-20%）** |
+
+**并发反而翻倍**：prefork 4 进程 → threads 8 线程。日志确认 `-P threads -c 8`、
+`concurrency: 8 (thread)`。
+
+**为什么零损失**：本队列任务全是 IO 密集（等 LLM/搜索/文件 API），GIL 在 IO 等待时释放；
+CPU 密集任务走独立 render worker（prefork -c 1）。
+
+**功能验证**：4+5 条并发送达全成功；单条对话 `completed` 且落 2 条 thought
+（轨迹收集正常）；压测后 celery 720→793MB（+73MB）、celery-memory 492→495MB（几乎不涨）。
+
+### 8.3 内存有上限，不需要人工定期重启
+
+`CELERY_WORKER_MAX_TASKS_PER_CHILD=2000` 生效中：实测该容器处理 **133,868 个任务**、
+出现 **79 次 Warm shutdown**（平均每 ~1694 任务重启一次子进程）、重启间隔中位 **12 分钟**。
+所以内存是「涨→回收→回落」的锯齿，不是线性增长。
+
+⚠️ **注意**：`max_tasks_per_child` 是 prefork 的进程级机制，切到 threads 后不适用；
+threads 模式靠「单进程常驻、回落后不累积」维持（已在 §8.2 压测中验证）。
+
+### 8.4 4GB 机器的容量结论
+
+| 组成 | 实测 |
+|---|---|
+| celery（threads 8） | ~0.44–0.79 GB |
+| celery-memory | ~0.36–0.50 GB |
+| api（2 worker） | ~0.35–0.96 GB |
+| neo4j（heap 512m） | ~0.72–0.78 GB |
+| db / redis / beat / 其他 | ~0.55 GB |
+| **合计** | **~2.4–3.8 GB** |
+
+- **4GB 机器**：切换 threads 后**可以跑**（3.8GB 是压测峰值，空载约 2.4GB），但没有余量；
+  建议留 6GB。若必须 4GB：把 API worker 降到 1（再省 ~0.4GB）。
+- **不需要定期重启**：`max_tasks_per_child`/线程池机制已兜底。
+- **不建议合并 celery 与 celery-memory**：记忆写入单条约 50s，合并会占住线程让用户对话排队
+  （跨队列隔离失效），且只省约 200–300MB——与「不损失并发」要求冲突。
+
+### 8.5 监控建议
+
+巡检脚本已加入 `docker_vm_mb`（所有容器内存合计），三级水位：
+
+| 水位 | 动作 |
+|---|---|
+| < 4900MB | 正常 |
+| 4900–5300MB | 告警 + 清理 Redis 事件键（能回收几十 MB） |
+| > 5300MB | 主动重启：`python tmp/ab_test/safe_restart.py llmops-celery llmops-celery-memory` |
+
+**实测教训**：Docker VM 内存打满时，引擎会 500/卡死约 10 分钟（容器都显示 Up 但
+`docker ps` 报 500、API 返回 000）。主动重启比等它自愈好。
+
+---
+
+## 9. 沙箱架构：三个能力域与各自的使用场景
+
+### 9.1 单一权威
+
+`sandbox_config` 表（按能力域分组，同域内单 active）+ `SandboxConfigService.resolve_runtime()`。
+**core 层不读 DB、不读 env**，只消费解析后的纯数据快照 `SandboxRuntime`。
+admin 端热切换后立即生效。
+
+### 9.2 当前实际配置（实测）
+
+| 能力域 | 后端 | 配置 | 使用场景 | 实测 |
+|---|---|---|---|---|
+| `code_interpreter` | **阿里云 AgentBay** | `cn-beijing.sandbox.aliyuncs.com`，template=`base`，执行 3600s / 沙箱存活 86400s | `execute_code` 工具（助手对话，需 `ENABLE_CODE_EXECUTION_TOOL=1`）；**有完整文件系统**，产物自动进文件中心 | ✅ `print(1+1)` → `"2"`，exit_code 0 |
+| `skill_exec` | **腾讯云函数** | `yujianwo-sandbox-runner` @ ap-guangzhou，60s，`allow_local_exec=false` | 技能包执行（`SkillExecutor`）；SCF 直调，**无文件系统** | ✅ 分发正确，`is_configured=True` |
+| `workflow_code` | **腾讯云函数** | 同上 | 工作流代码节点（`CodeNode`，须 `def main(params)` 返回 dict）；30s 超时 | ✅ `{'total': 3}` |
+
+### 9.3 三种后端的语义差异
+
+| | E2B 协议族（aliyun/e2b/baidu） | 腾讯 SCF / HTTP 端点 |
+|---|---|---|
+| 形态 | 有状态沙箱，可多次执行 | 无状态函数，一次调用一次结果 |
+| 文件系统 | ✅ 完整（`/mnt/data`） | ❌ 无 |
+| 产物回传 | ✅ 自动进文件中心 | 看消费方实现 |
+| 适用 | 深度思考 / execute_code | 技能包 / 工作流代码节点 |
+
+`SkillExecutor` 是**按 admin 配置显式分发**（不是「先试 A 再兜 B」）：
+`http_sandbox`/`tencent_scf` → SCF 客户端；其余 → E2B 沙箱执行器。
+
+### 9.4 本次修复的一个硬编码点
+
+`_infer_backend_from_env` 曾把 `code_interpreter` **写死返回 `BAIDU_CFC`**：
+env 配阿里云域名会被激活成百度 CFC（配置与实现错配），新增 E2B 协议后端还要回来改。
+
+改为按 `E2B_DOMAIN` 推导（该协议族三后端共用同一套凭据键，差异仅在域名）：
+`aliyuncs.com` → aliyun_sandbox；`baidu`/`bcebos`/`cfc` → baidu_cfc；其余 → e2b_cloud。
+
+**注**：有 DB active 记录时一律以 admin 配置为准，这段只是「env-only 部署 / 全新环境首启」兜底。
+
+同时清理 `api/.env` 里 5 个零代码引用的死配置（`SANDBOX_PROFILE` /
+`SANDBOX_TEMPLATE_ALIAS` / `SANDBOX_FALLBACK_TEMPLATE_ALIAS` / `SANDBOX_TIMEOUT_SECONDS` /
+`SANDBOX_EXECUTE_TIMEOUT_SECONDS`），保留唯一仍在用的 `SANDBOX_URL` 并注明用途。
