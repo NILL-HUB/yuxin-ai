@@ -149,6 +149,10 @@ class OrchestratedAgentResult:
         )
 
     def to_user_safe_dict(self) -> dict:
+        # awaiting_user 必须带上：本方法的两处消费方都在「决定下一步怎么走」——
+        # execution_coordinator_service.py:127 用它构造 repair 反馈（缺这个字段，
+        # 澄清轮会被当成普通空结果而触发**整轮重跑**，用户一轮内看到两张澄清卡，
+        # 2026-12-08 AB 归因）；:349 用它给下游 agent 当前置上下文。
         return {
             "answer": self.answer,
             "confidence": self.confidence,
@@ -158,6 +162,7 @@ class OrchestratedAgentResult:
             "errors": self.errors,
             "blocked": self.blocked,
             "blocking_reason": self.blocking_reason,
+            "awaiting_user": self.awaiting_user,
             "cost": self.cost,
         }
 

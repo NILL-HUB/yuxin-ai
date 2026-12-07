@@ -244,11 +244,45 @@ class ResultSynthesizerService:
         blocked_results = [
             result for result in normalized_results if getattr(result, "blocked", False)
         ]
+        # awaiting_user（子 Agent 主动澄清等用户补充）是**一等终态**，既不是
+        # blocked（没失败）也不是 valid（没有正常答案）：若两边都不收，它会一路
+        # 掉到「当前任务暂时无法完成」的兜底文案，用户看不到本该回答的问题。
+        # 必须单独成一支，优先把提问原样交给用户（2026-12-08 AB 归因）。
+        awaiting_results = [
+            result
+            for result in normalized_results
+            if getattr(result, "awaiting_user", False) and not result.errors
+        ]
         valid_results = [
             result
             for result in normalized_results
             if result.answer and not result.errors and not getattr(result, "blocked", False)
+            and not getattr(result, "awaiting_user", False)
         ]
+        if not valid_results and awaiting_results:
+            # 正文优先用子 Agent 自己写的问题（通常是澄清提问），没有则给一句中性说明。
+            questions = [
+                str(result.answer or "").strip()
+                or str(getattr(result, "blocking_reason", "") or "").strip()
+                for result in awaiting_results
+            ]
+            questions = [q for q in questions if q]
+            synthesis = {
+                "final_answer": "\n\n".join(questions)
+                or "还需要你补充一些信息才能继续，请回答上面的问题。",
+                "summary": "子任务在等待用户补充信息。",
+                "confidence": 0,
+                "visible_sources": [],
+                "user_warnings": ["awaiting:user_input"],
+                "internal_notes": internal_notes,
+                "awaiting_user": True,
+            }
+            self._emit(
+                "synthesis_completed",
+                routing_log_id,
+                {"confidence": 0, "visible_sources_count": 0, "awaiting_user": True},
+            )
+            return synthesis
         if not valid_results and blocked_results:
             # 全部子任务都如实上报做不了 → 把原因原样告诉用户，不要套「稍后重试」的模糊文案
             reasons = [

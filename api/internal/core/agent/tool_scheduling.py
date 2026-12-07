@@ -95,6 +95,11 @@ _SERIAL_MODULE_HINTS = (
 )
 _SERIAL_TOOL_NAMES = frozenset(
     {
+        # request_clarification **必须**留在这里：并行批次路径（_run_scheduled_tools）
+        # 没有「澄清即结束本轮」的特判，只有串行主循环会把 clarification_pending 写回
+        # state 并 break。一旦移出集合，澄清会和其他工具并行执行且本轮不结束，模型可
+        # 再调一次 → 用户一轮内看到两张澄清卡。守卫见
+        # test/internal/core/agent/test_tool_scheduling.py
         "request_clarification",
         "request_more_tools",
         "todo",

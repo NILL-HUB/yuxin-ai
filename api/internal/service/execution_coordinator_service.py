@@ -128,9 +128,24 @@ class ExecutionCoordinatorService:
                     for result in results
                     if result.failed
                 ]
+                # 可观测：plan_repairer 返回新图时下面会**整轮重跑**（第二次完整执行
+                # = 双倍 LLM 与记忆召回，且可能因采样不同给出相反结论）。此前这条路
+                # 完全无轨迹，「同一条消息里出现两次澄清 / 两次召回」极难归因
+                # （2026-12-08 只能靠数 long_term_memory_recall 次数才发现）。
+                logger.warning(
+                    "计划修复触发整轮重跑: query=%r failed_tasks=%s",
+                    str(plan.original_query or "")[:200],
+                    [
+                        str(item.get("task_id") or item.get("agent_id") or "")
+                        for item in failures
+                    ],
+                )
                 repaired = self.plan_repairer(plan.original_query, failures)
                 if repaired is not None and repaired.items:
                     results = self._run_plan(repaired, initial_results={})
+                    logger.warning(
+                        "计划修复重跑完成: repaired_items=%d", len(repaired.items)
+                    )
             except Exception:
                 logger.warning("计划修复失败，保留原结果", exc_info=True)
         self._emit_agent_completed(routing_log_id, results)

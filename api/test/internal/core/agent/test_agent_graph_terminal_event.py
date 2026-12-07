@@ -150,3 +150,42 @@ def test_graph_end_implies_terminal_event_invariant():
         assert FunctionCallAgent._tools_after_condition(state) == "__end__", (
             f"{flag} 应让图走到 END"
         )
+
+
+def test_all_agent_graphs_route_tools_through_after_condition():
+    """静态守卫：每个 Agent 图里 ``tools`` 的后继边都必须走 _tools_after_condition。
+
+    ``clarification_pending`` / ``approval_suspended`` / ``hard_stop`` 的收口全靠
+    这条条件边。若某处写成 ``add_edge("tools", "llm")``（无条件回 LLM），上述标记
+    会被无视——深思考图曾如此，导致澄清后本轮不结束、模型再问一次，用户一轮内看到
+    两张澄清卡（2026-12-08 AB 归因确认）。这里用 AST 静态检查所有 Agent 图构造，
+    防止有人再写回无条件边。
+    """
+    import ast
+    from pathlib import Path
+
+    agents_dir = (
+        Path(__file__).resolve().parents[4] / "internal" / "core" / "agent" / "agents"
+    )
+    offenders: list[str] = []
+    for path in agents_dir.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not isinstance(func, ast.Attribute) or func.attr != "add_edge":
+                continue
+            args = node.args
+            if len(args) < 2:
+                continue
+            src = args[0]
+            if not (isinstance(src, ast.Constant) and src.value == "tools"):
+                continue
+            dst = args[1]
+            dst_name = dst.value if isinstance(dst, ast.Constant) else "<expr>"
+            offenders.append(f"{path.name}: add_edge('tools', {dst_name!r})")
+    assert not offenders, (
+        "tools 后继必须用 add_conditional_edges('tools', self._tools_after_condition)，"
+        f"发现无条件边：{offenders}"
+    )

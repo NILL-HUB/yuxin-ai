@@ -111,3 +111,16 @@ def test_batch_fallback_reason_prefers_serial_only_tools():
 
     assert sched.batch_fallback_reason(hints) in {"device_tool", "serial_module"}
     assert sched.batch_fallback_reason([_hint("web_search", {})]) == ""
+
+
+def test_request_clarification_must_stay_serial():
+    """守卫：request_clarification 必须留在 _SERIAL_TOOL_NAMES。
+
+    并行批次路径（function_call_agent._run_scheduled_tools）没有「澄清即结束本轮」
+    的特判，只有串行主循环会把 clarification_pending 写回 state 并 break。
+    一旦把它移出串行集合，澄清会与同批其他工具并行执行且本轮不结束，模型可以
+    再调一次 → 用户一轮内看到两张问题/选项都不同的澄清卡（2026-12-08 AB 归因）。
+    """
+    assert "request_clarification" in sched._SERIAL_TOOL_NAMES
+    # 单独出现也必须触发整批回退串行
+    assert sched.batch_fallback_reason([_hint("request_clarification", {"question": "?"})])

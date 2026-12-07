@@ -155,7 +155,14 @@ class DeepThinkingAgent(FunctionCallAgent):
         graph.add_edge("long_term_memory_recall", "deep_agent")
         graph.add_edge("deep_agent", "llm")
         graph.add_conditional_edges("llm", self._tools_condition)
-        graph.add_edge("tools", "llm")
+        # 必须走 _tools_after_condition，不能用 add_edge("tools", "llm")：
+        # 本类复用 FunctionCallAgent._tools_node，它会把 clarification_pending /
+        # approval_suspended / hard_stop 写回 state；无条件边会无视这些标记直接
+        # 回到 llm，于是「已向用户提问，本轮结束」在深思考路径上**不生效**——
+        # 模型可以在下一批 tool 里再调一次 request_clarification，用户一轮内
+        # 看到两张问题/选项都不同的澄清卡（2026-12-08 AB 归因确认）。
+        # 对照 FunctionCallAgent._build_agent（function_call_agent.py:170）同写法。
+        graph.add_conditional_edges("tools", self._tools_after_condition)
         agent_config = getattr(self, "agent_config", None)
         if agent_config is not None and getattr(agent_config, "enable_checkpoint", False):
             from internal.core.agent.checkpointer import get_async_checkpointer
