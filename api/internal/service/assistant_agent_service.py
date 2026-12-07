@@ -246,7 +246,11 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("platform_tools", "platform_publish"),
     # 定时任务
     ("schedule_tool", "create_scheduled_task"),
-    ("schedule_tool", "list_scheduled_tasks"),
+    # list 已移到**预挂载**（不在本表 = 预挂载）：2026-12-07 AB 实测，用户说
+    # 「每天 8 点提醒我」时模型直接调 list_scheduled_tasks 得到「工具未找到」
+    #（它属按需、要经 request_more_tools 申请），于是只能先创建 → 重复提醒累积到 4 条。
+    # 「先查重再创建」是必须走得通的路径，而 list 的 schema 很小（一个 limit），
+    # 预挂载成本可忽略。update 仍按需（改动低频，且改前必先 list，届时一起申请）。
     ("schedule_tool", "update_scheduled_task"),
     # 文档导出 / 结构化读取与修改 / 图片编辑 / 视频
     ("document_tools", "export_document"),

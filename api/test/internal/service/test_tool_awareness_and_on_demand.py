@@ -33,12 +33,24 @@ class TestPreboundPartition:
     def test_on_demand_tools_are_not_prebound(self):
         for provider, tool in (
             ("document_tools", "export_document"),
-            ("qwen", "qwen_image_edit_2509"),
+            # 注：`qwen/qwen_image_edit_2509` 已由迁移 d3e4f5a6b7c8 删除
+            #（2026-12-02 方案 C 由 `generation/image_generate` 统一取代），不再断言。
             ("computer_control", "computer_action"),
             ("video_render_tools", "render_video"),
             ("schedule_tool", "create_scheduled_task"),
         ):
             assert _is_prebound_builtin(provider, tool) is False, (provider, tool)
+
+    def test_schedule_list_is_prebound_for_dedup(self):
+        """`list_scheduled_tasks` 必须预挂载：「先查重再创建」是必须走得通的路径。
+
+        2026-12-07 AB 实测：它属按需（需 request_more_tools 申请）时，模型直接调用
+        得到「工具未找到」，于是只能先创建 → 重复的每日提醒累积到 4 条。
+        """
+        assert _is_prebound_builtin("schedule_tool", "list_scheduled_tasks") is True
+        # create/update 仍按需（create 原本就是；update 改动低频、改前必先 list）
+        assert _is_prebound_builtin("schedule_tool", "create_scheduled_task") is False
+        assert _is_prebound_builtin("schedule_tool", "update_scheduled_task") is False
 
     def test_unknown_tool_defaults_to_prebound(self):
         """未登记的（provider, tool）默认按预挂载处理：新工具默认"可见即可用"，
