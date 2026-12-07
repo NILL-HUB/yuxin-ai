@@ -35,6 +35,30 @@ class FreshnessDecision:
     #: 2026-12-05 加：工具选择层曾因关键词表里有「搜索」而把
     #: 「不用搜索」的查询硬塞 web_search，与用户指令相反。
     opted_out_search: bool = False
+    #: **单一事实查询**：答案是一个确定的数值/状态（今天天气、当前股价、汇率、
+    #: 航班状态、比分），一次检索即可确定，不存在「两个来源互相印证」的需求。
+    #:
+    #: 2026-12-08 加：此前 `fresh_domain` 把「今天天气」和「今天有什么新闻」混为
+    #: 一类，两者都被派给 research 垂类（提示词要求「拆 2-4 个检索点 + 关键事实
+    #: 至少两源」），于是问一句天气会搜两次、扣两次检索费。判定维度必须比
+    #: 「时效性」更细：时效 ≠ 需要多源研究。
+    single_fact: bool = False
+
+
+# 单一事实查询：一个对象、一个确定值。命中后只需 1 次检索。
+# 只在**同时命中时效域**时才生效（避免「股价是什么概念」被当成实时查询）。
+_SINGLE_FACT_RE = re.compile(
+    r"(天气|气温|温度|降雨|台风|空气质量|空气质量指数|湿度|风力"
+    r"|股价|汇率|油价|金价|房价|票价|利率|大盘|指数点位"
+    r"|比分|赛程|航班|车次|限行"
+    r"|几点|几号|星期几|周几|现在时间|当前时间)"
+)
+
+# 多源研究类：这些时效域天生需要交叉验证（不同媒体口径不同、事件有多方说法）。
+_RESEARCH_DOMAIN_RE = re.compile(
+    r"(新闻|头条|要闻|快讯|热搜|政策|公告|财报|营收|融资|研报|分析|对比|综述"
+    r"|进展|动态|事件|情况|资讯|排行|榜单)"
+)
 
 
 # 用户主动放弃联网：命中后不强制搜索，尊重“凭你的知识回答”的明确指令。
@@ -58,16 +82,23 @@ _META_ABOUT_SEARCH_RE = re.compile(
 _SEARCH_VERB_RE = re.compile(r"(搜索|搜一下|搜下|搜搜|搜一搜|联网|上网|网上查|查一下|查下|查查|查询|找一下|找找)")
 
 # 时效标记。
+# 2026-12-08 补「明天/后天/昨天/本周内」等相对日：此前只有「今天/现在/最近」，
+# 于是「明天上海飞北京的航班有延误吗」完全不触发实时检索，模型只能凭训练数据
+# 编造航班状态（既有缺陷，非本次引入）。
 _TIME_MARK_RE = re.compile(
-    r"(今天|今日|现在|目前|当前|最近|最新|实时|刚刚|本周|这周|这几天|眼下)"
+    r"(今天|今日|现在|目前|当前|最近|最新|实时|刚刚|本周|这周|这几天|眼下"
+    r"|明天|明日|后天|昨天|昨日|今晚|明早|明晚|本周[一二三四五六日天])"
 )
 
 # 时效敏感域：只有这些域才值得强制联网；泛化闲聊不触发。
+# 2026-12-08 补「限行/尾号/路况/拥堵/封路」：这是最典型的时效信息之一（每天变化），
+# 此前完全不在表里，「今天限行尾号是什么」既不触发检索也不判单一事实。
 _FRESH_DOMAIN_RE = re.compile(
     r"(新闻|头条|要闻|快讯|热搜|消息|动态|进展|政策|公告|价格|股价|汇率|油价|金价|房价|票价"
     r"|天气|气温|温度|降雨|台风|空气质量|比分|赛程|赛事|比赛|排行|榜单|版本|发布"
     r"|融资|财报|营收|数据|统计|人口|GDP|CPI|利率|行情|事件|情况|资讯"
-    r"|股市|大盘|基金|黄金|比特币|加密货币|多少钱|售价|报价|电影|演出|展览|航班|车次)"
+    r"|股市|大盘|基金|黄金|比特币|加密货币|多少钱|售价|报价|电影|演出|展览|航班|车次"
+    r"|限行|尾号|路况|拥堵|封路|停运|晚点)"
 )
 
 # 直接问日期/时间。
@@ -100,13 +131,26 @@ def _decision(
     reason: str = "",
     *,
     opted_out_search: bool = False,
+    single_fact: bool = False,
 ) -> FreshnessDecision:
     return FreshnessDecision(
         requires_live_info=flag,
         category=category,
         reason=reason,
         opted_out_search=opted_out_search,
+        single_fact=single_fact,
     )
+
+
+def _is_single_fact(text: str) -> bool:
+    """是否为「单一事实查询」：命中单一事实域，且**没有**多源研究信号。
+
+    「今天天气 + 要带伞吗」仍算单一事实（同一对象的一个问题）；
+    「今天的 AI 新闻」不算（需要多看几家）。
+    """
+    if _RESEARCH_DOMAIN_RE.search(text):
+        return False
+    return bool(_SINGLE_FACT_RE.search(text))
 
 
 def classify_freshness(query: str) -> FreshnessDecision:
@@ -127,13 +171,23 @@ def classify_freshness(query: str) -> FreshnessDecision:
         return _decision(True, "search", "用户明确要求联网/搜索")
 
     if _TIME_QUESTION_RE.search(text) and _TIME_MARK_RE.search(text):
-        return _decision(True, "time", "查询当前日期/时间")
+        return _decision(True, "time", "查询当前日期/时间", single_fact=True)
 
     if _TIME_MARK_RE.search(text) and _FRESH_DOMAIN_RE.search(text):
-        return _decision(True, "fresh_domain", "时效词 + 时效敏感域")
+        return _decision(
+            True,
+            "fresh_domain",
+            "时效词 + 时效敏感域",
+            single_fact=_is_single_fact(text),
+        )
 
     if _SEARCH_VERB_RE.search(text) and _FRESH_DOMAIN_RE.search(text):
-        return _decision(True, "search_domain", "搜索动作 + 时效敏感域")
+        return _decision(
+            True,
+            "search_domain",
+            "搜索动作 + 时效敏感域",
+            single_fact=_is_single_fact(text),
+        )
 
     if _NEWS_RE.search(text):
         return _decision(True, "news", "新闻/要闻类请求")
@@ -142,7 +196,14 @@ def classify_freshness(query: str) -> FreshnessDecision:
         return _decision(True, "current_event", "当前事件询问")
 
     if _EN_TIME_RE.search(text) and _EN_DOMAIN_RE.search(text):
-        return _decision(True, "english_fresh", "英文时效查询")
+        return _decision(
+            True,
+            "english_fresh",
+            "英文时效查询",
+            single_fact=bool(
+                re.search(r"\b(weather|temperature|price|score|time)\b", text, re.IGNORECASE)
+            ),
+        )
 
     return _decision(False)
 

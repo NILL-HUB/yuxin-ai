@@ -266,6 +266,9 @@ class OrchestratorService:
                 query,
                 f"路由回退: {reason}（{freshness.reason}）",
                 category=freshness.category,
+                # single_fact 必须一起传：否则回退路径会把天气类查询又派回
+                # research 垂类（拆多检索点），与主路径行为分叉。
+                single_fact=freshness.single_fact,
             )
             agent = plan.agents[0]
             agent_dict = agent.to_dict()

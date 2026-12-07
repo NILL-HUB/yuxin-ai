@@ -90,3 +90,61 @@ def test_opt_out_flag_false_for_other_queries(query):
     decision = classify_freshness(query)
 
     assert decision.opted_out_search is False
+
+
+class TestSingleFactClassification:
+    """`single_fact`：区分「一问一值」与「需要多源研究」（2026-12-08 AB 归因）。
+
+    为什么需要这个字段：`fresh_domain` 把「今天天气」和「今天有什么新闻」混为
+    一类，两者都被派给 research 垂类（提示词要求拆 2–4 个检索点 + 关键事实
+    至少两源）。实测问一句天气发出两次 web_search、两次计费。时效 ≠ 需多源研究。
+    """
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "今天上海天气怎么样",
+            "杭州现在气温多少",
+            "今天空气质量如何",
+            "现在股价多少",
+            "今天美元汇率",
+            "明天上海飞北京的航班有延误吗",
+            "今天限行尾号是什么",
+            "现在几点了",
+        ],
+    )
+    def test_single_fact_queries_are_flagged(self, query):
+        decision = classify_freshness(query)
+
+        assert decision.requires_live_info is True, f"「{query}」仍是时效查询"
+        assert decision.single_fact is True, f"「{query}」应判定为单一事实查询"
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "今天有什么 AI 新闻",
+            "看看今天的热搜",
+            "最近新能源汽车政策有什么变化",
+            "帮我分析一下今天股市行情",   # "分析" 是多源研究信号
+            "今天有哪些公司发布财报",
+            "总结一下最近的行业动态",
+        ],
+    )
+    def test_research_queries_are_not_single_fact(self, query):
+        decision = classify_freshness(query)
+
+        assert decision.requires_live_info is True, f"「{query}」是时效查询"
+        assert decision.single_fact is False, (
+            f"「{query}」需要多源交叉验证，不该被当成单一事实查询"
+        )
+
+    def test_weather_with_followup_still_single_fact(self):
+        """「今天天气 + 要带伞吗」仍是同一对象的一个问题，算单一事实。"""
+        assert classify_freshness("今天杭州天气怎么样，要带伞吗").single_fact is True
+
+    def test_news_mentioning_weather_is_research(self):
+        """同时含研究信号时按研究处理（「最近天气相关的政策新闻」）。"""
+        assert classify_freshness("最近天气相关的政策新闻有哪些").single_fact is False
+
+    def test_non_freshness_query_is_not_single_fact(self):
+        assert classify_freshness("帮我写个快速排序").single_fact is False

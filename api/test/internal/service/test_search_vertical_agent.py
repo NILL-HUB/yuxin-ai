@@ -365,3 +365,62 @@ class TestTimeQueryStaysInGeneral:
         )
         plan = mod.ConductorService._live_info_plan("今天的热搜", "t", category="news")
         assert plan.agents[0].agent_pool == "general", "池缺失时必须回落 general"
+
+
+class TestSingleFactQueriesStayInGeneral:
+    """单一事实查询不该派给搜索垂类（2026-12-08 AB 归因）。
+
+    ## 问题
+
+    `今天杭州天气` 被判成 `fresh_domain` → 派 `research` 池 → 该池执行者的
+    提示词要求「复合问题拆成 2–4 个独立检索点分别查」「关键事实至少两源」→
+    模型照做，同一句天气问询发出**两个不同 query 的 web_search**，同批并行
+    执行。检索计费的幂等键是 `{task}:search:{provider}:{sha1(query)}`，换词即
+    新单，**两次都扣费**（实测两条 observation 都是 charged=true）。
+
+    ## 修复口径
+
+    判定维度要比「是否时效」更细：**时效 ≠ 需要多源研究**。
+    `FreshnessDecision.single_fact` 区分出「一问一值」（天气/股价/汇率/航班/
+    比分/当前时间），这类查询仍派 general（带检索工具），但不进「拆多检索点」
+    的 research 垂类。
+    """
+
+    @pytest.mark.parametrize(
+        "category",
+        ["fresh_domain", "search_domain", "english_fresh"],
+    )
+    def test_single_fact_routes_to_general(self, category):
+        from internal.service.conductor_service import ConductorService
+
+        plan = ConductorService._live_info_plan(
+            "今天杭州天气怎么样", "t", category=category, single_fact=True
+        )
+        assert plan.agents[0].agent_pool == "general", (
+            f"单一事实查询被派到 {plan.agents[0].agent_pool} 池——"
+            "会让专职检索员拆多个检索点、重复计费"
+        )
+
+    def test_single_fact_still_requires_web_search(self):
+        """留在 general 不等于不检索：web_search 仍是必备能力。"""
+        from internal.service.conductor_service import ConductorService
+
+        plan = ConductorService._live_info_plan(
+            "今天杭州天气", "t", category="fresh_domain", single_fact=True
+        )
+        assert "web_search" in plan.agents[0].required_capabilities
+
+    def test_single_fact_expected_output_forbids_research(self):
+        """必须显式要求「检索一次即可」，否则模型会按通用习惯换词重搜。"""
+        from internal.service.conductor_service import ConductorService
+
+        plan = ConductorService._live_info_plan(
+            "今天杭州天气", "t", category="fresh_domain", single_fact=True
+        )
+        expected = plan.agents[0].expected_output
+        assert "不要为同一对象换关键词重复检索" in expected
+        # 多源研究类查询不加这条约束（它本来就该多看几家）
+        research_plan = ConductorService._live_info_plan(
+            "今天有什么 AI 新闻", "t", category="news", single_fact=False
+        )
+        assert "不要为同一对象换关键词" not in research_plan.agents[0].expected_output

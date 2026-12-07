@@ -483,8 +483,9 @@ class ConductorService:
             freshness = classify_freshness(query)
             if freshness.requires_live_info:
                 logger.info(
-                    "时效性查询强制走带工具 Agent: category=%s reason=%s query=%s",
+                    "时效性查询强制走带工具 Agent: category=%s single_fact=%s reason=%s query=%s",
                     freshness.category,
+                    freshness.single_fact,
                     freshness.reason,
                     query[:80],
                 )
@@ -492,6 +493,7 @@ class ConductorService:
                     query,
                     freshness.reason,
                     category=freshness.category,
+                    single_fact=freshness.single_fact,
                 )
             plan_model = self._invoke_llm(
                 query=query,
@@ -890,11 +892,19 @@ class ConductorService:
         reason: str,
         *,
         category: str = "",
+        single_fact: bool = False,
     ) -> ConductorPlan:
         """为时效性查询构造确定性的单 Agent 计划（必须带检索工具）。
 
         不交给 LLM 决定是否检索：新闻/天气/价格/当前时间等查询一旦被误判为
         direct_answer，模型只能凭训练知识回答，必然产生过时信息。
+
+        ``single_fact``（2026-12-08）：单一事实查询（今天天气、当前股价、汇率、
+        航班状态）**不派给 research 垂类**。research 池的执行者提示词要求
+        「复合问题拆成 2–4 个检索点分别查」「关键事实至少两源」，对「今天天气」
+        这种一问一值就是过度检索——实测同一句天气查询发两次 web_search、每次
+        都计费（search_provider_service 的幂等键含 query 哈希，换词即新单）。
+        判定维度比「是否时效」更细：**时效 ≠ 需要多源研究**。
         """
         pools = resolve_valid_agent_pools()
         effort = "low" if category in {
@@ -918,7 +928,11 @@ class ConductorService:
         # 提示词是拆解/交叉验证/来源标注那套），让它回答「现在几点」是错配——
         # 它会去检索而不是直接用 current_time 答，既慢又浪费搜索额度。
         # 搜索池缺失时仍回落 general（fail-open，不阻断）。
-        needs_retrieval = category in _SEARCH_LIKE
+        #
+        # 2026-12-08 再收一层：`single_fact` 查询（今天天气/当前股价/汇率/航班）
+        # 也留在 general —— 它们需要检索，但**不需要多源交叉验证**。派给 research
+        # 会触发「拆 2-4 个检索点」，同一句天气查询搜两次、扣两次检索费。
+        needs_retrieval = category in _SEARCH_LIKE and not single_fact
         pool = "research" if needs_retrieval and "research" in pools else "general"
         if pool not in pools and pools:
             pool = sorted(pools)[0]
@@ -937,8 +951,16 @@ class ConductorService:
                     model_tier="2",
                     risk_level=ConductorRiskLevel.SAFE.value,
                     expected_output=(
-                        "基于实时检索结果回答，标注日期与来源；"
+                        # 单一事实查询显式要求「只搜一次」：模型在看不到这条约束时
+                        # 会按通用检索习惯换词重搜（实测两次、两次计费）。
+                        "检索一次即可确定答案，不要为同一对象换关键词重复检索；"
+                        "基于检索结果回答，标注日期与来源；"
                         "检索失败时明确说明无法获取实时信息，不得用训练数据冒充。"
+                        if single_fact
+                        else (
+                            "基于实时检索结果回答，标注日期与来源；"
+                            "检索失败时明确说明无法获取实时信息，不得用训练数据冒充。"
+                        )
                     ),
                     reasoning_effort=effort,
                 )
