@@ -127,6 +127,33 @@ class ChatRunService:
         )
         return status
 
+    @staticmethod
+    def _observe_privacy_invitation(status: dict, run_id: str) -> None:
+        """回答若在邀请用户提供机密信息，记一条可 grep 的结构化警告。
+
+        **只观测，不改写**：回答是用户可见内容，静默替换会篡改表达，也可能把
+        正常的劝告改坏。判定逻辑见 ``internal.security.privacy_invitation_detector``
+        （含反向表述剔除）。任何异常都不得影响 finish 主流程。
+        """
+        try:
+            from internal.security.privacy_invitation_detector import (
+                PRIVACY_INVITATION_LOG_TAG,
+                detect_privacy_invitation,
+            )
+
+            answer = str(status.get("answer_preview") or "")
+            if detect_privacy_invitation(answer):
+                logger.warning(
+                    "%s run_id=%s account_id=%s conversation_id=%s excerpt=%r",
+                    PRIVACY_INVITATION_LOG_TAG,
+                    run_id,
+                    str(status.get("account_id") or ""),
+                    str(status.get("conversation_id") or ""),
+                    answer[-200:].replace("\n", " "),
+                )
+        except Exception:
+            logger.debug("隐私话术检测失败 run_id=%s", run_id, exc_info=True)
+
     def _publish_running_tasks_signal(self, status: Optional[dict], reason: str) -> None:
         """任务状态变化时通知前端立即刷新（轮询改为低频兜底的唤醒源）。
 
@@ -464,6 +491,11 @@ class ChatRunService:
             status["conversation_id"] = str(conversation_id)
         if message_id:
             status["message_id"] = str(message_id)
+        # 隐私话术可观测（**只记日志，不改写回答**）：证件号/银行卡/密码类信息的
+        # 「邀请用户发给我」句式，提示词已写到极细但 2026-12-08 实测 3/3 仍复现。
+        # 记一条可 grep 的结构化警告，让「提示词改动到底有没有效果」能被度量；
+        # 数据安全不依赖它——写入侧 text_redaction 会无条件抹掉这些号码。
+        self._observe_privacy_invitation(status, run_id)
         saved = self._save(status)
         try:
             self.redis_client.zrem(ACTIVE_RUNS_KEY, run_id)
