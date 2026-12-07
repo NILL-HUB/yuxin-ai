@@ -21,17 +21,25 @@ from __future__ import annotations
 
 import re
 
+from internal.security.text_redaction import BANK_CARD_RE, ID_CARD_RE
+
 SENSITIVITY_NORMAL = "normal"
 SENSITIVITY_CONFIDENTIAL = "confidential"
 
 # (pii_type, replacement, pattern)
 # replacement 供 ``MemoryGovernor.filter_pii`` 复用；pattern 供分级与脱敏共用。
+#
+# 身份证 / 银行卡的正则**不在本模块定义**：权威在
+# ``internal.security.text_redaction``（持久化脱敏的唯一入口），此处直接复用
+# 同一对象，保证「分级判为机密」与「写入时被抹掉」永远同一口径。
+# 2026-12-08 收敛前这里各写一套 ``\b\d{16,17}\b``，对带分隔符的卡号
+# （「6222 0000 1111 2222」）完全失配，分级与脱敏双双漏判。
 PII_PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("email", "[EMAIL_REDACTED]", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("phone", "[PHONE_REDACTED]", re.compile(r"\b1[3-9]\d{9}\b")),
-    ("id_card", "[ID_REDACTED]", re.compile(r"\b\d{17}[\dXx]\b")),
-    # 18 位数字优先判为身份证（见 id_card）；银行卡取 16/17/19 位，避免两者同时命中
-    ("bank_card", "[CARD_REDACTED]", re.compile(r"\b\d{16,17}\b|\b\d{19}\b")),
+    # 18 位优先判为身份证（见 id_card）；银行卡取 16/17/19 位，避免两者同时命中
+    ("id_card", "[ID_REDACTED]", ID_CARD_RE),
+    ("bank_card", "[CARD_REDACTED]", BANK_CARD_RE),
     # 口令/验证码/密钥：中文陈述里通常带"是/为/：/="等连接词
     ("password", "[PASSWORD_REDACTED]", re.compile(r"(?i)(密码|口令|passwd|password)\s*(是|为|:|=|：)?\s*\S{4,}")),
     ("otp", "[OTP_REDACTED]", re.compile(r"(?i)(验证码|动态码|短信码|otp)\s*(是|为|:|=|：)?\s*\d{4,8}")),
