@@ -52,6 +52,18 @@ class TestPreboundPartition:
         assert _is_prebound_builtin("schedule_tool", "create_scheduled_task") is False
         assert _is_prebound_builtin("schedule_tool", "update_scheduled_task") is False
 
+    def test_os_clipboard_is_prebound(self):
+        """`os_clipboard` 必须预挂载：「看我剪贴板里是什么」是直接的用户意图。
+
+        2026-12-09 AB 实测：它在按需列表里时模型从不申请，12 次全用 os_terminal
+        去探（Get-Clipboard 等）绕路，单次耗时 286 秒。schema 仅 13 行，
+        预挂载成本极低——与 list_scheduled_tasks 同一类「工具可达性」问题。
+        """
+        assert _is_prebound_builtin("host_os", "os_clipboard") is True
+        # 同族的高危/低频工具仍按需，不要连带放开
+        assert _is_prebound_builtin("host_os", "os_recycle_bin") is False
+        assert _is_prebound_builtin("host_os", "os_disk_cleanup") is False
+
     def test_unknown_tool_defaults_to_prebound(self):
         """未登记的（provider, tool）默认按预挂载处理：新工具默认"可见即可用"，
         只有显式登记为按需的才不预挂载（避免新工具因漏登记而不可达）。"""

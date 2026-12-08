@@ -212,10 +212,13 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("host_os", "os_recycle_bin"),
     ("host_os", "os_snapshot"),
     ("host_os", "os_workspace_scope"),
-    # 本机系统能力（进程/显示器/注册表读、剪贴板、系统通知）
+    # 本机系统能力（进程/显示器/注册表读、系统通知）
+    # os_clipboard 已改为**预挂载**（2026-12-09 实测）：schema 仅 13 行，但「看我剪贴板
+    # 里是什么」是直接的用户意图。此前它在按需列表里，模型从不申请——12 次全用
+    # os_terminal 绕、耗时 286 秒，与 list_scheduled_tasks 的教训完全一致：
+    # 工具明明存在且可用（走 /system 端点），却因需两跳申请而实际不可达。
     ("host_os", "os_system_inspect"),
     ("host_os", "os_system_control"),
-    ("host_os", "os_clipboard"),
     ("host_os", "os_notify"),
     # 本机磁盘清理（C 盘垃圾扫描 / 清理，清理为永久删除、逐次确认）
     ("host_os", "os_disk_cleanup"),
