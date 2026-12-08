@@ -329,6 +329,9 @@ def test_positions_yaml_lists_all_tools():
         "video_style_learn",
         # 出片草稿链（2026-10-15）：创建/查看/路径编辑/渲染
         "video_create_draft",
+        # 草稿列表（2026-12-09）：补齐「有写入无读取」断链——此前只能靠
+        # video_get_draft(draft_id) 要求已知 ID，新会话里找不回上一轮的草稿
+        "video_list_drafts",
         "video_get_draft",
         "video_edit_draft",
         "video_render_draft",
@@ -411,6 +414,7 @@ def test_provider_loader_discovers_all_tools():
         "video_asset_clean",
         "video_style_learn",
         "video_create_draft",
+        "video_list_drafts",
         "video_get_draft",
         "video_edit_draft",
         "video_render_draft",
@@ -674,3 +678,65 @@ def test_normalize_candidate_url_variants():
     assert _normalize_candidate_url("https://a/b.mp4?a=1&amp;b=2") == "https://a/b.mp4?a=1&b=2"
     assert _normalize_candidate_url("javascript:alert(1)") == ""
     assert _normalize_candidate_url("") == ""
+
+
+# ---------------------------------------------------------------------------
+# video_list_drafts（2026-12-09 新增：补齐「有写入无读取」的断链）
+#
+# 实测缺陷：video_create_draft 会把草稿落库，但此前没有任何工具能列出草稿，
+# 只有 video_get_draft(draft_id) 要求已知 ID。用户在新会话说「把刚才那个草稿
+# 改一下」时模型拿不到 draft_id → 编造「已改成第 3 版」却无工具记录（P0）。
+# ---------------------------------------------------------------------------
+
+
+def test_video_list_drafts_requires_account():
+    from internal.core.tools.builtin_tools.providers.video_edit_tools import (
+        video_list_drafts,
+    )
+
+    tool = video_list_drafts(account_id="")
+    payload = json.loads(tool._run())
+
+    assert payload["ok"] is False
+    assert "账号" in payload["error"]
+
+
+def test_video_list_drafts_compacts_row_and_formats_epoch():
+    """条目只保留必要字段，epoch 时间必须转成可读形式。
+
+    模型看到 updated_at="1796772103" 无法判断「刚才那个草稿」是哪条，
+    也无法判断哪份更新；plan 体积大且对列表用途无用，必须剔除。
+    """
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_draft_tools import (
+        _compact_draft_row,
+    )
+
+    row = {
+        "draft_id": "d-1",
+        "title": "早春西湖 15s",
+        "status": "draft",
+        "version": "3",
+        "updated_at": "1796772103",
+        "summary": "4 段 · 约 15 秒",
+        "plan": {"clips": [{"in_sec": 0, "out_sec": 5}] * 20},
+        "rendered_url": "https://x/y.mp4",
+    }
+    item = _compact_draft_row(row)
+
+    assert item["draft_id"] == "d-1"
+    assert item["version"] == "3"
+    assert item["updated_at"] != "1796772103"
+    assert "-" in item["updated_at"] and ":" in item["updated_at"]
+    assert "plan" not in item
+
+
+def test_format_draft_ts_is_safe_on_bad_input():
+    """时间字段异常时原样返回，不能让整个列表报错。"""
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_draft_tools import (
+        _format_draft_ts,
+    )
+
+    assert _format_draft_ts("") == ""
+    assert _format_draft_ts(None) == ""
+    assert _format_draft_ts("2026-12-09 07:00") == "2026-12-09 07:00"
+    assert _format_draft_ts("not-a-number") == "not-a-number"

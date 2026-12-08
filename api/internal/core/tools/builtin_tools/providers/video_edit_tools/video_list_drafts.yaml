@@ -1,0 +1,21 @@
+name: video_list_drafts
+label: 列出出片草稿
+description: 列出当前账号的出片草稿（含 draft_id、标题、状态、版本、更新时间），按更新时间倒序。找不到草稿 ID 时先用它。
+params:
+- name: status
+  label: 状态过滤
+  type: string
+  required: false
+- name: limit
+  label: 最多返回条数
+  type: string
+  required: false
+task_keywords:
+- 我的草稿
+- 草稿列表
+- 列出草稿
+- 有哪些草稿
+- 最近的草稿
+- 刚才那个草稿
+- 草稿的 ID
+- 找草稿

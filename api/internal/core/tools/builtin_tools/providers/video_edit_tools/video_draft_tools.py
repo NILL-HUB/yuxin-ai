@@ -395,12 +395,128 @@ class VideoRenderDraftTool(BaseTool):
         return json.dumps(_workbench_payload(payload), ensure_ascii=False)
 
 
+def _format_draft_ts(value: Any) -> str:
+    """把 payload 里的 epoch 秒字符串转成可读时间（模型看不懂裸 epoch）。
+
+    转换失败时原样返回，绝不因为时间格式问题让整个列表报错。
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        return raw
+    try:
+        from datetime import datetime
+
+        return datetime.fromtimestamp(seconds).strftime("%Y-%m-%d %H:%M")
+    except Exception:  # noqa: BLE001
+        return raw
+
+
+def _compact_draft_row(row: dict) -> dict:
+    """把草稿 payload 收敛成列表用的精简条目（plan 体积大且对本用途无用）。"""
+    return {
+        "draft_id": str(row.get("draft_id") or row.get("id") or ""),
+        "title": str(row.get("title") or ""),
+        "status": str(row.get("status") or ""),
+        "version": row.get("version"),
+        "updated_at": _format_draft_ts(row.get("updated_at")),
+        "summary": str(row.get("summary") or "")[:120],
+    }
+
+
+class VideoListDraftsInput(BaseModel):
+    """列出草稿的输入。"""
+
+    status: str = Field(
+        "",
+        description="按状态过滤（draft/rendering/rendered 等）；留空返回全部",
+    )
+    limit: int = Field(20, description="最多返回条数（默认 20）")
+
+
+class VideoListDraftsTool(BaseTool):
+    """列出当前账号的出片草稿。
+
+    为什么需要（2026-12-09 AB 实测）：`video_create_draft` 会把草稿落库，但此前
+    **没有任何工具能列出草稿**——只有 `video_get_draft(draft_id)` 要求已知 ID。
+    用户在新会话说「把刚才那个草稿改一下」时，模型拿不到 draft_id，只能编造
+    （实测 P0：声称改成第 3 版却无任何工具成功记录）或反复申请不存在的列表工具。
+    这属于「有写入路径、缺读取路径」的断链。服务层 `VideoDraftService.list_payloads`
+    早已存在（工作台在用），此处只是把它暴露给 Agent。
+    """
+
+    name: str = "video_list_drafts"
+    description: str = (
+        "列出当前账号的出片草稿（draft_id / 标题 / 状态 / 版本 / 更新时间），按更新时间倒序。"
+        "用户说「刚才那个草稿」「改一下上次那个」而你不知道 draft_id 时，**先用它查**，"
+        "不要猜 ID、也不要谎称已修改。"
+    )
+    account_id: str = ""
+
+    args_schema: type[BaseModel] = VideoListDraftsInput
+
+    def _run(self, status: str = "", limit: int = 20, **kwargs: Any) -> str:
+        account_id = str(kwargs.get("account_id") or self.account_id or "").strip()
+        if not account_id:
+            return _error("缺少账号信息")
+        from internal.core.tools.builtin_tools.providers.video_edit_tools._refs import (
+            _load_account,
+        )
+
+        account, account_err = _load_account(account_id)
+        if account_err is not None:
+            return account_err
+
+        from internal.exception import ValidateErrorException
+        from app.http.module import injector
+        from internal.service.video_draft_service import VideoDraftService
+
+        try:
+            service = injector.get(VideoDraftService)
+            # 不传 conversation_id：用户在新会话里也要能找到此前创建的草稿
+            # （工作台按会话隔离是 UI 需要，Agent 查找是账号级需求）。
+            drafts = service.list_payloads(
+                account_id=account.id,
+                status=str(status or "").strip(),
+                limit=max(1, min(int(limit or 20), 50)),
+            )
+        except ValidateErrorException as exc:
+            return _error(str(exc))
+        except Exception as exc:  # noqa: BLE001 - 查询失败要可解释，不要吞
+            return _error(f"查询草稿列表失败：{exc}")
+
+        # 只回必要字段，避免把整份 plan 塞进上下文（草稿 plan 可能很大）。
+        # updated_at 转可读时间（模型看到「1796772103」无法判断是哪一条）。
+        items = [_compact_draft_row(d) for d in drafts]
+        payload = {
+            "ok": True,
+            "count": len(items),
+            "drafts": items,
+        }
+        if not items:
+            payload["message"] = (
+                "当前账号还没有出片草稿。可以让我先用 video_create_draft 建一个，"
+                "或用 video_finish 直接按素材剪一条。"
+            )
+        return json.dumps(payload, ensure_ascii=False)
+
+
 def video_create_draft(**kwargs: Any) -> BaseTool:
     """工厂函数：创建出片草稿（account/conversation/message 显式透传）。"""
     return VideoCreateDraftTool(
         account_id=str(kwargs.get("account_id") or "").strip(),
         message_id=str(kwargs.get("message_id") or "").strip(),
         conversation_id=str(kwargs.get("conversation_id") or "").strip(),
+    )
+
+
+def video_list_drafts(**kwargs: Any) -> BaseTool:
+    """工厂函数：列出出片草稿。"""
+    return VideoListDraftsTool(
+        account_id=str(kwargs.get("account_id") or "").strip(),
     )
 
 

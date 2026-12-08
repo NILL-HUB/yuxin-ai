@@ -11,6 +11,7 @@ from .video_draft_tools import (
     video_create_draft,
     video_edit_draft,
     video_get_draft,
+    video_list_drafts,
     video_render_draft,
 )
 from .video_concat import video_concat
@@ -25,6 +26,7 @@ __all__ = [
     "video_create_draft",
     "video_edit_draft",
     "video_get_draft",
+    "video_list_drafts",
     "video_render_draft",
     "video_concat",
     "video_finish",
