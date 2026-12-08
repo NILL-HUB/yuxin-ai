@@ -214,12 +214,20 @@ def resolve_direct_worker(
 
 
 def annotate_desktop_unavailable(result: Any) -> Any:
-    """给桌面端不可用错误补「硬停止」语义。
+    """给桌面端不可用错误补「硬停止」语义（**所有本机工具的单一入口**）。
 
-    browser_action / computer_action 依赖用户桌面端；桌面端离线时，模型最容易
-    的错误是改用 os_terminal / execute_code / web_extract 抓 HTML 冒充完成。
-    在工具结果里显式标记 hard_stop / fallback_forbidden，并追加停止指令，
-    让模型下一轮按纪律停止而不是继续绕路。
+    桌面端离线时，模型最容易的错误是反复重试同一工具，或在回复里把
+    「设备不在线」这句说明重复多遍（2026-12-09 AB 实测：`os_terminal`
+    连调 5 次、离线提示在最终回答里出现 4 段）。
+
+    在工具结果里显式标记 ``hard_stop`` / ``fallback_forbidden``，让图层的
+    ``_tools_after_condition`` 在本轮收口，而不是靠模型自觉。
+
+    2026-12-09：此前只有 ``browser_action`` / ``computer_action`` 显式调用本
+    函数，``host_os`` 系列（os_terminal / os_file_task / os_snapshot /
+    os_recycle_bin …）全部裸返回错误 → 重试不止。现由 ``call_host_worker``
+    / ``stream_host_worker`` 内部统一调用（所有本机工具的唯一出口），
+    单个工具不再各写一份。
     """
     if not isinstance(result, dict) or result.get("ok"):
         return result
@@ -231,17 +239,22 @@ def annotate_desktop_unavailable(result: Any) -> Any:
         "desktop_outdated",
     }:
         return result
+    if result.get("hard_stop"):
+        # 幂等：browser_action / computer_action 既经本函数出口、又自己显式调用一次，
+        # 重复标注会把这句「【停止】」拼两遍（实测确认）。
+        return result
     result["hard_stop"] = True
     result["fallback_forbidden"] = ["os_terminal", "execute_code", "web_extract"]
     result["error"] = (
         f"{result.get('error') or '桌面端不可用'}\n"
         "【停止】依赖桌面端的能力不可用；不要用终端、沙箱或静态抓取替代，"
-        "请告知用户启动桌面端并登录后重试，或询问是否改用其他方案。"
+        "也不要在本轮反复重试同一工具。"
+        "请一次性告知用户「需要在电脑上打开客户端并确认在线」，然后结束本轮等待用户反馈。"
     )
     return result
 
 
-def call_host_worker(
+def _call_host_worker_raw(
     payload: dict[str, Any],
     *,
     purpose: str,
@@ -360,6 +373,40 @@ def call_host_worker(
         }
 
 
+def call_host_worker(
+    payload: dict[str, Any],
+    *,
+    purpose: str,
+    error_prefix: str,
+    static_url_env: str = "OS_AUTOMATION_URL",
+    static_token_env: str = "OS_AUTOMATION_TOKEN",
+    unavailable_error: str | None = None,
+    timeout: int = 60,
+) -> dict[str, Any]:
+    """调用用户主机 worker（**唯一出口**：本函数统一给桌面不可用错误补硬停止语义）。
+
+    所有本机工具（os_terminal / os_file_task / os_snapshot / os_recycle_bin /
+    browser_action / computer_action …）都走这里，因此 hard_stop / fallback_forbidden
+    的注入只需一处，工具层不再各写一份。
+
+    为什么必须在出口统一补（2026-12-09 AB 实测）：桌面端离线时，
+    `os_terminal` 只返回裸错误 → 模型以为可以重试 → 连调 5 次，最终回答里把
+    「客户端不在线」重复了 4 段。browser/computer 早就有 annotate，host_os 系列
+    全部漏接，是典型的「同一语义多处各写一份」断链。
+    """
+    return annotate_desktop_unavailable(
+        _call_host_worker_raw(
+            payload,
+            purpose=purpose,
+            error_prefix=error_prefix,
+            static_url_env=static_url_env,
+            static_token_env=static_token_env,
+            unavailable_error=unavailable_error,
+            timeout=timeout,
+        )
+    )
+
+
 def _kill_remote_stream_task(payload: dict[str, Any], task_id: str) -> None:
     """请求设备终止流式命令（杀整棵进程树）；失败只记日志，不阻断停止流程。"""
     try:
@@ -382,6 +429,32 @@ def _kill_remote_stream_task(payload: dict[str, Any], task_id: str) -> None:
 
 
 def stream_host_worker(
+    payload: dict[str, Any],
+    *,
+    on_frame: Callable[[dict[str, Any]], None],
+    purpose: str = "/exec_stream",
+    error_prefix: str = "调用本机终端失败",
+    static_url_env: str = "OS_AUTOMATION_URL",
+    static_token_env: str = "OS_AUTOMATION_TOKEN",
+    unavailable_error: str | None = None,
+    timeout: int = 420,
+) -> dict[str, Any]:
+    """流式调用 worker 的 NDJSON 端点（**唯一出口**：统一补硬停止语义）。"""
+    return annotate_desktop_unavailable(
+        _stream_host_worker_raw(
+            payload,
+            on_frame=on_frame,
+            purpose=purpose,
+            error_prefix=error_prefix,
+            static_url_env=static_url_env,
+            static_token_env=static_token_env,
+            unavailable_error=unavailable_error,
+            timeout=timeout,
+        )
+    )
+
+
+def _stream_host_worker_raw(
     payload: dict[str, Any],
     *,
     on_frame: Callable[[dict[str, Any]], None],

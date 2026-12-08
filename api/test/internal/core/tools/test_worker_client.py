@@ -1,5 +1,10 @@
 
 
+import pytest
+
+from internal.core.tools.builtin_tools.providers import worker_client
+
+
 def test_bridge_401_is_translated_into_actionable_message(monkeypatch):
     """桥返回 401/unauthorized 时必须翻译成可操作提示。
 
@@ -310,3 +315,88 @@ def test_kill_remote_stream_task_calls_exec_kill(monkeypatch):
         "requester": "acc-1",
         "device_id": "dev-9",
     }
+
+
+# ---------------------------------------------------------------------------
+# 桌面不可用 → 硬停止语义（2026-12-09 AB 实测修复）
+#
+# 实测缺陷：桌面端离线时，os_terminal 只返回裸错误，模型以为可以重试 → 连调 5 次，
+# 最终回答里把「客户端不在线」重复了 4 段。此前 annotate_desktop_unavailable 只被
+# browser_action / computer_action 显式调用，host_os 系列全漏。现收敛到
+# call_host_worker / stream_host_worker 出口统一注入。
+# ---------------------------------------------------------------------------
+
+
+def test_desktop_offline_result_gets_hard_stop():
+    result = worker_client.annotate_desktop_unavailable(
+        {"ok": False, "error": "指定的设备当前不可用", "error_code": "desktop_offline"}
+    )
+
+    assert result["hard_stop"] is True
+    assert "os_terminal" in result["fallback_forbidden"]
+    assert "【停止】" in result["error"]
+    assert "一次" in result["error"] or "结束本轮" in result["error"]
+
+
+def test_annotate_is_idempotent():
+    """browser/computer 既走出口又自己调用一次，重复标注不能拼接两遍。"""
+    first = worker_client.annotate_desktop_unavailable(
+        {"ok": False, "error": "离线", "error_code": "desktop_offline"}
+    )
+    second = worker_client.annotate_desktop_unavailable(dict(first))
+
+    assert first["error"] == second["error"]
+    assert second["error"].count("【停止】") == 1
+
+
+def test_success_result_is_untouched():
+    ok = {"ok": True, "stdout": "hello"}
+    assert worker_client.annotate_desktop_unavailable(dict(ok)) == ok
+
+
+def test_business_error_without_desktop_code_is_not_hard_stop():
+    """普通业务错误（文件不存在等）不得被标成硬停止，否则会误终止正常重试。"""
+    result = worker_client.annotate_desktop_unavailable(
+        {"ok": False, "error": "文件不存在"}
+    )
+    assert "hard_stop" not in result
+    assert "【停止】" not in result["error"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["desktop_offline", "desktop_unreachable", "desktop_unauthorized", "desktop_outdated"],
+)
+def test_all_desktop_error_codes_are_hard_stop(code):
+    result = worker_client.annotate_desktop_unavailable(
+        {"ok": False, "error": "x", "error_code": code}
+    )
+    assert result["hard_stop"] is True
+
+
+def test_call_host_worker_annotates_through_single_exit(monkeypatch):
+    """守卫：call_host_worker 必须在出口统一 annotate（本机工具唯一出口）。
+
+    若有人把包装拆掉、改回直接返回 _call_host_worker_raw 的结果，本测试失败。
+    """
+    monkeypatch.setattr(
+        worker_client,
+        "_call_host_worker_raw",
+        lambda *a, **k: {"ok": False, "error": "离线", "error_code": "desktop_offline"},
+    )
+
+    result = worker_client.call_host_worker({}, purpose="/exec", error_prefix="x")
+
+    assert result["hard_stop"] is True
+
+
+def test_stream_host_worker_annotates_through_single_exit(monkeypatch):
+    monkeypatch.setattr(
+        worker_client,
+        "_stream_host_worker_raw",
+        lambda *a, **k: {"ok": False, "error": "离线", "error_code": "desktop_offline"},
+    )
+
+    result = worker_client.stream_host_worker({}, on_frame=lambda f: None)
+
+    assert result["hard_stop"] is True
