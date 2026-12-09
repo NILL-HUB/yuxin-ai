@@ -609,6 +609,12 @@ class OrchestratorService:
         # 近失/能力域目录里看到本机工具——否则模型申请后被装配层剔除，提示文案
         # 变成「已在当前列表中/没有新增」，语义失真。过滤只在有执行目标时生效；
         # 池查询失败按全量继续（fail-open，装配层仍是最终防线）。
+        #
+        # 2026-12-09：被剔除的本机候选**保留在 `cloud_excluded_tools` 里回传**。
+        # 用途：`request_more_tools` 在云端拿不到结果时，可对这批候选再跑一次
+        # 匹配——命中即说明用户要的是本机能力，直接告知「需要客户端执行」，
+        # 而不是让模型换 8 种说法反复申请（实测浪费 ~8 轮 token）。
+        cloud_excluded_tools: list[dict] = []
         try:
             from internal.core.agent.execution_target_context import (
                 current_execution_target,
@@ -625,16 +631,18 @@ class OrchestratorService:
                     TOOL_POOL_TYPE, LOCAL_DEVICE_POOL_NAME
                 )
                 if local_names:
-                    candidates = [
-                        candidate
-                        for candidate in candidates
-                        if str(
+                    kept: list[dict] = []
+                    for candidate in candidates:
+                        candidate_name = str(
                             candidate.get("name")
                             or candidate.get("runtime_name")
                             or ""
                         )
-                        not in local_names
-                    ]
+                        if candidate_name in local_names:
+                            cloud_excluded_tools.append(dict(candidate))
+                        else:
+                            kept.append(candidate)
+                    candidates = kept
         except Exception:
             logger.debug("候选执行位置过滤失败（按全量继续）", exc_info=True)
 
@@ -672,7 +680,10 @@ class OrchestratorService:
             subset = self.tool_subset_builder.build_ranked_subset(
                 candidates, max_tool_count=effective_max
             )
-            return self._attach_tool_awareness(subset, candidates, near_miss)
+            return self._attach_tool_awareness(
+                subset, candidates, near_miss,
+                cloud_excluded_tools=cloud_excluded_tools,
+            )
 
         if query and self.tool_selector_service is not None and candidates:
             try:
@@ -686,7 +697,10 @@ class OrchestratorService:
                     subset = self._merge_llm_selection_with_ranked(
                         candidates, selected, max_tools=effective_max,
                     )
-                    return self._attach_tool_awareness(subset, candidates, near_miss)
+                    return self._attach_tool_awareness(
+                subset, candidates, near_miss,
+                cloud_excluded_tools=cloud_excluded_tools,
+            )
                 # 选择器返回空（如 query="你好"），回退到默认排序
                 logger.info(
                     "工具选择器返回空列表，回退默认排序 query=%s",
@@ -699,7 +713,10 @@ class OrchestratorService:
         subset = self.tool_subset_builder.build_ranked_subset(
             candidates, max_tool_count=effective_max
         )
-        return self._attach_tool_awareness(subset, candidates, near_miss)
+        return self._attach_tool_awareness(
+                subset, candidates, near_miss,
+                cloud_excluded_tools=cloud_excluded_tools,
+            )
 
     @staticmethod
     def _resolve_required_capabilities(decision) -> list[str] | None:
@@ -763,13 +780,35 @@ class OrchestratorService:
         subset: dict,
         candidates: list,
         near_miss: list[dict],
+        *,
+        cloud_excluded_tools: list[dict] | None = None,
     ) -> dict:
         """把「近失候选 + 能力域目录」附加到工具子集（供入口拼进系统提示词）。
 
         单一实现：主链路与 multi_agent 子任务自检索共用 build_tool_subset，
         两条路径都自动获得同一份披露内容，不需要各自拼装。
+
+        ``cloud_excluded_tools``：云端目标时被剔除的本机候选。仅供
+        ``request_more_tools`` 做「你要的是本机能力」的确定性判定，**不进系统
+        提示词**（否则等于告诉模型「有这些工具但你用不了」，只会诱发反复申请）。
         """
         result = dict(subset or {})
+        if cloud_excluded_tools:
+            # 保留选择器探测所需字段（source_type / provider_id / task_keywords）：
+            # `ToolSelectorService._normalize_candidates` 会**丢弃缺 source_type 的候选**，
+            # 只回 name+description 会让探测恒为空（2026-12-09 实测踩过）。
+            # 这份数据是内部判定用、不进系统提示词，体积不敏感。
+            result["cloud_excluded_tools"] = [
+                {
+                    "source_type": str(item.get("source_type") or "builtin"),
+                    "provider_id": str(item.get("provider_id") or ""),
+                    "name": str(item.get("name") or item.get("runtime_name") or ""),
+                    "description": str(item.get("description") or "")[:120],
+                    "task_keywords": list(item.get("task_keywords") or []),
+                }
+                for item in cloud_excluded_tools
+                if str(item.get("name") or item.get("runtime_name") or "").strip()
+            ]
         result["near_miss_tools"] = [
             {
                 "source_type": str(item.get("source_type", "")),

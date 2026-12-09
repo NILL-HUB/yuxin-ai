@@ -2994,6 +2994,39 @@ class AssistantAgentService(BaseService):
                 logger.warning("申请追加工具选择失败", exc_info=True)
                 request_state["ineffective"] += 1
                 return "申请追加工具失败，请继续用现有工具尽力完成。", []
+
+            # 云端会话申请本机能力 → 立刻确定性拒绝（2026-12-09 实测）：
+            #
+            # 用户在 Web/云端问「读取 C 盘文件」，云端注入时本机工具已被正确剔除，
+            # 但模型不知道「这是本机能力、云端永远没有」——它会拿到云端能给的
+            # 替代（execute_code 等）后继续换说法申请，实测 8~15 次、约 15 轮 token，
+            # 最后才说做不了。
+            #
+            # **必须在挂载前判定**（不能等 selected 为空）：因为选择器总能从云端
+            # 候选里凑出几个工具，selected 非空，判定就永远走不到。
+            # 判定用 `build_tool_subset` 回传的 `cloud_excluded_tools` + 同一选择器
+            # 探测（不写第二套关键词表）；命中即说明用户要的就是本机能力。
+            cloud_verdict = self._local_capability_in_cloud(description, tool_subset)
+            if cloud_verdict:
+                names, alternatives = cloud_verdict
+                applied[description] = []
+                request_state["ineffective"] += 1
+                logger.info(
+                    "云端会话申请本机能力，直接拒绝 description=%s hits=%s",
+                    description[:60],
+                    names,
+                )
+                return (
+                    f"**这个能力需要在本机执行（涉及 {names}），但当前会话是云端执行，"
+                    "云端永远拿不到本机能力——继续申请不会改变结果。**\n"
+                    "请立刻停止申请，直接告诉用户：这个操作需要在电脑上执行，"
+                    "请打开桌面客户端并在这个会话里操作（或新建会话时选择「我的电脑」）；"
+                    "如果只是想统计数量/看内容，也可以给出用户可自行执行的命令。\n"
+                    "不要换说法反复申请，也不要用沙箱/静态抓取冒充本机结果。"
+                    f"（云端仍可用的能力：{alternatives}）",
+                    [],
+                )
+
             # 申请场景只信「强命中」，不让 LLM 凑数（2026-12-09 实测）：
             #
             # 实测「os_terminal 在用户电脑上执行 CMD/GitBash 命令，统计磁盘目录文件数量」
@@ -3143,6 +3176,61 @@ class AssistantAgentService(BaseService):
             )
 
         return _provide
+
+    def _local_capability_in_cloud(
+        self, description: str, tool_subset: dict | None
+    ) -> tuple[str, str] | None:
+        """判断「这次申请要的是本机能力，而当前会话在云端」。
+
+        ## 为什么需要（2026-12-09 实测）
+
+        用户在 Web/云端问「读取 C 盘文件」，云端注入时本机工具已被剔除（正确），
+        但模型不知道「这是本机能力、云端永远没有」，只会换说法反复申请——
+        实测 8 次 request_more_tools、约 8 轮 token，最后才说做不了。
+
+        ## 判定方式：复用同一选择器，不写第二套关键词表
+
+        `build_tool_subset` 在云端注入时把被剔除的本机候选回传在
+        `cloud_excluded_tools` 里。这里用**同一个 ToolSelectorService** 对这批
+        候选跑一次匹配：命中即说明用户要的就是本机能力（不是「平台没有这个
+        能力」）。这样：
+        - 不新增关键词表（与 tool_selector 同源，口径永远一致）；
+        - 不靠 `name` 猜（模型可能只说「在电脑上执行命令」而不点名工具）。
+
+        Args:
+            description: 模型本次的申请描述。
+            tool_subset: `build_tool_subset` 的返回（含 `cloud_excluded_tools`）。
+
+        Returns:
+            ``(命中工具名串, 可选替代建议)`` 或 None（不是本机能力缺口）。
+        """
+        excluded = (tool_subset or {}).get("cloud_excluded_tools") or []
+        if not excluded:
+            return None
+        # selector 挂在 orchestrator_service 上（AssistantAgentService 不直接持有）
+        selector = getattr(self.orchestrator_service, "tool_selector_service", None)
+        if selector is None:
+            return None
+        try:
+            probe = selector.select_tools_with_ranking(
+                str(description or ""),
+                candidates=[dict(item) for item in excluded],
+                max_tools=3,
+            )
+        except Exception:
+            logger.debug("云端本机能力探测失败（按普通缺口处理）", exc_info=True)
+            return None
+        hits = [
+            str(item.get("tool_name") or item.get("name") or "")
+            for item in (probe.get("selected") or [])
+        ]
+        hits = [name for name in hits if name]
+        if not hits:
+            return None
+        # 可自动化的替代：浏览器类操作在云端可用（容器 worker），
+        # 明确告诉模型「这条路还通」比只说「做不了」更有用。
+        alternatives = "浏览器操作可在云端执行；纯计算可用沙箱 execute_code"
+        return "、".join(hits[:3]), alternatives
 
     def _mount_runtime_tools(
         self,
