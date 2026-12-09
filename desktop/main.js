@@ -1949,7 +1949,6 @@ app.whenReady().then(async () => {
     browser: randomToken(),
     computer: randomToken(),
     render: randomToken(),
-    wake: randomToken(),
     bridge: randomToken(),
   }
 
