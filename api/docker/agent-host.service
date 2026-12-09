@@ -1,0 +1,42 @@
+# agent-host daemon（P1，2026-12-10）
+#
+# 部署在**专用工作机**上（独立云服务器、独立安全组），管理会员的常驻工作区容器。
+# 与主项目物理隔离：主项目通过内网 HTTP + 每机 token 调用，工作机不反向访问主项目。
+#
+# 安装：
+#   sudo install -m 0600 /etc/agent-host/agent-host.env   # 见下方 EnvironmentFile
+#   sudo cp api/docker/agent-host.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now agent-host
+#
+# /etc/agent-host/agent-host.env 示例（token 用 openssl rand -hex 32 生成）：
+#   AGENT_HOST_TOKEN=<32字节随机>
+#   AGENT_HOST_ALLOWED_IPS=10.0.0.0/8,172.16.0.0/12
+#   AGENT_HOST_RUNTIME=runsc
+#   AGENT_HOST_IMAGE=yujianwo/agent-workspace:latest
+#   AGENT_HOST_NETWORK=agent-ws
+#   AGENT_HOST_MAX_CONTAINERS=12
+#   AGENT_HOST_DATA_ROOT=/var/lib/agent-host
+
+[Unit]
+Description=OpenAgent agent-host daemon (member workspaces)
+Documentation=https://github.com/NILL-HUB/openagent
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/agent-host/agent-host.env
+ExecStart=/usr/bin/python3 /opt/agent-host/agent_host_daemon.py --host 0.0.0.0 --port 8790
+Restart=always
+RestartSec=3
+
+# daemon 自身需要 docker socket；**用户容器**由 daemon 创建时不挂任何宿主路径
+# （只有持久卷），见 agent_host_daemon.py 的容器参数。
+# 这里只约束 daemon 进程本身。
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
