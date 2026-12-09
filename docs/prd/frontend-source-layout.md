@@ -142,7 +142,7 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 
 | 目录 | 迁入模块 |
 |---|---|
-| `user/components/` | BillingUsageIndicator、DesktopDevicePanel、RealtimeVoiceDock、ScheduleSuggestionCard、StorageUsageCard、`memory/`（图谱与节点详情）、`recycle-bin/UserRecycleBinDeleteModal` |
+| `user/components/` | BillingUsageIndicator、DesktopClientPanel（桌面客户端设置）、RealtimeVoiceDock、ScheduleSuggestionCard、StorageUsageCard、`memory/`（图谱与节点详情）、`recycle-bin/UserRecycleBinDeleteModal` |
 | `user/hooks/` | use-home、use-knowledge-base、use-api-key、use-web-app、use-proactive-feed-websocket、use-proactive-unread、use-storage-usage |
 | `user/services/` | action-grants、balance、commerce、distribution、conversation-search、external-data-source、goals、memory-confirmation、memory-graph、my-apps、user-recycle-bin |
 | `user/stores/` | workbench-compose |

@@ -238,7 +238,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 1. 发布端 `build.releaseInfo.releaseNotesFile = release-notes.md`（`desktop/package.json`）→ `electron-builder` 把 `desktop/release-notes.md` 内容写入 `latest.yml` 的 `releaseNotes` 字段；
 2. 客户端 `updater.js` 的 `pickUpdateInfo` / `normalizeReleaseNotes` 把 `UpdateInfo` 归一为 `{ version, releaseNotes }`（`releaseNotes` 兼容 string / `Array<{version,note}>` / null）；
 3. `main.js` 的 `setupUpdater.onStatus` 向全部窗口 `webContents.send('desktop:update-status', { status, version, releaseNotes, manual })`；
-4. `preload.js` 暴露 `onUpdateStatus(callback)` 订阅与 `quitAndInstall()`；**两个消费方订阅同一事件**——更新弹窗（`DesktopUpdateModal.vue`：仅 `available` 时弹出，`downloaded` 只更新弹窗内状态）与设备面板的「检查更新」按钮（`DesktopDevicePanel.vue`：把 `checking` / `available` / `not-available` / `downloaded` / `error` 映射为即时文案，修复此前成功后永久停在「正在检查」的缺陷；`not-available` 仅在 `manual:true` 时提示「已是最新」，自动巡检不打扰）。主进程在检查失败（`error` 事件）时同样广播 `status='error'`，否则按钮无从知晓失败。
+4. `preload.js` 暴露 `onUpdateStatus(callback)` 订阅与 `quitAndInstall()`；**两个消费方订阅同一事件**——更新弹窗（`DesktopUpdateModal.vue`：仅 `available` 时弹出，`downloaded` 只更新弹窗内状态）与设置页「桌面客户端 → 检查更新」按钮（`DesktopClientPanel.vue`：把 `checking` / `available` / `not-available` / `downloaded` / `error` 映射为即时文案，修复此前成功后永久停在「正在检查」的缺陷；`not-available` 仅在 `manual:true` 时提示「已是最新」，自动巡检不打扰）。主进程在检查失败（`error` 事件）时同样广播 `status='error'`，否则按钮无从知晓失败。
 
 **推送门控与 admin 检查（2026-09-30 新增）**：更新是否下发由 **admin 决定**，而非「上传即生效」。
 
@@ -337,7 +337,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 ## 验证
 
 - 桌面单元测试：`cd desktop && node --test test/*.test.js`（server-config 缓存回退、credential-store 加解密、bridge）。
-- UI 测试：`cd ui && npx vitest run`（含 desktop-credential-sync、DesktopDevicePanel、DesktopUpdateModal、config desktop override）。
+- UI 测试：`cd ui && npx vitest run`（含 desktop-credential-sync、DesktopClientPanel、DesktopUpdateModal、config desktop override）。
 - 冒烟：开发模式 `cd desktop && npm start`；桌面版产物（相对路径）需经 Electron 加载验证——`file://` 下资源/API 正常（CORS 头经主进程注入）；NSIS 安装后启动 → 托盘 → 登录/登出/重启保持登录态。
 
 ## 首版范围与后续
