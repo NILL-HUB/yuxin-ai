@@ -855,3 +855,87 @@ def test_script_survives_plan_normalization():
     out = normalize_plan(_script_plan(), allow_script_only=True)
     assert "script" in out, "script 被 normalize_plan 的白名单重建丢弃"
     assert out["script"]["hook"] == "早春西湖"
+
+
+# ---------------------------------------------------------------------------
+# 渲染前脚本缺口校验 + script→clips 物化（2026-12-09）
+#
+# 脚本态草稿是规划层，不能直接渲染；素材补齐后要能一键落成可渲染 clips。
+# ---------------------------------------------------------------------------
+
+
+def _draft_service():
+    from internal.service.video_draft_service import VideoDraftService
+
+    return VideoDraftService.__new__(VideoDraftService)
+
+
+def _gap_plan(*, statuses=("ready", "needs_generate"), clips=None):
+    shots = []
+    for i, status in enumerate(statuses, start=1):
+        material = {"status": status}
+        if status in {"ready", "needs_edit"}:
+            material["document_id"] = f"doc-{i}"
+        shots.append(
+            {"index": i, "duration_sec": 3, "visual": f"画面{i}", "material": material}
+        )
+    plan = {"script": {"only": not clips, "shots": shots}, "output": {}}
+    if clips is not None:
+        plan["clips"] = clips
+    return plan
+
+
+def test_gap_error_reports_missing_shots():
+    err = _draft_service()._script_gap_error(_gap_plan())
+    assert "脚本态" in err
+    assert "第 2 镜" in err
+
+
+def test_gap_error_reports_not_materialized_when_all_ready():
+    """全 ready 但 clips 为空：不是缺素材，是还没物化——也要拦。"""
+    err = _draft_service()._script_gap_error(_gap_plan(statuses=("ready", "ready")))
+    assert "materialize" in err
+
+
+def test_gap_error_silent_when_no_script_or_no_gap():
+    svc = _draft_service()
+    # 历史草稿没有 script 字段 → 不校验
+    assert svc._script_gap_error({"clips": [{"document_id": "d"}]}) == ""
+    # 有脚本、有 clips、无缺镜 → 放行
+    assert (
+        svc._script_gap_error(
+            _gap_plan(statuses=("ready", "ready"), clips=[{"document_id": "d"}])
+        )
+        == ""
+    )
+
+
+def test_materialize_builds_clips_from_ready_shots():
+    from internal.service.video_draft_service import apply_edit_to_plan
+
+    plan = _gap_plan(statuses=("ready", "needs_edit", "needs_generate"))
+    summary = apply_edit_to_plan(plan, {"op": "materialize"})
+
+    assert len(plan["clips"]) == 2, "只物化 ready/needs_edit 且有 document_id 的镜次"
+    assert plan["clips"][0]["document_id"] == "doc-1"
+    assert plan["clips"][0]["in_sec"] == 0.0
+    assert plan["clips"][0]["out_sec"] == 3.0
+    assert plan["script"]["only"] is False, "物化后不再标记纯脚本态"
+    assert "跳过" in summary and "第 3 镜" in summary
+
+
+def test_materialize_requires_usable_shots():
+    from internal.exception import ValidateErrorException
+    from internal.service.video_draft_service import apply_edit_to_plan
+
+    with pytest.raises(ValidateErrorException, match="没有可用素材"):
+        apply_edit_to_plan(_gap_plan(statuses=("missing",)), {"op": "materialize"})
+
+
+def test_materialize_does_not_need_path():
+    """materialize 是整表操作，不要求 path（此前会被 _parse_edit_path 拒掉）。"""
+    from internal.service.video_draft_service import apply_edit_to_plan
+
+    plan = _gap_plan(statuses=("ready",))
+    apply_edit_to_plan(plan, {"op": "materialize"})  # 不抛即可
+    assert plan["clips"]

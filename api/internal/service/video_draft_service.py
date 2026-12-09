@@ -151,8 +151,62 @@ def apply_edit_to_plan(plan: dict, edit: dict) -> str:
     if not isinstance(edit, dict):
         raise ValidateErrorException("每条编辑必须是对象")
     op = str(edit.get("op") or "set").strip().lower()
-    if op not in {"set", "append", "remove", "move"}:
-        raise ValidateErrorException(f"不支持的编辑操作：{op}（可选 set/append/remove/move）")
+    if op not in {"set", "append", "remove", "move", "materialize"}:
+        raise ValidateErrorException(
+            f"不支持的编辑操作：{op}（可选 set/append/remove/move/materialize）"
+        )
+
+    if op == "materialize":
+        # 把脚本（plan.script）落成可渲染的 clips（2026-12-09 新增，单向 script→clips）。
+        #
+        # 为什么需要：脚本态草稿是规划层，素材补齐后必须能「一键落成可渲染计划」；
+        # 让模型逐条 append clips 既啰嗦又容易漏 in_sec/out_sec（实测要 4 条 edit）。
+        # 规则：只用 material.status ∈ {ready, needs_edit} 且有 document_id 的镜次，
+        # 按顺序各取素材开头 duration_sec 秒（用户可能后续精调 in/out，这只是一个
+        # 合理的默认起点）；缺素材的镜次跳过并在摘要里报出，不做静默丢弃。
+        script = plan.get("script")
+        if not isinstance(script, dict) or not script.get("shots"):
+            raise ValidateErrorException("plan 里没有 script.shots，无法物化为 clips")
+        clips: list[dict] = []
+        skipped: list[str] = []
+        for shot in script.get("shots") or []:
+            if not isinstance(shot, dict):
+                continue
+            material = shot.get("material") if isinstance(shot.get("material"), dict) else {}
+            status = str(material.get("status") or "").strip().lower()
+            document_id = str(material.get("document_id") or "").strip()
+            if status not in {"ready", "needs_edit"} or not document_id:
+                skipped.append(f"第 {shot.get('index')} 镜")
+                continue
+            try:
+                duration = float(shot.get("duration_sec") or 0)
+            except (TypeError, ValueError):
+                duration = 0.0
+            if duration <= 0:
+                skipped.append(f"第 {shot.get('index')} 镜（时长非法）")
+                continue
+            clip = {
+                "document_id": document_id,
+                "in_sec": 0.0,
+                "out_sec": round(duration, 2),
+            }
+            subtitle = str(shot.get("subtitle") or "").strip()
+            if subtitle:
+                clip["caption"] = subtitle
+            clips.append(clip)
+        if not clips:
+            raise ValidateErrorException(
+                "没有可用素材的镜次（material.status 需为 ready/needs_edit 且有 document_id）"
+            )
+        plan["clips"] = clips
+        # 物化后取消「纯脚本态」标记：它现在有真实 clips 了
+        script["only"] = False
+        summary = f"按脚本物化 {len(clips)} 段 clips（各取素材开头时长）"
+        if skipped:
+            summary += f"；跳过缺素材的 {len(skipped)} 镜：{'、'.join(skipped[:5])}"
+        return summary
+
+    # 其余操作都需要 path
     segments = _parse_edit_path(edit.get("path"))
 
     if op == "append":
@@ -499,7 +553,10 @@ class VideoDraftService(BaseService):
         self.fill_missing_item_knowledge_base(candidate)
 
         try:
-            normalized = normalize_plan(candidate)
+            # 编辑是草稿态操作：脚本态草稿（clips 为空 + script.only）必须可改，
+            # 否则「先看脚本 → 逐镜调整 → 再补素材」的链路在第一步就断了
+            # （2026-12-09 实测：脚本态草稿调 video_edit_draft 会报「至少需要一段 clips」）。
+            normalized = normalize_plan(candidate, allow_script_only=True)
         except ValueError as exc:
             raise ValidateErrorException(f"编辑后的计划不合法：{exc}")
 
@@ -590,6 +647,11 @@ class VideoDraftService(BaseService):
         draft = self.get_owned_row(account_id=account.id, draft_id=draft_id)
         if draft.status == "rendering":
             raise ValidateErrorException("该草稿正在渲染中，请稍候")
+        # 脚本缺口校验（前置，防呆）：脚本态草稿或有缺镜时立刻拒绝，
+        # 不等到 Celery 任务里才失败（用户点「渲染」后应立刻收到可读原因）
+        gap_error = self._script_gap_error(dict(draft.plan or {}))
+        if gap_error:
+            raise ValidateErrorException(gap_error)
         if not str(device_id or "").strip() and draft.source_conversation_id:
             # 工作台手动渲染：沿用来源会话的执行位置，避免云端会话又隐式挑默认设备。
             conversation = self.get(Conversation, draft.source_conversation_id)
@@ -618,6 +680,57 @@ class VideoDraftService(BaseService):
         refreshed = self.get_owned_row(account_id=account.id, draft_id=draft_id)
         return {"queued": True, "draft": self.build_payload(refreshed)}
 
+    def _script_gap_error(self, plan: dict) -> str:
+        """渲染前的「脚本缺口」校验：返回可读错误串，无缺口返回空串。
+
+        ## 为什么必须在渲染前拦（2026-12-09 用户要求）
+
+        脚本态草稿（`plan.script.only=true` + 空 clips）是规划层，不能直接渲染；
+        即使有 clips，脚本里标了 `needs_generate`/`missing` 的镜次也说明素材没齐。
+        渲染前明确报出「还有 N 镜缺素材」，比让 ffmpeg 跑一半失败、或静默出一条
+        缺镜的成片要好（后者用户看不出来）。
+
+        判据只看 script（存在 `script` 字段时才校验），历史草稿没有 script 不受影响。
+        """
+        script = (plan or {}).get("script")
+        if not isinstance(script, dict):
+            return ""
+        shots = script.get("shots") or []
+        if not isinstance(shots, list) or not shots:
+            return ""
+        missing: list[str] = []
+        for shot in shots:
+            if not isinstance(shot, dict):
+                continue
+            material = shot.get("material") if isinstance(shot.get("material"), dict) else {}
+            status = str(material.get("status") or "").strip().lower()
+            if status in {"needs_generate", "missing"}:
+                label = str(shot.get("visual") or f"第 {shot.get('index')} 镜").strip()
+                missing.append(f"第 {shot.get('index')} 镜（{label[:20]}）")
+        if not missing:
+            # 全 ready 但仍是脚本态（clips 为空）：不是「缺素材」，而是「还没物化」——
+            # 也必须拦，否则渲染引擎会因空 clips 报一句无法理解的错
+            if not (plan or {}).get("clips"):
+                return (
+                    "这条草稿还是脚本态（clips 为空），素材都已就位但还没落成剪辑计划。"
+                    "请先调 video_edit_draft(op='materialize') 按脚本生成 clips，再渲染。"
+                )
+            return ""
+        clips_count = len((plan or {}).get("clips") or [])
+        if clips_count == 0:
+            return (
+                f"这条草稿还是脚本态（clips 为空），有 {len(missing)} 镜缺素材："
+                + "、".join(missing[:5])
+                + ("…" if len(missing) > 5 else "")
+                + "。先把素材补齐并生成 clips 再渲染。"
+            )
+        return (
+            f"脚本里仍有 {len(missing)} 镜素材没就位："
+            + "、".join(missing[:5])
+            + ("…" if len(missing) > 5 else "")
+            + "。请先补这些镜头，或把它们从脚本里去掉，再渲染。"
+        )
+
     def execute_render(self, *, account: Any, draft_id: Any) -> dict[str, Any]:
         """**执行**草稿渲染（Celery 任务体调用；不供 HTTP 直接调用）。
 
@@ -634,6 +747,16 @@ class VideoDraftService(BaseService):
         # 补齐后渲染（不落库：自愈只补缺失引用字段，不改变用户可见的编辑语义）
         render_plan = copy.deepcopy(draft.plan or {})
         self.fill_missing_item_knowledge_base(render_plan)
+
+        # 脚本缺口校验（防呆）：脚本态/素材未齐时明确拒绝，不产出缺镜成片
+        gap_error = self._script_gap_error(render_plan)
+        if gap_error:
+            self.update(draft, status="failed", last_error=gap_error[:1000])
+            refreshed = self.get_owned_row(account_id=account.id, draft_id=draft_id)
+            return {
+                "render": {"ok": False, "error": gap_error},
+                "draft": self.build_payload(refreshed),
+            }
 
         result = VideoEditService().render_finish_plan(
             account=account,

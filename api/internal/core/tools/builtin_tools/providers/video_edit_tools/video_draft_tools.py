@@ -266,9 +266,11 @@ class VideoEditDraftInput(BaseModel):
         description=(
             "编辑列表，每条 {path, op?, value?, from?, to?}。path 示例："
             "clips[1].out_sec / subtitles.cues[0].text / audio.bgm.gain_db / "
-            "overlays[0].width；op ∈ set(默认)/append/remove/move。"
+            "overlays[0].width；op ∈ set(默认)/append/remove/move/materialize。"
             "改片段顺序用 {path:'clips', op:'move', from:0, to:2}；"
-            "删一条字幕用 {path:'subtitles.cues[2]', op:'remove'}"
+            "删一条字幕用 {path:'subtitles.cues[2]', op:'remove'}；"
+            "**脚本态草稿素材补齐后**用 {op:'materialize'} 把 script 落成 clips"
+            "（各镜取素材开头 duration_sec 秒；缺素材的镜次会跳过并在摘要里报出）"
         ),
     )
     change_summary: str = Field("", description="本次变更的人话摘要（缺省自动生成）")
