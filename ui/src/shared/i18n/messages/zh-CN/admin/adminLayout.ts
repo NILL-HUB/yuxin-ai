@@ -25,6 +25,7 @@ export default  {
         poolGovernanceCenter: '池治理中心',
         agentProposals: 'Agent 创建提案',
         toolCatalog: '工具目录',
+    agentHosts: '会员工作机',
         toolProposals: '工具获取提案',
         agents: '管理端Agent',
         models: '模型池管理',

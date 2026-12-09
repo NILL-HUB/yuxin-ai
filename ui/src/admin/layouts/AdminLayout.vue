@@ -124,6 +124,7 @@ const menuGroups = computed(() => ([
     items: [
       { to: '/admin/pool-governance', label: t('admin.adminLayout.menu.poolGovernanceCenter'), anyPermissions: ['agent_pool:read', 'tool_governance:read'] },
       { to: '/admin/tool-catalog', label: t('admin.adminLayout.menu.toolCatalog'), permission: 'tool_governance:read' },
+      { to: '/admin/agent-hosts', label: t('admin.adminLayout.menu.agentHosts'), permission: 'agent_host:read' },
       { to: '/admin/model-providers', label: t('admin.adminLayout.menu.modelProviders'), permission: 'model_provider:read' },
       { to: '/admin/models', label: t('admin.adminLayout.menu.models'), permission: 'model_pool:read' },
       { to: '/admin/public-ai-features', label: t('admin.adminLayout.menu.publicAIFeatures'), permission: 'public_ai_feature:read' },

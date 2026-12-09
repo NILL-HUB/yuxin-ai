@@ -683,6 +683,17 @@ const router = createRouter({
               },
             },
             {
+              path: 'agent-hosts',
+              name: 'admin-agent-hosts',
+              component: () => import('@/admin/views/AgentHostView.vue'),
+              meta: {
+                adminRequired: true,
+                requiresAuth: true,
+                realm: 'admin',
+                permissions: ['agent_host:read'],
+              },
+            },
+            {
               path: 'tool-catalog',
               name: 'admin-tool-catalog',
               component: () => import('@/admin/views/ToolCatalogView.vue'),

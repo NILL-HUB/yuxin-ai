@@ -47,6 +47,7 @@ import memory from './memory'
 import customerUsers from './customerUsers'
 import agents from './agents'
 import openapiContract from './openapiContract'
+import agentHosts from './agentHosts'
 
 export default {
   dashboard,
@@ -98,4 +99,5 @@ export default {
   customerUsers,
   agents,
   openapiContract,
+  agentHosts,
 }

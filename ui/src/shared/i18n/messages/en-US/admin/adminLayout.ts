@@ -25,6 +25,7 @@ export default  {
         poolGovernanceCenter: 'Pool Governance Center',
         agentProposals: 'Agent Proposals',
         toolCatalog: 'Tool Catalog',
+    agentHosts: 'Member hosts',
         toolProposals: 'Tool Acquisition Proposals',
         agents: 'Admin Agents',
         models: 'Model Pool Management',

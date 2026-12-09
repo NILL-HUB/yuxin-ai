@@ -152,6 +152,17 @@ const form = reactive({
     smithery_enabled: false,
     sync_page_limit: 200,
   },
+  agent_workspace: {
+    // 没部署工作机时保持关闭：开启后每次工具调用都会真的去连工作机
+    enabled: false,
+    // 用户已确认：配额只给会员
+    members_only: true,
+    vcpu: 1,
+    mem_mb: 1024,
+    disk_gb: 10,
+    idle_stop_minutes: 30,
+    dormant_destroy_days: 30,
+  },
   realtime_voice: {
     enabled: false,
     provider: 'pipeline' as 'pipeline' | 'doubao_s2s',
@@ -319,6 +330,7 @@ const loadConfig = async () => {
     )
     Object.assign(form.tool_lifecycle, configs.tool_lifecycle || {})
     Object.assign(form.tool_catalog, configs.tool_catalog || {})
+    Object.assign(form.agent_workspace, configs.agent_workspace || {})
     const voice = configs.realtime_voice
     if (voice) {
       form.realtime_voice.enabled = Boolean(voice.enabled)
@@ -637,6 +649,14 @@ const handleSave = async () => {
         ...form.tool_catalog,
         sync_page_limit: Math.round(form.tool_catalog.sync_page_limit),
       }),
+      saveGlobalControlSection('agent_workspace', {
+        ...form.agent_workspace,
+        vcpu: Math.round(form.agent_workspace.vcpu),
+        mem_mb: Math.round(form.agent_workspace.mem_mb),
+        disk_gb: Math.round(form.agent_workspace.disk_gb),
+        idle_stop_minutes: Math.round(form.agent_workspace.idle_stop_minutes),
+        dormant_destroy_days: Math.round(form.agent_workspace.dormant_destroy_days),
+      }),
       saveGlobalControlSection('site_filing', {
         icp_label: form.site_filing.icp_label.trim(),
         icp_number: form.site_filing.icp_number.trim(),
@@ -778,6 +798,7 @@ type GcfgSectionKey =
   | 'skillCatalogSync'
   | 'toolLifecycle'
   | 'toolCatalog'
+  | 'agentWorkspace'
   | 'recycleBin'
   | 'desktopClient'
   | 'siteFiling'
@@ -815,7 +836,7 @@ const GCFG_GROUPS: GcfgGroup[] = [
   {
     key: 'tools',
     labelKey: 'admin.globalControlConfig.nav.groups.tools',
-    sections: ['skillCatalogSync', 'toolLifecycle', 'toolCatalog'],
+    sections: ['skillCatalogSync', 'toolLifecycle', 'toolCatalog', 'agentWorkspace'],
   },
   {
     key: 'system',
@@ -845,6 +866,16 @@ const GCFG_SECTION_KEYWORDS: Record<GcfgSectionKey, string[]> = {
   skillCatalogSync: ['技能', '同步', 'skill', 'sync'],
   toolLifecycle: ['工具', '生命周期', '清理', 'lifecycle', 'tool'],
   toolCatalog: ['工具目录', '能力目录', 'catalog'],
+  agentWorkspace: [
+    '工作区',
+    '常驻',
+    '会员',
+    '云电脑',
+    '配额',
+    '空闲',
+    'workspace',
+    'agent host',
+  ],
   recycleBin: ['回收站', '留存', 'recycle'],
   desktopClient: ['桌面客户端', '更新', '客户端', 'desktop', 'client', 'update'],
   siteFiling: ['备案', 'ICP', '公网安备', '页脚', 'filing', 'beian'],
@@ -1874,6 +1905,93 @@ onMounted(() => {
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.toolCatalogHint') }}</p>
+        </section>
+
+        <!-- 会员常驻工作区：纯 Linux headless 容器 + 持久卷（P1） -->
+        <section
+        v-show="isSectionVisible('agentWorkspace')"
+        class="config-card"
+        >
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.agentWorkspace.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.agentWorkspace.description') }}</p>
+          </div>
+          <a-form :model="form.agent_workspace" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentWorkspaceEnabled')"
+              field="enabled"
+            >
+              <a-switch v-model="form.agent_workspace.enabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentWorkspaceMembersOnly')"
+              field="members_only"
+            >
+              <a-switch v-model="form.agent_workspace.members_only" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentWorkspaceVcpu')"
+              field="vcpu"
+            >
+              <a-input-number
+                v-model="form.agent_workspace.vcpu"
+                :min="1"
+                :max="8"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentWorkspaceMemMb')"
+              field="mem_mb"
+            >
+              <a-input-number
+                v-model="form.agent_workspace.mem_mb"
+                :min="256"
+                :max="32768"
+                :step="512"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentWorkspaceDiskGb')"
+              field="disk_gb"
+            >
+              <a-input-number
+                v-model="form.agent_workspace.disk_gb"
+                :min="1"
+                :max="200"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentWorkspaceIdleStop')"
+              field="idle_stop_minutes"
+            >
+              <a-input-number
+                v-model="form.agent_workspace.idle_stop_minutes"
+                :min="1"
+                :max="1440"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentWorkspaceDormantDestroy')"
+              field="dormant_destroy_days"
+            >
+              <a-input-number
+                v-model="form.agent_workspace.dormant_destroy_days"
+                :min="1"
+                :max="365"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.agentWorkspaceHint') }}</p>
         </section>
 
         <!-- 实时语音：串联管线（pipeline）或豆包端到端实时语音（doubao_s2s） -->

@@ -102,6 +102,11 @@ export default {
       description:
         '每小时同步的工具目录来源。官方 Registry 明确允许下游聚合；Smithery 条款未确认且只提供参考信息，默认关闭。',
     },
+    agentWorkspace: {
+      title: '会员常驻工作区',
+      description:
+        '为会员提供 24 小时待命的纯 Linux 工作区（持久文件系统，无图形界面）。用户关掉电脑后任务仍能继续；文件跨天保留。未部署工作机时保持关闭。',
+    },
     realtimeVoice: {
       title: '实时语音',
       description:
@@ -248,6 +253,15 @@ export default {
     syncPageLimit: '单次同步页数上限',
     toolCatalogHint:
       '目录只存元数据，不安装、不连接第三方服务；安装必须经工具获取提案审批。',
+    agentWorkspaceEnabled: '启用会员工作区',
+    agentWorkspaceMembersOnly: '仅会员可用',
+    agentWorkspaceVcpu: '每个工作区 CPU 核数',
+    agentWorkspaceMemMb: '每个工作区内存（MB）',
+    agentWorkspaceDiskGb: '每个工作区磁盘（GB）',
+    agentWorkspaceIdleStop: '空闲休眠（分钟）',
+    agentWorkspaceDormantDestroy: '沉睡回收（天）',
+    agentWorkspaceHint:
+      '规格是**每个会员**的容器限额，不是整机。空闲到点只休眠（保留文件，唤醒约 1 秒）；沉睡到点销毁容器但**保留卷**，会员回来还能恢复。工作机在「会员工作机」页面登记与探活；没有健康工作机时工具会提示容量已满，不会打爆机器。',
     assistantFallbackTier: '主模型未绑定时的兜底档位',
     tierLight: '1 档 · 轻量省钱',
     tierStandard: '2 档 · 标准',

@@ -102,6 +102,12 @@ export default {
       description:
         'Sources synced hourly. The official Registry explicitly allows downstream aggregation; Smithery terms are unconfirmed and its entries are reference-only, so it is disabled by default.',
     },
+    agentWorkspace: {
+      title: 'Member always-on workspace',
+      description:
+        'A headless Linux workspace per member with a persistent filesystem (no GUI). Tasks keep running after the user closes their laptop, and files survive across days. Keep disabled until a worker host is registered.',
+    },
+
     realtimeVoice: {
       title: 'Realtime Voice',
       description:
@@ -250,6 +256,15 @@ export default {
     syncPageLimit: 'Max pages per sync',
     toolCatalogHint:
       'The catalog stores metadata only: it never installs or connects to third parties. Installation always goes through tool acquisition proposal approval.',
+    agentWorkspaceEnabled: 'Enable member workspaces',
+    agentWorkspaceMembersOnly: 'Members only',
+    agentWorkspaceVcpu: 'vCPU per workspace',
+    agentWorkspaceMemMb: 'Memory per workspace (MB)',
+    agentWorkspaceDiskGb: 'Disk per workspace (GB)',
+    agentWorkspaceIdleStop: 'Idle sleep (minutes)',
+    agentWorkspaceDormantDestroy: 'Dormant reclaim (days)',
+    agentWorkspaceHint:
+      'Limits apply per member container, not per host. Idle sleep keeps files (wake in about a second); dormant reclaim removes the container but keeps the volume so members can restore it. Register and probe hosts on the Member hosts page; with no healthy host the tool reports capacity full instead of overloading a machine.',
     assistantFallbackTier: 'Fallback tier when no main model is bound',
     tierLight: 'Tier 1 · lightweight',
     tierStandard: 'Tier 2 · standard',
