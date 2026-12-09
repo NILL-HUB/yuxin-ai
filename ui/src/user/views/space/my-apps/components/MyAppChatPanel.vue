@@ -215,6 +215,8 @@ let userStopped = false
 
 const handleSubmit = async () => {
   const currentQuery = query.value.trim()
+  // 后端 /my/apps/<id>/chat 要求 query 非空（附件只能随提问一起带），
+  // 这里保持同一口径，避免「只发附件」在服务端 400 后界面无提示。
   if (!currentQuery) return
   activeRunId.value = ''
   if (loading.value) {
