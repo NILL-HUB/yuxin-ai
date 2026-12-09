@@ -37,8 +37,9 @@ export interface VideoDraftPayload {
 
 /** 一条路径编辑（与后端编辑原语同契约） */
 export interface VideoDraftEdit {
-  path: string
-  op?: 'set' | 'append' | 'remove' | 'move'
+  /** `materialize`（脚本→clips 整表物化）不需要 path，后端允许缺省 */
+  path?: string
+  op?: 'set' | 'append' | 'remove' | 'move' | 'materialize'
   value?: unknown
   from?: number
   to?: number

@@ -16,6 +16,7 @@ import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { getErrorMessage } from '@/shared/utils/error'
 import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
+import AppTag from '@/shared/components/AppTag.vue'
 import { useCredentialStore } from '@/shared/stores/credential'
 import {
   getVideoDraft,
@@ -530,6 +531,98 @@ const save = async () => {
 
 // ── 渲染 / 回滚 / 让小钰改 ──────────────────────────────────────────────────
 
+// ── 脚本（分镜表）──────────────────────────────────────────────────────────
+// 脚本态草稿（script.only=true、clips 为空）先展示分镜；素材补齐后一键物化成 clips。
+// 数据源就是 plan.script（后端 normalize_script 归一后的形状），前端不做二次推断。
+type ScriptShot = {
+  index?: number
+  duration_sec?: number
+  visual?: string
+  subtitle?: string
+  material?: { status?: string; document_id?: string; note?: string }
+}
+type ScriptShape = {
+  only?: boolean
+  hook?: string
+  cta?: string
+  shots?: ScriptShot[]
+  planned_duration_sec?: number
+  missing_count?: number
+}
+const script = computed<ScriptShape | null>(() => {
+  const raw = plan.value.script
+  return raw && typeof raw === 'object' ? (raw as ScriptShape) : null
+})
+const scriptShots = computed<ScriptShot[]>(() =>
+  Array.isArray(script.value?.shots) ? (script.value!.shots as ScriptShot[]) : [],
+)
+const scriptPlanned = computed(() => {
+  const explicit = Number(script.value?.planned_duration_sec || 0)
+  if (explicit > 0) return Math.round(explicit * 10) / 10
+  const sum = scriptShots.value.reduce((acc, s) => acc + Number(s.duration_sec || 0), 0)
+  return Math.round(sum * 10) / 10
+})
+const scriptMissing = computed(() => {
+  const explicit = script.value?.missing_count
+  if (typeof explicit === 'number') return explicit
+  return scriptShots.value.filter((s) =>
+    ['needs_generate', 'missing'].includes(String(s.material?.status || '')),
+  ).length
+})
+// 有可用素材（ready/needs_edit 且有 document_id）才允许物化
+const scriptReadyCount = computed(
+  () =>
+    scriptShots.value.filter(
+      (s) =>
+        ['ready', 'needs_edit'].includes(String(s.material?.status || '')) &&
+        String(s.material?.document_id || '').trim(),
+    ).length,
+)
+const materializing = ref(false)
+const materializeFromScript = async () => {
+  if (!draft.value || materializing.value) return
+  materializing.value = true
+  try {
+    const result = await patchVideoDraft(draft.value.draft_id, [
+      { op: 'materialize' } as unknown as VideoDraftEdit,
+    ])
+    draft.value = { ...draft.value, ...result.draft }
+    plan.value = deepClone(result.draft.plan || {}) as PlanShape
+    basePlan.value = deepClone(result.draft.plan || {}) as AnyRecord
+    undoStack.value = []
+    const built = ((result.draft.plan?.clips as unknown[]) || []).length
+    Message.success(t('workbench.videoDraft.scriptMaterialized', { count: built }))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('workbench.videoDraft.scriptMaterializeFailed')))
+  } finally {
+    materializing.value = false
+  }
+}
+const scriptMaterialLabel = (status?: string) => {
+  switch (String(status || '')) {
+    case 'ready':
+      return t('workbench.videoDraft.scriptMaterialReady')
+    case 'needs_edit':
+      return t('workbench.videoDraft.scriptMaterialNeedsEdit')
+    case 'needs_generate':
+      return t('workbench.videoDraft.scriptMaterialNeedsGenerate')
+    default:
+      return t('workbench.videoDraft.scriptMaterialMissing')
+  }
+}
+const scriptMaterialTagVariant = (status?: string) => {
+  switch (String(status || '')) {
+    case 'ready':
+      return 'success' as const
+    case 'needs_edit':
+      return 'warning' as const
+    case 'needs_generate':
+      return 'info' as const
+    default:
+      return 'neutral' as const
+  }
+}
+
 const render = async () => {
   if (!draft.value || rendering.value) return
   if (hasPendingChanges.value) {
@@ -755,6 +848,53 @@ const fmt = (value: unknown, digits = 1) => {
         :line-clamp="2"
       />
       <p v-if="draft.last_error" class="vd-hint vd-hint-error">{{ draft.last_error }}</p>
+
+      <!-- 分镜脚本：脚本态草稿先看这一块（时间轴会因 clips 为空而不显示） -->
+      <section v-if="scriptShots.length" class="vd-script">
+        <header class="vd-script-head">
+          <span class="vd-script-title">{{ t('workbench.videoDraft.scriptTitle') }}</span>
+          <span class="vd-script-meta">
+            {{ t('workbench.videoDraft.scriptMeta', { shots: scriptShots.length, seconds: scriptPlanned }) }}
+          </span>
+          <AppTag
+            v-if="scriptMissing > 0"
+            variant="warning"
+            size="small"
+          >
+            {{ t('workbench.videoDraft.scriptMissing', { count: scriptMissing }) }}
+          </AppTag>
+          <AppTag v-else variant="success" size="small">
+            {{ t('workbench.videoDraft.scriptAllReady') }}
+          </AppTag>
+          <span class="vd-script-spacer" />
+          <button
+            v-if="!clips.length && scriptReadyCount > 0"
+            type="button"
+            class="vd-btn vd-btn-primary"
+            :disabled="materializing"
+            :title="t('workbench.videoDraft.scriptMaterializeHint')"
+            @click="materializeFromScript"
+          >
+            {{ t('workbench.videoDraft.scriptMaterialize') }}
+          </button>
+        </header>
+        <ol class="vd-script-shots">
+          <li
+            v-for="(shot, index) in scriptShots"
+            :key="index"
+            class="vd-script-shot"
+            :data-status="shot.material?.status || 'missing'"
+          >
+            <span class="vd-script-no">{{ Number(shot.index || index + 1) }}</span>
+            <span class="vd-script-dur">{{ Number(shot.duration_sec || 0) }}s</span>
+            <span class="vd-script-visual">{{ shot.visual }}</span>
+            <span v-if="shot.subtitle" class="vd-script-sub">{{ shot.subtitle }}</span>
+            <AppTag :variant="scriptMaterialTagVariant(shot.material?.status)" size="small">
+              {{ scriptMaterialLabel(shot.material?.status) }}
+            </AppTag>
+          </li>
+        </ol>
+      </section>
 
       <!-- 时间轴 -->
       <!-- 监视器：连续播放预览（canvas 实时合成）+ 控制列 -->
@@ -1132,6 +1272,70 @@ const fmt = (value: unknown, digits = 1) => {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* 分镜脚本（脚本态草稿先看这一块） */
+.vd-script {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--aicss-surface-2, #f8f9fb);
+}
+.vd-script-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.vd-script-title { font-size: 12.5px; font-weight: 600; color: var(--aicss-text-1, #111827); }
+.vd-script-meta { font-size: 12px; color: var(--aicss-text-2, #6b7280); }
+.vd-script-spacer { flex: 1 1 auto; }
+.vd-script-shots {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vd-script-shot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--aicss-text-2, #6b7280);
+}
+.vd-script-no {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  background: var(--aicss-surface-3, #eef0f4);
+  color: var(--aicss-text-2, #6b7280);
+}
+.vd-script-dur { flex: none; font-variant-numeric: tabular-nums; }
+.vd-script-visual {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--aicss-text-1, #111827);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vd-script-sub {
+  flex: none;
+  max-width: 40%;
+  color: var(--aicss-text-3, #9ca3af);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .vd-toolbar-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .vd-btn {
