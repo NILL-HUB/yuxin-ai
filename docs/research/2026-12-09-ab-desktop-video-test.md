@@ -445,9 +445,13 @@ RUBRIC 新增两条校准（共 5 条）：
 **扫码需要用户手机，无法在无人值守下完成**；因此「真实学习 → 沉淀」这一步用库里
 已有的真实画像替代验证（沉淀与创作链路已全通）。
 
-### 12.6 剩余（计划已写）
+### 12.6 剩余项收尾（2026-12-10 凌晨完成）
 
-- `plan` 支持 `script`/`storyboard` 字段（脚本态草稿、工作台逐镜视图、渲染前缺口校验）：
-  见 `docs/superpowers/plans/2026-12-09-video-script-first-pipeline.md`。
-- 生成类重试偏多：本次 `image_generate`×15 / `upload_to_knowledge_base`×15（5 张图），
-  需查是模型重试还是工具失败重试。
+| 项 | 结论 |
+| --- | --- |
+| `plan.script` 分镜字段 | 已落地：`normalize_script` 校验（duration>0、visual 必填、material.status 四态、ready/needs_edit 必须有 document_id）、草稿允许 `script.only` + 空 clips、出片仍严格 |
+| 渲染前缺口校验 | 已落地：`_script_gap_error` 在 `start_render`（入口立刻报）与 `execute_render`（Celery 兜底）双处拦；区分「还有 N 镜缺素材」与「素材齐了但还没物化」 |
+| 脚本 → clips | 已落地：`video_edit_draft(op="materialize")` 按脚本把 ready 镜次转成 clips（各取素材开头时长），缺素材镜次跳过并在摘要报出 |
+| 脚本态可编辑 | 已修断链：`apply_edits` 此前用严格 `normalize_plan()`，脚本态草稿一改就报「至少需要 clips」 |
+| 工作台脚本视图 | 已落地：摘要与时间轴之间新增「分镜脚本」区块（镜头表 + 素材状态标签 + 缺口提示 +「按脚本生成剪辑」按钮） |
+| **「生成重试偏多」** | **核实为非缺陷**：`image_generate` 的 `agent_action` 只有 5 次（5 张图全 ok），此前的 15 是 `Counter` 把 progress 帧也算进去了——与 RUBRIC 里「不要把 progress 帧当调用次数」是同一个坑，我自己也踩了 |
