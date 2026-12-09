@@ -124,6 +124,7 @@ TASK_MODULES = [
     "internal.task.tool_lifecycle_tasks",
     "internal.task.tool_catalog_tasks",
     "internal.task.subagent_tasks",
+    "internal.task.agent_workspace_tasks",
 ]
 
 
@@ -159,6 +160,7 @@ import internal.task.proactive_email_tasks as _task_proactive_email  # noqa: F40
 import internal.task.tool_usage_tasks as _task_tool_usage  # noqa: F401,E402
 import internal.task.tool_lifecycle_tasks as _task_tool_lifecycle  # noqa: F401,E402
 import internal.task.tool_catalog_tasks as _task_tool_catalog  # noqa: F401,E402
+import internal.task.agent_workspace_tasks as _task_agent_workspace  # noqa: F401,E402
 
 # 补充记忆系统定时任务（每日巩固/权重扫描/技能治理/统计合并），与 Config 内置 4 项合并
 from celery.schedules import crontab  # noqa: E402
@@ -288,6 +290,24 @@ beat_schedule.update(
         "work-item-cleanup": {
             "task": "internal.task.work_item_tasks.cleanup_work_items",
             "schedule": crontab(hour=4, minute=50),  # 每日 04:50 清理 30 天前终态工作项
+            "args": [],
+        },
+        # 会员常驻工作区（P1，2026-12-10）：
+        # 探活每 2 分钟（提前发现坏机器，别把用户派过去）；空闲休眠每 5 分钟；
+        # 沉睡回收每日 04:10。三者都依 admin 的 agent_workspace.enabled 早退。
+        "agent-host-refresh": {
+            "task": "internal.task.agent_workspace_tasks.refresh_agent_hosts",
+            "schedule": crontab(minute="*/2"),
+            "args": [],
+        },
+        "agent-workspace-idle-stop": {
+            "task": "internal.task.agent_workspace_tasks.stop_idle_agent_workspaces",
+            "schedule": crontab(minute="*/5"),
+            "args": [],
+        },
+        "agent-workspace-dormant-destroy": {
+            "task": "internal.task.agent_workspace_tasks.destroy_dormant_agent_workspaces",
+            "schedule": crontab(hour=4, minute=10),
             "args": [],
         },
         "user-model-shadow-suggestions": {

@@ -101,6 +101,20 @@ PERMISSION_CATALOG = [
     PermissionSpec("sandbox:update", "管理沙箱配置", "sandbox", "update", "管理沙箱配置与后端切换"),
     PermissionSpec("agent_pool:read", "查看智能体池", "agent_pool", "read", "查看智能体池"),
     PermissionSpec(
+        "agent_host:read",
+        "查看工作机",
+        "agent_host",
+        "read",
+        "查看会员工作机与工作区状态",
+    ),
+    PermissionSpec(
+        "agent_host:manage",
+        "管理工作机",
+        "agent_host",
+        "manage",
+        "登记/编辑/探活工作机，休眠或销毁用户工作区",
+    ),
+    PermissionSpec(
         "admin_workspace:read",
         "查看管理员工作台",
         "admin_workspace",
@@ -281,6 +295,7 @@ DEFAULT_ROLES = [
             "storage:read",
             "sandbox:read",
             "agent_pool:read",
+            "agent_host:read",
             "admin_workspace:read",
             "memory:read",
             "model_provider:read",

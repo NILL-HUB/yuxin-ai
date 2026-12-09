@@ -207,6 +207,21 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "smithery_enabled": False,
         "sync_page_limit": 200,
     },
+    # 会员常驻工作区（P1，2026-12-10）：纯 Linux headless 容器 + 持久卷，
+    # 用户关掉电脑后 Agent 仍能继续干活。
+    #
+    # `enabled` 默认 False：没部署工作机时开启，每次工具调用都会失败并浪费一次
+    # Agent 轮次。运维把 agent_host 登记好、`GET /v1/hosts/self` 探活通过后再打开。
+    # `members_only` 默认 True（用户明确要求：配额只给会员）。
+    "agent_workspace": {
+        "enabled": False,
+        "members_only": True,
+        "vcpu": 1,
+        "mem_mb": 1024,
+        "disk_gb": 10,
+        "idle_stop_minutes": 30,
+        "dormant_destroy_days": 30,
+    },
     # 会话上下文治理（2026-10-29）：预算比例、压缩阈值、checkpoint TTL 与
     # 请求级数据保留。所有项都是运行时读取，禁止再散落 env。
     "context_budget": {
@@ -398,6 +413,18 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "mcp_registry_enabled": bool,
         "smithery_enabled": bool,
         "sync_page_limit": int,
+    },
+    # 会员常驻工作区（P1，2026-12-10）：纯 Linux headless 容器 + 持久卷。
+    # `enabled` 默认 False —— 没部署工作机时开启会让每次调用都失败，
+    # 运维把 agent_host 登记好、health 正常后再打开。
+    "agent_workspace": {
+        "enabled": bool,
+        "members_only": bool,
+        "vcpu": int,
+        "mem_mb": int,
+        "disk_gb": int,
+        "idle_stop_minutes": int,
+        "dormant_destroy_days": int,
     },
 }
 
@@ -624,6 +651,26 @@ class GlobalControlConfigService:
     @classmethod
     def _invalidate_tool_catalog_cache(cls) -> None:
         cls._tool_catalog_cache.clear()
+
+    # 会员常驻工作区（读取频次：每次 host_workspace 工具调用；30s 缓存足够）
+    _agent_workspace_cache: dict = {}
+
+    @classmethod
+    def get_agent_workspace(cls) -> dict:
+        """读取 agent_workspace 板块（admin 权威，失败回内置默认 = 关闭）。
+
+        返回**必定可用**的配置：DB 读不到时回退默认，且默认 `enabled=False`
+        —— 没部署工作机时宁可不提供能力，也不能让每次调用都炸在工作机连接上。
+        """
+        value = cls._get_section_cached("agent_workspace", cls._agent_workspace_cache)
+        merged = dict(DEFAULT_CONFIGS["agent_workspace"])
+        if isinstance(value, dict):
+            merged.update({k: v for k, v in value.items() if v is not None})
+        return merged
+
+    @classmethod
+    def _invalidate_agent_workspace_cache(cls) -> None:
+        cls._agent_workspace_cache.clear()
 
     @classmethod
     def _invalidate_context_compression_cache(cls) -> None:
@@ -876,6 +923,8 @@ class GlobalControlConfigService:
             self._invalidate_tool_lifecycle_cache()
         if section == "tool_catalog":
             self._invalidate_tool_catalog_cache()
+        if section == "agent_workspace":
+            self._invalidate_agent_workspace_cache()
         if section == "realtime_voice":
             try:
                 from internal.service.realtime_voice_service import RealtimeVoiceService
