@@ -51,11 +51,18 @@ PLATFORMS: dict[str, PlatformSpec] = {
     "xhs": PlatformSpec(
         key="xhs",
         name="小红书",
-        login_url="https://www.xiaohongshu.com/explore",
+        # 登录入口用**创作者中心**而不是主站 explore（2026-12-10 实测）：
+        # ① 已登录用户直达「笔记管理」，正是后续要读作品的域；
+        # ② 未登录时是独立的登录页（二维码/手机号），用户可正常扫码；
+        # ③ 主站 explore / user/profile/me 在短时间多次访问后会 302 到
+        #    `website-login/captcha`（安全验证题库），是自动化 probe 的风控高发路径。
+        login_url="https://creator.xiaohongshu.com/new/note-manager",
         home_url="https://www.xiaohongshu.com/explore",
         # web_session 是登录态核心 cookie（扫码后由服务端下发）
         login_cookie_names=("web_session", "customerClientId", "access-token-creator.xiaohongshu.com"),
-        cookie_domains=(".xiaohongshu.com", "www.xiaohongshu.com"),
+        # 必须包含创作者中心域：`access-token-creator.xiaohongshu.com` 这个登录态 cookie
+        # 就挂在 creator 域下，漏采会导致「上报成功但读作品仍未登录」。
+        cookie_domains=(".xiaohongshu.com", "www.xiaohongshu.com", "creator.xiaohongshu.com"),
     ),
     # 抖音按用户要求暂不接入；注册表先留位（前端只展示已启用项）
     "douyin": PlatformSpec(

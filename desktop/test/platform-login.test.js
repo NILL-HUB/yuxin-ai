@@ -92,8 +92,16 @@ test('登录窗口为竖版小窗且不可最大化', () => {
 const works = require('../platform-works')
 
 test('工作台 URL 只对已接入平台给出（未知平台返回空）', () => {
-  assert.ok(works.resolveWorksUrls('xhs').length >= 1)
-  assert.ok(works.resolveWorksUrls('xhs')[0].includes('creator.xiaohongshu.com'))
+  const urls = works.resolveWorksUrls('xhs')
+  assert.ok(urls.length >= 2, '小红书应同时给出主站主页与创作者中心两个候选')
+  // 顺序口径（2026-12-10 修）：**主站个人主页优先**。
+  // 扫码登录给的是主站会话；创作者中心是独立入口、需单独授权，
+  // 排第一会导致「扫码成功但登录校验永远失败、状态一直 expired」。
+  assert.ok(urls[0].includes('www.xiaohongshu.com'), '主站主页应排第一')
+  assert.ok(
+    urls.some((u) => u.includes('creator.xiaohongshu.com')),
+    '创作者中心仍保留为候选（登录过创作中心的账号用它更准）',
+  )
   assert.deepEqual(works.resolveWorksUrls('weibo'), [])
   assert.deepEqual(works.resolveWorksUrls(''), [])
 })
@@ -141,6 +149,67 @@ test('二维码定位脚本：按元素 rect 裁剪（取不到则回退整窗�
 //
 // 实测：小红书**未登录也会下发 `web_session`**（访客会话），把它当"已登录"会一进页面
 // 就误判成功 → 窗口秒关、上报匿名登录态，用户没扫码却显示"登录成功"。
+
+// ── 风控/验证码页（2026-12-10 实测缺陷） ─────────────────────────────────────
+//
+// 实测：反复访问 `user/profile/me` 触发小红书风控，页面被重定向到
+// `www.xiaohongshu.com/website-login/captcha?verifyType=217...`（「安全验证/题库加载中」）。
+// 该 URL **不含 `/login`**、页面也没有二维码/登录表单文案，旧的
+// `isLoginStateResolved` 会把它判成「已离开登录页」= 登录成功 → 上传未生效的
+// storage_state，随后「显示已登录但读不到作品」。
+// 风控页也不能当登录页死等：用户可能正在窗口里过验证码，必须继续轮询，
+// 由 `openPlatformLoginWindow` 的总超时收敛（见 main.js）。
+
+test('风控/验证码页不能判为登录完成', () => {
+  const captcha = 'https://www.xiaohongshu.com/website-login/captcha?redirectPath=x&verifyType=217'
+  assert.equal(works.isLoginUrl(captcha), false, '它不含 /login，URL 登录页判据抓不到')
+  assert.equal(works.isRiskControlUrl(captcha), true)
+  assert.equal(
+    works.isLoginStateResolved({ url: captcha, hasQr: false, hasLoginForm: false }),
+    false,
+    '风控页必须判为「未完成」，不能误判成功',
+  )
+  assert.equal(works.isRiskControlUrl('https://www.xiaohongshu.com/explore'), false)
+  assert.equal(
+    works.isLoginStateResolved({
+      url: 'https://www.xiaohongshu.com/explore?verify=1',
+      hasQr: false,
+      hasLoginForm: false,
+    }),
+    false,
+  )
+})
+
+// verifyLoggedIn 的判定方向（2026-12-10 修反向 bug）：
+// 此前 main.js 写成 `if (!isLoginStateResolved(state)) return true`——作品页正常时
+// 反而判失败，遍历完候选 return false，导致「扫码成功却永远显示未登录、窗口不关」。
+// 语义锁定：作品页正常渲染 = 登录有效；被 302 到 /login = 无效。
+test('作品页判定方向：正常页面=有效，重定向登录页=无效', () => {
+  assert.equal(
+    works.isLoginStateResolved({
+      url: 'https://www.xiaohongshu.com/user/profile/6a1b2c',
+      hasQr: false,
+      hasLoginForm: false,
+    }),
+    true,
+  )
+  assert.equal(
+    works.isLoginStateResolved({
+      url: 'https://creator.xiaohongshu.com/new/note-manager',
+      hasQr: false,
+      hasLoginForm: false,
+    }),
+    true,
+  )
+  assert.equal(
+    works.isLoginStateResolved({
+      url: 'https://www.xiaohongshu.com/login?redirectPath=%2Fuser%2Fprofile%2Fme',
+      hasQr: false,
+      hasLoginForm: false,
+    }),
+    false,
+  )
+})
 
 test('未登录的登录页必须判为「未完成」（URL 含 /login）', () => {
   assert.equal(works.isLoginUrl('https://www.xiaohongshu.com/login?redirectPath=%2Fexplore'), true)

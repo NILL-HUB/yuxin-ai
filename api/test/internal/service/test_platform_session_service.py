@@ -230,8 +230,13 @@ def test_platform_catalog_only_exposes_enabled_platforms():
     assert "douyin" not in keys  # 抖音未接入（用户要求暂不做）
     xhs = catalog[0]
     assert xhs["name"] == "小红书"
-    assert xhs["login_url"].startswith("https://www.xiaohongshu.com")
+    # 登录入口用创作者中心（2026-12-10 实测）：已登录直达「笔记管理」即为后续读作品的域，
+    # 主站 explore/user/profile 在多次访问后会 302 到安全验证页（风控高发路径）。
+    assert xhs["login_url"].startswith("https://creator.xiaohongshu.com")
     assert "web_session" in xhs["login_cookie_names"]
+    # 采集范围必须覆盖创作者中心域：`access-token-creator.xiaohongshu.com` 挂在该域下，
+    # 漏采会导致「上报成功但服务端读作品仍未登录」。
+    assert "creator.xiaohongshu.com" in xhs["cookie_domains"]
 
 
 # ── 登录二维码镜像（2026-10-14：让用户在对话内直接扫码） ──────────────────────

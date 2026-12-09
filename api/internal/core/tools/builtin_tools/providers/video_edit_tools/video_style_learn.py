@@ -21,7 +21,7 @@ import json
 import logging
 import re
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
@@ -43,6 +43,15 @@ _SHARE_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 )
+# 桌面 UA：主页/笔记页要带登录态 cookie 抓取（cookie 由桌面端上报），UA 与会话保持一致
+# 才不会被平台当成「换了设备」而回登录墙/风控页（2026-12-10 实测）。
+_DESKTOP_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+)
+# 主页链接形态：`/user/profile/<24 位 id>`；短链走 xhslink 域名（需先解析 redirectPath）
+_PROFILE_URL_RE = re.compile(r"/user/profile/([0-9a-fA-F]{24})")
+_PROFILE_SHORT_HOSTS = ("xhslink.com", "xhslink.cn")
 
 
 def _load_account(account_id: Any):
@@ -61,13 +70,20 @@ def _load_account(account_id: Any):
         return None
 
 
-def _fetch_text(url: str, *, timeout: int = 20) -> str:
-    """抓分享页 HTML（移动端 UA，跟随重定向）。"""
+def _fetch_text(url: str, *, timeout: int = 20, cookie_header: str = "") -> str:
+    """抓分享页 HTML（跟随重定向）。
+
+    `cookie_header` 非空时改用**桌面 UA**：带桌面端上报的登录态抓主页/笔记页，
+    UA 必须与生成 cookie 的会话一致，否则平台按「换设备」处理（登录墙/风控页）。
+    """
     from internal.lib.http_client import fetch_text
 
+    headers = {"User-Agent": _DESKTOP_UA if cookie_header else _SHARE_UA}
+    if cookie_header:
+        headers["Cookie"] = cookie_header
     text, _headers, _status = fetch_text(
         url,
-        headers={"User-Agent": _SHARE_UA},
+        headers=headers,
         timeout_total=timeout,
         max_bytes=5 * 1024 * 1024,
     )
@@ -96,11 +112,105 @@ def _normalize_candidate_url(raw: str, *, scheme: str = "https") -> str:
     return text
 
 
-def resolve_video_urls(link: str, *, limit: int = 5) -> list[str]:
+def _load_platform_cookie_header(account_id: str, platform: str = "xhs") -> str:
+    """取账号已上报的平台登录态 cookie（**唯一权威：platform_session**）。
+
+    主页/笔记页对未登录访问只给登录墙或公开片段，拿不到「已发布作品列表」；
+    带登录态是「去某账号学习」这条链路的硬前提（2026-12-10 @钰安 实测）。
+    没有登录态时返回空串——调用方按匿名 best-effort 继续，最终由解析结果为空
+    提示用户「先扫码登录」。
+
+    **必须经 injector 取 service**（2026-12-10 实测缺陷）：`PlatformSessionService()`
+    直接构造时 `self.db is None`，`get_storage_state` 读 `self.db.session` 抛
+    AttributeError → 被吞掉 → cookie 恒为空 → 工具在 agent 里永远报「拿不到登录态」，
+    而同一份密文手工解密却完全可用。工具层的服务依赖统一走 `app.http.module.injector`
+    （与本文件取 `KnowledgeBaseService` 的方式一致）。
+    """
+    normalized = str(account_id or "").strip()
+    if not normalized:
+        return ""
+    try:
+        from app.http.module import injector
+        from internal.service.platform_session_service import PlatformSessionService
+
+        service = injector.get(PlatformSessionService)
+        state = service.get_storage_state(account_id=normalized, platform=platform)
+    except Exception:  # noqa: BLE001 - 登录态不可用不阻断工具（降级为匿名抓取）
+        logger.warning(
+            "读取平台登录态失败 account=%s platform=%s", normalized, platform, exc_info=True
+        )
+        return ""
+    return _build_cookie_header_from_state(state)
+
+
+def _build_cookie_header_from_state(state: Any) -> str:
+    """storage_state（cookies + origins）→ 仅小红书域的 `name=value; ...` 头。
+
+    只带 `.xiaohongshu.com` / `www` / `creator` 域（按后缀匹配）；空值/损坏项跳过。
+    """
+    cookies = (state or {}).get("cookies") if isinstance(state, dict) else None
+    parts = []
+    for cookie in cookies or []:
+        if not isinstance(cookie, dict):
+            continue
+        if "xiaohongshu" not in str(cookie.get("domain") or ""):
+            continue
+        name = str(cookie.get("name") or "").strip()
+        if not name:
+            continue
+        parts.append(f"{name}={cookie.get('value') or ''}")
+    return "; ".join(parts)
+
+
+def _cookie_header_for_link(link: str, account_id: str) -> str:
+    """按链接域名决定带哪家登录态（当前仅小红书接入平台登录）。"""
+    host = (urlparse(str(link or "")).hostname or "").lower()
+    is_xhs = "xiaohongshu.com" in host or any(
+        host == h or host.endswith("." + h) for h in _PROFILE_SHORT_HOSTS
+    )
+    if not is_xhs:
+        return ""
+    return _load_platform_cookie_header(account_id, "xhs")
+
+
+def resolve_profile_owner_name(link: str, *, cookie_header: str = "") -> str:
+    """解析账号主页/短链对应的**账号昵称**（用于风格技能归属）。
+
+    只抓一次链接：短链会先解 `redirectPath` 拿到主页，再读 SSR 昵称；
+    任何失败都返回空串（调用方回退到链接派生，不阻断学习）。
+    """
+    normalized = str(link or "").strip()
+    if not normalized:
+        return ""
+    try:
+        html = _fetch_text(normalized, cookie_header=cookie_header)
+    except (OSError, ValueError, RuntimeError) as exc:
+        logger.info("解析账号昵称时抓取失败 link=%s: %s", normalized, exc)
+        return ""
+    nickname = parse_profile_nickname(html)
+    if nickname:
+        return nickname
+    user_id, token = extract_profile_target(html)
+    if not user_id:
+        return ""
+    profile_url = f"https://www.xiaohongshu.com/user/profile/{user_id}"
+    if token:
+        profile_url += f"?xsec_token={quote(token, safe='')}&xsec_source=app_share"
+    try:
+        profile_html = _fetch_text(profile_url, cookie_header=cookie_header)
+    except (OSError, ValueError, RuntimeError) as exc:
+        logger.info("解析账号昵称时抓取主页失败 user_id=%s: %s", user_id, exc)
+        return ""
+    return parse_profile_nickname(profile_html)
+
+
+def resolve_video_urls(link: str, *, limit: int = 5, cookie_header: str = "") -> list[str]:
     """从分享链接解析出视频直链（best-effort，纯函数便于单测）。
 
     - 直链（.mp4）直接返回；
-    - 分享页：抓 HTML 后按常见特征提取（`playAddr` / `masterUrl` / `url_list` /
+    - **账号主页链接/短链**（用户原话「去某账号学习风格」）：先解析出主页 user_id，
+      再枚举已发布笔记并逐篇抓直链（见 `_resolve_profile_video_urls`）；
+    - 其它分享页：抓 HTML 后按常见特征提取（`playAddr` / `masterUrl` / `url_list` /
       `og:video` / `<video src>` / 裸 .mp4），捕获值经 `_normalize_candidate_url` 归一
       （处理 `\\u002F` 等转义；小红书等 SSR 页面即靠这一步命中）；
     - 抓不到时返回空列表——调用方给出可读提示（不要瞎猜链接）。
@@ -114,21 +224,187 @@ def resolve_video_urls(link: str, *, limit: int = 5) -> list[str]:
     if parsed.scheme not in {"http", "https"}:
         return []
     try:
-        html = _fetch_text(normalized)
+        html = _fetch_text(normalized, cookie_header=cookie_header)
     except (OSError, ValueError, RuntimeError) as exc:
         logger.info("抓取分享页失败 link=%s: %s", normalized, exc)
         return []
+    # 主页判定（两条路径，都是用户原话「去某账号学习」的入口形态）：
+    # ① 链接本身就是 /user/profile/<id>；
+    # ② 短链落地页（登录页 redirectPath / OG 链接）指向某个账号主页。
+    # 短链也可能指向单篇笔记——此时解析不到 profile，按原单页逻辑提取。
+    user_id = ""
+    token = ""
+    direct = _PROFILE_URL_RE.search(normalized)
+    if direct:
+        user_id = direct.group(1)
+        token_match = re.search(r"xsec_token=([^&\s]+)", normalized)
+        token = unquote(token_match.group(1)) if token_match else ""
+    else:
+        user_id, token = extract_profile_target(html)
+    if user_id:
+        return _resolve_profile_video_urls(
+            user_id=user_id,
+            token=token,
+            landing_html=html,
+            limit=limit,
+            cookie_header=cookie_header,
+        )
+    return _extract_video_urls(html, limit=limit, scheme=parsed.scheme)
 
+
+def _extract_video_urls(html: str, *, limit: int, scheme: str = "https") -> list[str]:
+    """从一段页面 HTML 里按特征提取视频直链（去重、限量）。"""
     found: list[str] = []
     for pattern in _VIDEO_URL_PATTERNS:
-        for match in pattern.finditer(html):
-            candidate = _normalize_candidate_url(match.group(1), scheme=parsed.scheme)
+        for match in pattern.finditer(str(html or "")):
+            candidate = _normalize_candidate_url(match.group(1), scheme=scheme)
             if not candidate or candidate in found:
                 continue
             found.append(candidate)
             if len(found) >= limit:
                 return found
     return found
+
+
+def extract_profile_target(html: str) -> tuple[str, str]:
+    """从短链跳转页/登录页 HTML 解析目标主页 `(user_id, xsec_token)`。
+
+    实测（2026-12-10）：未登录访问 xhslink 短链会 302 到
+    `/login?redirectPath=<urlencoded profile URL>&xsec_token=...`；登录态抓取时
+    页面里也可能直接出现 profile 链接（OG/canonical）。解析不到返回 `("", "")`。
+    """
+    text = str(html or "")
+    for match in re.finditer(r"redirectPath=([^&\"'\s>]+)", text):
+        decoded = unquote(match.group(1))
+        hit = _PROFILE_URL_RE.search(decoded)
+        if hit:
+            token_match = re.search(r"xsec_token=([^&\s]+)", decoded)
+            return hit.group(1), unquote(token_match.group(1)) if token_match else ""
+    hit = _PROFILE_URL_RE.search(text)
+    if hit:
+        token_match = re.search(r"xsec_token=([^&\"'\s]+)", text)
+        return hit.group(1), unquote(token_match.group(1)) if token_match else ""
+    return "", ""
+
+
+def _load_initial_state(html: str) -> dict[str, Any] | None:
+    """解析页面 SSR 的 `window.__INITIAL_STATE__`（解析失败返回 None）。
+
+    用 `JSONDecoder.raw_decode` 而不是正则 `\\{.*?\\}`：后者会在第一个
+    `}</script>` 处截断长 JSON（实测 121KB 笔记页解析失败）。SSR 里存在 JS 的
+    `undefined`，先替换为 `null` 再解析。
+    """
+    text = str(html or "")
+    marker = re.search(r"window\.__INITIAL_STATE__\s*=\s*", text)
+    if not marker:
+        return None
+    payload = text[marker.end():].replace("undefined", "null")
+    try:
+        data, _end = json.JSONDecoder().raw_decode(payload)
+    except (json.JSONDecodeError, ValueError) as exc:
+        logger.info("SSR 解析失败（按空处理）: %s", exc)
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def parse_profile_nickname(html: str) -> str:
+    """从主页 SSR 解析账号昵称（`user.userPageData.basicInfo.nickname`）。
+
+    用于把风格技能归属到**真实账号名**（如「钰安」）而不是一段 URL：
+    此前 owner_name 回退到链接，`derive_style_source_key` 会把 key 拼成
+    `style__https_xhslink_com_...`，同一账号每换一次分享链接就多出一行技能。
+    """
+    data = _load_initial_state(html)
+    user = data.get("user") if isinstance(data, dict) else None
+    page = user.get("userPageData") if isinstance(user, dict) else None
+    basic = page.get("basicInfo") if isinstance(page, dict) else None
+    if not isinstance(basic, dict):
+        return ""
+    for key in ("nickname", "nickName", "redId"):
+        value = str(basic.get(key) or "").strip()
+        if value:
+            return value[:40]
+    return ""
+
+
+def parse_profile_notes(html: str, *, limit: int = 5) -> list[dict[str, str]]:
+    """从主页 HTML 的 SSR 状态解析**已发布视频笔记** `[{id, xsec_token}]`。
+
+    实测结构（2026-12-10，@钰安 主页 30 条）：`__INITIAL_STATE__.user.notes` 是
+    **list of list**（按 tab 分组，[0] 为「已发布」），每项
+    `{ id, noteCard: { type: "video"|"normal", displayTitle, cover }, xsecToken }`。
+    旧实现把 notes 当 dict 取 `.flat` → 永远空 → 「笔记列表为空」。
+    """
+    data = _load_initial_state(html)
+    user = data.get("user") if isinstance(data, dict) else None
+    groups = user.get("notes") if isinstance(user, dict) else None
+    if not isinstance(groups, list):
+        return []
+    flat: list[dict[str, Any]] = []
+    for group in groups:
+        if isinstance(group, list):
+            flat.extend(item for item in group if isinstance(item, dict))
+        elif isinstance(group, dict):
+            flat.append(group)
+    notes: list[dict[str, str]] = []
+    for item in flat:
+        card = item.get("noteCard") if isinstance(item.get("noteCard"), dict) else {}
+        if str(card.get("type") or "").lower() != "video":
+            continue
+        note_id = str(item.get("id") or "").strip()
+        if not note_id:
+            continue
+        notes.append(
+            {
+                "id": note_id,
+                "xsec_token": str(item.get("xsecToken") or item.get("xsec_token") or ""),
+            }
+        )
+        if len(notes) >= limit:
+            break
+    return notes
+
+
+def _resolve_profile_video_urls(
+    *, user_id: str, token: str, landing_html: str, limit: int, cookie_header: str = ""
+) -> list[str]:
+    """主页 → 已发布笔记列表 → 逐篇解析视频直链。
+
+    `landing_html` 是调用方已经抓到的落地页（链接本身或短链结果）：若它已含
+    主页笔记列表就直接用，避免为了解析再抓一次主页（少一次请求 = 少一分风控）。
+    返回按主页顺序的前 `limit` 条直链；任何一环失败只记日志并返回已拿到的部分，
+    由调用方给出可读提示（不静默伪造链接）。
+    """
+    profile_html = landing_html if parse_profile_notes(landing_html, limit=1) else ""
+    if not user_id:
+        logger.info("主页/短链未解析出账号 id")
+        return []
+    if not profile_html:
+        profile_url = f"https://www.xiaohongshu.com/user/profile/{user_id}"
+        if token:
+            profile_url += f"?xsec_token={quote(token, safe='')}&xsec_source=app_share"
+        try:
+            profile_html = _fetch_text(profile_url, cookie_header=cookie_header)
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.info("主页抓取失败 user_id=%s: %s", user_id, exc)
+            return []
+    notes = parse_profile_notes(profile_html, limit=limit)
+    urls: list[str] = []
+    for note in notes:
+        note_url = f"https://www.xiaohongshu.com/explore/{note['id']}"
+        if note.get("xsec_token"):
+            note_url += f"?xsec_token={quote(note['xsec_token'], safe='')}&xsec_source=pc_user"
+        try:
+            page = _fetch_text(note_url, cookie_header=cookie_header)
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.info("笔记页抓取失败 note=%s: %s", note["id"], exc)
+            continue
+        for url in _extract_video_urls(page, limit=1):
+            if url not in urls:
+                urls.append(url)
+        if len(urls) >= limit:
+            break
+    return urls[:limit]
 
 
 def _download_bytes(url: str, *, timeout: int = 60) -> bytes:
@@ -267,12 +543,17 @@ class VideoStyleLearnTool(BaseTool):
         if raw_links:
             resolved_urls: list[str] = []
             for one in raw_links:
-                found = resolve_video_urls(one, limit=per_link_limit)
+                found = resolve_video_urls(
+                    one,
+                    limit=per_link_limit,
+                    cookie_header=_cookie_header_for_link(one, account_id),
+                )
                 if not found:
                     link_error = (
                         f"没能从链接解析出视频直链：{one}"
-                        "（分享页需要登录态或结构变化）。可改用视频直链，"
-                        "或先把参考视频下载进知识库再用 document_ids 传入。"
+                        "（账号主页/分享页需要登录态，或页面结构变化）。"
+                        "可在「设置 → 桌面客户端 → 平台账号」扫码登录后重试；"
+                        "也可改用视频直链，或先把参考视频下载进知识库再用 document_ids 传入。"
                     )
                     continue
                 for url in found:
@@ -398,7 +679,19 @@ class VideoStyleLearnTool(BaseTool):
             from internal.service.video_style_skill_service import upsert_style_skill
 
             owner_name = ""
-            for candidate in (name, profile.get("source"), (raw_links[0] if raw_links else "")):
+            # 账号主页学习时优先用**主页昵称**归属技能（如「钰安」）：品牌可读、且
+            # 同一账号换分享链接仍命同一 skill（derive_style_source_key 用它派生 key）。
+            # 其次才是用户显式给的 name / 画像来源，最后才回退链接。
+            primary_link = str(link or "").strip() or (raw_links[0] if raw_links else "")
+            if primary_link:
+                try:
+                    owner_name = resolve_profile_owner_name(
+                        primary_link,
+                        cookie_header=_cookie_header_for_link(primary_link, account_id),
+                    )
+                except Exception:  # noqa: BLE001 - 昵称解析失败不影响沉淀
+                    logger.info("解析账号昵称失败，回退链接派生", exc_info=True)
+            for candidate in (owner_name, name, profile.get("source"), primary_link):
                 text = str(candidate or "").strip()
                 if text:
                     owner_name = text[:40]

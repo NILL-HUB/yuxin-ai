@@ -10,10 +10,18 @@
 // **解析放在服务端**（本模块只负责「取原始信号」）：worker/客户端是编译产物（PyInstaller
 // exe / asar），平台页面结构一变就要重新发包；把解析留在服务端可以随改随生效。
 
-/** 小红书「我的作品」候选页（按顺序尝试；创作者中心笔记管理页最稳，其次个人主页）。 */
+/** 小红书「我的作品」候选页（按顺序尝试）。
+ *
+ * 顺序口径（2026-12-10 修）：**主站个人主页优先**。
+ * 扫码登录给的是主站会话（`www.xiaohongshu.com`）；创作者中心
+ * (`creator.xiaohongshu.com`) 是**独立入口**，很多用户扫码后并未授权创作者中心，
+ * 访问会被 302 到登录页。此前把它排第一，导致「用户明明扫码成功，登录校验却
+ * 永远失败、状态一直 expired」（实测 2026-12-10）。
+ * 校验口径是「任一候选页可访问即算登录」，所以顺序只是尝试偏好，不是唯一判据。
+ */
 const XHS_WORKS_URLS = [
-  'https://creator.xiaohongshu.com/new/note-manager',
   'https://www.xiaohongshu.com/user/profile/me',
+  'https://creator.xiaohongshu.com/new/note-manager',
 ]
 
 const PLATFORM_WORKS_URLS = {
@@ -45,6 +53,25 @@ function isLoginUrl(url) {
   return LOGIN_URL_MARKERS.some((marker) => text.includes(marker))
 }
 
+/**
+ * 风控/验证码页特征（2026-12-10 实测）：反复访问 `user/profile/me` 会触发小红书风控，
+ * 被重定向到 `www.xiaohongshu.com/website-login/captcha?verifyType=217...`（「安全验证」）。
+ *
+ * 这个页面**不含 `/login`**（是 `website-login`）、也没有二维码/登录表单文案，旧的
+ * `isLoginStateResolved` 会把它判成「已离开登录页」= 登录成功 → 上传未生效的 cookie，
+ * 后续「显示已登录但读不到作品」。必须显式识别为「未完成」。
+ *
+ * 注意它也不能当登录页死等：用户可能正在窗口里过验证码。轮询继续等 URL 变化，
+ * 由 `openPlatformLoginWindow` 的总超时收敛（main.js）。
+ */
+const RISK_CONTROL_URL_MARKERS = ['captcha', 'website-login', 'verify']
+
+function isRiskControlUrl(url) {
+  const text = String(url || '').toLowerCase()
+  if (!text) return false
+  return RISK_CONTROL_URL_MARKERS.some((marker) => text.includes(marker))
+}
+
 /** 页面内执行的「登录态信号」脚本：URL / 二维码 / 登录表单（返回 JSON 字符串）。 */
 function buildLoginStateScript() {
   return `(() => {
@@ -69,6 +96,8 @@ function buildLoginStateScript() {
 function isLoginStateResolved(state) {
   if (!state) return false
   if (isLoginUrl(state.url)) return false
+  // 风控/验证码页既不是登录页也不是「已完成」：判为未完成，继续等用户在窗口里验证。
+  if (isRiskControlUrl(state.url)) return false
   return !state.hasQr && !state.hasLoginForm
 }
 
@@ -248,6 +277,8 @@ module.exports = {
   QR_SELECTORS,
   buildLoginStateScript,
   isLoginUrl,
+  isRiskControlUrl,
+  RISK_CONTROL_URL_MARKERS,
   isLoginStateResolved,
   buildQrRectScript,
   resolveWorksUrls,

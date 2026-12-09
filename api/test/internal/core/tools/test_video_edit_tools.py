@@ -640,7 +640,9 @@ def test_style_learn_resolves_escaped_master_url(monkeypatch):
         "internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn"
     )
 
-    monkeypatch.setattr(mod, "_fetch_text", lambda url, timeout=20: _ESCAPED_PAGE)
+    monkeypatch.setattr(
+        mod, "_fetch_text", lambda url, timeout=20, cookie_header="": _ESCAPED_PAGE
+    )
 
     urls = mod.resolve_video_urls("https://xhslink.cn/o/TestShortLink", limit=5)
 
@@ -661,7 +663,7 @@ def test_style_learn_ignores_non_http_candidates(monkeypatch):
         '<script>{"masterUrl":"' + _BS + 'u002Frelative' + _BS + 'u002Fpath.mp4",'
         '"playAddr":"blob:https://x/y"}</script>'
     )
-    monkeypatch.setattr(mod, "_fetch_text", lambda url, timeout=20: page)
+    monkeypatch.setattr(mod, "_fetch_text", lambda url, timeout=20, cookie_header="": page)
 
     assert mod.resolve_video_urls("https://example.com/share", limit=5) == []
 
@@ -939,3 +941,194 @@ def test_materialize_does_not_need_path():
     plan = _gap_plan(statuses=("ready",))
     apply_edit_to_plan(plan, {"op": "materialize"})  # 不抛即可
     assert plan["clips"]
+
+
+# ── 主页链接学习（2026-12-10：@钰安 真实主页实测） ─────────────────────────────
+#
+# 用户口径：「先让小钰去某账号上学习视频内容和剪辑节奏，沉淀成风格 skill」——
+# 输入是**账号主页链接**（xhslink 短链），不是单篇笔记。此前 resolve_video_urls
+# 只按单页抓直链，主页 HTML 里没有视频直链 → 返回空 → 工具报「解析不出直链」。
+#
+# 实测形态（2026-12-10，m.xiaohongshu.com / www 主页 SSR）：
+#   __INITIAL_STATE__.user.notes 是 **list of list**（按 tab 分组，[0] 为已发布），
+#   每项 { id, noteCard: { type: 'video', displayTitle, cover }, xsecToken }；
+#   未登录访问短链会 302 到 /login?redirectPath=<urlencoded profile URL>&xsec_token=...
+
+_MINI_PROFILE_HTML = (
+    '<script>window.__INITIAL_STATE__={"user":{"notes":[['
+    '{"id":"6add96e5000000002c031d72","xsecToken":"TOK1",'
+    '"noteCard":{"type":"video","displayTitle":"标题一"}},'
+    '{"id":"6ad9ef2b00000000330200c7","xsecToken":"TOK2",'
+    '"noteCard":{"type":"video","displayTitle":"标题二"}}'
+    '],[{"id":"6acdf671000000001802a5aa","noteCard":{"type":"normal"}}]]}}}</script>'
+)
+
+
+def test_extract_profile_target_from_login_redirect_path():
+    """短链未登录时 302 到登录页，目标主页在 redirectPath（urlencoded）里。"""
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn import (
+        extract_profile_target,
+    )
+
+    html = (
+        '<a href="https://www.xiaohongshu.com/login?redirectPath='
+        'http%3A%2F%2Fwww.xiaohongshu.com%2Fuser%2Fprofile%2F6534922e000000000d005e2f'
+        '%3Fxsec_token%3DABC%253D%26xsec_source%3Dapp_share">登录</a>'
+    )
+    user_id, token = extract_profile_target(html)
+    assert user_id == "6534922e000000000d005e2f"
+    assert token.startswith("ABC")
+
+
+def test_parse_profile_notes_reads_list_of_lists():
+    """主页 notes 是 list of list：必须按 tab 分组展开，且只取 video 类型。"""
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn import (
+        parse_profile_notes,
+    )
+
+    notes = parse_profile_notes(_MINI_PROFILE_HTML, limit=5)
+    assert [n["id"] for n in notes] == [
+        "6add96e5000000002c031d72",
+        "6ad9ef2b00000000330200c7",
+    ], "非 video 类型（normal）不该进来"
+    assert notes[0]["xsec_token"] == "TOK1"
+
+
+def test_parse_profile_notes_survives_undefined_tokens():
+    """SSR 里存在 JS 的 undefined（非法 JSON），解析必须容错而不是整体失败。"""
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn import (
+        parse_profile_notes,
+    )
+
+    html = _MINI_PROFILE_HTML.replace('"displayTitle":"标题一"', '"displayTitle":undefined')
+    notes = parse_profile_notes(html, limit=5)
+    assert len(notes) == 2
+
+
+def test_resolve_video_urls_walks_profile_notes(monkeypatch):
+    """主页链接：主页 → 笔记列表 → 逐篇抓直链（每篇取首条可用直链）。"""
+    import importlib
+
+    mod = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn"
+    )
+
+    def fake_fetch(url, *, timeout=20, cookie_header=""):
+        if "user/profile" in url:
+            return _MINI_PROFILE_HTML
+        if "6add96e5000000002c031d72" in url:
+            return (
+                '<script>window.__INITIAL_STATE__={"video":{"media":{"stream":{"h264":['
+                '{"masterUrl":"http:\u002F\u002Fsns-video-qc.xhscdn.com\u002Fv1.mp4?sign=a"}]}}}}'
+                "</script>"
+            )
+        if "6ad9ef2b00000000330200c7" in url:
+            return (
+                '<script>window.__INITIAL_STATE__={"video":{"media":{"stream":{"h264":['
+                '{"masterUrl":"http:\u002F\u002Fsns-video-qc.xhscdn.com\u002Fv2.mp4?sign=b"}]}}}}'
+                "</script>"
+            )
+        return ""
+
+    monkeypatch.setattr(mod, "_fetch_text", fake_fetch)
+    urls = mod.resolve_video_urls(
+        "https://www.xiaohongshu.com/user/profile/6534922e000000000d005e2f", limit=5
+    )
+    assert len(urls) == 2
+    assert urls[0].endswith("v1.mp4?sign=a")
+    assert urls[1].endswith("v2.mp4?sign=b")
+
+
+def test_resolve_video_urls_short_link_resolves_profile(monkeypatch):
+    """短链：先解析 redirectPath 拿到主页，再走主页枚举。"""
+    import importlib
+
+    mod = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn"
+    )
+
+    login_page = (
+        'https://www.xiaohongshu.com/login?redirectPath='
+        'http%3A%2F%2Fwww.xiaohongshu.com%2Fuser%2Fprofile%2F6534922e000000000d005e2f'
+        '%3Fxsec_token%3DTOK%253D'
+    )
+
+    def fake_fetch(url, *, timeout=20, cookie_header=""):
+        if "xhslink.com" in url:
+            return f'<a href="{login_page}">go</a>'
+        if "user/profile" in url:
+            return _MINI_PROFILE_HTML
+        return (
+            '<script>window.__INITIAL_STATE__={"video":{"media":{"stream":{"h264":['
+            '{"masterUrl":"http:\u002F\u002Fsns-video-qc.xhscdn.com\u002Fv1.mp4"}]}}}}'
+            "</script>"
+        )
+
+    monkeypatch.setattr(mod, "_fetch_text", fake_fetch)
+    urls = mod.resolve_video_urls("https://xhslink.com/o/rYJIKxPWeG", limit=1)
+    assert len(urls) == 1
+    assert urls[0].endswith("v1.mp4")
+
+
+def test_build_cookie_header_filters_to_xhs_domains():
+    """cookie 头只带小红书域；空名/非 xhs 域必须剔除（防把无关站点凭证带出去）。"""
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn import (
+        _build_cookie_header_from_state,
+    )
+
+    state = {
+        "cookies": [
+            {"name": "web_session", "value": "v1", "domain": ".xiaohongshu.com"},
+            {"name": "a1", "value": "v2", "domain": "www.xiaohongshu.com"},
+            {"name": "access-token-creator.xiaohongshu.com", "value": "v3", "domain": "creator.xiaohongshu.com"},
+            {"name": "sessionid", "value": "leak", "domain": ".douyin.com"},
+            {"name": "", "value": "x", "domain": ".xiaohongshu.com"},
+            {"bad": "shape"},
+        ]
+    }
+    header = _build_cookie_header_from_state(state)
+    assert "web_session=v1" in header
+    assert "a1=v2" in header
+    assert "access-token-creator.xiaohongshu.com=v3" in header
+    assert "douyin" not in header and "leak" not in header
+    assert _build_cookie_header_from_state(None) == ""
+
+
+def test_parse_profile_nickname_reads_basic_info():
+    """昵称是风格技能的归属依据（此前回退成 URL，导致每次学都新建一行 skill）。"""
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn import (
+        parse_profile_nickname,
+    )
+
+    html = (
+        '<script>window.__INITIAL_STATE__={"user":{"userPageData":'
+        '{"basicInfo":{"nickname":"钰安","redId":"YL13141"}},'
+        '"notes":[[{"id":"x","noteCard":{"type":"video"}}]]}}</script>'
+    )
+    assert parse_profile_nickname(html) == "钰安"
+    assert parse_profile_nickname("<html>登录页</html>") == ""
+
+
+def test_resolve_profile_owner_name_uses_short_link(monkeypatch):
+    """短链 → 落地页 redirectPath → 主页 SSR → 昵称。"""
+    import importlib
+
+    mod = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn"
+    )
+    login_page = (
+        '<a href="https://www.xiaohongshu.com/login?redirectPath='
+        'http%3A%2F%2Fwww.xiaohongshu.com%2Fuser%2Fprofile%2F6534922e000000000d005e2f%3Fxsec_token%3DT">x</a>'
+    )
+    profile_html = (
+        '<script>window.__INITIAL_STATE__={"user":{"userPageData":'
+        '{"basicInfo":{"nickname":"钰安"}},"notes":[[]]}}</script>'
+    )
+
+    def fake_fetch(url, *, timeout=20, cookie_header=""):
+        if "xhslink.com" in url:
+            return login_page
+        return profile_html
+
+    monkeypatch.setattr(mod, "_fetch_text", fake_fetch)
+    assert mod.resolve_profile_owner_name("https://xhslink.com/o/abc") == "钰安"

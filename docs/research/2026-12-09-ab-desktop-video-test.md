@@ -455,3 +455,171 @@ RUBRIC 新增两条校准（共 5 条）：
 | 脚本态可编辑 | 已修断链：`apply_edits` 此前用严格 `normalize_plan()`，脚本态草稿一改就报「至少需要 clips」 |
 | 工作台脚本视图 | 已落地：摘要与时间轴之间新增「分镜脚本」区块（镜头表 + 素材状态标签 + 缺口提示 +「按脚本生成剪辑」按钮） |
 | **「生成重试偏多」** | **核实为非缺陷**：`image_generate` 的 `agent_action` 只有 5 次（5 张图全 ok），此前的 15 是 `Counter` 把 progress 帧也算进去了——与 RUBRIC 里「不要把 progress 帧当调用次数」是同一个坑，我自己也踩了 |
+
+## 13. 换包事故与登录窗口三处缺陷（2026-12-10 凌晨）
+
+### 13.1 「账号不存在」根因：生产标识的包被装进了 dev 安装目录
+
+现象：重启客户端后落到登录页，账号 `NILL` 点登录报**后端原文**「账号不存在」，而本机后端
+`POST /api/auth/password-login` 用同一凭证**直接 curl 登录成功**，且 nginx 访问日志里**没有**这次请求。
+
+根因链（每一步都可复核）：
+
+| 层 | 事实 | 证据 |
+|---|---|---|
+| 包标识 | 实际运行的 asar 内 `package.json.name = yujianwo-desktop`（**不带 `-dev`**） | CDP 读 UA = `yujianwo-desktop/0.1.54`；`%APPDATA%\yujianwo-desktop\` 在启动时刻被写入 |
+| userData | 因此读写的是**生产 userData**，其 `server-config.json` 缓存 `api_origin=https://yjwai.cn` | 两目录对比：dev 目录缓存 `http://127.0.0.1` |
+| 连接目标 | preload 注入 `__DESKTOP_CONFIG__.apiBase = https://yjwai.cn/api` | CDP `Runtime.evaluate` 直接读出 |
+| 结果 | 登录请求打到**云服务器**，云端没有本机测试账号 → 后端返回「账号不存在」；本机 nginx 自然无记录 | 请求从未到达 127.0.0.1 |
+
+事故动作是：用 `npm run dist`（**生产标识**）的 `app.asar` / `ui-dist` 替换了
+`%LOCALAPPDATA%\Programs\yujianwo-desktop-dev\resources\`。
+
+**防呆修复**（不让下一个人再犯）：
+
+1. `desktop/package.json` 的 `dist:dev` 补上 `build:ui`——此前它跳过 UI 构建，是「为了带上新 UI
+   而改用 `npm run dist`」的直接诱因；现在两个脚本的构建步骤完全一致，只有标识不同。
+2. `docs/prd/modules/09-desktop-client.md` 增「包标识决定连哪个后端（铁律）」：给出
+   `name → userData → 默认入口` 对照表与手工换包前的校验命令
+   （`npx asar extract-file app.asar package.json`）。
+
+### 13.2 登录窗口三处缺陷（扫码成功却永远「未登录」）
+
+风控排查中顺带发现 `openPlatformLoginWindow` 的三个独立缺陷，叠加结果是
+「用户明明扫码成功、创作中心能看到作品，窗口却一直转圈不结束、`platform_session` 永远 expired」：
+
+| # | 缺陷 | 后果 | 修复 |
+|---|---|---|---|
+| 1 | **实证校验判定方向反了**：`if (!isLoginStateResolved(state)) return true` | 作品页**正常**（已登录）时判失败，遍历完候选 `return false`，窗口永不结束 | 改为 `if (isLoginStateResolved(state)) return true`（语义锁定见单测「作品页判定方向」） |
+| 2 | **`loadURL` 无超时** | 平台返回风控页/长连接不触发 `did-finish-load` → `await` 永久挂住，整条轮询卡死 | probe 单页 10s、登录页 15s，超时视为该候选不可用继续下一个 |
+| 3 | **总超时未使用**：`DEFAULT_LOGIN_TIMEOUT_MS` 只定义没消费 | 窗口可无限挂住，前端卡片一直转圈 | 轮询接入 5 分钟总超时，到点 `reason=timeout` 关窗并提示「若页面要求安全验证，请在窗口内完成」 |
+
+另修一处**判据缺口**：小红书反复访问 `user/profile/me` 会 302 到
+`website-login/captcha?verifyType=217`（「安全验证」页）。该 URL 不含 `/login`、页面也没有
+二维码/登录表单文案，旧 `isLoginStateResolved` 会把它判成「已离开登录页」= 登录成功 →
+上传未生效 cookie。新增 `isRiskControlUrl`（`captcha`/`website-login`/`verify`）显式判为未完成，
+并给实证校验加 15s 冷却（2s 一轮反复开窗 probe 正是触发风控的原因）。
+
+### 13.3 未解：小红书风控与无人值守的冲突
+
+实测：`www.xiaohongshu.com` 侧（含 explore / profile/me）在短时间多次访问后进入「安全验证」
+题库页；`creator.xiaohongshu.com/new/note-manager` 同一时刻仍可正常访问（能看到 13 篇笔记）。
+结论：**无人值守下不能让 probe 反复撞主站**；若后续仍要自动化，verify 应以创作者中心为首选候选、
+主站仅作兜底，并保留「用户在场过验证码」的人工路径。本次登录态上报仍需用户在场完成一次
+（验证码页无法由程序代为通过，属平台风控，不应绕过）。
+
+## 14. 风格学习支持「账号主页」+ 模型 Key 熔断（2026-12-10 凌晨）
+
+### 14.1 用户原话与缺口
+
+> 「先让小钰去某账号上学习一下视频的内容风格和剪辑节奏，然后沉淀成一份用户的内容风格 skills」
+
+`video_style_learn` 此前只处理**单页**分享链接（抓 HTML 提 `masterUrl`）。用户给的是
+**账号主页链接**（`https://xhslink.com/o/rYJIKxPWeG`）——主页 HTML 里没有视频直链，
+只有笔记列表，于是工具报「解析不出直链」。这就是「去某账号学习」这条链路的真实断点。
+
+### 14.2 实测拿到的真实结构（全部来自 @钰安 主页，粉丝数 2106 与用户口述一致）
+
+| 层级 | 形态 | 说明 |
+|---|---|---|
+| 短链 | `xhslink.com/o/<id>` | 未登录会 302 到 `/login?redirectPath=<urlencoded 主页 URL>&xsec_token=...`；**主页 user_id 与 xsec_token 都在 redirectPath 里** |
+| 主页 | `/user/profile/<24位id>` | SSR `__INITIAL_STATE__.user.notes` 是 **list of list**（按 tab 分组，`[0]` 为已发布），每项 `{id, noteCard:{type, displayTitle}, xsecToken}` |
+| 笔记 | `/explore/<note_id>?xsec_token=...` | 需带 `xsec_token` 才能读到 SSR；视频直链在 `video.media.stream.h264[0].masterUrl` |
+| 抓取前提 | **必须带登录态 cookie** | 匿名访问主页只给登录墙；cookie 取自 `platform_session`（唯一权威） |
+
+解析坑：`__INITIAL_STATE__` 不能用 `/\\{.*?\\}/` 非贪婪正则截取（121KB 笔记页会在第一个
+`}</script>` 处截断，实测报 `Expecting value: line 1 column 38060`）——必须
+`json.JSONDecoder().raw_decode`，并先把 JS 的 `undefined` 替换为 `null`。
+
+### 14.3 实现（单一入口，无平行机制）
+
+| 层 | 改动 |
+|---|---|
+| 解析（纯函数，可测） | `extract_profile_target(html)`：短链/登录页 → `(user_id, xsec_token)`；`parse_profile_notes(html)`：主页 → 已发布视频笔记列表 |
+| 编排 | `resolve_video_urls(link, cookie_header=...)`：主页/短链 → 逐篇 → 直链；非主页链接保持原单页 best-effort。**短链既可能指主页也可能指单篇**，按「能否解析出 profile」分流，不硬判 |
+| cookie 注入 | `_cookie_header_for_link(link, account_id)` 按域名决定带哪家登录态；`_load_platform_cookie_header` 只读 `PlatformSessionService.get_storage_state`（**不新建第二套凭证读取**） |
+| 抓取 UA | 带 cookie 时用**桌面 UA**（与生成 cookie 的会话一致），否则平台按「换设备」回登录墙 |
+
+单测：`test_video_edit_tools.py` 新增 5 例（redirectPath 解析、list-of-list、undefined 容错、
+主页逐篇、短链分流），并修正 3 个既有 mock 的 `_fetch_text` 签名。真实链路实测：
+主页 → 3 条 `sns-video-v6.xhscdn.com/*.mp4` 直链，短链 → 1 条。
+
+### 14.4 顺带发现的严重问题：模型 Key 熔断导致整段测试跑在小模型上
+
+风格学习首次执行返回「卡在登录态」，排查发现真实原因是**模型全部 401**：
+
+```
+requested=opencode/deepseek-v4.1-flash
+error=401 {'message': 'OpenCode Go requires an API key'}
+→ 故障转移 effective=SiliconFlow/THUDM/GLM-4-9B-0414
+```
+
+根因：`model_key_config` 里 `provider=opencode` 的 Key 状态是 **`circuit_open`（熔断）**，
+熔断时间 **12-09 22:07**。熔断期间请求不带 Key → 401 → 每轮都降级到 9B 小模型。
+
+**影响**：12-09 22:07 之后的 run（含昨夜池化重评与本次首次风格学习）实际模型能力远低于预期，
+**这部分评分数据应打折看**；小模型在工具编排/链接解析场景更容易给出「做不到」的结论
+（本次「卡在登录态」即属此类）。
+
+处置：`UPDATE model_key_config SET status='active', failure_count=0` 复位，重启
+`llmops-api`/`llmops-celery` 让 Key 池重载。
+
+**可观测性缺口（待改进）**：故障转移只写 `app.log` 的 WARNING，run 记录与前端答面上
+都没有「本次用了备用模型」的提示，用户只会感到「变笨了」而不知道原因。建议 run 终态
+带上 `effective_model`，降级时在回答尾部标注。
+
+### 14.5 熔断的真实原因：opencode Go 套餐已结束（2026-12-10 06:20 定位）
+
+沿着 401 往下挖，逐层排除后拿到上游原文：
+
+| 探测 | 结果 | 排除的假设 |
+|---|---|---|
+| 裸 urllib 调 `/models` | HTTP 403 `error code: 1010` | —— |
+| 带浏览器 UA 调 `/models` | **HTTP 200**（模型列表含 `deepseek-v4.1-flash`） | Key 本身有效 |
+| 带 UA 调 `chat/completions`（无 session 头） | HTTP 400 `MissingSessionID` | 要求 `x-opencode-session` |
+| 带 UA + `x-opencode-session` 调 chat | **HTTP 403 `permission_error: Your OpenCode Go subscription has ended`** | **套餐订阅已结束** |
+
+所以 12-09 21:00 起的 401/403 不是 Key 格式、不是 UA、不是 session 头的问题，而是
+**opencode 的 Go 套餐已到期**（403 被 `_FAILOVER_AUTH_STATUS_CODES` 归为鉴权类 →
+`record_key_failure(immediate=True)` 立即熔断 → 之后请求不带 Key → 401「requires an API key」
+→ 熔断锁死，形成自持循环）。
+
+**处置**（按用户既有口径「全部优先用 commandcode」）：
+
+1. `public_ai_feature_config` 中绑定 opencode 的 **11 个功能**（记忆抽取/压缩/摘要/显著性/
+   归因/冲突检测/整合/技能涌现/策略路由等）全部切到 `commandcode/deepseek/deepseek-v4.1-flash`；
+2. `model_pool_config` 把 opencode 模型置 `inactive`（订阅结束即不可用，避免再次被选中）；
+3. 重启 `llmops-api`/`llmops-celery` 使 Key 池与绑定重载。
+4. 切换后错误计数归零，`commandcode` 直连实测 HTTP 200。
+
+**需要用户确认**：opencode 套餐是否续费。若不续费，应把该 provider 从模型池彻底移除
+（当前保留 inactive 仅作占位）；若续费，恢复 `active` 前务必先确认 `chat/completions`
+返回 200（只看 `/models` 会误判可用——套餐到期时 `/models` 仍 200）。
+
+### 14.6 全链路跑通与两处收尾缺陷
+
+模型与 Key 修复后，**完整闭环首次真机跑通**（`@钰安` 真实主页，2 条样本）：
+
+| 步骤 | 实测结果 |
+|---|---|
+| 主页枚举 | 30 条视频笔记（粉丝 2106 / 广东深圳 / 中国美术学院，与用户口述一致） |
+| 逐篇直链 + 下载 | 2 条 `sns-video-v6.xhscdn.com/*.mp4` 入库「风格画像」库 |
+| 本机 probe | 平均镜头 **11.0s**（一镜到底 13.2s / 8.9s）、**9:16 / 30fps / 720×1280**、响度 **-11.3 LUFS**（-13.4 / -9.2） |
+| 画像落库 | `风格画像-慢节奏-9:16.md` |
+| skill 沉淀 | `style__*`（prompt-only，创作时加载即用） |
+
+跑通过程中修掉两个收尾缺陷：
+
+| # | 缺陷 | 根因 | 修复 |
+|---|---|---|---|
+| 1 | `video_style_learn` 在 agent 里恒报「拿不到登录态」，同一份密文手工解密却可用 | `PlatformSessionService()` **直接构造**时 `self.db is None`，`get_storage_state` 读 `self.db.session` 抛错被吞 → cookie 恒为空 | 改走 `injector.get(PlatformSessionService)`（与工具层取其它 service 一致）；顺手抽出纯函数 `_build_cookie_header_from_state` 加单测 |
+| 2 | 同一账号每学一次就多一行 skill，名字是 `内容风格 · https://xhslink.com/...` | 沉淀时 `owner_name` 回退到链接，`derive_style_source_key` 用链接派生 key | 新增 `parse_profile_nickname` / `resolve_profile_owner_name`，主页学习**优先用真实昵称**（「钰安」）派生 key，命中原有 `style__custom_17fd0afc` 行做 upsert；已定向删除 URL 命名的错误行 |
+
+**另一处未修（记录）**：Celery 日志出现 `计划修复触发整轮重跑: failed_tasks=['']` ——
+`failed_tasks` 里是**空字符串**却被当成「有失败任务」，导致同一 query 整轮重跑一次
+（表现为参考素材被下载两遍、token 翻倍）。触发条件与判定逻辑待单独排查。
+
+**执行目标语义（非缺陷，需记住）**：从 HTTP 入口（driver / Web）提交的 run 默认是
+**云端目标**，`resolve_desktop_bridge` 按设计**不会隐式挑设备** → 依赖本机 probe 的
+工具会报「未找到可用的桌面设备」。要验证本机链路必须显式指定 `device_id`
+（`driver.py` 本轮补了 `--device-id` 参数），或在桌面客户端内发起对话。
