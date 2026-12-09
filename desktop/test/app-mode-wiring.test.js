@@ -220,7 +220,10 @@ test('语音唤醒接线：默认词「小钰小钰」+ 桥端点 + 渲染层启
   // 默认词与中文引擎：openwakeword 认不了中文，默认词必须走 Vosk
   const appModeSrc = fs.readFileSync(path.join(desktopRoot, 'app-mode.js'), 'utf-8')
   assert.ok(appModeSrc.includes("DEFAULT_WAKE_KEYWORD = '小钰小钰'"), '默认唤醒词必须是「小钰小钰」')
-  assert.ok(mainSrc.includes("WAKE_WORD_ENGINE || 'vosk'"), '默认引擎必须是 vosk（openwakeword 不支持中文）')
+  assert.ok(
+    mainSrc.includes("WAKE_WORD_ENGINE || 'sherpa_kws'"),
+    '默认引擎必须是 sherpa_kws（openwakeword 不支持中文）',
+  )
   // 事件不再「只写日志」：endpoint 必须指向本地 bridge 的 /wake
   assert.ok(
     mainSrc.includes('WAKE_WORD_ENDPOINT: `http://127.0.0.1:${wakeBridgePort}/wake`'),
@@ -247,4 +250,63 @@ test('语音唤醒接线：默认词「小钰小钰」+ 桥端点 + 渲染层启
   )
   assert.ok(!panelSrc.includes('platformLogin('), '设置页不得提供平台登录按钮')
   assert.ok(panelSrc.includes('wakeProbe'), '设置页必须展示唤醒就绪状态（未就绪给原因）')
+})
+
+test('声纹接线：模型随包 + 本机提取 + 云端同步入口 + 唤醒时校验', () => {
+  // 模型随包（KWS 三件套 + speaker），缺席时安装包里的唤醒/声纹不可用
+  const kwsDir = path.join(desktopRoot, 'vendor', 'wake-models', 'kws')
+  for (const name of [
+    'tokens.txt',
+    'keywords.txt',
+    'encoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
+    'decoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
+    'joiner-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
+  ]) {
+    assert.ok(fs.existsSync(path.join(kwsDir, name)), `缺少唤醒模型文件 ${name}`)
+  }
+  assert.ok(
+    fs.existsSync(path.join(desktopRoot, 'vendor', 'wake-models', 'speaker-campplus-zh-cn-16k.onnx')),
+    '缺少声纹模型 speaker-campplus-zh-cn-16k.onnx',
+  )
+  // 打包配置：extraResources 带上 wake-models
+  const pkg = JSON.parse(fs.readFileSync(path.join(desktopRoot, 'package.json'), 'utf-8'))
+  assert.ok(
+    (pkg.build.extraResources || []).some((item) => item.to === 'wake-models'),
+    'extraResources 必须包含 wake-models',
+  )
+  // 主进程：IPC 与模型路径
+  for (const handler of [
+    "ipcMain.handle('voiceprint:status'",
+    "ipcMain.handle('voiceprint:enroll'",
+    "ipcMain.handle('voiceprint:cache'",
+    "ipcMain.handle('voiceprint:clear-local'",
+    "ipcMain.handle('voiceprint:verify'",
+  ]) {
+    assert.ok(mainSrc.includes(handler), `main.js 缺少 ${handler}`)
+  }
+  assert.ok(mainSrc.includes('speaker-campplus-zh-cn-16k.onnx'), 'main.js 必须指向随包声纹模型')
+  assert.ok(mainSrc.includes('WAKE_LISTEN'), '仅录入时必须用 WAKE_LISTEN=0（不占麦克风）')
+  // preload 暴露
+  for (const api of [
+    'voiceprintStatus:',
+    'voiceprintEnroll:',
+    'voiceprintCache:',
+    'voiceprintClearLocal:',
+    'voiceprintVerify:',
+  ]) {
+    assert.ok(preloadSrc.includes(api), `preload 缺少 ${api}`)
+  }
+  // 设置页：声纹区块 + 云端同步（只存向量）
+  const panelSrc = fs.readFileSync(
+    path.join(repoRoot, 'ui', 'src', 'user', 'components', 'DesktopClientPanel.vue'),
+    'utf-8',
+  )
+  assert.ok(panelSrc.includes('voiceprintCloud'), '设置页必须展示云端声纹状态')
+  assert.ok(panelSrc.includes('getVoiceprintVector'), '设置页必须从云端拉取向量同步到本机')
+  const workerSrc = fs.readFileSync(
+    path.join(repoRoot, 'api', 'scripts', 'wake_word_worker.py'),
+    'utf-8',
+  )
+  assert.ok(workerSrc.includes('SpeakerEmbeddingExtractor'), 'worker 必须用 sherpa 声纹提取器')
+  assert.ok(workerSrc.includes('voiceprint.verify('), '唤醒命中时必须做声纹校验')
 })

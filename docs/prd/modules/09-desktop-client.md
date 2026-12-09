@@ -62,7 +62,15 @@ Electron 主进程（desktop/main.js，唯一入口）
 - computer worker 的 `pyautogui`/`Pillow` 依赖族经 spec 内 `collect_all` 显式打进 exe（worker 内为延迟 import，静态分析扫不到），使桌面端安装包开箱即可真正操作鼠标/键盘/截屏，无需用户额外装 Python 依赖。
 - worker 间 token 由主进程 `crypto.randomBytes` 生成注入 env；全部仅回环监听。
 - 打包依赖：浏览器/唤醒词运行时二进制（Chromium/模型）不在 PyInstaller 内——浏览器 worker 依赖 `playwright` + `playwright install chromium`；**唤醒词 worker 默认走 Vosk 中文离线识别**（`vosk` + `sounddevice` + `numpy` + 中文模型目录 `WAKE_WORD_VOSK_MODEL`），`openwakeword` 仅作英文回退且**不能识别中文唤醒词**；缺失时设置页经 `wake:probe`（worker `WAKE_WORD_PROBE=1` 输出 JSON）显示「未就绪」原因，而不是开关打开后静默无反应。render worker 的运行时（Chromium/ffmpeg/ffprobe/Node 依赖）不走 PyInstaller，改由 `extraResources` 随包分发，见 §1a。
-- **唤醒链路（2026-12-10 打通）**：worker 检测到唤醒词 → `POST http://127.0.0.1:<bridgePort>/wake`（bridge token 鉴权）→ 主进程把当前模式窗口拉到前台并广播 `desktop:wake` → 组件模式展开到对话并启动实时语音（`startLiveVoice`）；完整面板直接把 `voiceMode` 置 true。默认**不做声纹识别**（任何人说唤醒词都会触发），声纹录入未实现。
+- **唤醒链路（2026-12-10 打通）**：worker 检测到唤醒词 → `POST http://127.0.0.1:<bridgePort>/wake`（bridge token 鉴权）→ 主进程把当前模式窗口拉到前台并广播 `desktop:wake` → 组件模式展开到对话并启动实时语音（`startLiveVoice`）；完整面板直接把 `voiceMode` 置 true。
+- **唤醒引擎（2026-12-10 换 sherpa-onnx KWS）**：默认 `sherpa_kws`（中文离线关键词检测，模型随包 `resources/wake-models/kws/`：tokens + int8 encoder/decoder/joiner + 预生成 keywords.txt，约 5MB）；`vosk`（全量 ASR 子串匹配）与 `openwakeword`（仅英文）保留为回退。默认词「小钰小钰」；随包 keywords 含 小钰小钰 / 你好小钰 / 小钰 / 钰钰 四个候选，worker 只认设置里选中的那个。
+- **声纹（2026-12-10）**：
+  - 模型：sherpa-onnx speaker embedding（3D-Speaker CAM++ 中文，`resources/wake-models/speaker-campplus-zh-cn-16k.onnx`，约 27MB，192 维）。
+  - 默认**关闭**：只有本机缓存了云端下发的向量时才校验；未录入时任何人说唤醒词都会唤醒。
+  - 录入（仅桌面端）：设置页录 4s → 本机 worker 提取向量（`POST /enroll`）→ 前端 `PUT /account/voiceprint` 上传（服务端 Fernet 加密落 `account_voiceprint`）→ 回写本机缓存。
+  - 多端同步：登录后 `GET /account/voiceprint/vector` 取向量 → `POST /cache` 写入本机（`userData/voiceprint.json`，0600）；模型/维度不一致时会提示重新录入。
+  - 唤醒校验：命中后用最近 2.5s 音频本机提取向量，与缓存余弦相似度 ≥ 0.62（`WAKE_VOICEPRINT_THRESHOLD`）才回调；**音频不出设备**，云端只存向量。
+  - 仅录入/同步时 worker 以 `WAKE_LISTEN=0` 启动（不占麦克风），空闲 60s 自动退出。
 >
 > **历史注记**：早期版本此处提到 `PLAYWRIGHT_BROWSERS_PATH` / `WAKE_WORD_MODEL_DIR` 两个环境变量，但代码中并未读取它们；worker 各自解析的是 `BROWSER_AUTOMATION_*` 与 `WAKE_WORD_*`（keyword/endpoint/token/engine）系列变量。
 
@@ -195,6 +203,28 @@ Electron 主进程（desktop/main.js，唯一入口）
   - 历史：2026-12-10 前这些内容以「本地设备」调试卡片内嵌在首页输入框上方（含 worker pid 与「打开登录」按钮），按生产标准迁入设置页。
 - `desktopApi` 桥经 contextBridge 暴露；`platformSessions / wakeStatus / wakeEnable / wakeDisable / wakeConfigure / wakeProbe / onWake` 见 `desktop/preload.js`。
 
+### 4.1 平台扫码登录窗口（判据与收敛）
+
+`platform:login` IPC → `main.js::openPlatformLoginWindow`，在 `persist:platform-<key>` 分区里打开平台登录页，
+轮询「是否还在登录页」并在通过**实证校验**后把 cookie + localStorage 上传为 `platform_session.storage_state`。
+判据以 `platform-works.js` 的纯函数为单一权威，`desktop/test/platform-login.test.js` 锁语义：
+
+| 函数 | 语义 | 关键约束 |
+|---|---|---|
+| `isLoginUrl(url)` | URL 是否在登录页（`/login` `/signin` `/passport`） | **不用 cookie 判定**（平台未登录也下发访客 cookie） |
+| `isRiskControlUrl(url)` | 平台风控/验证码页（`captcha` / `website-login` / `verify`） | 小红书反复访问 `user/profile/me` 会 302 到 `website-login/captcha`；它不含 `/login`，**必须判为未完成**，否则误判成功上传无效 cookie |
+| `isLoginStateResolved(state)` | 登录页之外且无二维码/登录表单 = 可进入实证校验 | 风控页返回 false，继续等用户过验证码 |
+
+`main.js` 侧的三个收敛点（2026-12-10 修复，此前全部缺失）：
+
+- **判定方向**：实证校验写 `if (isLoginStateResolved(state)) return true`。历史 bug 写成取反，
+  作品页正常（已登录）时被判失败 → 遍历完候选 `return false` → 登录窗口永不结束（实测 3 分钟转圈）。
+- **单页超时**：校验 probe 的 `loadURL` 限时 10s（风控页/长连接不触发 `did-finish-load`，会永久挂住）；
+  登录页自身 `loadURL` 限时 15s。
+- **总超时 + 冷却**：轮询用 `DEFAULT_LOGIN_TIMEOUT_MS`（5 分钟）收敛为 `reason=timeout` 并关窗，
+  超时文案提示「页面要求安全验证时在窗口中完成」；实证校验失败后 15s 内不再 probe
+  （2s 一轮反复开窗访问作品页正是触发平台风控的原因）。
+
 ## 环境变量与配置
 
 | 变量 | 默认 | 说明 |
@@ -203,6 +233,14 @@ Electron 主进程（desktop/main.js，唯一入口）
 | `DESKTOP_PYTHON` | `python` | 开发模式 worker 解释器 |
 | `OS_AUTOMATION_PORT` / `BROWSER_AUTOMATION_PORT` / `COMPUTER_CONTROL_PORT` / `RENDER_WORKER_PORT` | 8765 / 8766 / 8767 / 8768 | worker 监听端口（dev 覆盖用）；被占用时自动顺延到空闲端口，bridge 同步使用实际端口 |
 | `DESKTOP_BRIDGE_PORT` | 9876 | 本地能力桥端口 |
+| `WAKE_WORD_ENGINE` | `sherpa_kws` | 唤醒引擎（`sherpa_kws` / `vosk` / `openwakeword`） |
+| `WAKE_WORD_KEYWORD` | `小钰小钰` | 唤醒词（须在随包 keywords 候选内） |
+| `WAKE_KWS_DIR` / `WAKE_KWS_KEYWORDS_FILE` | 自动指向 `resources/wake-models/kws` | KWS 模型与关键词文件 |
+| `WAKE_VOICEPRINT_MODEL` | 自动指向 `resources/wake-models/speaker-campplus-zh-cn-16k.onnx` | 声纹模型 |
+| `WAKE_VOICEPRINT_CACHE` | `userData/voiceprint.json` | 本机声纹缓存（云端下发） |
+| `WAKE_VOICEPRINT_THRESHOLD` | 0.62 | 声纹通过阈值（余弦） |
+| `WAKE_HTTP_PORT` / `WAKE_HTTP_TOKEN` | 8791（占用自动顺延）/ 随机 | worker 内声纹接口（仅本机，token 鉴权） |
+| `WAKE_LISTEN` | 1 | 0=只提供声纹接口、不打开麦克风 |
 | `DESKTOP_BRIDGE_PUBLIC_ORIGIN` | `http://host.docker.internal:<bridgePort>` | 上报服务端的桥对外地址；裸机（非容器）服务端可设为 `http://127.0.0.1:<bridgePort>` |
 | `DESKTOP_DEVICE_NAME` | 主机名 | 设备展示名（注册时上报） |
 | `CUA_DRIVER_EXE` | 自动探测 | cua-driver 可执行文件路径（未设则探测安装包/用户目录/PATH） |
@@ -222,6 +260,22 @@ Electron 主进程（desktop/main.js，唯一入口）
   `--config.extraMetadata.name=yujianwo-desktop-dev` 三者与生产版隔离——安装目录
   （`%LOCALAPPDATA%\Programs\yujianwo-desktop-dev`）、userData（`%APPDATA%\yujianwo-desktop-dev`）、
   单实例锁互不影响，可同时运行；本机 worker 端口自动顺延（实测两版各占 4 个连续端口）。
+  `dist:dev` 与 `dist` 一样先跑 `build:ui`（2026-12-10 补齐：此前跳过 UI 构建，是「为了带上新 UI 而误用
+  `npm run dist`」的诱因）。
+- **包标识决定连哪个后端（铁律，2026-12-10 实测事故）**：`server-config.js::resolveDefaultEntryOrigin`
+  按**应用名**判定——`yujianwo-desktop`（生产「钰见我」）→ 内置入口 `https://yjwai.cn`；`yujianwo-desktop-dev`
+  （「钰见我 Dev」）→ `http://127.0.0.1`；随后各自读自己 userData 下的 `server-config.json` 缓存
+  （生产目录缓存 `https://yjwai.cn`、开发目录缓存 `http://127.0.0.1`）。因此：
+
+  | 包标识（asar 内 package.json `name`） | userData | 默认连接 |
+  |---|---|---|
+  | `yujianwo-desktop` | `%APPDATA%\yujianwo-desktop` | 云服务器 `https://yjwai.cn` |
+  | `yujianwo-desktop-dev` | `%APPDATA%\yujianwo-desktop-dev` | 本机 `http://127.0.0.1` |
+
+  **禁止**把 `npm run dist`（生产标识）的 `app.asar` / `ui-dist` 拷进 dev 安装目录：UA 与 userData 会退回
+  生产标识 → 读生产 `server-config.json` → 连 `yjwai.cn` → 本机测试账号在云端不存在 → 组件内登录报
+  「账号不存在」，且因为请求根本没有打到本机后端，nginx 日志里也查不到。手工换包时先校验 asar 内
+  `package.json` 的 `name` 是否与目标安装目录匹配（`npx asar extract-file app.asar package.json`）。
 - 签名：`signExecutable: false`（**只跳过签名**，仍由 rcedit 写入图标与版本信息；不要用 `signAndEditExecutable: false`，那会连 exe 元数据一起跳过，进程名退回 Electron），正式发布需代码签名证书；`publish` 已指向 `https://yjwai.cn/desktop-updates`（generic provider；运行时实际更新源以 admin
   `/admin/global-control-config` 的桌面客户端配置为准），更新服务器目录需自行托管安装包与 `latest.yml`。
 
@@ -506,3 +560,28 @@ APK launcher 图标与启动图已用桌面同款资产（`desktop/assets/app-ic
 实测：`bash mobile/scripts/release.sh 0.1.0 --skip-build` 一次跑通，
 发布的 `latest.json`、`/app-update-manifest` 与 APK 三者 sha256 一致
 （`c07540fa…`，26,113,927 字节）。
+
+## 电脑接管（按需降级 + 幽灵光标，2026-12-10）
+
+对标 ZCode Computer Use。**不是常驻开关**：
+
+- **默认方案**：cua-driver 后台定向控制（不抢焦点、不移动真实鼠标）；
+- **自动降级**：只有后台做不到的程序（自绘控件、游戏、部分 Java/Electron 应用）才落前台
+  pyautogui（真实鼠标键盘）——由 Agent 自行选择，不需要用户事前开"接管模式"；
+- **可视化随操作出现**：首个前台动作时创建覆盖层，最后一个动作结束后空闲
+  `COMPUTER_GUI_IDLE_MS`（4 秒）自动销毁——**操作完就消失**；
+- **设置项只剩许可**：「允许前台操作」（默认开）。关闭后前台动作返回
+  `code=needs_takeover`，Agent 必须改用后台方案或告知用户，不得绕过；
+- 状态条上的「停止操作」立即结束**本次**前台操作（不改策略、不影响后续任务）。
+
+**覆盖层**（`desktop/computer-overlay.html`）：
+- 顶部状态条：`小钰正在操作你的电脑 · <当前动作> · 第 N 步` + 「停止操作」
+- 幽灵光标：按动作坐标平滑移动（280ms），点击/拖拽落点画涟漪，输入动作显示「正在输入…」
+- 元素寻址动作（element_index）**不画光标**——没有绝对坐标，伪造会让用户误以为鼠标在动
+- 默认全屏点击穿透；仅指针进入状态条区域时临时接收鼠标，让停止按钮可点
+
+**轨迹管道（单一入口）**：`computer_control_worker`（**仅前台动作**上报）
+→ bridge `POST /computer-activity` → Electron 主进程（创建/续期 GUI 会话）
+→ 覆盖层 IPC。worker 另经 `GET /computer-foreground` 查询是否允许降级（fail-closed）。
+
+**为什么后台动作不上报**：cua 不移动真实鼠标，画一个假光标会让用户误判"鼠标在动"。

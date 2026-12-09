@@ -1,42 +1,84 @@
+"""唤醒/声纹 worker 的纯函数测试（不依赖麦克风与模型文件）。
+
+覆盖：
+- 默认唤醒词与引擎（产品口径：小钰小钰 / sherpa_kws）
+- 就绪探测在模型/依赖缺失时给出可读原因（不静默）
+- 声纹余弦相似度与 WAV 格式校验
+"""
+from __future__ import annotations
+
 import argparse
+import io
+import wave
 
-from scripts.wake_word_worker import _dependency_error, _notify_wake, _resolve_config
+import numpy as np
+import pytest
 
-
-def test_resolve_config_uses_defaults(monkeypatch):
-    monkeypatch.delenv("WAKE_WORD_KEYWORD", raising=False)
-    monkeypatch.delenv("WAKE_WORD_ENDPOINT", raising=False)
-    monkeypatch.delenv("WAKE_WORD_TOKEN", raising=False)
-    args = argparse.Namespace(keyword="", endpoint="", token="", engine="")
-
-    config = _resolve_config(args)
-
-    assert config["keyword"] == "hey yujianwo"
-    assert config["endpoint"] == ""
-    assert config["engine"] == "openwakeword"
+from scripts import wake_word_worker as worker
 
 
-def test_resolve_config_prefers_explicit_args():
-    args = argparse.Namespace(
-        keyword="hello yujianwo",
-        endpoint="http://127.0.0.1:9999/wake",
-        token="t",
-        engine="porcupine",
+def _args(**overrides):
+    base = dict(
+        keyword="",
+        endpoint="",
+        token="",
+        engine="",
+        kws_dir="",
+        kws_keywords_file="",
+        vosk_model="",
+        voiceprint_model="",
+        voiceprint_cache="",
     )
-
-    config = _resolve_config(args)
-
-    assert config["keyword"] == "hello yujianwo"
-    assert config["endpoint"] == "http://127.0.0.1:9999/wake"
-    assert config["token"] == "t"
-    assert config["engine"] == "porcupine"
+    base.update(overrides)
+    return argparse.Namespace(**base)
 
 
-def test_dependency_error_returns_install_hint():
-    error = _dependency_error()
-    assert isinstance(error, str)
-    assert error  # 环境未安装时返回安装提示
+def test_default_config_is_chinese_sherpa_kws(monkeypatch):
+    monkeypatch.delenv("WAKE_WORD_ENGINE", raising=False)
+    monkeypatch.delenv("WAKE_WORD_KEYWORD", raising=False)
+    cfg = worker._resolve_config(_args())
+    assert cfg["keyword"] == "小钰小钰"
+    assert cfg["engine"] == "sherpa_kws"
+    # 未显式给关键词文件时默认跟随 KWS 目录
+    cfg_with_dir = worker._resolve_config(_args(kws_dir="/tmp/kws"))
+    assert cfg_with_dir["kws_keywords_file"] == "/tmp/kws/keywords.txt"
 
 
-def test_notify_wake_without_endpoint_returns_true():
-    assert _notify_wake({"keyword": "hey", "endpoint": "", "token": "", "engine": "openwakeword"}) is True
+def test_probe_reports_missing_kws_files(tmp_path):
+    cfg = worker._resolve_config(
+        _args(kws_dir=str(tmp_path), voiceprint_model=str(tmp_path / "missing.onnx"))
+    )
+    status = worker.probe(cfg)
+    # 容器/CI 可能没有 sounddevice/sherpa；两种失败都必须有可读原因
+    if not status["ready"]:
+        assert status["reason"]
+    assert status["voiceprint_ready"] is False
+    assert "声纹模型缺失" in status["voiceprint_reason"]
+
+
+def test_cosine_similarity_bounds():
+    assert worker._cosine([1.0, 0.0], [1.0, 0.0]) == pytest.approx(1.0)
+    assert worker._cosine([1.0, 0.0], [0.0, 1.0]) == pytest.approx(0.0)
+    assert worker._cosine([0.0, 0.0], [1.0, 0.0]) == 0.0
+
+
+def _wav_bytes(framerate: int = 16000, channels: int = 1, sampwidth: int = 2) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(sampwidth)
+        wf.setframerate(framerate)
+        samples = (np.zeros(16000, dtype=np.int16)).tobytes()
+        wf.writeframes(samples)
+    return buffer.getvalue()
+
+
+def test_decode_wav_accepts_16k_mono_16bit():
+    pcm = worker._decode_wav(_wav_bytes())
+    assert len(pcm) == 16000
+
+
+def test_decode_wav_rejects_wrong_format():
+    with pytest.raises(ValueError) as exc:
+        worker._decode_wav(_wav_bytes(framerate=44100))
+    assert "16kHz" in str(exc.value)

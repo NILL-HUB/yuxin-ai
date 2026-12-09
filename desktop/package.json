@@ -15,7 +15,7 @@
     "stage:render": "node scripts/stage-render-runtime.js",
     "pack": "npm run check:packaging && npm run stage:cua && npm run stage:render && electron-builder --dir",
     "dist": "npm run build:ui && npm run check:packaging && npm run stage:cua && npm run stage:render && electron-builder --win",
-    "dist:dev": "npm run check:packaging && npm run stage:cua && npm run stage:render && electron-builder --win --config.productName=\"钰见我 Dev\" --config.appId=ai.yujianwo.desktop.dev --config.extraMetadata.name=yujianwo-desktop-dev"
+    "dist:dev": "npm run build:ui && npm run check:packaging && npm run stage:cua && npm run stage:render && electron-builder --win --config.productName=\"钰见我 Dev\" --config.appId=ai.yujianwo.desktop.dev --config.extraMetadata.name=yujianwo-desktop-dev"
   },
   "dependencies": {
     "electron-updater": "^6.8.9",
@@ -44,14 +44,16 @@
       "local-file-service.js",
       "tray.js",
       "tray-icon.js",
-      "assets/**",
       "updater.js",
       "window-state.js",
       "app-mode.js",
       "render-runtime.js",
       "render-worker.js",
       "platform-login.js",
-      "platform-works.js"
+      "platform-works.js",
+      "computer-overlay.html",
+      "computer-overlay-preload.js",
+      "assets/**"
     ],
     "extraResources": [
       {
@@ -73,6 +75,10 @@
           "**/*",
           "!node_modules/**"
         ]
+      },
+      {
+        "from": "vendor/wake-models",
+        "to": "wake-models"
       },
       {
         "from": "vendor/render-runtime/node_modules",

@@ -3,6 +3,21 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 import DesktopClientPanel from '@/user/components/DesktopClientPanel.vue'
 
+vi.mock('@/shared/services/voiceprint', () => ({
+  getVoiceprintStatus: vi.fn(),
+  getVoiceprintVector: vi.fn(),
+  saveVoiceprint: vi.fn(),
+  deleteVoiceprint: vi.fn(),
+}))
+import {
+  deleteVoiceprint,
+  getVoiceprintStatus,
+  getVoiceprintVector,
+  saveVoiceprint,
+} from '@/shared/services/voiceprint'
+void deleteVoiceprint
+void saveVoiceprint
+
 // 生产标准：设置页只做「用户可自主决定」的事（开机自启 / 唤醒词 / 检查更新 /
 // 平台退出），登录入口只在对话里按需出现；worker pid 收进诊断折叠。
 
@@ -88,6 +103,9 @@ const mountPanel = async (api: ReturnType<typeof createApi>) => {
 describe('DesktopClientPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(getVoiceprintStatus).mockResolvedValue({
+      data: { enrolled: false, model_name: '', dimension: 0, updated_at: null },
+    } as never)
   })
 
   it('renders the production sections without a platform login button', async () => {
@@ -133,7 +151,64 @@ describe('DesktopClientPanel', () => {
     const switches = wrapper.findAll('.switch')
     expect(switches[1].attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('缺少 vosk 依赖')
-    expect(wrapper.text()).toContain('不识别声纹')
+    // 桌面桥未提供声纹能力时，声纹录入区不渲染
+    expect(wrapper.text()).not.toContain('录入声纹')
+  })
+
+  it('renders voiceprint enrollment when the desktop bridge supports it', async () => {
+    const api = createApi()
+    api.wakeProbe.mockResolvedValue({
+      ready: true,
+      reason: '',
+      engine: 'sherpa_kws',
+      voiceprint_ready: true,
+    })
+    Object.assign(api, {
+      voiceprintStatus: vi.fn().mockResolvedValue({ ok: true, voiceprint_cached: false }),
+      voiceprintEnroll: vi.fn(),
+      voiceprintCache: vi.fn(),
+      voiceprintClearLocal: vi.fn(),
+      voiceprintVerify: vi.fn(),
+    })
+    vi.mocked(getVoiceprintStatus).mockResolvedValue({
+      data: { enrolled: false, model_name: '', dimension: 0, updated_at: null },
+    } as never)
+
+    const wrapper = await mountPanel(api)
+
+    expect(wrapper.text()).toContain('录入声纹')
+    expect(wrapper.text()).toContain('仅本人说唤醒词才会唤醒')
+    expect(wrapper.text()).toContain('未录入')
+  })
+
+  it('auto-syncs the cloud vector when this device has no cache', async () => {
+    const api = createApi()
+    api.wakeProbe.mockResolvedValue({
+      ready: true,
+      reason: '',
+      engine: 'sherpa_kws',
+      voiceprint_ready: true,
+    })
+    const voiceprintCache = vi.fn().mockResolvedValue({ ok: true, voiceprint_cached: true })
+    Object.assign(api, {
+      voiceprintStatus: vi.fn().mockResolvedValue({ ok: true, voiceprint_cached: false }),
+      voiceprintEnroll: vi.fn(),
+      voiceprintCache,
+      voiceprintClearLocal: vi.fn(),
+      voiceprintVerify: vi.fn(),
+    })
+    vi.mocked(getVoiceprintStatus).mockResolvedValue({
+      data: { enrolled: true, model_name: 'campplus_zh-cn_16k', dimension: 192, updated_at: null },
+    } as never)
+    vi.mocked(getVoiceprintVector).mockResolvedValue({
+      data: { embedding: 'AAA=', dimension: 192, model_name: 'campplus_zh-cn_16k', sample_count: 1 },
+    } as never)
+
+    const wrapper = await mountPanel(api)
+    await flushPromises()
+
+    expect(voiceprintCache).toHaveBeenCalledWith('AAA=')
+    expect(wrapper.text()).toContain('本机已同步')
   })
 
   it('signs out a logged-in platform but offers no login entry', async () => {

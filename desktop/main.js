@@ -51,6 +51,7 @@ const RESOLVED_ENTRY_ORIGIN = resolveDefaultEntryOrigin({
   packaged: app.isPackaged,
 })
 const {
+  DEFAULT_LOGIN_TIMEOUT_MS,
   PLATFORM_LOGIN_POLL_INTERVAL_MS,
   buildLoginWindowOptions,
   buildStorageState,
@@ -145,6 +146,10 @@ let appModeState = {
 let widgetWindow = null
 // 唤醒词：bridge 端口与 worker 是否由用户开启（设置页开关）
 let wakeBridgePort = Number(process.env.DESKTOP_BRIDGE_PORT || 9876)
+// 声纹接口（worker 内 HTTP）端口与 token；端口在 ready 阶段探测后落定
+let wakeHttpPort = 0
+let wakeHttpToken = ''
+let wakeHttpIdleTimer = null
 let widgetExpanded = false
 // 收起态状态栏悬停展开的额外高度（0=胶囊基准高度）；不写入尺寸记忆。
 let widgetStatusPeek = 0
@@ -154,6 +159,34 @@ let deviceIdFilePath = null
 let bridgeAccessInfo = null
 // 设备网关（云端 → 设备 常驻下行通道）：注册成功后启动，登出/退出时停止。
 let deviceGateway = null
+
+// ---------------------------------------------------------------------------
+// 电脑接管（对标 ZCode Computer Use：按需降级 + 幽灵光标）
+//
+// 不是常驻开关：cua-driver 的后台控制（不抢焦点、不动真实鼠标）是默认方案；
+// 只有它对某些程序做不到（自绘控件、游戏、部分 Java/Electron 应用）时，Agent
+// 才**自动降级**到前台 GUI（pyautogui，真实鼠标键盘）。覆盖层因此是
+// **动作驱动**的：第一个前台动作出现时才创建，最后一个动作结束后空闲
+// `COMPUTER_GUI_IDLE_MS` 自动销毁——操作完就消失，不留常驻状态。
+//
+// 开关的语义只剩「允不允许自动降级」：
+// - `auto`（默认）：允许，前台动作照常执行并显示状态条（用户可随时点「停止」）
+// - `off`：禁止，前台动作返回 needs_takeover（`code` 契约），Agent 只能改用后台方案或告知用户
+//
+// 状态全部在主进程内存：不落库、不跨设备、不跨重启。
+// ---------------------------------------------------------------------------
+/** 最后一个前台动作结束后，覆盖层自动消失的等待时间 */
+const COMPUTER_GUI_IDLE_MS = 4000
+/** 前台操作策略：auto=允许自动降级 / off=禁止（只能后台控制） */
+let computerForegroundMode = 'auto'
+/** GUI 活动会话：由前台动作上报驱动，空闲后自动结束 */
+const computerGuiSession = { active: false, lastActivityAt: 0, idleTimer: null }
+/** 覆盖层窗口（全屏透明置顶，画状态条 + 幽灵光标） */
+let computerOverlayWindow = null
+/** 最近一次动作（覆盖层刚建好时补发，避免错过首帧） */
+let lastComputerActivity = null
+/** 覆盖层渲染层是否已就绪（未就绪时先缓存，ready 后补发） */
+let computerOverlayReady = false
 
 // Windows 任务栏 / 通知中心的应用身份，与 electron-builder 的 appId 保持一致；
 // 否则通知会显示为 electron.app.*，任务栏也无法按应用正确分组。
@@ -244,12 +277,48 @@ function persistAppMode() {
 // 与旧实现的差别：旧代码 endpoint 永远为空（事件只写日志）、默认词是英文
 // 「hey yujianwo」、且没有任何渲染层消费者——开关打开了也不会发生任何事。
 // ---------------------------------------------------------------------------
+function wakeModelPaths() {
+  // 开发版从 desktop/vendor 读；打包版由 electron-builder extraResources 放到
+  // resources/wake-models（见 package.json build.extraResources）
+  const packaged = path.join(process.resourcesPath || '', 'wake-models')
+  const dev = path.join(__dirname, 'vendor', 'wake-models')
+  const root = fs.existsSync(packaged) ? packaged : dev
+  return {
+    root,
+    kwsDir: path.join(root, 'kws'),
+    voiceprintModel: path.join(root, 'speaker-campplus-zh-cn-16k.onnx'),
+  }
+}
+
 function wakeSettings() {
+  const models = wakeModelPaths()
   return {
     enabled: Boolean(appModeState.wakeEnabled),
     keyword: sanitizeWakeKeyword(appModeState.wakeKeyword),
-    engine: String(process.env.WAKE_WORD_ENGINE || 'vosk').trim() || 'vosk',
+    engine: String(process.env.WAKE_WORD_ENGINE || 'sherpa_kws').trim() || 'sherpa_kws',
     voskModel: String(process.env.WAKE_WORD_VOSK_MODEL || '').trim(),
+    kwsDir: models.kwsDir,
+    kwsKeywordsFile: path.join(models.kwsDir, 'keywords.txt'),
+    voiceprintModel: models.voiceprintModel,
+    voiceprintCache: path.join(app.getPath('userData'), 'voiceprint.json'),
+  }
+}
+
+function wakeWorkerEnv(listen) {
+  const cfg = wakeSettings()
+  return {
+    WAKE_WORD_TOKEN: tokens.bridge,
+    WAKE_WORD_KEYWORD: cfg.keyword,
+    WAKE_WORD_ENGINE: cfg.engine,
+    WAKE_WORD_VOSK_MODEL: cfg.voskModel,
+    WAKE_KWS_DIR: cfg.kwsDir,
+    WAKE_KWS_KEYWORDS_FILE: cfg.kwsKeywordsFile,
+    WAKE_VOICEPRINT_MODEL: cfg.voiceprintModel,
+    WAKE_VOICEPRINT_CACHE: cfg.voiceprintCache,
+    WAKE_HTTP_PORT: String(wakeHttpPort || 0),
+    WAKE_HTTP_TOKEN: wakeHttpToken,
+    WAKE_LISTEN: listen ? '1' : '0',
+    WAKE_WORD_ENDPOINT: `http://127.0.0.1:${wakeBridgePort}/wake`,
   }
 }
 
@@ -261,17 +330,65 @@ function wakeStatusPayload() {
   }
 }
 
-function startWakeWordWorker() {
+/** 启动唤醒 worker；`listen=false` 时只开声纹 HTTP 接口（不占麦克风）。 */
+function startWakeWordWorker(listen = true) {
   if (workers.has('wake') && !workers.get('wake').killed) return true
-  const cfg = wakeSettings()
-  startWorker('wake', {
-    WAKE_WORD_TOKEN: tokens.bridge,
-    WAKE_WORD_KEYWORD: cfg.keyword,
-    WAKE_WORD_ENGINE: cfg.engine,
-    WAKE_WORD_VOSK_MODEL: cfg.voskModel,
-    WAKE_WORD_ENDPOINT: `http://127.0.0.1:${wakeBridgePort}/wake`,
-  })
+  startWorker('wake', wakeWorkerEnv(listen))
+  if (!listen) scheduleWakeIdleStop()
   return true
+}
+
+function stopWakeWordWorker() {
+  if (wakeHttpIdleTimer) {
+    clearTimeout(wakeHttpIdleTimer)
+    wakeHttpIdleTimer = null
+  }
+  stopWorker('wake')
+}
+
+/** 仅录入/同步声纹时启动的 worker：空闲 60s 自动停，避免白占内存。 */
+function scheduleWakeIdleStop() {
+  if (wakeHttpIdleTimer) clearTimeout(wakeHttpIdleTimer)
+  wakeHttpIdleTimer = setTimeout(() => {
+    wakeHttpIdleTimer = null
+    if (!wakeSettings().enabled) stopWorker('wake')
+  }, 60 * 1000)
+}
+
+/** 确保有一个「不监听麦克风」的 worker 用来处理声纹录入/缓存请求。 */
+function ensureVoiceprintWorker() {
+  if (workers.has('wake') && !workers.get('wake').killed) {
+    if (wakeHttpIdleTimer) clearTimeout(wakeHttpIdleTimer)
+    if (!wakeSettings().enabled) scheduleWakeIdleStop()
+    return true
+  }
+  return startWakeWordWorker(false)
+}
+
+async function callWakeHttp(pathname, { body = null, method = 'POST' } = {}) {
+  if (!wakeHttpPort) throw new Error('声纹接口未就绪')
+  ensureVoiceprintWorker()
+  const response = await fetch(`http://127.0.0.1:${wakeHttpPort}${pathname}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${wakeHttpToken}`,
+      ...(body && typeof body !== 'string' && !Buffer.isBuffer(body)
+        ? { 'Content-Type': 'application/json' }
+        : {}),
+    },
+    body: body == null ? undefined : body,
+  })
+  const text = await response.text()
+  let payload = {}
+  try {
+    payload = JSON.parse(text)
+  } catch {
+    payload = { ok: false, error: text || 'bad_response' }
+  }
+  if (!response.ok || payload.ok === false) {
+    throw new Error(String(payload.error || `voiceprint_http_${response.status}`))
+  }
+  return payload
 }
 
 /** 唤醒事件：把当前模式的窗口拉到前台，并广播给渲染层启动实时语音。 */
@@ -293,7 +410,7 @@ function handleWakeEvent(payload) {
   }
 }
 
-/** 探测唤醒就绪状态：worker 走 `WAKE_WORD_PROBE=1` 输出 JSON 后退出。 */
+/** 探测唤醒/声纹就绪：worker 走 `WAKE_WORD_PROBE=1` 输出 JSON 后退出。 */
 function probeWakeReadiness() {
   const command = workerCommand('wake')
   if (!command) {
@@ -302,15 +419,9 @@ function probeWakeReadiness() {
   const cfg = wakeSettings()
   const { spawnSync } = require('child_process')
   const result = spawnSync(command.cmd, command.args, {
-    env: {
-      ...process.env,
-      WAKE_WORD_PROBE: '1',
-      WAKE_WORD_KEYWORD: cfg.keyword,
-      WAKE_WORD_ENGINE: cfg.engine,
-      WAKE_WORD_VOSK_MODEL: cfg.voskModel,
-    },
+    env: { ...process.env, ...wakeWorkerEnv(false), WAKE_WORD_PROBE: '1' },
     encoding: 'utf-8',
-    timeout: 10000,
+    timeout: 15000,
   })
   const stdout = String(result.stdout || '').trim()
   const line = stdout.split(String.fromCharCode(10)).filter(Boolean).pop() || ''
@@ -350,6 +461,229 @@ function broadcastAppMode() {
 }
 
 /** 组件窗口：无边框置顶悬浮胶囊；位置可拖动并记住（越界回落主屏顶部居中）。 */
+/**
+ * 覆盖层窗口范围：所有显示器的并集。
+ *
+ * 为什么不用主窗口 bounds：接管期间用户可能把目标窗口拖到第二块屏，
+ * 光标轨迹要能画到那块屏上；只覆盖主屏会让光标"消失"。
+ */
+function computeOverlayBounds() {
+  const displays = screen.getAllDisplays()
+  if (!Array.isArray(displays) || displays.length === 0) {
+    return screen.getPrimaryDisplay().bounds
+  }
+  let left = Infinity
+  let top = Infinity
+  let right = -Infinity
+  let bottom = -Infinity
+  for (const display of displays) {
+    const b = display.bounds
+    left = Math.min(left, b.x)
+    top = Math.min(top, b.y)
+    right = Math.max(right, b.x + b.width)
+    bottom = Math.max(bottom, b.y + b.height)
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+/** 前台策略 + GUI 会话快照（设置页与覆盖层共用）。 */
+function computerForegroundSnapshot() {
+  return {
+    /** auto=允许自动降级到前台 GUI / off=只允许后台控制 */
+    mode: computerForegroundMode,
+    /** 当前是否有前台 GUI 动作正在执行（决定覆盖层是否可见） */
+    active: Boolean(computerGuiSession.active),
+  }
+}
+
+/** 广播状态给所有窗口（主窗口设置页 + 覆盖层都要同步）。 */
+function broadcastComputerForegroundState() {
+  const payload = computerForegroundSnapshot()
+  for (const win of BrowserWindow.getAllWindows()) {
+    try {
+      if (!win.isDestroyed()) win.webContents.send('computer:foreground-state', payload)
+    } catch {
+      /* 窗口正在销毁：忽略 */
+    }
+  }
+}
+
+/** 创建/复用覆盖层窗口。只在前台 GUI 动作开始时调用。 */
+function ensureComputerOverlay() {
+  if (computerOverlayWindow && !computerOverlayWindow.isDestroyed()) {
+    computerOverlayWindow.showInactive()
+    return computerOverlayWindow
+  }
+  const bounds = computeOverlayBounds()
+  computerOverlayReady = false
+  computerOverlayWindow = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    roundedCorners: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    // 不抢焦点：用户还要继续用手里的程序，覆盖层只是"显示给自己看"
+    focusable: false,
+    alwaysOnTop: true,
+    show: false,
+    title: '小钰 · 电脑操作',
+    icon: resolveAppIconPath(__dirname),
+    webPreferences: {
+      preload: path.join(__dirname, 'computer-overlay-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+  // screen-saver 层：盖住普通置顶窗口，但不进入全屏演示/游戏独占层
+  computerOverlayWindow.setAlwaysOnTop(true, 'screen-saver')
+  // 全屏点击穿透（forward=true 让渲染层仍能收到 mousemove，用于判断指针是否在状态条上）
+  computerOverlayWindow.setIgnoreMouseEvents(true, { forward: true })
+  try {
+    computerOverlayWindow.setVisibleOnAllWorkspaces(true)
+  } catch {
+    /* 平台不支持：忽略 */
+  }
+  computerOverlayWindow.loadFile(path.join(__dirname, 'computer-overlay.html'))
+  computerOverlayWindow.once('ready-to-show', () => {
+    if (!computerOverlayWindow || computerOverlayWindow.isDestroyed()) return
+    computerOverlayWindow.showInactive()
+  })
+  computerOverlayWindow.on('closed', () => {
+    computerOverlayWindow = null
+    computerOverlayReady = false
+  })
+  const overlay = computerOverlayWindow
+  overlay.webContents.on('crashed', () => {
+    // 渲染层崩溃且仍有前台动作在执行：销毁重建，避免"正在操作"但看不见提示
+    if (overlay === computerOverlayWindow) {
+      computerOverlayWindow = null
+      computerOverlayReady = false
+      if (computerGuiSession.active) ensureComputerOverlay()
+    }
+  })
+  return computerOverlayWindow
+}
+
+function destroyComputerOverlay() {
+  computerOverlayReady = false
+  lastComputerActivity = null
+  if (!computerOverlayWindow || computerOverlayWindow.isDestroyed()) {
+    computerOverlayWindow = null
+    return
+  }
+  try {
+    computerOverlayWindow.destroy()
+  } catch {
+    /* 忽略 */
+  }
+  computerOverlayWindow = null
+}
+
+/**
+ * 结束 GUI 活动会话并让覆盖层消失。
+ *
+ * 触发点：空闲超时（操作做完了）、用户点状态条「停止」、策略被改为禁止、退出。
+ */
+function endComputerGuiSession(reason = 'idle') {
+  if (computerGuiSession.idleTimer) {
+    clearTimeout(computerGuiSession.idleTimer)
+    computerGuiSession.idleTimer = null
+  }
+  const wasActive = computerGuiSession.active
+  computerGuiSession.active = false
+  computerGuiSession.lastActivityAt = 0
+  destroyComputerOverlay()
+  if (wasActive) {
+    console.log(`[desktop] 前台 GUI 操作会话结束（${reason}）`)
+    broadcastComputerForegroundState()
+  }
+}
+
+/** 续期 GUI 会话：每个前台动作都会把空闲计时器往后推。 */
+function touchComputerGuiSession() {
+  computerGuiSession.lastActivityAt = Date.now()
+  if (!computerGuiSession.active) {
+    computerGuiSession.active = true
+    ensureComputerOverlay()
+    broadcastComputerForegroundState()
+  }
+  if (computerGuiSession.idleTimer) clearTimeout(computerGuiSession.idleTimer)
+  computerGuiSession.idleTimer = setTimeout(() => {
+    computerGuiSession.idleTimer = null
+    endComputerGuiSession('idle')
+  }, COMPUTER_GUI_IDLE_MS)
+  if (typeof computerGuiSession.idleTimer.unref === 'function') {
+    computerGuiSession.idleTimer.unref()
+  }
+}
+
+/** 把一次动作轨迹推给覆盖层（未就绪时缓存，ready 后补发）。 */
+function pushComputerActivity(payload) {
+  const data = payload && typeof payload === 'object' ? payload : null
+  if (!data) return
+  lastComputerActivity = data
+  if (!computerOverlayWindow || computerOverlayWindow.isDestroyed()) {
+    ensureComputerOverlay()
+  }
+  if (!computerOverlayReady) return
+  try {
+    computerOverlayWindow.webContents.send('computer:activity', data)
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/**
+ * bridge `/computer-activity`：computer worker 每执行一个**前台**动作上报一次。
+ *
+ * 后台 cua 动作不上报（它不移动真实鼠标，画假光标会误导）；
+ * 每次上报都会创建/续期 GUI 会话，因此"操作完自动消失"由空闲计时器保证。
+ */
+function handleComputerActivity(payload) {
+  if (computerForegroundMode !== 'auto') {
+    return { ok: false, error: 'foreground_disabled' }
+  }
+  const data = payload && typeof payload === 'object' ? payload : {}
+  // 只接受前台动作轨迹：避免 Agent 用 cua 后台操作时也弹状态条
+  if (data.foreground === false) return { ok: true, skipped: true }
+  touchComputerGuiSession()
+  pushComputerActivity(data)
+  return { ok: true, step: Number(data.step) || 0 }
+}
+
+/** bridge `/computer-foreground`：worker 执行前台动作前查询是否允许降级。 */
+function handleComputerTakeoverQuery() {
+  return {
+    ok: true,
+    // 语义：是否允许前台 GUI 降级（不是"用户是否开了常驻接管"）
+    active: computerForegroundMode === 'auto',
+    mode: computerForegroundMode,
+    guiActive: Boolean(computerGuiSession.active),
+  }
+}
+
+/** 设置前台策略（设置页开关）：从 auto 切到 off 时立即结束当前 GUI 会话。 */
+function setComputerForegroundMode(mode) {
+  const next = String(mode || '').trim() === 'off' ? 'off' : 'auto'
+  computerForegroundMode = next
+  if (next === 'off' && computerGuiSession.active) {
+    endComputerGuiSession('policy-off')
+  }
+  broadcastComputerForegroundState()
+  return computerForegroundSnapshot()
+}
+
 function createWidgetWindow() {
   if (widgetWindow && !widgetWindow.isDestroyed()) return
   const displays = screen.getAllDisplays()
@@ -874,31 +1208,77 @@ async function openPlatformLoginWindow(platformKey, { wait = true } = {}) {
 
     // 登录成功的**实证校验**：用同一登录态打开作品页，确认不再被 302 到登录页。
     // 那正是后续真正要用的能力——验过才算成功，避免「显示已登录但读不到作品」。
+    //
+    // 超时兜底（2026-12-10）：`webContents.loadURL` 在平台返回风控页/长连接时不保证
+    // 触发 did-finish-load，会让整个登录窗口永久挂住（实测：小红书「安全验证」页
+    // 下窗口 60s+ 不结束）。每个候选页只给 10s，超时按「该页不可用」继续下一个。
+    const PROBE_PAGE_TIMEOUT_MS = 10_000
+    const withTimeout = (promise, ms, label) =>
+      Promise.race([
+        promise,
+        new Promise((resolve, reject) =>
+          setTimeout(() => reject(new Error(`${label} 超时 ${ms}ms`)), ms),
+        ),
+      ])
     const verifyLoggedIn = async () => {
       const worksUrls = resolveWorksUrls(key)
       if (worksUrls.length === 0) return true
-      const probe = new BrowserWindow({
-        show: false,
-        webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true },
-      })
-      try {
-        await probe.loadURL(worksUrls[0])
-        await new Promise((resolve) => setTimeout(resolve, 2500))
-        const raw = await probe.webContents.executeJavaScript(buildLoginStateScript(), true)
-        const state = JSON.parse(raw || '{}')
-        const ok = !isLoginStateResolved({ ...state, hasQr: false, hasLoginForm: false })
-        return !isLoginStateResolved(state)
-      } catch (err) {
-        console.warn(`[desktop] 登录校验失败（按未登录处理）: ${err && err.message}`)
-        return false
-      } finally {
-        if (!probe.isDestroyed()) probe.destroy()
+      // 2026-12-10 修：**逐个候选页尝试，任一可访问即算登录成功**。
+      // 此前只验 worksUrls[0]，而小红书当时的第一个候选是创作者中心
+      // (`creator.xiaohongshu.com`)——扫码登录给的是主站会话，创作者中心需单独
+      // 授权 → 校验永远失败 → 状态一直 expired，用户「扫了码却显示未登录」。
+      for (const worksUrl of worksUrls) {
+        const probe = new BrowserWindow({
+          show: false,
+          webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true },
+        })
+        try {
+          await withTimeout(probe.loadURL(worksUrl), PROBE_PAGE_TIMEOUT_MS, '校验页加载')
+          await new Promise((resolve) => setTimeout(resolve, 2500))
+          const raw = await probe.webContents.executeJavaScript(buildLoginStateScript(), true)
+          const state = JSON.parse(raw || '{}')
+          // 判定方向必须与函数语义一致（2026-12-10 修 **反向判定 bug**）：此前写成
+          // `if (!isLoginStateResolved(state)) return true`——作品页**正常**（已登录）
+          // 时 `isLoginStateResolved=true` 不返回，遍历完两个候选后反倒 return false，
+          // 于是「扫码成功、cookie 有效、创作中心能看到作品」的用户被判成未登录，
+          // 配合没有总超时 → 登录窗口永远转圈（实测 3 分钟不结束）。
+          // 正确语义：作品页可正常渲染（非登录页、非风控页、无登录表单）= 登录态对该域有效。
+          if (isLoginStateResolved(state)) {
+            return true
+          }
+        } catch (err) {
+          console.warn(
+            `[desktop] 登录校验页失败（继续试下一个）url=${worksUrl}: ${err && err.message}`,
+          )
+        } finally {
+          if (!probe.isDestroyed()) probe.destroy()
+        }
       }
+      return false
     }
 
     let resolvedStreak = 0
+    // 总超时（2026-12-10）：`DEFAULT_LOGIN_TIMEOUT_MS` 此前只定义未使用，窗口能无限
+    // 挂住。风控页下用户可能在窗口里过验证码，给足 5 分钟；到点必须收敛为失败终态
+    // 并关窗，否则前端卡片一直转圈、用户不知道该干什么。
+    const loginDeadline = Date.now() + DEFAULT_LOGIN_TIMEOUT_MS
+    // verify 冷却（2026-12-10）：verify 会新开窗口访问作品页，2s 一轮反复 probe 正是
+    // 触发平台风控的原因（实测小红书跳 captcha）。失败后 15s 内不再 probe。
+    let verifyBlockedUntil = 0
     const poll = async () => {
       if (settled || win.isDestroyed()) return
+      if (Date.now() > loginDeadline) {
+        resolve(
+          finish({
+            ok: false,
+            platform: key,
+            logged_in: false,
+            reason: 'timeout',
+            message: '登录超时：若页面要求安全验证，请在窗口中完成验证后重试',
+          }),
+        )
+        return
+      }
       try {
         // 判据：页面是否仍在登录页（URL 层）——**不看 cookie**（实测未登录也有 web_session）
         const rawState = await win.webContents.executeJavaScript(buildLoginStateScript(), true)
@@ -910,8 +1290,10 @@ async function openPlatformLoginWindow(platformKey, { wait = true } = {}) {
         resolvedStreak += 1
         // 连续两次离开登录页再校验，避开扫码后的瞬时跳转
         if (resolvedStreak < 2) return
+        if (Date.now() < verifyBlockedUntil) return
         if (!(await verifyLoggedIn())) {
           resolvedStreak = 0
+          verifyBlockedUntil = Date.now() + 15_000
           return
         }
         const all = await win.webContents.session.cookies.get({})
@@ -950,7 +1332,9 @@ async function openPlatformLoginWindow(platformKey, { wait = true } = {}) {
       }
     }
 
-    win.loadURL(spec.login_url).catch((err) => {
+    // 登录页本身也可能挂住（风控页/长连接不触发 did-finish-load）：15s 内没完成就
+    // 明确失败，不让窗口停在空白页。
+    withTimeout(win.loadURL(spec.login_url), 15_000, '登录页加载').catch((err) => {
       console.warn(`[desktop] 打开 ${key} 登录页失败: ${err && err.message}`)
       resolve(finish({ ok: false, platform: key, logged_in: false, reason: 'load_failed' }))
     })
@@ -1970,6 +2354,14 @@ app.whenReady().then(async () => {
   const browserPort = await probePort(preferBrowserPort, 50, new Set([osPort]))
   const computerPort = await probePort(preferComputerPort, 50, new Set([osPort, browserPort]))
   const renderPort = await probePort(preferRenderPort, 50, new Set([osPort, browserPort, computerPort]))
+  // 声纹接口（wake worker 内 HTTP）：与麦克风监听复用同一进程
+  const preferWakeHttpPort = Number(process.env.WAKE_HTTP_PORT || 8791)
+  wakeHttpPort = await probePort(
+    preferWakeHttpPort,
+    30,
+    new Set([osPort, browserPort, computerPort, renderPort]),
+  )
+  wakeHttpToken = randomToken()
   workerPorts.os = osPort
   workerPorts.browser = browserPort
   workerPorts.computer = computerPort
@@ -2042,6 +2434,11 @@ app.whenReady().then(async () => {
     COMPUTER_CONTROL_PORT: String(computerPort),
     CUA_DRIVER_EXE: cuaExe,
     YUJIANWO_RESOURCES_DIR: process.resourcesPath || '',
+    // 电脑接管：动作轨迹上报 + 前台输入授权查询都经 bridge（worker 是独立进程，
+    // 拿不到 Electron 渲染层；bridge 是最短的、已有鉴权的本机通道）
+    COMPUTER_BRIDGE_URL: `http://127.0.0.1:${wakeBridgePort}/computer-activity`,
+    COMPUTER_FOREGROUND_URL: `http://127.0.0.1:${wakeBridgePort}/computer-foreground`,
+    COMPUTER_BRIDGE_TOKEN: tokens.bridge,
   })
 
   startWorker(
@@ -2064,6 +2461,9 @@ app.whenReady().then(async () => {
     },
     // 本地知识库文件（产物落到稳定目录 / 解析时按需读取 / 删除移入回收站）
     localFileHandler: (payload) => handleLocalFileRequest(payload),
+    // 电脑接管：worker 上报动作轨迹 / 查询接管授权（2026-12-10）
+    computerActivityHandler: (payload) => handleComputerActivity(payload),
+    computerForegroundQueryHandler: () => handleComputerTakeoverQuery(),
     // 唤醒词事件：worker → bridge → 主进程 → 渲染层（2026-12-10）
     wakeHandler: (payload) => handleWakeEvent(payload),
     token: tokens.bridge,
@@ -2113,7 +2513,7 @@ app.whenReady().then(async () => {
     // 「未就绪」探测负责解释原因，不在这里弹窗打扰）。
     if (wakeSettings().enabled) {
       try {
-        startWakeWordWorker()
+        startWakeWordWorker(true)
       } catch (error) {
         console.warn('[desktop] 恢复唤醒词监听失败', error)
       }
@@ -2333,13 +2733,15 @@ app.whenReady().then(async () => {
       wakeKeyword: nextKeyword,
     }
     persistAppMode()
-    startWakeWordWorker()
+    // 若此前是「仅声纹接口」实例，先停掉再用监听模式重启
+    if (workers.has('wake') && !workers.get('wake').killed) stopWorker('wake')
+    startWakeWordWorker(true)
     return wakeStatusPayload()
   })
   ipcMain.handle('wake:disable', () => {
     appModeState = { ...appModeState, wakeEnabled: false }
     persistAppMode()
-    stopWorker('wake')
+    stopWakeWordWorker()
     return wakeStatusPayload()
   })
   // 只改唤醒词（开关状态不变）：运行中则重启 worker 以生效
@@ -2356,6 +2758,57 @@ app.whenReady().then(async () => {
     return wakeStatusPayload()
   })
   ipcMain.handle('wake:probe', () => probeWakeReadiness())
+  // ------------------------------------------------------------------
+  // 声纹（云端只存向量；提取/比对都在本机 worker）
+  // ------------------------------------------------------------------
+  ipcMain.handle('voiceprint:status', async () => {
+    try {
+      return await callWakeHttp('/status', { method: 'GET' })
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : 'status_failed' }
+    }
+  })
+  // 录入：渲染层录音（16k/单声道/16bit WAV）→ 本机提取向量 → 返回给渲染层上传云端
+  ipcMain.handle('voiceprint:enroll', async (_event, payload = {}) => {
+    const bytes = payload && payload.wav
+    if (!bytes) return { ok: false, error: 'missing_audio' }
+    try {
+      return await callWakeHttp('/enroll', {
+        body: Buffer.from(bytes),
+      })
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : 'enroll_failed' }
+    }
+  })
+  // 同步：渲染层从云端取到向量后，写入本机缓存供唤醒时比对
+  ipcMain.handle('voiceprint:cache', async (_event, payload = {}) => {
+    const embedding = String((payload && payload.embedding) || '')
+    if (!embedding) return { ok: false, error: 'missing_embedding' }
+    try {
+      return await callWakeHttp('/cache', {
+        body: JSON.stringify({ embedding }),
+      })
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : 'cache_failed' }
+    }
+  })
+  ipcMain.handle('voiceprint:clear-local', async () => {
+    try {
+      return await callWakeHttp('/cache', { method: 'DELETE' })
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : 'clear_failed' }
+    }
+  })
+  // 试一下：录一段音频与已缓存声纹比对（设置页反馈阈值是否合适）
+  ipcMain.handle('voiceprint:verify', async (_event, payload = {}) => {
+    const bytes = payload && payload.wav
+    if (!bytes) return { ok: false, error: 'missing_audio' }
+    try {
+      return await callWakeHttp('/verify', { body: Buffer.from(bytes) })
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : 'verify_failed' }
+    }
+  })
   // PC 客户端形态切换（完整 ↔ 组件）：渲染进程与托盘共用同一实现
   ipcMain.handle('app:get-mode', () => appModePayload())
   ipcMain.handle('app:switch-mode', (_event, mode) => switchAppMode(mode))
@@ -2384,6 +2837,40 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:openExternal', (_event, url) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
       shell.openExternal(url)
+    }
+  })
+
+  // ---- 电脑接管（按需降级 + 幽灵光标，2026-12-10）----
+  // 语义：开关只决定"允不允许自动降级到前台 GUI"；覆盖层的出现/消失由
+  // worker 的前台动作上报驱动（空闲 4s 自动消失），不是常驻开关。
+  ipcMain.handle('computer:foreground-get', () => computerForegroundSnapshot())
+  ipcMain.handle('computer:foreground-set', (_event, mode) => setComputerForegroundMode(mode))
+  // 状态条上的「停止」：立即结束本次 GUI 会话并让覆盖层消失
+  ipcMain.on('computer:gui-stop', () => endComputerGuiSession('user'))
+  ipcMain.handle('computer:gui-stop', () => {
+    endComputerGuiSession('user')
+    return computerForegroundSnapshot()
+  })
+  // 覆盖层渲染层就绪：补发状态与最近一次动作（避免窗口初始化期间丢首帧）
+  ipcMain.on('computer:overlay-ready', (event) => {
+    computerOverlayReady = true
+    try {
+      event.sender.send('computer:foreground-state', computerForegroundSnapshot())
+      if (lastComputerActivity) {
+        event.sender.send('computer:activity', lastComputerActivity)
+      }
+    } catch {
+      /* 忽略 */
+    }
+  })
+  // 状态条区域是否接收鼠标：只有指针进入条内才关掉穿透，让「停止」可点
+  ipcMain.on('computer:overlay-bar-interactive', (event, interactive) => {
+    if (!computerOverlayWindow || computerOverlayWindow.isDestroyed()) return
+    if (event.sender !== computerOverlayWindow.webContents) return
+    try {
+      computerOverlayWindow.setIgnoreMouseEvents(!interactive, { forward: true })
+    } catch {
+      /* 忽略 */
     }
   })
 

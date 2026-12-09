@@ -84,7 +84,8 @@ _computer_binaries = []
 _computer_hiddenimports = []
 # 唤醒词引擎依赖（可选：构建环境未安装时跳过，不影响其它 worker）。
 # vosk 内含原生库（libvosk），必须进 binaries；中文模型不随包。
-for _pkg in ('vosk', 'sounddevice', 'numpy'):
+# sherpa-onnx（唤醒 KWS + 声纹）与 onnxruntime 都含原生库，必须 collect_all
+for _pkg in ('sherpa_onnx', 'onnxruntime', 'vosk', 'sounddevice', 'numpy'):
     try:
         _d, _b, _h = collect_all(_pkg)
     except Exception:

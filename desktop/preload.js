@@ -26,6 +26,12 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
   wakeConfigure: (keyword) => ipcRenderer.invoke('wake:configure', { keyword }),
   /** 探测唤醒就绪（引擎/模型/依赖缺失原因），供设置页显示「未就绪」原因。 */
   wakeProbe: () => ipcRenderer.invoke('wake:probe'),
+  /** 声纹：本机提取向量（录入）/ 缓存云端向量 / 清除 / 试比对 */
+  voiceprintStatus: () => ipcRenderer.invoke('voiceprint:status'),
+  voiceprintEnroll: (wav) => ipcRenderer.invoke('voiceprint:enroll', { wav }),
+  voiceprintCache: (embedding) => ipcRenderer.invoke('voiceprint:cache', { embedding }),
+  voiceprintClearLocal: () => ipcRenderer.invoke('voiceprint:clear-local'),
+  voiceprintVerify: (wav) => ipcRenderer.invoke('voiceprint:verify', { wav }),
   /** 唤醒事件：渲染层据此启动实时语音（组件与完整面板都会收到）。 */
   onWake: (callback) => {
     if (typeof callback !== 'function') return () => {}
@@ -39,6 +45,25 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
    * 调用方需判空：为空表示走普通上传链路。
    */
   getPathForFile: (file) => ipcRenderer.invoke('desktop:get-path-for-file', file),
+  /**
+   * 电脑接管（按需降级 + 幽灵光标，2026-12-10）。
+   *
+   * 开关只决定「允不允许 Agent 在后台控制做不到时自动降级到前台 GUI」；
+   * 覆盖层不由开关控制——它在前台动作开始时自动出现、操作结束空闲 4s 自动消失。
+   * 覆盖层自己走独立的 computer-overlay-preload.js（最小暴露面）。
+   */
+  computerForeground: {
+    get: () => ipcRenderer.invoke('computer:foreground-get'),
+    set: (mode) => ipcRenderer.invoke('computer:foreground-set', mode),
+    /** 立即停止当前前台操作（结束 GUI 会话并收掉覆盖层） */
+    stop: () => ipcRenderer.invoke('computer:gui-stop'),
+    onStateChange: (callback) => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('computer:foreground-state', listener)
+      return () => ipcRenderer.removeListener('computer:foreground-state', listener)
+    },
+  },
   onDesktopConfigChanged: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, config) => callback(config)
