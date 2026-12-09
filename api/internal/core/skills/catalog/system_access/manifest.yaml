@@ -1,7 +1,13 @@
 source_key: system_access
 name: 系统访问
 label: 系统访问
-description: 提供类似 Codex 的沙箱系统访问能力：执行 Shell 命令、读写文件、列出目录，适合代码修改、文件生成和自动化任务。
+description: >-
+  在隔离的**云端沙箱**（腾讯云函数）内执行 Shell 命令、读写文件、列出目录，
+  适合代码运行、文件生成、自动化脚本等纯计算任务。
+  注意：沙箱是独立的临时容器，**读不到用户本机**——看不到用户电脑上的文件、
+  目录、剪贴板或已装软件。凡涉及「我的电脑 / 本机 / 本地文件」的请求必须走
+  host_os 系列（需桌面客户端在线），不要用本技能冒充本机执行。
+  沙箱安全限制：禁止 import subprocess、无外网访问。
 category: 开发
 tags:
   - codex
@@ -9,6 +15,7 @@ tags:
   - 文件
   - 沙箱
   - SCF
+  - 云端隔离
 icon: ""
 enabled: true
 version: 1
