@@ -1,5 +1,6 @@
 from .account import Account, AccountOAuth, AccountSession
 from .account_setting import AccountSetting
+from .account_voiceprint import AccountVoiceprint
 from .api_key import ApiKey
 from .api_tool import ApiTool, ApiToolProvider
 from .builtin_tool import BuiltinTool, BuiltinToolProvider
@@ -97,6 +98,7 @@ __all__ = [
     "DesktopDevice", "SessionWorkspaceScope",
     "BrowserProfile",
     "AgentHost", "AgentWorkspace",
+    "AccountVoiceprint",
     "KnowledgeBase", "KnowledgeDocument", "KnowledgeSegment", "KnowledgePartition", "KnowledgeBaseTag", "KnowledgeDocumentTag", "UserMemory", "ExternalDataSource", "MemoryMediaAsset",
     "ToolConfirmation",
     "WorkItem", "WorkMandate", "WorkItemEvent", "Effect",

@@ -78,6 +78,7 @@ from internal.service.memory.explicit_detector import ExplicitStatementDetector
 from internal.service.memory.write_time_conflict_resolver import WriteTimeConflictResolver
 from internal.service.memory.digest_manager import DigestManager
 from internal.service.account_setting_service import AccountSettingService
+from internal.service.account_voiceprint_service import AccountVoiceprintService
 from internal.service.memory.read_confirmation_service import MemoryReadConfirmationService
 from internal.service.memory.policy_router import PolicyRouter
 from internal.service.memory.memory_governor import MemoryGovernor
@@ -242,6 +243,7 @@ class ExtensionModule(Module):
         binder.bind(DegradationManager, to=DegradationManager, scope=singleton)
         # 账号级设置（主题跨设备 / 隐私密码）
         binder.bind(AccountSettingService, to=AccountSettingService, scope=singleton)
+        binder.bind(AccountVoiceprintService, to=AccountVoiceprintService, scope=singleton)
         binder.bind(SkillEmergence, to=SkillEmergence, scope=singleton)
 
 injector = Injector([ExtensionModule])

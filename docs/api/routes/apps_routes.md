@@ -20,7 +20,7 @@
 | GET | `/apps/{app_id}` | user | path(app_id:str!) | GetAppResp | async 获取应用详情 |
 | POST | `/apps/{app_id}` | user | path(app_id:str!); +dynamic | null | async 更新应用 |
 | POST | `/apps/{app_id}/cancel-publish` | user | path(app_id:str!) | null | async 取消发布应用配置 |
-| POST | `/apps/{app_id}/conversations` | user | path(app_id:str!); body(query:?, image_urls:?, conversation_id:str, reasoning_effort:str) | SSE | async 应用调试会话（SSE 流式） |
+| POST | `/apps/{app_id}/conversations` | user | path(app_id:str!); body(query:?, image_urls:?, audio_urls:?, video_urls:?, file_urls:?, conversation_id:str, reasoning_effort:str) | SSE | async 应用调试会话（SSE 流式） |
 | POST | `/apps/{app_id}/conversations/delete-debug-conversation` | user | path(app_id:str!) | null | async 清空应用调试会话记录 |
 | GET | `/apps/{app_id}/conversations/messages` | user | path(app_id:str!); query(current_page:int, page_size:int, created_at:int, conversation_id:?) | {list, paginator} | async 获取应用调试会话消息分页 |
 | POST | `/apps/{app_id}/conversations/tasks/{task_id}/stop` | user | path(app_id:str!, task_id:str!) | null | async 停止应用调试会话 |
@@ -41,9 +41,9 @@
 | POST | `/apps/{app_id}/summary` | user | path(app_id:str!); body(summary:?) | null | async 更新调试会话长期记忆 |
 | GET | `/apps/{app_id}/versions` | user | path(app_id:str!) | {list} | async 获取应用版本对比数据 |
 | GET | `/my/apps` | user | — | MyAppListResp | async 获取我的应用列表 |
-| POST | `/my/apps/{app_id}/chat` | user | path(app_id:str!); body(query:?, conversation_id:?, image_urls:?, reasoning_effort:?) | SSE | async 我的应用会话（SSE 流式） |
+| POST | `/my/apps/{app_id}/chat` | user | path(app_id:str!); body(query:?, conversation_id:?, image_urls:?, audio_urls:?, video_urls:?, file_urls:?, reasoning_effort:?) | SSE | async 我的应用会话（SSE 流式） |
 | POST | `/my/apps/{app_id}/chat/{task_id}/stop` | user | path(app_id:str!, task_id:str!) | null | async 停止「我的应用」会话（与 /my/apps/<app_id>/chat 同一道使用权校验） |
 | GET | `/web-apps/{token}` | user | path(token:str!) | unknown | async 根据 token 获取 WebApp 基础信息（需登录） |
-| POST | `/web-apps/{token}/chat` | user | path(token:str!); body(query:?, conversation_id:?, image_urls:?, reasoning_effort:?) | SSE | async WebApp 对话（SSE 流式，需登录） |
+| POST | `/web-apps/{token}/chat` | user | path(token:str!); body(query:?, conversation_id:?, image_urls:?, audio_urls:?, video_urls:?, file_urls:?, reasoning_effort:?) | SSE | async WebApp 对话（SSE 流式，需登录） |
 | POST | `/web-apps/{token}/chat/{task_id}/stop` | user | path(token:str!, task_id:str!) | null | async 停止 WebApp 对话（需登录） |
 | GET | `/web-apps/{token}/conversations` | user | path(token:str!); query(is_pinned:?, current_page:int, page_size:int) | GetConversationsResp | async 获取 WebApp 会话列表（需登录） |

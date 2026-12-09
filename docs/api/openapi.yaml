@@ -23,6 +23,7 @@ servers:
 tags:
 - name: a2a_routes
 - name: account_auth_routes
+- name: admin_agent_host_routes
 - name: admin_commerce_routes
 - name: admin_routes_1
 - name: admin_routes_2
@@ -1988,6 +1989,202 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /account/voiceprint:
+    get:
+      tags:
+      - account_auth_routes
+      operationId: async_get_voiceprint_status
+      summary: 查询声纹录入状态（不含向量本身）
+      x-auth: user
+      x-handler: async_get_voiceprint_status
+      x-source: app/http/account_auth_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    put:
+      tags:
+      - account_auth_routes
+      operationId: async_save_voiceprint
+      summary: 保存/覆盖声纹向量（由桌面端本机提取后上传，不接收原始录音）
+      x-auth: user
+      x-handler: async_save_voiceprint
+      x-source: app/http/account_auth_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      - name: dimension
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: embedding
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: model_name
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: sample_count
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dimension:
+                  x-type: unknown
+                sample_count:
+                  x-type: unknown
+                embedding:
+                  x-type: unknown
+                model_name:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    delete:
+      tags:
+      - account_auth_routes
+      operationId: async_delete_voiceprint
+      summary: 删除声纹（幂等）
+      x-auth: user
+      x-handler: async_delete_voiceprint
+      x-source: app/http/account_auth_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /account/voiceprint/vector:
+    get:
+      tags:
+      - account_auth_routes
+      operationId: async_get_voiceprint_vector
+      summary: 下发声纹向量（base64 float32 字节），供桌面端缓存后本机比对
+      x-auth: user
+      x-handler: async_get_voiceprint_vector
+      x-source: app/http/account_auth_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /admin/admin-users:
     get:
       tags:
@@ -2518,6 +2715,175 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/agent-hosts:
+    get:
+      tags:
+      - admin_agent_host_routes
+      operationId: admin_agent_hosts_list
+      summary: admin_agent_hosts_list
+      x-auth: admin
+      x-handler: admin_agent_hosts_list
+      x-source: app/http/admin_agent_host_routes.py
+      x-permission: agent_host:read
+      security:
+      - adminBearerAuth: []
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    post:
+      tags:
+      - admin_agent_host_routes
+      operationId: admin_agent_hosts_create
+      summary: admin_agent_hosts_create
+      x-auth: admin
+      x-handler: admin_agent_hosts_create
+      x-source: app/http/admin_agent_host_routes.py
+      x-permission: agent_host:manage
+      security:
+      - adminBearerAuth: []
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/agent-hosts/probe-all:
+    post:
+      tags:
+      - admin_agent_host_routes
+      operationId: admin_agent_hosts_probe_all
+      summary: admin_agent_hosts_probe_all
+      x-auth: admin
+      x-handler: admin_agent_hosts_probe_all
+      x-source: app/http/admin_agent_host_routes.py
+      x-permission: agent_host:manage
+      security:
+      - adminBearerAuth: []
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/agent-hosts/{host_id}:
+    patch:
+      tags:
+      - admin_agent_host_routes
+      operationId: admin_agent_hosts_update
+      summary: admin_agent_hosts_update
+      x-auth: admin
+      x-handler: admin_agent_hosts_update
+      x-source: app/http/admin_agent_host_routes.py
+      x-permission: agent_host:manage
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: host_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    delete:
+      tags:
+      - admin_agent_host_routes
+      operationId: admin_agent_hosts_delete
+      summary: admin_agent_hosts_delete
+      x-auth: admin
+      x-handler: admin_agent_hosts_delete
+      x-source: app/http/admin_agent_host_routes.py
+      x-permission: agent_host:manage
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: host_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/agent-hosts/{host_id}/probe:
+    post:
+      tags:
+      - admin_agent_host_routes
+      operationId: admin_agent_hosts_probe
+      summary: admin_agent_hosts_probe
+      x-auth: admin
+      x-handler: admin_agent_hosts_probe
+      x-source: app/http/admin_agent_host_routes.py
+      x-permission: agent_host:manage
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: host_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /admin/agent-proposals:
     get:
       tags:
@@ -2717,6 +3083,133 @@ paths:
               properties:
                 comment:
                   x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/agent-workspaces:
+    get:
+      tags:
+      - admin_agent_host_routes
+      operationId: admin_agent_workspaces_list
+      summary: admin_agent_workspaces_list
+      x-auth: admin
+      x-handler: admin_agent_workspaces_list
+      x-source: app/http/admin_agent_host_routes.py
+      x-permission: agent_host:read
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: current_page
+        in: query
+        schema:
+          type: integer
+          x-inferred-type: true
+        x-required: unknown
+      - name: keyword
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: page_size
+        in: query
+        schema:
+          type: integer
+          x-inferred-type: true
+        x-required: unknown
+      - name: status
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/agent-workspaces/{workspace_id}/destroy:
+    post:
+      tags:
+      - admin_agent_host_routes
+      operationId: admin_agent_workspaces_destroy
+      summary: admin_agent_workspaces_destroy
+      x-auth: admin
+      x-handler: admin_agent_workspaces_destroy
+      x-source: app/http/admin_agent_host_routes.py
+      x-permission: agent_host:manage
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: workspace_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: purge_volume
+        in: body
+        schema:
+          type: boolean
+          x-inferred-type: true
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                purge_volume:
+                  type: boolean
+                  x-inferred-type: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/agent-workspaces/{workspace_id}/stop:
+    post:
+      tags:
+      - admin_agent_host_routes
+      operationId: admin_agent_workspaces_stop
+      summary: admin_agent_workspaces_stop
+      x-auth: admin
+      x-handler: admin_agent_workspaces_stop
+      x-source: app/http/admin_agent_host_routes.py
+      x-permission: agent_host:manage
+      security:
+      - adminBearerAuth: []
+      parameters:
+      - name: workspace_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
       responses:
         '200':
           description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
@@ -4551,12 +5044,22 @@ paths:
           type: string
           format: uuid
         required: true
+      - name: audio_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: conversation_id
         in: body
         schema:
           x-type: unknown
         x-required: unknown
       - name: debug_account_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: file_urls
         in: body
         schema:
           x-type: unknown
@@ -4576,6 +5079,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: video_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       requestBody:
         content:
           application/json:
@@ -4589,6 +5097,12 @@ paths:
                 conversation_id:
                   x-type: unknown
                 image_urls:
+                  x-type: unknown
+                audio_urls:
+                  x-type: unknown
+                video_urls:
+                  x-type: unknown
+                file_urls:
                   x-type: unknown
                 reasoning_effort:
                   x-type: unknown
@@ -21329,11 +21843,21 @@ paths:
           description: account_id 的 header 等价写法
           x-inferred-type: true
         x-required: unknown
+      - name: audio_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: conversation_id
         in: body
         schema:
           type: string
           x-inferred-type: true
+        x-required: unknown
+      - name: file_urls
+        in: body
+        schema:
+          x-type: unknown
         x-required: unknown
       - name: image_urls
         in: body
@@ -21351,6 +21875,11 @@ paths:
           type: string
           x-inferred-type: true
         x-required: unknown
+      - name: video_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       requestBody:
         content:
           application/json:
@@ -21360,6 +21889,12 @@ paths:
                 query:
                   x-type: unknown
                 image_urls:
+                  x-type: unknown
+                audio_urls:
+                  x-type: unknown
+                video_urls:
+                  x-type: unknown
+                file_urls:
                   x-type: unknown
                 conversation_id:
                   type: string
@@ -23404,6 +23939,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: file_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: image_urls
         in: body
         schema:
@@ -23437,6 +23977,8 @@ paths:
                 audio_urls:
                   x-type: unknown
                 video_urls:
+                  x-type: unknown
+                file_urls:
                   x-type: unknown
                 reasoning_effort:
                   x-type: unknown
@@ -30524,7 +31066,17 @@ paths:
           description: account_id 的 header 等价写法
           x-inferred-type: true
         x-required: unknown
+      - name: audio_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: conversation_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: file_urls
         in: body
         schema:
           x-type: unknown
@@ -30544,6 +31096,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: video_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       requestBody:
         content:
           application/json:
@@ -30555,6 +31112,12 @@ paths:
                 conversation_id:
                   x-type: unknown
                 image_urls:
+                  x-type: unknown
+                audio_urls:
+                  x-type: unknown
+                video_urls:
+                  x-type: unknown
+                file_urls:
                   x-type: unknown
                 reasoning_effort:
                   x-type: unknown
@@ -40531,7 +41094,17 @@ paths:
           description: account_id 的 header 等价写法
           x-inferred-type: true
         x-required: unknown
+      - name: audio_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: conversation_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: file_urls
         in: body
         schema:
           x-type: unknown
@@ -40551,6 +41124,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: video_urls
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       requestBody:
         content:
           application/json:
@@ -40562,6 +41140,12 @@ paths:
                 conversation_id:
                   x-type: unknown
                 image_urls:
+                  x-type: unknown
+                audio_urls:
+                  x-type: unknown
+                video_urls:
+                  x-type: unknown
+                file_urls:
                   x-type: unknown
                 reasoning_effort:
                   x-type: unknown

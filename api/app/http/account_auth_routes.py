@@ -240,6 +240,80 @@ def register_routes(quart_app):
         )
         return _ok({"theme": saved})
 
+    # ------------------------------------------------------------------
+    # 声纹（语音唤醒）：只存特征向量，原始录音不出设备
+    # ------------------------------------------------------------------
+    @quart_app.get("/account/voiceprint")
+    async def async_get_voiceprint_status() -> Response:
+        """查询声纹录入状态（不含向量本身）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.account_voiceprint_service import AccountVoiceprintService
+
+        status = await _to_thread(
+            _get_service(AccountVoiceprintService).get_status, account
+        )
+        return _ok(status)
+
+    @quart_app.get("/account/voiceprint/vector")
+    async def async_get_voiceprint_vector() -> Response:
+        """下发声纹向量（base64 float32 字节），供桌面端缓存后本机比对。
+
+        这是生物特征明文：仅账号本人可读（JWT 鉴权），服务端不落明文、不写日志。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.account_voiceprint_service import AccountVoiceprintService
+
+        try:
+            payload = await _to_thread(
+                _get_service(AccountVoiceprintService).get_vector, account
+            )
+        except ValidateErrorException as exc:
+            return _validation_error_response(exc)
+        return _ok(payload)
+
+    @quart_app.put("/account/voiceprint")
+    async def async_save_voiceprint() -> Response:
+        """保存/覆盖声纹向量（由桌面端本机提取后上传，不接收原始录音）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        from internal.service.account_voiceprint_service import AccountVoiceprintService
+
+        try:
+            status = await _to_thread(
+                _get_service(AccountVoiceprintService).save_vector,
+                account,
+                embedding=str(payload.get("embedding") or ""),
+                dimension=payload.get("dimension") or 0,
+                model_name=str(payload.get("model_name") or ""),
+                sample_count=payload.get("sample_count") or 1,
+            )
+        except ValidateErrorException as exc:
+            return _validation_error_response(exc)
+        return _ok(status)
+
+    @quart_app.delete("/account/voiceprint")
+    async def async_delete_voiceprint() -> Response:
+        """删除声纹（幂等）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.account_voiceprint_service import AccountVoiceprintService
+
+        status = await _to_thread(
+            _get_service(AccountVoiceprintService).delete, account
+        )
+        return _ok(status)
+
     @quart_app.get("/account/ai-watermark")
     async def async_get_ai_watermark() -> Response:
         """查询「生成内容带 AI 水印」开关（默认关闭）。
