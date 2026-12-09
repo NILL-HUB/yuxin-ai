@@ -393,18 +393,43 @@ def call_host_worker(
     `os_terminal` 只返回裸错误 → 模型以为可以重试 → 连调 5 次，最终回答里把
     「客户端不在线」重复了 4 段。browser/computer 早就有 annotate，host_os 系列
     全部漏接，是典型的「同一语义多处各写一份」断链。
+
+    目录授权信号也在同一出口转译（`annotate_scope_*`）：worker 判定的裸文本
+    「目录越界」→ `needs_scope_grant`；cwd 被静默回退 → 显式提示。
+    判定本身仍由 worker 负责（它才知道该机器的 safe_root），API 只做信号转译。
     """
-    return annotate_desktop_unavailable(
-        _call_host_worker_raw(
-            payload,
-            purpose=purpose,
-            error_prefix=error_prefix,
-            static_url_env=static_url_env,
-            static_token_env=static_token_env,
-            unavailable_error=unavailable_error,
-            timeout=timeout,
-        )
+    from internal.service.host_scope_guard import (
+        annotate_cwd_fallback,
+        annotate_scope_violation,
     )
+
+    # 在包装层先注入一次：下面 annotate_scope_violation 需要用注入后的
+    # session_scopes 判断「已授权却仍被拒」（DB 与 worker 边界不一致）。
+    # raw 内部还会再注入一次（幂等，只是多一次只读查询），保持 stream 路径一致。
+    enriched = _inject_session_scopes(payload)
+    result = _call_host_worker_raw(
+        enriched,
+        purpose=purpose,
+        error_prefix=error_prefix,
+        static_url_env=static_url_env,
+        static_token_env=static_token_env,
+        unavailable_error=unavailable_error,
+        timeout=timeout,
+    )
+    result = annotate_desktop_unavailable(result)
+    # 目录越界 → needs_scope_grant（带可申请路径 + 申请指引）
+    result = annotate_scope_violation(
+        result,
+        requested_path=str(enriched.get("path") or ""),
+        session_scopes=enriched.get("session_scopes") or (),
+    )
+    # cwd 被静默回退到安全根 → 显式告知（命令已执行，不掩盖事实）。
+    # 键名是 `working_dir`（os_terminal 的 payload 约定），不是 `cwd`。
+    result = annotate_cwd_fallback(
+        result,
+        requested_cwd=str(enriched.get("working_dir") or enriched.get("cwd") or ""),
+    )
+    return result
 
 
 def _kill_remote_stream_task(payload: dict[str, Any], task_id: str) -> None:
@@ -439,10 +464,16 @@ def stream_host_worker(
     unavailable_error: str | None = None,
     timeout: int = 420,
 ) -> dict[str, Any]:
-    """流式调用 worker 的 NDJSON 端点（**唯一出口**：统一补硬停止语义）。"""
-    return annotate_desktop_unavailable(
+    """流式调用 worker 的 NDJSON 端点（**唯一出口**：统一补硬停止与目录授权信号）。"""
+    from internal.service.host_scope_guard import (
+        annotate_cwd_fallback,
+        annotate_scope_violation,
+    )
+
+    enriched = _inject_session_scopes(payload)
+    result = annotate_desktop_unavailable(
         _stream_host_worker_raw(
-            payload,
+            enriched,
             on_frame=on_frame,
             purpose=purpose,
             error_prefix=error_prefix,
@@ -452,6 +483,16 @@ def stream_host_worker(
             timeout=timeout,
         )
     )
+    result = annotate_scope_violation(
+        result,
+        requested_path=str(enriched.get("path") or ""),
+        session_scopes=enriched.get("session_scopes") or (),
+    )
+    result = annotate_cwd_fallback(
+        result,
+        requested_cwd=str(enriched.get("working_dir") or enriched.get("cwd") or ""),
+    )
+    return result
 
 
 def _stream_host_worker_raw(

@@ -53,7 +53,10 @@ class OsTerminalInput(BaseModel):
     )
     working_dir: str = Field(
         "",
-        description="工作目录（必须位于安全根目录内，越界会回退到安全根）；留空表示安全根目录",
+        description=(
+            "工作目录（须在安全根或本会话已授权目录内）；越界会被拒绝并返回 "
+            "needs_scope_grant，按提示用 os_workspace_scope 申请后重试。留空表示安全根目录"
+        ),
     )
     timeout_seconds: int = Field(
         60,
@@ -112,7 +115,11 @@ class OsTerminalTool(BaseTool):
         "（tasklist/ps/where/which）、批量处理文件等，都应当用本工具执行真实命令来完成，"
         "而不是靠逐个手工操作。默认 shell=gitbash（Unix 语法；需本机安装 Git for Windows）；"
         "Windows 原生命令（dir/type/findstr/tasklist/where/批处理）用 shell=cmd。"
-        "一次性执行、非交互，返回 stdout/stderr 与退出码；工作目录限于安全根目录内，"
+        "一次性执行、非交互，返回 stdout/stderr 与退出码；**安全根只约束工作目录"
+        "（working_dir）**——working_dir 越界会返回 needs_scope_grant，按提示用 "
+        "os_workspace_scope 申请后重试。注意：命令**内容里引用的路径不受安全根限制**"
+        "（shell 的固有特性，不要依赖它当边界）；需要严格受控的文件读写请用 "
+        "os_file_task / os_recycle_bin / os_snapshot（路径逐次校验）。"
         "超时默认 60 秒（上限 300），超长输出会截断。"
         "工具分工：执行命令用本工具；**改写文件内容**（编辑/新建/打补丁）优先用 "
         "os_file_task（有写前快照、可回滚）；**删除**只能走 os_recycle_bin。"
