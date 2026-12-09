@@ -88,8 +88,13 @@
         :streaming="streaming || chatLoading || routing"
         :show-clear-button="false"
         :image-urls="imageUrls"
+        :audio-urls="audioUrls"
+        :video-urls="videoUrls"
+        :document-names="documentNames"
         :show-image-previews="true"
         :upload-loading="uploadFileLoading"
+        :audio-upload-loading="audioUploadLoading"
+        :video-upload-loading="videoUploadLoading"
         :audio-to-text-loading="audioToTextLoading"
         :is-recording="isRecording"
         :voice-modes="['transcribe', 'interactive']"
@@ -101,11 +106,15 @@
         @upload="triggerFileInput"
         @file-change="onFileChange"
         @remove-image="removeImage"
+        @remove-audio="removeAudio"
+        @remove-video="removeVideo"
+        @remove-document="removeDocument"
         @start-record="startRecord"
         @stop-record="stopRecord"
         @voice-interactive="emit('liveVoice')"
       />
-      <input ref="fileInput" type="file" accept="image/*" class="wc-file" @change="onFileChange" />
+      <!-- 唯一附件入口：不设 accept（支持任意文件）；类型分流在上传 composable 内做 -->
+      <input ref="fileInput" type="file" multiple class="wc-file" @change="onFileChange" />
       <div class="wc-meta">
         <ExecutionLocationChip
           variant="chip"
@@ -148,10 +157,9 @@ import { ASSISTANT_APP } from '@/shared/config/brand'
 import { getDesktopDeviceId } from '@/shared/config'
 import { useAccountStore } from '@/shared/stores/account'
 import { useAudioToText } from '@/shared/hooks/use-audio'
-import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
+import { useChatAttachments } from '@/shared/hooks/use-chat-attachments'
 import { createAudioRecorder } from '@/shared/utils/audio-recorder'
 import type { AudioRecorderLike } from '@/shared/utils/audio-recorder'
-import { uploadImage } from '@/shared/services/upload-file'
 import { useWidgetChat } from '../use-widget-chat'
 import { homeRoute } from '@/shared/services/assistant-agent'
 import {
@@ -270,24 +278,75 @@ const resolveCredits = (item: { id?: string; credits?: number }) => {
   return -1
 }
 
+// 附件：`+` 一个入口收全部类型（与完整面板同一实现）
 const imageUrls = ref<string[]>([])
-const uploadFileLoading = ref(false)
+const audioUrls = ref<string[]>([])
+const videoUrls = ref<string[]>([])
+const documentKeys = ref<string[]>([])
+const documentNames = ref<string[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
-const { triggerFileInput, handleFileChange } = useChatImageUpload({
+const {
+  imageUploadLoading: uploadFileLoading,
+  audioUploadLoading: audioUploadLoading,
+  videoUploadLoading: videoUploadLoading,
+  handleFiles: uploadAttachmentFiles,
+} = useChatAttachments({
   imageUrls,
-  uploadFileLoading,
-  fileInput,
-  uploadImage,
-  onError: (message) => Message.error(message),
-  onSuccess: (message) => Message.success(message),
+  audioUrls,
+  videoUrls,
+  documentKeys,
+  documentNames,
+  preferLocalDocuments: true,
+  chunkedLargeDocuments: true,
+  onUploadFailed: (file, error) => {
+    Message.error(
+      `${t('chat.composer.uploadFailedNamed', { name: file.name })}：${String(
+        (error as { message?: string })?.message || '',
+      )}`,
+    )
+  },
 })
 
-const onFileChange = (event: Event) => {
-  void handleFileChange(event)
+const triggerFileInput = () => fileInput.value?.click()
+
+const onFileChange = async (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  if (!files.length) return
+  const { rejections } = await uploadAttachmentFiles(files)
+  for (const reason of rejections) {
+    if (reason.code === 'too_large') {
+      Message.warning(
+        t('chat.composer.fileTooLarge', { name: reason.name, limit: reason.limitMb }),
+      )
+    } else if (reason.code === 'too_many') {
+      const kindLabel = t(
+        `chat.composer.attachmentKind${reason.kind.charAt(0).toUpperCase()}${reason.kind.slice(1)}`,
+      )
+      Message.warning(
+        t('chat.composer.fileCountLimit', { kind: kindLabel, limit: reason.limit }),
+      )
+    } else {
+      Message.warning(
+        t('chat.composer.unsupportedType', { extension: reason.extension || '未知' }),
+      )
+    }
+  }
 }
 
 const removeImage = (index: number) => {
   imageUrls.value.splice(index, 1)
+}
+const removeAudio = (index: number) => {
+  audioUrls.value.splice(index, 1)
+}
+const removeVideo = (index: number) => {
+  videoUrls.value.splice(index, 1)
+}
+const removeDocument = (index: number) => {
+  documentKeys.value.splice(index, 1)
+  documentNames.value.splice(index, 1)
 }
 
 const {
@@ -338,9 +397,23 @@ const scrollToBottom = async () => {
 const submit = async () => {
   const text = query.value.trim()
   const images = [...imageUrls.value]
-  if ((!text && !images.length) || streaming.value || routing.value) return
+  const attachments = {
+    audio_urls: [...audioUrls.value],
+    video_urls: [...videoUrls.value],
+    file_urls: [...documentKeys.value],
+  }
+  const hasAttachments =
+    images.length > 0 ||
+    attachments.audio_urls.length > 0 ||
+    attachments.video_urls.length > 0 ||
+    attachments.file_urls.length > 0
+  if ((!text && !hasAttachments) || streaming.value || routing.value) return
   query.value = ''
   imageUrls.value = []
+  audioUrls.value = []
+  videoUrls.value = []
+  documentKeys.value = []
+  documentNames.value = []
   await scrollToBottom()
 
   // 指代路由只对「纯文本」生效（带图是新内容，直接按新会话发送）：
@@ -352,7 +425,7 @@ const submit = async () => {
       const data = resp.data
       if (data.decision === 'resume' && data.conversation_id) {
         await loadHistory(data.conversation_id)
-        await send(text, deviceForSend.value, images)
+        await send(text, deviceForSend.value, images, attachments)
         emit('sent', conversationId.value)
         return
       }
@@ -369,7 +442,7 @@ const submit = async () => {
   }
 
   try {
-    await send(text, deviceForSend.value, images)
+    await send(text, deviceForSend.value, images, attachments)
     emit('sent', conversationId.value)
   } catch {
     /* 错误已在 hook 内标记 */
@@ -427,6 +500,10 @@ const openConversation = async (id: string) => {
   candidates.value = []
   pendingText.value = ''
   imageUrls.value = []
+  audioUrls.value = []
+  videoUrls.value = []
+  documentKeys.value = []
+  documentNames.value = []
   await loadHistory(id)
   await scrollToBottom()
 }
@@ -435,6 +512,10 @@ const startNew = () => {
   reset()
   query.value = ''
   imageUrls.value = []
+  audioUrls.value = []
+  videoUrls.value = []
+  documentKeys.value = []
+  documentNames.value = []
   candidates.value = []
   pendingText.value = ''
 }

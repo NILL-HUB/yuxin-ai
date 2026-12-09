@@ -11,9 +11,7 @@ import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ScrollNavigator from '@/admin/components/ScrollNavigation/ScrollNavigator.vue'
 import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
-import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
-import { useChatAudioUpload } from '@/shared/hooks/use-chat-audio-upload'
-import { useChatVideoUpload } from '@/shared/hooks/use-chat-video-upload'
+import { useChatAttachments } from '@/shared/hooks/use-chat-attachments'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
@@ -34,7 +32,6 @@ import {
   useStopDebugChat,
 } from '@/admin/hooks/use-app'
 import { useAudioPlayer, useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
-import { uploadAudio, uploadImage, uploadVideo } from '@/shared/services/upload-file'
 import {
   confirmToolConfirmation,
   postToolConfirmationCancel,
@@ -120,25 +117,16 @@ const {
 })
 const image_urls = ref<string[]>([])
 const audio_urls = ref<string[]>([])
+const video_urls = ref<string[]>([])
+const documentKeys = ref<string[]>([])
+const documentNames = ref<string[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const setQueryTextareaRef = (element: HTMLTextAreaElement | null) => {
   queryTextareaRef.value = element
 }
-const audioFileInput = ref<HTMLInputElement | null>(null)
-const audioUploadFileLoading = ref(false)
-const video_urls = ref<string[]>([])
-const videoUploadFileLoading = ref(false)
-const setAudioInputRef = (element: HTMLInputElement | null) => {
-  audioFileInput.value = element
-}
-const videoFileInput = ref<HTMLInputElement | null>(null)
-const setVideoInputRef = (element: HTMLInputElement | null) => {
-  videoFileInput.value = element
-}
 const setFileInputRef = (element: HTMLInputElement | null) => {
   fileInput.value = element
 }
-const uploadFileLoading = ref(false)
 const isRecording = ref(false) // 是否正在录音
 const audioBlob = ref<Blob | null>(null) // 录音后音频的blob
 type RecorderLike = {
@@ -233,30 +221,56 @@ onMounted(async () => {
 const { suggested_questions, handleGenerateSuggestedQuestions } = useGenerateSuggestedQuestions()
 const { loading: audioToTextLoading, text, handleAudioToText } = useAudioToText()
 const { startAudioStream, stopAudioStream } = useAudioPlayer()
-const { triggerFileInput, handleFileChange } = useChatImageUpload({
+// 附件：`+` 一个入口收全部类型（与用户端主对话同一实现）
+const {
+  imageUploadLoading: uploadFileLoading,
+  audioUploadLoading: audioUploadFileLoading,
+  videoUploadLoading: videoUploadFileLoading,
+  handleFiles: uploadAttachmentFiles,
+} = useChatAttachments({
   imageUrls: image_urls,
-  uploadFileLoading,
-  fileInput,
-  uploadImage,
-  onError: (message) => Message.error(message),
-  onSuccess: (message) => Message.success(message),
-})
-const { triggerAudioInput, handleAudioFileChange } = useChatAudioUpload({
   audioUrls: audio_urls,
-  uploadFileLoading: audioUploadFileLoading,
-  fileInput: audioFileInput,
-  uploadAudio,
-  onError: (message) => Message.error(message),
-  onSuccess: (message) => Message.success(message),
-})
-const { triggerVideoInput, handleVideoFileChange } = useChatVideoUpload({
   videoUrls: video_urls,
-  uploadFileLoading: videoUploadFileLoading,
-  fileInput: videoFileInput,
-  uploadVideo,
-  onError: (message) => Message.error(message),
-  onSuccess: (message) => Message.success(message),
+  documentKeys,
+  documentNames,
+  preferLocalDocuments: true,
+  chunkedLargeDocuments: true,
+  onUploadFailed: (file, error) => {
+    Message.error(
+      `${t('chat.composer.uploadFailedNamed', { name: file.name })}：${String(
+        (error as { message?: string })?.message || '',
+      )}`,
+    )
+  },
 })
+
+const triggerFileInput = () => fileInput.value?.click()
+
+const handleAttachmentChange = async (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  if (!files.length) return
+  const { rejections } = await uploadAttachmentFiles(files)
+  for (const reason of rejections) {
+    if (reason.code === 'too_large') {
+      Message.warning(
+        t('chat.composer.fileTooLarge', { name: reason.name, limit: reason.limitMb }),
+      )
+    } else if (reason.code === 'too_many') {
+      const kindLabel = t(
+        `chat.composer.attachmentKind${reason.kind.charAt(0).toUpperCase()}${reason.kind.slice(1)}`,
+      )
+      Message.warning(
+        t('chat.composer.fileCountLimit', { kind: kindLabel, limit: reason.limit }),
+      )
+    } else {
+      Message.warning(
+        t('chat.composer.unsupportedType', { extension: reason.extension || '未知' }),
+      )
+    }
+  }
+}
 type ImageInputCapability = {
   enabled?: boolean
 }
@@ -645,8 +659,17 @@ const handleSubmit = async () => {
   isStreamingResponse.value = true
   const humanQuery = query.value
   const humanImageUrls = image_urls.value
+  const humanAttachments = {
+    audio_urls: [...audio_urls.value],
+    video_urls: [...video_urls.value],
+    file_urls: [...documentKeys.value],
+  }
   query.value = ''
   image_urls.value = []
+  audio_urls.value = []
+  video_urls.value = []
+  documentKeys.value = []
+  documentNames.value = []
 
   // 5.6 调用hooks发起请求（断网后按游标断点续传）
   let consumedFrames = 0
@@ -701,6 +724,7 @@ const handleSubmit = async () => {
       selectedConversationId.value,
       handleStreamEvent,
       debugAccountId.value,
+      humanAttachments,
     )
   } catch {
     if (activeRunId.value && !userStopped) {
@@ -1236,10 +1260,9 @@ onUnmounted(() => {
               :image-urls="image_urls"
               :audio-urls="audio_urls"
               :audio-upload-loading="audioUploadFileLoading"
-              :audio-input-ref-setter="setAudioInputRef"
               :video-urls="video_urls"
               :video-upload-loading="videoUploadFileLoading"
-              :video-input-ref-setter="setVideoInputRef"
+              :document-names="documentNames"
               :show-image-previews="true"
               :show-upload-button="true"
               :clear-disabled="deleteDebugConversationLoading || messages.length === 0"
@@ -1261,7 +1284,7 @@ onUnmounted(() => {
               @remove-queued="chatQueue.remove"
               @resume-queue="chatQueue.resume"
               @upload="triggerFileInput"
-              @file-change="(event) => handleFileChange(event)"
+              @file-change="handleAttachmentChange"
               @input="() => adjustQueryTextareaHeight()"
               @keydown="(event) => handleQueryKeydown(event)"
               @remove-image="
@@ -1269,18 +1292,20 @@ onUnmounted(() => {
                   image_urls.splice(index, 1)
                 }
               "
+              @remove-audio="
+                (index) => {
+                  audio_urls.splice(index, 1)
+                }
+              "
               @remove-video="
                 (index) => {
                   video_urls.splice(index, 1)
                 }
               "
-              @upload-audio="triggerAudioInput"
-              @audio-file-change="(event) => handleAudioFileChange(event)"
-              @upload-video="triggerVideoInput"
-              @video-file-change="(event) => handleVideoFileChange(event)"
-              @remove-audio="
+              @remove-document="
                 (index) => {
-                  audio_urls.splice(index, 1)
+                  documentKeys.splice(index, 1)
+                  documentNames.splice(index, 1)
                 }
               "
               @start-record="handleStartRecord"

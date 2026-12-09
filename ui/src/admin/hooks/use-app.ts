@@ -456,6 +456,7 @@ export const useDebugChat = (options?: { admin?: boolean }) => {
     conversation_id: string = '',
     onData: (event_response: Record<string, unknown>) => void,
     debugAccountId: string = '',
+    attachments: { audio_urls?: string[]; video_urls?: string[]; file_urls?: string[] } = {},
   ) => {
     try {
       loading.value = true
@@ -467,6 +468,7 @@ export const useDebugChat = (options?: { admin?: boolean }) => {
         onData,
         admin,
         debugAccountId,
+        attachments,
       )
     } finally {
       loading.value = false

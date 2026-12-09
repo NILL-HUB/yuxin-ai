@@ -8,6 +8,7 @@ export default  {
       bindings: '账号绑定',
       devices: '登录设备',
       myDevices: '我的设备',
+      desktop: '桌面客户端',
       language: '语言设置',
     },
     privacy: {

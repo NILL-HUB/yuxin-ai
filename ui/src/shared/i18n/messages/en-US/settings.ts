@@ -8,6 +8,7 @@ export default  {
       bindings: 'Linked Accounts',
       devices: 'Devices',
       myDevices: 'My Devices',
+      desktop: 'Desktop client',
       language: 'Language',
     },
     privacy: {

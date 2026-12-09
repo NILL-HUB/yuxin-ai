@@ -85,8 +85,12 @@ export const debugChat = (
   onData: (event_response: Record<string, unknown>) => void,
   admin = false,
   debug_account_id = '',
+  attachments: { audio_urls?: string[]; video_urls?: string[]; file_urls?: string[] } = {},
 ) => {
   const prefix = admin ? '/admin' : ''
+  const audioUrls = attachments.audio_urls || []
+  const videoUrls = attachments.video_urls || []
+  const fileUrls = attachments.file_urls || []
   return ssePost(
     `${prefix}/apps/${app_id}/conversations`,
     {
@@ -94,6 +98,11 @@ export const debugChat = (
         query,
         image_urls,
         conversation_id,
+        // 四类附件全量下发（2026-12-10）：后端 req + prepare_attachment_context
+        // 早已支持，服务层此前只发图片，音频/文档上传后静默丢失。
+        ...(audioUrls.length > 0 ? { audio_urls: audioUrls } : {}),
+        ...(videoUrls.length > 0 ? { video_urls: videoUrls } : {}),
+        ...(fileUrls.length > 0 ? { file_urls: fileUrls } : {}),
         // 仅管理员调试平台级 App 时需要；为空时不下发该字段，保持既有行为
         ...(admin && debug_account_id ? { debug_account_id } : {}),
       },

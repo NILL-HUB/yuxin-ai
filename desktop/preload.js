@@ -19,9 +19,26 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
   computerControl: (payload) => ipcRenderer.invoke('computer:control', payload),
   wakeStatus: () => ipcRenderer.invoke('wake:status'),
   cuaStatus: () => ipcRenderer.invoke('cua:status'),
-  wakeEnable: () => ipcRenderer.invoke('wake:enable'),
+  /** 开启唤醒词（可带自定义唤醒词；默认「小钰小钰」）。返回最新状态。 */
+  wakeEnable: (keyword) => ipcRenderer.invoke('wake:enable', { keyword }),
   wakeDisable: () => ipcRenderer.invoke('wake:disable'),
+  /** 只改唤醒词（不改变开关状态）；运行中会重启监听。 */
+  wakeConfigure: (keyword) => ipcRenderer.invoke('wake:configure', { keyword }),
+  /** 探测唤醒就绪（引擎/模型/依赖缺失原因），供设置页显示「未就绪」原因。 */
+  wakeProbe: () => ipcRenderer.invoke('wake:probe'),
+  /** 唤醒事件：渲染层据此启动实时语音（组件与完整面板都会收到）。 */
+  onWake: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('desktop:wake', listener)
+    return () => ipcRenderer.removeListener('desktop:wake', listener)
+  },
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
+  /**
+   * 取用户选中文件的真实本地路径（桌面端附件就地解析用；浏览器端无此方法）。
+   * 调用方需判空：为空表示走普通上传链路。
+   */
+  getPathForFile: (file) => ipcRenderer.invoke('desktop:get-path-for-file', file),
   onDesktopConfigChanged: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, config) => callback(config)

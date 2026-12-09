@@ -501,6 +501,7 @@ const chatView = ref<InstanceType<typeof WidgetChatView> | null>(null)
 let offReplay: (() => void) | null = null
 let offMode: (() => void) | null = null
 let offNavigate: (() => void) | null = null
+let offWake: (() => void) | null = null
 
 const tabs: Array<{ key: TabKey; labelKey: string }> = [
   { key: 'chat', labelKey: 'widget.tabs.chat' },
@@ -1070,6 +1071,18 @@ onMounted(() => {
     // 主窗口才会消费导航；组件窗口仅保持数据新鲜
     void refreshPending()
   }) || null
+  // 「小钰小钰」唤醒 → 展开面板 + 切到对话 + 启动实时语音（与手机语音助手一致）。
+  // 未登录时不启动语音，只展开到对话页引导登录。
+  offWake = bridge?.onWake?.(() => {
+    if (!loggedIn.value) {
+      toggleExpanded(true)
+      activeTab.value = 'chat'
+      return
+    }
+    toggleExpanded(true)
+    activeTab.value = 'chat'
+    startLiveVoice()
+  }) || null
 
   // 恢复上次打开的会话（2026-12-03）：应用重启 / 渲染进程重载后，
   // 组件不该回到空白对话——用户上次正在看的会话直接接上，进度也会随之
@@ -1117,6 +1130,7 @@ onUnmounted(() => {
   offReplay?.()
   offMode?.()
   offNavigate?.()
+  offWake?.()
 })
 </script>
 

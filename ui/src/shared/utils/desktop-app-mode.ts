@@ -41,6 +41,8 @@ export interface DesktopAppModeBridge {
   onAppModeChanged?: (callback: (payload: DesktopAppModeState) => void) => () => void
   onReplayTutorial?: (callback: () => void) => () => void
   onNavigate?: (callback: (payload: DesktopNavigateTarget) => void) => () => void
+  /** 语音唤醒事件（「小钰小钰」）：payload 带命中的关键词与引擎 */
+  onWake?: (callback: (payload: { keyword?: string; engine?: string }) => void) => () => void
 }
 
 export const getDesktopAppModeBridge = (): DesktopAppModeBridge | null => {

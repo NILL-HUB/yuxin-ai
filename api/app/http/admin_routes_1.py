@@ -703,6 +703,11 @@ def register_routes(quart_app):
                     **({"debug_account_id": debug_account_id} if debug_account_id else {}),
                 },
                 image_urls=list(payload.get("image_urls") or []),
+                # 附件全量透传（2026-12-10 修断链）：dispatch 与后续
+                # prepare_attachment_context 支持四类附件，路由此前只传图片。
+                audio_urls=list(payload.get("audio_urls") or []),
+                video_urls=list(payload.get("video_urls") or []),
+                file_urls=list(payload.get("file_urls") or []),
                 reasoning_effort=str(payload.get("reasoning_effort") or ""),
                 dispatch_source="admin_debug",
             )

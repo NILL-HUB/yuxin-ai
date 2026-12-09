@@ -7,7 +7,6 @@ import ChatComposer from '@/shared/components/ChatComposer.vue'
 import ChatSubmitChoiceModal from '@/shared/components/ChatSubmitChoiceModal.vue'
 import ChatClarifyCard from '@/shared/components/chat/ChatClarifyCard.vue'
 import ExecutionLocationChip from '@/shared/components/ExecutionLocationChip.vue'
-import DesktopDevicePanel from '@/user/components/DesktopDevicePanel.vue'
 import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import MemoryConfirmationCard from '@/shared/components/MemoryConfirmationCard.vue'
 import type { ClarifyOption, MemoryClarifyPrompt } from '@/shared/models/memory-clarify'
@@ -21,9 +20,7 @@ import ChatTurnNavigator from '@/shared/components/chat/ChatTurnNavigator.vue'
 import { QueueEvent, getDesktopDeviceId } from '@/shared/config'
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useGetHomeIntent } from '@/user/hooks/use-home'
-import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
-import { useChatAudioUpload } from '@/shared/hooks/use-chat-audio-upload'
-import { useChatVideoUpload } from '@/shared/hooks/use-chat-video-upload'
+import { useChatAttachments } from '@/shared/hooks/use-chat-attachments'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { getActivePinia } from 'pinia'
 import { useWorkbenchComposeStore } from '@/user/stores/workbench-compose'
@@ -59,7 +56,6 @@ import {
   resumeAssistantAgentChat,
 } from '@/shared/services/assistant-agent'
 import { probeConversationActiveRun } from '@/shared/utils/active-run'
-import { uploadAudio, uploadImage, uploadVideo } from '@/shared/services/upload-file'
 import {
   confirmToolConfirmation,
   postToolConfirmationCancel,
@@ -133,6 +129,11 @@ const bottomAnchorRef = ref<HTMLElement | null>(null)
 const image_urls = ref<string[]>([])
 const audio_urls = ref<string[]>([])
 const video_urls = ref<string[]>([])
+// 文档附件的 upload_file key（`/upload-files/file` 返回 key 而非 URL）。
+// 与 audio/video 分开存：提交时走 file_urls 字段，服务端据此解析成文本注入本轮上下文。
+const document_keys = ref<string[]>([])
+// 文档显示名（与 document_keys 同序，供待发列表展示；服务端会用 upload_file.name 复核）
+const document_names = ref<string[]>([])
 const HOME_QUERY_DRAFT_STORAGE_KEY = 'draft:home:query'
 const HOME_INTRO_AUDIO_PLAYED_KEY = 'home:intro:audio:played' // localStorage key for tracking audio play status
 const INPUT_BREATHE_TIMEOUT_MS = 1200
@@ -168,41 +169,64 @@ const setQueryTextareaRef = (element: HTMLTextAreaElement | null) => {
 const setFileInputRef = (element: HTMLInputElement | null) => {
   fileInput.value = element
 }
-const audioFileInput = ref<HTMLInputElement | null>(null)
-const setAudioInputRef = (element: HTMLInputElement | null) => {
-  audioFileInput.value = element
-}
-const videoFileInput = ref<HTMLInputElement | null>(null)
-const setVideoInputRef = (element: HTMLInputElement | null) => {
-  videoFileInput.value = element
-}
-const uploadFileLoading = ref(false)
-const { triggerFileInput: triggerChatFileInput, handleFileChange } = useChatImageUpload({
+/**
+ * 统一附件入口：`+` 号选中的任意文件按类型分流到各自通道。
+ *
+ * 上传执行已收敛到 `useChatAttachments`（单一实现，桌面组件/应用内对话共用），
+ * 这里只负责把结构化拒绝原因渲染成可读文案。
+ */
+const {
+  imageUploadLoading: uploadFileLoading,
+  audioUploadLoading: audioUploadFileLoading,
+  videoUploadLoading: videoUploadFileLoading,
+  handleFiles: uploadAttachmentFiles,
+} = useChatAttachments({
   imageUrls: image_urls,
-  uploadFileLoading,
-  fileInput,
-  uploadImage,
-  onError: (message) => Message.error(message),
-  onSuccess: (message) => Message.success(message),
-})
-const audioUploadFileLoading = ref(false)
-const { triggerAudioInput, handleAudioFileChange } = useChatAudioUpload({
   audioUrls: audio_urls,
-  uploadFileLoading: audioUploadFileLoading,
-  fileInput: audioFileInput,
-  uploadAudio,
-  onError: (message) => Message.error(message),
-  onSuccess: (message) => Message.success(message),
-})
-const videoUploadFileLoading = ref(false)
-const { triggerVideoInput, handleVideoFileChange } = useChatVideoUpload({
   videoUrls: video_urls,
-  uploadFileLoading: videoUploadFileLoading,
-  fileInput: videoFileInput,
-  uploadVideo,
-  onError: (message) => Message.error(message),
-  onSuccess: (message) => Message.success(message),
+  documentKeys: document_keys,
+  documentNames: document_names,
+  preferLocalDocuments: true,
+  chunkedLargeDocuments: true,
+  onUploadFailed: (file, error) => {
+    Message.error(
+      t('chat.composer.uploadFailedNamed', { name: file.name }) +
+        '：' +
+        getErrorMessage(error, ''),
+    )
+  },
 })
+
+const handleAttachmentFileChange = async (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  if (!files.length) return
+  const { rejections } = await uploadAttachmentFiles(files)
+  for (const reason of rejections) {
+    if (reason.code === 'too_large') {
+      Message.warning(
+        t('chat.composer.fileTooLarge', { name: reason.name, limit: reason.limitMb }),
+      )
+      continue
+    }
+    if (reason.code === 'too_many') {
+      const kindLabel = t(
+        `chat.composer.attachmentKind${reason.kind.charAt(0).toUpperCase()}${reason.kind.slice(1)}`,
+      )
+      Message.warning(
+        t('chat.composer.fileCountLimit', { kind: kindLabel, limit: reason.limit }),
+      )
+      continue
+    }
+    Message.warning(
+      t('chat.composer.unsupportedType', {
+        extension: reason.extension || '未知',
+      }),
+    )
+  }
+}
+
 const isRecording = ref(false) // 是否正在录音
 const audioBlob = ref<Blob | null>(null) // 录音后音频的blob
 type RecorderLike = {
@@ -439,6 +463,7 @@ const {
   activeQueueQuery: chatQueueActiveQuery,
 } = chatQueue
 let offRealtimeSignal: (() => void) | null = null
+let offWake: (() => void) | null = null
 const {
   loading: getAssistantAgentMessagesWithPageLoading,
   messages,
@@ -1742,6 +1767,13 @@ const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolea
   const humanQuery =
     query.value || (options?.resumeRunId ? t('home.execution.resumeAction') : '')
   const humanImageUrls = image_urls.value
+  // 附件必须**在清空之前**快照：下面几行会把 ref 置空，
+  // 若在调用处再读 audio_urls.value 就永远是空数组（真机验证抓到过）。
+  const humanAttachments = {
+    audio_urls: [...audio_urls.value],
+    video_urls: [...video_urls.value],
+    file_urls: [...document_keys.value],
+  }
   if (humanQuery.trim()) {
     lastUserMessage.value = { query: humanQuery, image_urls: [...humanImageUrls] }
   }
@@ -1749,6 +1781,8 @@ const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolea
   image_urls.value = []
   audio_urls.value = []
   video_urls.value = []
+  document_keys.value = []
+  document_names.value = []
 
   // 本轮 SSE 中止器：与 stop 按钮共享（见 activeStreamAbortController 声明）。
   const abortController = new AbortController()
@@ -1848,6 +1882,9 @@ const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolea
         abortController.signal,
         executionDeviceIdOverride.value,
         startsNewConversation,
+        // 音频/视频/文档附件必须随请求下发（2026-12-04 修断链：
+        // 此前只发 image_urls，上传成功的音视频从未到过后端）
+        humanAttachments,
       )
     }
   } catch (error) {
@@ -1865,6 +1902,9 @@ const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolea
       })
       if (resumed.reason === 'exhausted' || resumed.reason === 'gone') {
         Message.warning(t('home.execution.streamInterrupted'))
+        // 续传耗尽 = 连接层没恢复：上报探针，恢复后会自动重接管本轮的 run
+        const { reportConnectionFailure } = await import('@/shared/services/connection-watchdog')
+        reportConnectionFailure('chat-stream')
       }
     } else if (!abortController.signal.aborted) {
       throw error
@@ -2282,7 +2322,8 @@ const handleSubmitQuestion = async (question: string) => {
 // 8.定义文件上传触发器
 const handleTriggerFileInput = () => {
   if (!ensureLogin()) return
-  triggerChatFileInput()
+  // 菜单单一入口：打开系统文件框，类型分流交给 handleAttachmentFileChange
+  fileInput.value?.click()
 }
 
 // 10.开始录音处理器
@@ -2482,6 +2523,20 @@ onMounted(async () => {
   offRealtimeSignal = subscribeRealtimeSignal(({ signal }) => {
     if (signal === 'chat_queue' || signal === 'running_tasks') chatQueue.wakePolling()
   })
+  // 「小钰小钰」唤醒：完整面板直接启动实时语音（与组件模式同一行为）。
+  // 未登录时只聚焦输入框，避免用未鉴权的语音请求打服务端。
+  const desktopBridge = (
+    window as unknown as {
+      yujianwoDesktop?: { onWake?: (cb: () => void) => () => void }
+    }
+  ).yujianwoDesktop
+  offWake = desktopBridge?.onWake?.(() => {
+    if (!isAuthenticated.value) {
+      queryTextareaRef.value?.focus()
+      return
+    }
+    voiceMode.value = true
+  }) || null
 
   if (isAuthenticated.value) {
     void loadMemoryPrivacyStatus()
@@ -2555,6 +2610,8 @@ onUnmounted(() => {
   typingBreathing.value = false
   offRealtimeSignal?.()
   offRealtimeSignal = null
+  offWake?.()
+  offWake = null
   chatQueue.stopPolling()
   introductionAbortController.value?.abort()
   introductionAbortController.value = null
@@ -2837,7 +2894,6 @@ onUnmounted(() => {
             v-if="selectedConversationId"
             :conversation-id="selectedConversationId"
           />
-          <DesktopDevicePanel />
           <RunFailureBanner
             v-if="runFailureHint"
             :hint="runFailureHint"
@@ -2855,10 +2911,9 @@ onUnmounted(() => {
               :image-urls="image_urls"
               :audio-urls="audio_urls"
               :audio-upload-loading="audioUploadFileLoading"
-              :audio-input-ref-setter="setAudioInputRef"
               :video-urls="video_urls"
+              :document-names="document_names"
               :video-upload-loading="videoUploadFileLoading"
-              :video-input-ref-setter="setVideoInputRef"
               :show-image-previews="true"
               :show-upload-button="true"
               :show-voice-button="!voiceMode"
@@ -2885,7 +2940,7 @@ onUnmounted(() => {
               @resume-queue="chatQueue.resume"
               @clear="handleClearConversation"
               @upload="handleTriggerFileInput"
-              @file-change="(event) => handleFileChange(event)"
+              @file-change="handleAttachmentFileChange"
               @input="() => handleQueryInput()"
               @keydown="(event) => handleQueryKeydown(event)"
               @remove-image="
@@ -2893,18 +2948,20 @@ onUnmounted(() => {
                   image_urls.splice(index, 1)
                 }
               "
-              @upload-audio="triggerAudioInput"
-              @audio-file-change="(event) => handleAudioFileChange(event)"
               @remove-audio="
                 (index) => {
                   audio_urls.splice(index, 1)
                 }
               "
-              @upload-video="triggerVideoInput"
-              @video-file-change="(event) => handleVideoFileChange(event)"
               @remove-video="
                 (index) => {
                   video_urls.splice(index, 1)
+                }
+              "
+              @remove-document="
+                (index) => {
+                  document_keys.splice(index, 1)
+                  document_names.splice(index, 1)
                 }
               "
               @start-record="handleStartRecord"

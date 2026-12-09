@@ -34,17 +34,11 @@ const props = defineProps({
   /** 音频附件 URL（最多 3 段，仅展示文件名；转写在记忆写入时做） */
   audioUrls: { type: Array as PropType<string[]>, default: () => [] },
   audioUploadLoading: { type: Boolean, default: false },
-  audioInputRefSetter: {
-    type: Function as PropType<(element: HTMLInputElement | null) => void>,
-    default: undefined,
-  },
   /** 视频附件 URL（最多 2 段，转写/抽帧在记忆写入时做） */
   videoUrls: { type: Array as PropType<string[]>, default: () => [] },
   videoUploadLoading: { type: Boolean, default: false },
-  videoInputRefSetter: {
-    type: Function as PropType<(element: HTMLInputElement | null) => void>,
-    default: undefined,
-  },
+  /** 文档附件显示名（与宿主的 document keys 同序；仅展示，不预览内容） */
+  documentNames: { type: Array as PropType<string[]>, default: () => [] },
   showImagePreviews: { type: Boolean, default: false },
   showClearButton: { type: Boolean, default: true },
   showUploadButton: { type: Boolean, default: true },
@@ -99,12 +93,9 @@ const emit = defineEmits([
   'clear',
   'upload',
   'remove-image',
-  'upload-audio',
   'remove-audio',
-  'audio-file-change',
-  'upload-video',
   'remove-video',
-  'video-file-change',
+  'remove-document',
   'start-record',
   'stop-record',
   'voice-interactive',
@@ -134,25 +125,6 @@ watch(
 
 const onFileInputChange = (event: Event) => emit('file-change', event)
 
-// 音频附件：与图片分开的 <input accept="audio/*">，宿主通过 setter 拿 ref 触发
-const audioInputRef = ref<HTMLInputElement | null>(null)
-watch(
-  audioInputRef,
-  (element) => props.audioInputRefSetter?.(element),
-  { immediate: true },
-)
-const onAudioInputChange = (event: Event) => emit('audio-file-change', event)
-const handleUploadAudio = () => emit('upload-audio')
-
-// 视频附件：独立 input accept="video/*"
-const videoInputRef = ref<HTMLInputElement | null>(null)
-watch(
-  videoInputRef,
-  (element) => props.videoInputRefSetter?.(element),
-  { immediate: true },
-)
-const onVideoInputChange = (event: Event) => emit('video-file-change', event)
-const handleUploadVideo = () => emit('upload-video')
 const audioFileName = (url: string) => {
   const clean = String(url || '').split('?')[0]
   const parts = clean.split('/')
@@ -166,7 +138,7 @@ const audioFileName = (url: string) => {
 const localTextareaRef = ref<HTMLTextAreaElement | null>(null)
 
 const isCompact = computed(() => props.size === 'compact')
-const canUploadImages = computed(() => props.showUploadButton && !props.uploadDisabled)
+const canUploadAttachments = computed(() => props.showUploadButton && !props.uploadDisabled)
 const resolvedPlaceholder = computed(() => props.placeholder || t('chat.composer.placeholder'))
 const resolvedUploadDisabledTitle = computed(
   () => props.uploadDisabledTitle || t('chat.composer.uploadDisabled'),
@@ -193,7 +165,7 @@ const shellClass = computed(() => [
   {
     'chat-composer__shell--compact': isCompact.value,
     'chat-composer__shell--focused': isFocused.value,
-    'chat-composer__shell--drag-over': isDragOver.value && canUploadImages.value,
+    'chat-composer__shell--drag-over': isDragOver.value && canUploadAttachments.value,
     'chat-composer__shell--breathing': props.isInputBreathing,
   },
 ])
@@ -209,43 +181,41 @@ const focusTextarea = () => {
   localTextareaRef.value?.focus()
 }
 
-const buildSyntheticFileChangeEvent = (file: File) => {
+const buildSyntheticFileChangeEvent = (file: File, files?: File[]) => {
   return {
     target: {
-      files: [file],
+      files: files && files.length > 0 ? files : [file],
       value: '',
     },
   } as unknown as Event
 }
 
 const handleUpload = () => {
-  if (!canUploadImages.value || props.uploadLoading) return
+  if (!canUploadAttachments.value || props.uploadLoading) return
   emit('upload')
 }
 
 const handleDragOver = (event: DragEvent) => {
-  if (!canUploadImages.value || props.uploadLoading) return
+  if (!canUploadAttachments.value || props.uploadLoading) return
   const files = Array.from(event.dataTransfer?.files || [])
   if (files.length === 0) return
-  if (!files.some((file) => file.type.startsWith('image/'))) return
+  // 不再只认图片：文档/音视频同样支持拖入（类型分流在宿主做）
   isDragOver.value = true
 }
 
 const handleDragLeave = () => {
-  if (!canUploadImages.value || props.uploadLoading) return
+  if (!canUploadAttachments.value || props.uploadLoading) return
   isDragOver.value = false
 }
 
 const handleDrop = (event: DragEvent) => {
   isDragOver.value = false
-  if (!canUploadImages.value || props.uploadLoading) return
+  if (!canUploadAttachments.value || props.uploadLoading) return
 
-  const file = Array.from(event.dataTransfer?.files || []).find((item) =>
-    item.type.startsWith('image/'),
-  )
-  if (!file) return
-
-  emit('file-change', buildSyntheticFileChangeEvent(file))
+  // 拖入的文件全部交给宿主分流（此前只取第一张图片，其他类型被静默丢弃）
+  const files = Array.from(event.dataTransfer?.files || [])
+  if (files.length === 0) return
+  emit('file-change', buildSyntheticFileChangeEvent(files[0], files))
 }
 
 // ---------- 草稿本地持久化（2026-12-01 用户反馈）----------
@@ -433,6 +403,28 @@ const handleBlur = (event: FocusEvent) => {
         </div>
       </div>
 
+      <!-- 文档附件：展示文件名（不预览内容，避免为首屏引入文档渲染库） -->
+      <div v-if="documentNames.length > 0" class="chat-composer__attachments">
+        <div
+          v-for="(name, index) in documentNames"
+          :key="`${name}-${index}`"
+          class="chat-composer__attachment chat-composer__attachment--audio"
+          data-test="chat-composer-document"
+        >
+          <span class="chat-composer__audio-name" :title="name">{{ name }}</span>
+          <button
+            type="button"
+            class="chat-composer__attachment-remove"
+            :title="t('chat.composer.removeDocument')"
+            @click.stop="$emit('remove-document', index)"
+          >
+            <svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
       <!-- 文本域 -->
       <textarea
         :ref="assignTextareaRef"
@@ -453,7 +445,7 @@ const handleBlur = (event: FocusEvent) => {
             v-if="showUploadButton"
             type="button"
             :disabled="uploadLoading || uploadDisabled"
-            :title="uploadDisabled ? resolvedUploadDisabledTitle : t('chat.composer.uploadImage')"
+            :title="uploadDisabled ? resolvedUploadDisabledTitle : t('chat.composer.uploadAttachment')"
             :aria-label="t('chat.composer.uploadImage')"
             class="chat-composer__icon-btn"
             @click.stop="handleUpload"
@@ -466,58 +458,6 @@ const handleBlur = (event: FocusEvent) => {
               viewBox="0 0 24 24"
             >
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
-            </svg>
-            <svg v-else :class="[iconSizeClass, 'animate-spin']" viewBox="0 0 24 24" fill="none">
-              <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
-              <path class="opacity-90" d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-            </svg>
-          </button>
-
-          <!-- 音频附件入口：上传后会随消息提交 audio_urls，记忆写入时 ASR 转写 -->
-          <button
-            v-if="showUploadButton"
-            type="button"
-            :disabled="audioUploadLoading || uploadDisabled"
-            :title="uploadDisabled ? resolvedUploadDisabledTitle : t('chat.composer.uploadAudio')"
-            :aria-label="t('chat.composer.uploadAudio')"
-            class="chat-composer__icon-btn"
-            data-test="chat-composer-upload-audio"
-            @click.stop="handleUploadAudio"
-          >
-            <svg
-              v-if="!audioUploadLoading"
-              :class="iconSizeClass"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18.5a3.5 3.5 0 0 0 3.5-3.5V6a3.5 3.5 0 1 0-7 0v9a3.5 3.5 0 0 0 3.5 3.5Zm7-3.5a7 7 0 0 1-14 0M12 18.5V22" />
-            </svg>
-            <svg v-else :class="[iconSizeClass, 'animate-spin']" viewBox="0 0 24 24" fill="none">
-              <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
-              <path class="opacity-90" d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-            </svg>
-          </button>
-
-          <!-- 视频附件入口：上传后随消息提交 video_urls，记忆写入时抽帧/抽音轨 -->
-          <button
-            v-if="showUploadButton"
-            type="button"
-            :disabled="videoUploadLoading || uploadDisabled"
-            :title="uploadDisabled ? resolvedUploadDisabledTitle : t('chat.composer.uploadVideo')"
-            :aria-label="t('chat.composer.uploadVideo')"
-            class="chat-composer__icon-btn"
-            data-test="chat-composer-upload-video"
-            @click.stop="handleUploadVideo"
-          >
-            <svg
-              v-if="!videoUploadLoading"
-              :class="iconSizeClass"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10.5 21 6v12l-6-4.5M3 7.5A1.5 1.5 0 0 1 4.5 6h8.25A1.5 1.5 0 0 1 14.25 7.5v9a1.5 1.5 0 0 1-1.5 1.5H4.5A1.5 1.5 0 0 1 3 16.5v-9Z" />
             </svg>
             <svg v-else :class="[iconSizeClass, 'animate-spin']" viewBox="0 0 24 24" fill="none">
               <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
@@ -673,33 +613,16 @@ const handleBlur = (event: FocusEvent) => {
       </div>
     </div>
 
-    <!-- 上传图片入口（隐藏）：由宿主 triggerFileInput() 触发 click -->
+    <!-- 附件入口（隐藏，唯一）：由宿主 triggerFileInput() 触发 click。
+         刻意不设 accept —— 用户要什么就传什么；类型分流由宿主按扩展名做
+         （图片/音频/视频/文档各走自己的上传通道），这里不做前置过滤。 -->
     <input
       ref="fileInputRef"
       type="file"
-      accept="image/*"
+      multiple
       class="chat-composer__file"
+      data-test="chat-composer-file-input"
       @change="onFileInputChange"
-    />
-
-    <!-- 上传视频入口（隐藏）：由宿主 triggerVideoInput() 触发 click -->
-    <input
-      ref="videoInputRef"
-      type="file"
-      accept="video/*"
-      class="chat-composer__file"
-      data-test="chat-composer-video-input"
-      @change="onVideoInputChange"
-    />
-
-    <!-- 上传音频入口（隐藏）：由宿主 triggerAudioInput() 触发 click -->
-    <input
-      ref="audioInputRef"
-      type="file"
-      accept="audio/*"
-      class="chat-composer__file"
-      data-test="chat-composer-audio-input"
-      @change="onAudioInputChange"
     />
   </div>
 </template>

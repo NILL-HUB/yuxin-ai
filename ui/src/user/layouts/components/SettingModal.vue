@@ -51,6 +51,11 @@ import {
   setupPrivacyPin,
 } from '@/shared/services/privacy'
 import type { PrivacyStatus } from '@/shared/models/privacy'
+import DesktopClientPanel from '@/user/components/DesktopClientPanel.vue'
+import { getDesktopAppModeBridge } from '@/shared/utils/desktop-app-mode'
+
+/** 桌面客户端专属设置（开机自启/唤醒词/更新/诊断）：Web 端不显示该页签 */
+const isDesktopClient = Boolean(getDesktopAppModeBridge())
 
 type SettingsTabKey =
   | 'profile'
@@ -58,6 +63,7 @@ type SettingsTabKey =
   | 'bindings'
   | 'devices'
   | 'myDevices'
+  | 'desktop'
   | 'language'
   | 'appearance'
   | 'privacy'
@@ -318,6 +324,7 @@ const normalizeTab = (tab?: string): SettingsTabKey => {
     tab === 'bindings' ||
     tab === 'devices' ||
     tab === 'myDevices' ||
+    tab === 'desktop' ||
     tab === 'language' ||
     tab === 'appearance' ||
     tab === 'privacy'
@@ -1001,6 +1008,19 @@ onBeforeUnmount(() => {
             @click="selectedTab = 'myDevices'"
           >
             {{ $t('settings.tabs.myDevices') }}
+          </button>
+          <button
+            v-if="isDesktopClient"
+            type="button"
+            :class="[
+              'text-left rounded-lg px-4 h-10 transition-colors whitespace-nowrap shrink-0',
+              selectedTab === 'desktop'
+                ? 'bg-brand-soft text-brand-text'
+                : 'text-text-2 hover:bg-surface-2',
+            ]"
+            @click="selectedTab = 'desktop'"
+          >
+            {{ $t('settings.tabs.desktop') }}
           </button>
           <button
             type="button"
@@ -1715,6 +1735,10 @@ onBeforeUnmount(() => {
           <div class="mt-4">
             <WebPushToggle />
           </div>
+        </template>
+
+        <template v-else-if="selectedTab === 'desktop'">
+          <DesktopClientPanel />
         </template>
 
         <template v-else>

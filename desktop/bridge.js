@@ -108,6 +108,11 @@ function createBridge(options = {}) {
   if (typeof options.localFileHandler === 'function') {
     targets['/localfile'] = { handler: options.localFileHandler }
   }
+  // 唤醒词事件：wake worker 检测到「小钰小钰」后 POST 到这里，
+  // 主进程再把当前窗口拉到前台并通知渲染层启动实时语音（2026-12-10）。
+  if (typeof options.wakeHandler === 'function') {
+    targets['/wake'] = { handler: options.wakeHandler }
+  }
 
   return http.createServer((req, res) => {
     const target = targets[req.url && req.url.split('?')[0]]

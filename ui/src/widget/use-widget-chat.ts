@@ -248,9 +248,19 @@ export const useWidgetChat = () => {
     error.value = ''
   }
 
-  const send = async (text: string, deviceId?: string, imageUrls: string[] = []) => {
+  const send = async (
+    text: string,
+    deviceId?: string,
+    imageUrls: string[] = [],
+    attachments: { audio_urls?: string[]; video_urls?: string[]; file_urls?: string[] } = {},
+  ) => {
     const query = text.trim()
-    if ((!query && !imageUrls.length) || streaming.value) return
+    const hasAttachments =
+      imageUrls.length > 0 ||
+      Boolean(attachments.audio_urls?.length) ||
+      Boolean(attachments.video_urls?.length) ||
+      Boolean(attachments.file_urls?.length)
+    if ((!query && !hasAttachments) || streaming.value) return
     const isNewConversation = !conversationId.value
     error.value = ''
     streaming.value = true
@@ -264,6 +274,9 @@ export const useWidgetChat = () => {
       conversation_id: conversationId.value,
       query,
       image_urls: [...imageUrls],
+      audio_urls: [...(attachments.audio_urls || [])],
+      video_urls: [...(attachments.video_urls || [])],
+      file_urls: [...(attachments.file_urls || [])],
       answer: '',
       answer_parts: [],
       artifacts: [],
@@ -327,6 +340,7 @@ export const useWidgetChat = () => {
         // 避免续聊云端会话时被静默改绑到设备。
         isNewConversation ? deviceId : undefined,
         isNewConversation,
+        attachments,
       )
     } catch (err) {
       item.loading = false

@@ -16,5 +16,7 @@ export type MyAppChatRequest = {
   image_urls?: string[]
   audio_urls?: string[]
   video_urls?: string[]
+  /** 文档附件的 upload_file key 列表 */
+  file_urls?: string[]
   conversation_id?: string
 }

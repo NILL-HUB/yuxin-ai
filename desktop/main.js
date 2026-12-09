@@ -31,6 +31,7 @@ const { setupUpdater, configureUpdater, checkForUpdates, schedulePeriodicChecks,
 const { computeWindowOptions, loadState, saveState } = require('./window-state')
 const {
   WIDGET,
+  DEFAULT_WAKE_KEYWORD,
   DEFAULT_WIDGET_PINNED,
   loadAppMode,
   normalizeMode,
@@ -38,6 +39,7 @@ const {
   sanitizeWidgetBackground,
   sanitizeWidgetPosition,
   sanitizeWidgetSize,
+  sanitizeWakeKeyword,
   saveAppMode,
 } = require('./app-mode')
 const { createDeviceGateway } = require('./device-gateway')
@@ -99,6 +101,9 @@ let appModeState = {
   // 展开态与背景填充不透明度落盘（2026-12-03）：重建窗口后回到用户上次的形态与观感
   widgetExpanded: false,
   widgetBackground: 1,
+  // 语音唤醒（2026-12-10）：默认关闭；开启后常驻监听「小钰小钰」。
+  wakeEnabled: false,
+  wakeKeyword: DEFAULT_WAKE_KEYWORD,
 }
 // 剪贴板 IPC 与右键菜单（2026-11-22）：Electron 默认没有右键菜单，且 file:// 窗口
 // 里 navigator.clipboard 不可用——组件里复制按钮因此完全无效、右键也没有"复制/粘贴"。
@@ -138,6 +143,8 @@ let appModeState = {
 }
 
 let widgetWindow = null
+// 唤醒词：bridge 端口与 worker 是否由用户开启（设置页开关）
+let wakeBridgePort = Number(process.env.DESKTOP_BRIDGE_PORT || 9876)
 let widgetExpanded = false
 // 收起态状态栏悬停展开的额外高度（0=胶囊基准高度）；不写入尺寸记忆。
 let widgetStatusPeek = 0
@@ -226,6 +233,97 @@ function showActiveWindow() {
 function persistAppMode() {
   if (!appModeFilePath) return
   saveAppMode(appModeFilePath, appModeState)
+}
+
+// ---------------------------------------------------------------------------
+// 语音唤醒（2026-12-10）
+//
+// 链路：wake word worker（本地麦克风 + Vosk 中文识别）→ bridge `/wake`
+// → 主进程把当前窗口拉到前台并广播 `desktop:wake` → 渲染层启动实时语音。
+//
+// 与旧实现的差别：旧代码 endpoint 永远为空（事件只写日志）、默认词是英文
+// 「hey yujianwo」、且没有任何渲染层消费者——开关打开了也不会发生任何事。
+// ---------------------------------------------------------------------------
+function wakeSettings() {
+  return {
+    enabled: Boolean(appModeState.wakeEnabled),
+    keyword: sanitizeWakeKeyword(appModeState.wakeKeyword),
+    engine: String(process.env.WAKE_WORD_ENGINE || 'vosk').trim() || 'vosk',
+    voskModel: String(process.env.WAKE_WORD_VOSK_MODEL || '').trim(),
+  }
+}
+
+function wakeStatusPayload() {
+  const child = workers.get('wake')
+  return {
+    running: Boolean(child && !child.killed),
+    ...wakeSettings(),
+  }
+}
+
+function startWakeWordWorker() {
+  if (workers.has('wake') && !workers.get('wake').killed) return true
+  const cfg = wakeSettings()
+  startWorker('wake', {
+    WAKE_WORD_TOKEN: tokens.bridge,
+    WAKE_WORD_KEYWORD: cfg.keyword,
+    WAKE_WORD_ENGINE: cfg.engine,
+    WAKE_WORD_VOSK_MODEL: cfg.voskModel,
+    WAKE_WORD_ENDPOINT: `http://127.0.0.1:${wakeBridgePort}/wake`,
+  })
+  return true
+}
+
+/** 唤醒事件：把当前模式的窗口拉到前台，并广播给渲染层启动实时语音。 */
+function handleWakeEvent(payload) {
+  try {
+    showActiveWindow()
+    const targets = [widgetWindow, mainWindow].filter(
+      (win) => win && !win.isDestroyed(),
+    )
+    for (const win of targets) {
+      win.webContents.send('desktop:wake', {
+        keyword: String((payload && payload.keyword) || wakeSettings().keyword),
+        engine: String((payload && payload.engine) || wakeSettings().engine),
+      })
+    }
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: error && error.message ? error.message : 'wake_failed' }
+  }
+}
+
+/** 探测唤醒就绪状态：worker 走 `WAKE_WORD_PROBE=1` 输出 JSON 后退出。 */
+function probeWakeReadiness() {
+  const command = workerCommand('wake')
+  if (!command) {
+    return { ready: false, reason: '唤醒词 worker 不可用（缺少打包 exe 且脚本不存在）' }
+  }
+  const cfg = wakeSettings()
+  const { spawnSync } = require('child_process')
+  const result = spawnSync(command.cmd, command.args, {
+    env: {
+      ...process.env,
+      WAKE_WORD_PROBE: '1',
+      WAKE_WORD_KEYWORD: cfg.keyword,
+      WAKE_WORD_ENGINE: cfg.engine,
+      WAKE_WORD_VOSK_MODEL: cfg.voskModel,
+    },
+    encoding: 'utf-8',
+    timeout: 10000,
+  })
+  const stdout = String(result.stdout || '').trim()
+  const line = stdout.split(String.fromCharCode(10)).filter(Boolean).pop() || ''
+  try {
+    return JSON.parse(line)
+  } catch {
+    return {
+      ready: false,
+      reason: line || String(result.stderr || '').trim() || '唤醒词探测失败',
+      engine: cfg.engine,
+      keyword: cfg.keyword,
+    }
+  }
 }
 
 function appModePayload() {
@@ -1092,6 +1190,51 @@ async function handleLocalFileRequest(payload) {
     }
   }
 
+  /**
+   * 分段读取（2026-12-04 大附件支持）。
+   *
+   * 为什么需要：`op=read` 把整个文件读进内存再 base64，几 G 的视频/PPT
+   * 会直接把主进程内存打爆（base64 膨胀 4/3，再叠加 JSON 序列化）。
+   * 分段读让调用方按块拉取并落盘，峰值内存只与块大小有关。
+   *
+   * 语义与 `read` 完全一致（同样受 root 越界校验约束），只是多了 offset/length。
+   */
+  if (op === 'read_chunk') {
+    try {
+      const stat = fs.statSync(normalizedTarget)
+      if (!stat.isFile()) return { ok: false, error: 'not_a_file' }
+      const offset = Math.max(0, Number(payload && payload.offset) || 0)
+      // 单块上限 8MB：足够大以减少往返次数，又不至于占满内存
+      const length = Math.min(
+        Math.max(1, Number(payload && payload.length) || 8 * 1024 * 1024),
+        8 * 1024 * 1024,
+      )
+      if (offset > stat.size) {
+        return { ok: false, error: 'offset_out_of_range' }
+      }
+      const actualLength = Math.min(length, Math.max(0, stat.size - offset))
+      const buffer = Buffer.alloc(actualLength)
+      const fd = fs.openSync(normalizedTarget, 'r')
+      let bytesRead = 0
+      try {
+        bytesRead = fs.readSync(fd, buffer, 0, actualLength, offset)
+      } finally {
+        fs.closeSync(fd)
+      }
+      return {
+        ok: true,
+        path: normalizedTarget,
+        size_bytes: stat.size,
+        offset,
+        chunk_bytes: bytesRead,
+        eof: offset + bytesRead >= stat.size,
+        content_base64: buffer.subarray(0, bytesRead).toString('base64'),
+      }
+    } catch (err) {
+      return { ok: false, error: `分段读取失败：${err && err.message}` }
+    }
+  }
+
   if (op === 'delete') {
     // 移入本机回收站而非物理删除：与 os 工具同语义，用户可恢复
     try {
@@ -1922,6 +2065,8 @@ app.whenReady().then(async () => {
     },
     // 本地知识库文件（产物落到稳定目录 / 解析时按需读取 / 删除移入回收站）
     localFileHandler: (payload) => handleLocalFileRequest(payload),
+    // 唤醒词事件：worker → bridge → 主进程 → 渲染层（2026-12-10）
+    wakeHandler: (payload) => handleWakeEvent(payload),
     token: tokens.bridge,
     // 统一 os worker token：bridge 内 /system、/cleanup、/mover、/defrag 等 target
     // 都靠它转发（漏传会让这些路由 401，2026-11-21 实测）。
@@ -1961,9 +2106,19 @@ app.whenReady().then(async () => {
     bridgeAccessInfo = null
     notify('本机能力未启动', `${reason}。请关闭多余的桌面端窗口，只保留一个后重启。`)
   })
-  bridgeServer.listen(Number(process.env.DESKTOP_BRIDGE_PORT || 9876), '127.0.0.1', () => {
+  wakeBridgePort = Number(process.env.DESKTOP_BRIDGE_PORT || 9876)
+  bridgeServer.listen(wakeBridgePort, '127.0.0.1', () => {
     bridgeBound = true
-    console.log('[desktop] local capability bridge listening on 127.0.0.1:9876')
+    console.log(`[desktop] local capability bridge listening on 127.0.0.1:${wakeBridgePort}`)
+    // 用户上次开启过唤醒词：桥就绪后自动恢复监听（静默失败由设置页的
+    // 「未就绪」探测负责解释原因，不在这里弹窗打扰）。
+    if (wakeSettings().enabled) {
+      try {
+        startWakeWordWorker()
+      } catch (error) {
+        console.warn('[desktop] 恢复唤醒词监听失败', error)
+      }
+    }
     // 桥**确认绑定后**才注册设备（bridgeBound 是 registerThisDevice 的前置守卫）。
     //
     // 历史缺陷（2026-10-14 实测）：此前用 setImmediate 立即触发注册，早于 listen 回调，
@@ -2168,24 +2323,40 @@ app.whenReady().then(async () => {
   ipcMain.handle('computer:control', (_event, payload) =>
     callLocalWorker(`http://127.0.0.1:${workerPorts.computer}/control`, tokens.computer, payload),
   )
-  ipcMain.handle('wake:status', () => {
-    const child = workers.get('wake')
-    return { running: Boolean(child && !child.killed) }
-  })
+  ipcMain.handle('wake:status', () => wakeStatusPayload())
   ipcMain.handle('cua:status', () => cuaDriverStatus())
-  ipcMain.handle('wake:enable', () => {
-    if (workers.has('wake') && !workers.get('wake').killed) return true
-    startWorker('wake', {
-      WAKE_WORD_TOKEN: tokens.wake,
-      WAKE_WORD_KEYWORD: process.env.WAKE_WORD_KEYWORD || 'hey yujianwo',
-      WAKE_WORD_ENDPOINT: process.env.WAKE_WORD_ENDPOINT || '',
-    })
-    return true
+  // 开关/唤醒词/就绪状态统一走这里：设置页只调一次即落盘 + 生效
+  ipcMain.handle('wake:enable', (_event, payload = {}) => {
+    const nextKeyword = sanitizeWakeKeyword(payload && payload.keyword)
+    appModeState = {
+      ...appModeState,
+      wakeEnabled: true,
+      wakeKeyword: nextKeyword,
+    }
+    persistAppMode()
+    startWakeWordWorker()
+    return wakeStatusPayload()
   })
   ipcMain.handle('wake:disable', () => {
+    appModeState = { ...appModeState, wakeEnabled: false }
+    persistAppMode()
     stopWorker('wake')
-    return true
+    return wakeStatusPayload()
   })
+  // 只改唤醒词（开关状态不变）：运行中则重启 worker 以生效
+  ipcMain.handle('wake:configure', (_event, payload = {}) => {
+    appModeState = {
+      ...appModeState,
+      wakeKeyword: sanitizeWakeKeyword(payload && payload.keyword),
+    }
+    persistAppMode()
+    if (workers.has('wake') && !workers.get('wake').killed) {
+      stopWorker('wake')
+      startWakeWordWorker()
+    }
+    return wakeStatusPayload()
+  })
+  ipcMain.handle('wake:probe', () => probeWakeReadiness())
   // PC 客户端形态切换（完整 ↔ 组件）：渲染进程与托盘共用同一实现
   ipcMain.handle('app:get-mode', () => appModePayload())
   ipcMain.handle('app:switch-mode', (_event, mode) => switchAppMode(mode))
@@ -2214,6 +2385,34 @@ app.whenReady().then(async () => {
   ipcMain.handle('shell:openExternal', (_event, url) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
       shell.openExternal(url)
+    }
+  })
+
+  /**
+   * 取用户选中文件的**真实本地路径**（2026-12-04 附件统一入口）。
+   *
+   * 为什么需要：Web 的安全模型把 `File.path` 拿掉了，`<input type=file>` 只能拿到
+   * 一个虚拟 File 对象；而对话附件要支持「几个 G 的本机视频/PPT 不上传、就地解析」，
+   * 就必须有真实路径。Electron 的 `webUtils.getPathForFile()` 是官方支持的取法。
+   *
+   * 安全边界（三点原则之「防呆」）：
+   * - 只在主进程算路径，渲染进程拿不到任意文件系统的读取权；
+   * - 返回值只回传给调用它的窗口（`event.sender`），不广播；
+   * - 后续真正读字节要经 worker 的路径校验（安全根 + 会话授权根），
+   *   单靠这里给的路径并不能绕过读取限制。
+   */
+  ipcMain.handle('desktop:get-path-for-file', (event, file) => {
+    try {
+      const { webUtils } = require('electron')
+      if (!webUtils || typeof webUtils.getPathForFile !== 'function') return ''
+      // 只接受来自本应用窗口的请求
+      const senderUrl = String(event?.senderFrame?.url || '')
+      if (!senderUrl) return ''
+      const resolved = webUtils.getPathForFile(file)
+      return typeof resolved === 'string' ? resolved : ''
+    } catch (err) {
+      console.warn('[desktop] 取本地文件路径失败:', err && err.message)
+      return ''
     }
   })
 

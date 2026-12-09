@@ -62,6 +62,9 @@ test('loadAppMode：缺失/损坏文件按默认（widget、未选择、未完�
     // 2026-12-03 新增：展开态与面板透明度（缺省收起 + 不透明）
     widgetExpanded: false,
     widgetBackground: 1,
+    // 2026-12-10 新增：语音唤醒（默认关闭 + 默认唤醒词「小钰小钰」）
+    wakeEnabled: false,
+    wakeKeyword: '小钰小钰',
   })
 
   const brokenPath = path.join(dir, 'broken.json')
@@ -91,6 +94,9 @@ test('saveAppMode / loadAppMode：往返一致且规范化坐标', () => {
     // 2026-12-03 新增：展开态与面板透明度（缺省收起 + 不透明）
     widgetExpanded: false,
     widgetBackground: 1,
+    // 2026-12-10 新增：语音唤醒（默认关闭 + 默认唤醒词「小钰小钰」）
+    wakeEnabled: false,
+    wakeKeyword: '小钰小钰',
   })
 })
 

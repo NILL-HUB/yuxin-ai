@@ -61,7 +61,8 @@ Electron 主进程（desktop/main.js，唯一入口）
 - PyInstaller spec `api/scripts/pyinstaller/worker.spec` 产出 `api/scripts/pyinstaller/dist/yujianwo-worker.exe`（hiddenimports 显式声明 5 个 worker 模块：os/browser/computer/render/wake）。
 - computer worker 的 `pyautogui`/`Pillow` 依赖族经 spec 内 `collect_all` 显式打进 exe（worker 内为延迟 import，静态分析扫不到），使桌面端安装包开箱即可真正操作鼠标/键盘/截屏，无需用户额外装 Python 依赖。
 - worker 间 token 由主进程 `crypto.randomBytes` 生成注入 env；全部仅回环监听。
-- 打包依赖：浏览器/唤醒词运行时二进制（Chromium/模型）不在 PyInstaller 内——浏览器 worker 依赖 `playwright` + `playwright install chromium`，唤醒词 worker 依赖 `sounddevice`/`numpy`/`openwakeword`；缺失时对应 worker 启动即报明确依赖缺失错误（os/computer 不受影响）。render worker 的运行时（Chromium/ffmpeg/ffprobe/Node 依赖）不走 PyInstaller，改由 `extraResources` 随包分发，见 §1a。
+- 打包依赖：浏览器/唤醒词运行时二进制（Chromium/模型）不在 PyInstaller 内——浏览器 worker 依赖 `playwright` + `playwright install chromium`；**唤醒词 worker 默认走 Vosk 中文离线识别**（`vosk` + `sounddevice` + `numpy` + 中文模型目录 `WAKE_WORD_VOSK_MODEL`），`openwakeword` 仅作英文回退且**不能识别中文唤醒词**；缺失时设置页经 `wake:probe`（worker `WAKE_WORD_PROBE=1` 输出 JSON）显示「未就绪」原因，而不是开关打开后静默无反应。render worker 的运行时（Chromium/ffmpeg/ffprobe/Node 依赖）不走 PyInstaller，改由 `extraResources` 随包分发，见 §1a。
+- **唤醒链路（2026-12-10 打通）**：worker 检测到唤醒词 → `POST http://127.0.0.1:<bridgePort>/wake`（bridge token 鉴权）→ 主进程把当前模式窗口拉到前台并广播 `desktop:wake` → 组件模式展开到对话并启动实时语音（`startLiveVoice`）；完整面板直接把 `voiceMode` 置 true。默认**不做声纹识别**（任何人说唤醒词都会触发），声纹录入未实现。
 >
 > **历史注记**：早期版本此处提到 `PLAYWRIGHT_BROWSERS_PATH` / `WAKE_WORD_MODEL_DIR` 两个环境变量，但代码中并未读取它们；worker 各自解析的是 `BROWSER_AUTOMATION_*` 与 `WAKE_WORD_*`（keyword/endpoint/token/engine）系列变量。
 
@@ -97,6 +98,11 @@ Electron 主进程（desktop/main.js，唯一入口）
 - UI：`desktop-credential-sync.ts` 在 `setCredential` 成功后调用 `registerDevice()`（可选桥方法）。
 - 服务端：`desktop_device` 表 + `DesktopDeviceService`（幂等 UPSERT / 按账号解析默认在线设备 / list / revoke）+ `resolve_desktop_bridge(account_id, purpose)`；工具层（os_* / computer_action / 渲染 / 浏览器自动化）统一经该解析器取 bridge，静态配置回退。详见 [08-os-automation.md](./08-os-automation.md) 与 [product-vision.md §4.1](../product-vision.md)。
 - **设备/登录明细（2026-11-24）**：`desktop_device` 增加 `os_name/os_version/arch/client_version`（迁移 `06497bce2b9b`，注册与心跳合并写入，空值保留旧值）；展示层 `desktopDeviceSummary()` 组合为「Windows 11 25H2 · x64 · v0.1.50」，`last_seen_at` 按 naive UTC 解析后本地化展示。账号会话/登录历史由 `internal/service/user_agent_parser.py` 单权威解析 UA（浏览器 Edge/Chrome/Safari/Firefox、系统 Windows/macOS/Android/iOS、Android 机型），`AccountService` 注入 `client_kind/browser/os/device_model`，两个响应 schema 显式声明这四个字段（marshmallow 是白名单，漏声明即静默丢字段）。Windows UA 只有 `NT 10.0`，浏览器会话不臆测 10/11 与发布版本，精确信息仅由桌面端主进程上报。
+- **物理机器身份 `machine_key`（2026-12-03，迁移 `z6a7b8c9d0e1`）**：`device_id` 存在客户端 userData（生产版与 Dev 版、重装后都不同），同一台机器会注册成多条「设备」。新增 `desktop_device.machine_key`（归一化的主机名+平台+架构）作为**物理机器身份**，与 `device_id` 分离：
+  - **注册收敛**：新 `device_id` 注册时，同账号同 `machine_key` 的旧行标记 `revoked` 并取消默认（不删行——历史会话/定时任务仍按 `device_id` 归属）；避免「同名两台、版本一旧一新」。
+  - **解析回退**：`resolve_bridge_for` / `resolve_active_device` / `device_bindable` 在旧 `device_id` 已解绑但同机身份在线时回退到在线行（**只允许同机**，`machine_key` 为空的历史行不回退）。
+  - **设备列表默认隐藏已解绑行**：`GET /desktop/devices` 默认 `status != revoked`，`?include_revoked=1` 仅供排障；解绑是删除动作，列表里再留一条「已解绑 + 解绑按钮」即「解绑了还在」。
+  - **会话在线态单一权威**：`GET /conversations/placements` 每条位置新增 `online`（按 `machine_key` 归并计算）与 `machine_key`；组件会话分组、移动端会话提示、移动端聊天设备徽标**只读该字段**，禁止再用设备列表按 `device_id` 自行比对（否则旧 `device_id` 的整组会话会被误标「离线 · 历史可看」，2026-12-03 实测 80 条会话）。
 - **设备租约（2026-09-30）**：`resolve_bridge` 在 `status = online` 之外，还要求 `last_seen_at` 落在 `DEVICE_ONLINE_TTL_SECONDS`（**300s**）内；`list_devices` 返回的 `status` 为**读时计算**（`_effective_status`，心跳超期显示 `offline`，不写库）。修复「`status` 由注册直接置位、无心跳维持」导致设备关机后仍被判在线、任务被派给死设备的主链路缺陷。约束：TTL 必须显著大于客户端心跳间隔（心跳 60s，当前取 5 倍），改动需两端同步核对。
 
 - **兼容性**：旧版客户端（无心跳）在服务端升级后，注册满 TTL 即被判离线，本机操作将回退静态配置或返回明确错误；服务端与客户端需同批升级。
@@ -181,7 +187,13 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 - `window.__DESKTOP_CONFIG__` 仅在 preload 存在时注入，Web 部署完全无感。
 - 桌面版产物用相对路径（`base: './'` + `dist-desktop/`，`vite build --mode desktop`）——`loadFile` 的 `file://` 协议下 `/assets/*` 绝对路径会解析到磁盘根而白屏；Web 构建（`vite build`，`dist/`）保持绝对路径不变。
-- `DesktopDevicePanel.vue`：worker 状态/版本/pid、回收站可恢复列表+恢复、唤醒词开关、开机自启开关、检查更新按钮；`desktopApi` 桥经 contextBridge 暴露。
+- **桌面客户端设置页**（`ui/src/user/components/DesktopClientPanel.vue`，设置弹窗「桌面客户端」页签，仅 Electron 壳内可见）：
+  - 通用：开机自启、检查更新（含更新流程状态文案）
+  - 语音唤醒：开关 + 唤醒词（默认「小钰小钰」）+ 就绪状态（引擎/模型缺失时给出原因）
+  - 平台账号：**只读登录态 + 退出登录**；登录入口只在对话中按需出现（`platform_login` 工具 → `user_action` → 对话内动作卡片弹出扫码窗口），设置页不再提供「打开登录」
+  - 诊断（默认折叠）：worker 进程/版本/pid
+  - 历史：2026-12-10 前这些内容以「本地设备」调试卡片内嵌在首页输入框上方（含 worker pid 与「打开登录」按钮），按生产标准迁入设置页。
+- `desktopApi` 桥经 contextBridge 暴露；`platformSessions / wakeStatus / wakeEnable / wakeDisable / wakeConfigure / wakeProbe / onWake` 见 `desktop/preload.js`。
 
 ## 环境变量与配置
 

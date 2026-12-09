@@ -469,6 +469,12 @@ def register_routes(quart_app):
             query=_field(query),
             conversation_id=_field(str(payload.get("conversation_id") or "")),
             image_urls=_field(payload.get("image_urls") or []),
+            # 附件全量透传（2026-12-10 修断链）：DebugChatReq 与 debug_chat 的
+            # prepare_attachment_context 早已支持音视频/文档，但路由此前只构造
+            # image_urls —— 上传完音频/文档在入口即被丢弃，Agent 读不到内容。
+            audio_urls=_field(payload.get("audio_urls") or []),
+            video_urls=_field(payload.get("video_urls") or []),
+            file_urls=_field(payload.get("file_urls") or []),
             reasoning_effort=_field(str(payload.get("reasoning_effort") or "")),
         )
         response = await _to_thread(

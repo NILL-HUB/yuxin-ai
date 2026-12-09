@@ -102,58 +102,6 @@ vi.mock('@/shared/hooks/use-chat-query-input', () => ({
   }),
 }))
 
-vi.mock('@/shared/hooks/use-chat-image-upload', () => ({
-  useChatImageUpload: () => ({
-    triggerFileInput: mocks.triggerFileInput,
-    handleFileChange: mocks.handleFileChange,
-  }),
-}))
-
-vi.mock('@/shared/hooks/use-audio', () => ({
-  useAudioToText: () => ({
-    loading: mocks.audioToTextLoading,
-    text: ref(''),
-    handleAudioToText: mocks.handleAudioToText,
-  }),
-  useAudioPlayer: () => ({
-    startAudioStream: mocks.startAudioStream,
-    stopAudioStream: mocks.stopAudioStream,
-  }),
-}))
-
-vi.mock('@/shared/hooks/use-ai', () => ({
-  useGenerateSuggestedQuestions: () => ({
-    suggested_questions: mocks.suggestedQuestions,
-    handleGenerateSuggestedQuestions: mocks.handleGenerateSuggestedQuestions,
-  }),
-}))
-
-vi.mock('@/admin/hooks/use-app', async () => {
-  const { ref } = await import('vue')
-
-  mocks.messages = ref<Record<string, unknown>[]>([])
-
-  return {
-    useDebugChat: () => ({
-      loading: mocks.debugChatLoading,
-      handleDebugChat: mocks.handleDebugChat,
-    }),
-    useDeleteDebugConversation: () => ({
-      loading: mocks.deleteDebugConversationLoading,
-      handleDeleteDebugConversation: mocks.handleDeleteDebugConversation,
-    }),
-    useGetDebugConversationMessagesWithPage: () => ({
-      loading: mocks.getDebugConversationMessagesWithPageLoading,
-      messages: mocks.messages,
-      paginator: mocks.paginator,
-      loadDebugConversationMessages: mocks.loadDebugConversationMessages,
-    }),
-    useStopDebugChat: () => ({
-      handleStopDebugChat: mocks.handleStopDebugChat,
-    }),
-  }
-})
-
 vi.mock('@/shared/stores/account', () => ({
   useAccountStore: () => ({
     account: {

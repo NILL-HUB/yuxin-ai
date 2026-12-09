@@ -211,15 +211,7 @@ import {
 import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
 import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
 import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
-import { uploadAudio, uploadDocument, uploadImage, uploadVideo } from '@/shared/services/upload-file'
-import {
-  ATTACHMENT_CHUNKED_THRESHOLD,
-  ATTACHMENT_MAX_BYTES,
-  attachmentExtension,
-  checkAttachment,
-  classifyFiles,
-} from '@/shared/hooks/use-chat-attachment-upload'
-import { uploadAttachmentChunked } from '@/shared/services/chunked-upload'
+import { useChatAttachments } from '@/shared/hooks/use-chat-attachments'
 import { getConversationName, getConversationPlacements } from '@/shared/services/conversation'
 import MobileArtifactPreview, { type MobileArtifact } from './MobileArtifactPreview.vue'
 import MobilePlacePicker from './MobilePlacePicker.vue'
@@ -265,20 +257,32 @@ const {
   activeMessageId: chatQueueActiveMessageId,
   activeQueueQuery: chatQueueActiveQuery,
 } = chatQueue
-// 图片附件状态（上传由统一入口 onAttachmentChange 分流处理，见下方附件区）
+// 附件状态 + 统一上传入口（图片/语音/视频/文档四类，单一实现）
 const imageUrls = ref<string[]>([])
-const uploadFileLoading = ref(false)
-const fileInput = ref<HTMLInputElement | null>(null)
-// 附件触发：直接用 input.click()（统一分流在 onAttachmentChange 里做）
-const triggerFileInput = () => fileInput.value?.click()
 const audioUrls = ref<string[]>([])
-const audioUploadFileLoading = ref(false)
 const videoUrls = ref<string[]>([])
-const videoUploadFileLoading = ref(false)
 // 文档附件（upload_file key + 显示名）
 const documentKeys = ref<string[]>([])
 const documentNames = ref<string[]>([])
-const documentUploadLoading = ref(false)
+const {
+  imageUploadLoading: uploadFileLoading,
+  audioUploadLoading: audioUploadFileLoading,
+  videoUploadLoading: videoUploadFileLoading,
+  handleFiles: uploadAttachmentFiles,
+} = useChatAttachments({
+  imageUrls,
+  audioUrls,
+  videoUrls,
+  documentKeys,
+  documentNames,
+  chunkedLargeDocuments: true,
+  onUploadFailed: (file) => {
+    Message.error(t('chat.composer.uploadFailedNamed', { name: file.name }))
+  },
+})
+const fileInput = ref<HTMLInputElement | null>(null)
+// 附件触发：单一「+」入口，直接用 input.click()（类型分流在上传 composable 内做）
+const triggerFileInput = () => fileInput.value?.click()
 const setFileInputRef = (element: HTMLInputElement | null) => {
   fileInput.value = element
 }
@@ -652,6 +656,10 @@ const send = async () => {
           consumedFrames = cursor
         },
       })
+
+      // 续传耗尽 = 连接层没恢复：上报探针，恢复后自动重接管
+      const { reportConnectionFailure } = await import('@/shared/services/connection-watchdog')
+      reportConnectionFailure('chat-stream')
       if (resumed.reason === 'finished') {
         activeStreamingMessage = null
         runId.value = ''
@@ -959,97 +967,37 @@ const onPickPlace = (payload: { type: 'cloud' | 'device'; deviceId: string }) =>
 /* ---------------- 附件 / 语音 / 产物预览 ---------------- */
 
 /**
- * 统一附件入口（2026-12-04）：与桌面 HomeView 同一套分流规则。
- * 移动端此前只有一个 accept="image/*" 的 input，文档/音视频根本传不了。
+ * 统一附件入口：`+` 号选中的任意文件按类型分流到各自通道。
+ *
+ * 上传执行已收敛到 `useChatAttachments`（与桌面 HomeView 同一实现），
+ * 手机端文档优先分片（content:// 无稳定路径、单次 multipart 传不了大文件）。
  */
 const onAttachmentChange = async (event: Event) => {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files || [])
   input.value = ''
-  if (files.length === 0) return
-  const grouped = classifyFiles(files)
-  for (const file of grouped.unsupported) {
+  if (!files.length) return
+  const { rejections } = await uploadAttachmentFiles(files)
+  for (const reason of rejections) {
+    if (reason.code === 'too_large') {
+      Message.warning(
+        t('chat.composer.fileTooLarge', { name: reason.name, limit: reason.limitMb }),
+      )
+      continue
+    }
+    if (reason.code === 'too_many') {
+      const kindLabel = t(
+        `chat.composer.attachmentKind${reason.kind.charAt(0).toUpperCase()}${reason.kind.slice(1)}`,
+      )
+      Message.warning(
+        t('chat.composer.fileCountLimit', { kind: kindLabel, limit: reason.limit }),
+      )
+      continue
+    }
     Message.warning(
-      t('chat.composer.unsupportedType', {
-        extension: attachmentExtension(file.name) || '未知',
-      }),
+      t('chat.composer.unsupportedType', { extension: reason.extension || '未知' }),
     )
   }
-  const run = async (
-    kind: 'image' | 'audio' | 'video' | 'document',
-    list: File[],
-  ) => {
-    for (const file of list) {
-      const current =
-        kind === 'image'
-          ? imageUrls.value.length
-          : kind === 'audio'
-            ? audioUrls.value.length
-            : kind === 'video'
-              ? videoUrls.value.length
-              : documentKeys.value.length
-      if (checkAttachment(file, current)) {
-        // 具体原因由 checkAttachment 给出，这里统一提示「超限/过大」
-        Message.warning(
-          t('chat.composer.fileTooLarge', {
-            name: file.name,
-            limit: Math.round(
-              ATTACHMENT_MAX_BYTES[
-                kind as Exclude<typeof kind, never>
-              ] / (1024 * 1024),
-            ),
-          }),
-        )
-        continue
-      }
-      try {
-        if (kind === 'image') {
-          uploadFileLoading.value = true
-          const resp = await uploadImage(file)
-          const url = String(resp?.data?.image_url || '')
-          if (url) imageUrls.value.push(url)
-        } else if (kind === 'audio') {
-          audioUploadFileLoading.value = true
-          const resp = await uploadAudio(file)
-          const url = String(resp?.data?.audio_url || '')
-          if (url) audioUrls.value.push(url)
-        } else if (kind === 'video') {
-          videoUploadFileLoading.value = true
-          const resp = await uploadVideo(file)
-          const url = String(resp?.data?.video_url || '')
-          if (url) videoUrls.value.push(url)
-        } else {
-          documentUploadLoading.value = true
-          // 手机端优先分片：content:// 文件没有稳定路径（Android Scoped Storage），
-          // 服务端无法按路径读；而手机视频/PPT 动辄几百 MB，单次 multipart 传不了。
-          // 小文件仍走单次上传（少一次 init/complete 往返）。
-          if (file.size > ATTACHMENT_CHUNKED_THRESHOLD) {
-            const result = await uploadAttachmentChunked(file, file.name)
-            documentKeys.value.push(result.key)
-            documentNames.value.push(result.name || file.name)
-          } else {
-            const resp = await uploadDocument(file)
-            const key = String(resp?.data?.key || '')
-            if (key) {
-              documentKeys.value.push(key)
-              documentNames.value.push(String(resp?.data?.name || file.name))
-            }
-          }
-        }
-      } catch {
-        Message.error(t('chat.composer.uploadFailedNamed', { name: file.name }))
-      } finally {
-        uploadFileLoading.value = false
-        audioUploadFileLoading.value = false
-        videoUploadFileLoading.value = false
-        documentUploadLoading.value = false
-      }
-    }
-  }
-  await run('image', grouped.image)
-  await run('audio', grouped.audio)
-  await run('video', grouped.video)
-  await run('document', grouped.document)
 }
 
 const removeImage = (index: number) => {

@@ -97,8 +97,15 @@ test('组件页仅 Electron 可达：路由守卫 + 组件内切完整面板', (
 })
 
 test('组件不得自成第三形态：不渲染完整对话页/消息流', () => {
-  assert.ok(!widgetSrc.includes('ChatComposer'), '组件内不应复用完整对话输入组件（消息流应回完整面板）')
-  assert.ok(!widgetSrc.includes('ConversationListView'), '组件内不应内嵌会话列表页')
+  // 只扫模板/脚本里的真实引用：注释里提到组件名（解释「为什么不在共用件里改」）
+  // 不应被判为违规（该断言曾因一行注释长期误报）。
+  const codeOnly = widgetSrc
+    .replace(/<style[\s\S]*?<\/style>/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+  assert.ok(!codeOnly.includes('ChatComposer'), '组件内不应复用完整对话输入组件（消息流应回完整面板）')
+  assert.ok(!codeOnly.includes('ConversationListView'), '组件内不应内嵌会话列表页')
 })
 
 test('收起态状态栏悬停：IPC + preload + 主进程加高接线完整', () => {
@@ -207,4 +214,37 @@ test('组件背景填充：主进程落盘 + IPC + preload + 渲染层接线完�
     widgetSrc.includes('@opacity-change="setBackgroundFill"'),
     'WidgetShell 必须接住我的页的背景填充变更',
   )
+})
+
+test('语音唤醒接线：默认词「小钰小钰」+ 桥端点 + 渲染层启动实时语音', () => {
+  // 默认词与中文引擎：openwakeword 认不了中文，默认词必须走 Vosk
+  const appModeSrc = fs.readFileSync(path.join(desktopRoot, 'app-mode.js'), 'utf-8')
+  assert.ok(appModeSrc.includes("DEFAULT_WAKE_KEYWORD = '小钰小钰'"), '默认唤醒词必须是「小钰小钰」')
+  assert.ok(mainSrc.includes("WAKE_WORD_ENGINE || 'vosk'"), '默认引擎必须是 vosk（openwakeword 不支持中文）')
+  // 事件不再「只写日志」：endpoint 必须指向本地 bridge 的 /wake
+  assert.ok(
+    mainSrc.includes('WAKE_WORD_ENDPOINT: `http://127.0.0.1:${wakeBridgePort}/wake`'),
+    '唤醒事件必须 POST 到本地 bridge /wake（旧实现 endpoint 恒空）',
+  )
+  const bridgeSrc = fs.readFileSync(path.join(desktopRoot, 'bridge.js'), 'utf-8')
+  assert.ok(bridgeSrc.includes("targets['/wake']"), 'bridge 必须注册 /wake 进程内路由')
+  assert.ok(mainSrc.includes("webContents.send('desktop:wake'"), '主进程必须把唤醒广播给渲染层')
+  // preload 桥：状态/开关/配置/探测/事件缺一即断链
+  for (const api of ['wakeStatus:', 'wakeEnable:', 'wakeDisable:', 'wakeConfigure:', 'wakeProbe:', 'onWake:']) {
+    assert.ok(preloadSrc.includes(api), `preload 缺少 ${api}`)
+  }
+  // 渲染层消费者：组件模式启动实时语音、完整面板进入语音态
+  assert.ok(widgetSrc.includes('bridge?.onWake?.('), '组件必须消费唤醒事件')
+  const homeSrc = fs.readFileSync(
+    path.join(repoRoot, 'ui', 'src', 'user', 'views', 'pages', 'HomeView.vue'),
+    'utf-8',
+  )
+  assert.ok(homeSrc.includes('onWake'), '完整面板必须消费唤醒事件（进入实时语音）')
+  // 设置页：平台登录按钮不得回到设置里（登录只走对话内按需卡片）
+  const panelSrc = fs.readFileSync(
+    path.join(repoRoot, 'ui', 'src', 'user', 'components', 'DesktopClientPanel.vue'),
+    'utf-8',
+  )
+  assert.ok(!panelSrc.includes('platformLogin('), '设置页不得提供平台登录按钮')
+  assert.ok(panelSrc.includes('wakeProbe'), '设置页必须展示唤醒就绪状态（未就绪给原因）')
 })

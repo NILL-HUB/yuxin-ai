@@ -60,6 +60,16 @@ const MIN_VISIBLE = 48
 const WIDGET_BACKGROUND_MIN = 0
 const WIDGET_BACKGROUND_MAX = 1
 
+/** 默认唤醒词：产品口径「小钰小钰」，与手机语音助手一致。 */
+const DEFAULT_WAKE_KEYWORD = '小钰小钰'
+
+/** 唤醒词合法性：非空、去首尾空白、限 20 字符（避免误触与超长串）。 */
+function sanitizeWakeKeyword(raw) {
+  const value = String(raw ?? '').trim()
+  if (!value) return DEFAULT_WAKE_KEYWORD
+  return value.slice(0, 20)
+}
+
 function sanitizeWidgetBackground(raw) {
   if (!linear(raw)) return WIDGET_BACKGROUND_MAX
   return Math.min(
@@ -129,6 +139,10 @@ function loadAppMode(filePath) {
     widgetExpanded: state.widgetExpanded === true,
     // 组件背景填充不透明度（0=纯玻璃 · 1=完整主题底色），「我的→外观」滑条调节
     widgetBackground: sanitizeWidgetBackground(state.widgetBackground),
+    // 语音唤醒（2026-12-10）：默认关闭，开启后常驻监听；默认词「小钰小钰」。
+    // 声纹识别未实现——默认任何人对麦克风说唤醒词都会触发（与手机助手默认一致）。
+    wakeEnabled: state.wakeEnabled === true,
+    wakeKeyword: sanitizeWakeKeyword(state.wakeKeyword),
   }
 }
 
@@ -143,6 +157,8 @@ function saveAppMode(filePath, state) {
 }
 
 module.exports = {
+  DEFAULT_WAKE_KEYWORD,
+  sanitizeWakeKeyword,
   WIDGET_STATUS_PEEK_MAX,
   sanitizeStatusPeek,
   DEFAULT_MODE,
