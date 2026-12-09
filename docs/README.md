@@ -29,6 +29,7 @@
 - [Windows 桌面客户端（设备 Agent 宿主壳）](prd/modules/09-desktop-client.md)
 - [沙箱运行时（admin 统一配置与多后端热切换）](prd/modules/10-sandbox-runtime.md)
 - [移动端客户端（APP 标准与落地状态）](prd/modules/11-mobile-client.md)：云端优先的对话入口 + 设备按需；会话列表（云端/设备混排 + 时间分区 + 位置与运行状态徽标 + 排序切换）、移动端专属消息流（图片/语音/产物预览 + 任务详情）、**任务化对话（提交后断线继续，run 状态轮询/重连/显式取消）**、环境选择式新建会话、定时任务会话聚合、**审批中心（待处理 + 小钰动态 + 未读角标）**、新手引导（导航形态/主题）、会话板块（有会话的位置才出现）；**UI、审批/动态与任务化对话已落地（2026-10-31），原生推送/iOS 出包未做**
+- [会员常驻工作区（P0 持久登录态 / P1 常驻容器 / P2 文件互通）](prd/modules/12-agent-workspace.md)：专用工作机 daemon（gVisor 容器、只读根、cap-drop ALL）+ 调度器（粘性/容量/健康）+ 会员配额 + `host_workspace` 工具 + 容器内浏览器桥；**P0/P1/P2 已落地，本机全链路实测通过，生产工作机与 gVisor 待部署验证**
 
 ## 记忆系统
 
@@ -41,6 +42,7 @@
 ## 接口与规范
 
 - [前端源码三端分区规范](prd/frontend-source-layout.md)：`ui/src` 四块分层（shared/user/admin/mobile）的归属判据、依赖方向与 ESLint 强制规则；**阶段 1–3 已完成（2026-10-25）**——物理分区、admin 专属模块归位、桌面构建排除 admin 与 nginx 管理端白名单
+- [客户端连接韧性（健康探针与断网恢复）](prd/client-connection-resilience.md)：断网 >20 秒连接放弃的根因与修复、只在前台探测、恢复后按**串行队列 + 抖动**拉流刷新（防服务器恢复瞬间被大量客户端打爆）、三端前台判定差异（手机不能用 `visibilityState`）
 - [RBAC 权限模型](rbac.md)
 - [单机 4C4G 部署与资源规划](deployment-single-node.md)：服务裁减清单、渲染资源分配与闸门、内存超卖风险（含实测数值）
 - [全量 API 契约（OpenAPI，自动生成）](api/README.md)：**790 条路由的单一机器可读事实源**、防漂移守卫（生成物过期/路由未注册/重复路由/前端调用断链）、dev `/openapi.json` + Swagger UI、管理后台「OpenAPI → 接口契约」（`/admin/openapi/contract`）检索/详情/下载、前端 TS 类型；生成物禁止手改

@@ -23,6 +23,7 @@
 | `ADMIN-P*` | 管理端 Agent 治理 | 阶段 | P1a / P1b / P2 / P3a / P3b / P3c / P4 / P5 |
 | `KB-P*` | **知识库产品形态** | 阶段 | P1 / P2 / P2A / P2B / P3 / P3.5 / P3.6 / P3.7 / P3.8 / P4 / P4.5 / P5 |
 | `POOL-P*` | 池治理打通与工具统一 | 阶段 | P0 / P1 / P2 |
+| `WS-P*` | **会员常驻工作区** | 阶段 | P0 / P1 / P2 |
 | `FIX-P*` | 第三轮并行修复 | **优先级**（非阶段） | P0–P3 |
 | `DEBT-P*` | 技术债清理 | **优先级**（非阶段） | P1–P5 |
 | `UX-N` | 管理端五板块 UX 治理 | 序号（优先级另列一栏） | UX-1 – UX-8 |
@@ -58,6 +59,7 @@
 | Phase 11 | ToolConfirmation/ToolInvocationAuditService | ✅ 完成 |
 | Phase 12 | BillingMetering/CancelToken | ✅ 完成 |
 | Phase 13 | 外部数据源连接 | ✅ 完成 |
+| WS-P0/P1/P2 | 会员常驻工作区（持久登录态 / 常驻容器与工作机 / 容器内浏览器与文件互通） | ✅ 完成（2026-12-10，本机实测；生产工作机与 gVisor 待部署验证） |
 | Phase 14 | 调优建议采纳与策略变更 | ✅ 完成 |
 | Phase 15 | ADMIN-P1a 授权与身份内核 | ✅ 完成 |
 | Phase 16 | ADMIN-P1b 板块工具与执行链路 | ✅ 完成 |

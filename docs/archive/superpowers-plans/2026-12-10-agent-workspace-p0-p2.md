@@ -1,5 +1,11 @@
 # Agent 常驻工作环境（P0–P2）实施计划
 
+> **状态：已落地（2026-12-10）**，归档留作调研与决策快照。
+> 当前实现见 [docs/prd/modules/12-agent-workspace.md](../../prd/modules/12-agent-workspace.md)。
+> 与计划的偏差：① 工作机端口由 8768 改为 **8790**（8768 被桌面端 worker 占用）；
+> ② 「连续 3 次探活失败才标 offline」改为「探活即事实」（多副本下进程内计数不可靠）；
+> ③ P2 的浏览器合并用「容器内常驻桥 + daemon exec 通道」实现，不新开端口。
+
 > 日期：2026-12-10
 > 前置决策（用户已确认）：
 > 1. 全量实现 P0 → P2
@@ -126,7 +132,7 @@ Manus 搞不定登录/验证码，只能让用户接管。**我们的 P0（持�
         ↓                       ↓
 ┌───────────────────┐  ┌───────────────────┐
 │ 工作机 1（专用云机）│  │ 工作机 2（专用云机）│   ... N 台
-│  agent-host :8768 │  │  agent-host :8768 │
+│  agent-host :8790 │  │  agent-host :8790 │
 │  ├ 容器 A（gVisor）│  │  ├ 容器 D          │
 │  ├ 容器 B          │  │  ├ 容器 E          │
 │  └ 容器 C          │  │  └ ...             │
@@ -153,7 +159,7 @@ Manus 搞不定登录/验证码，只能让用户接管。**我们的 P0（持�
 ```sql
 -- 工作机注册表（admin 维护 + 心跳自动更新）
 agent_host (
-  id, name, endpoint,          -- https://10.0.0.11:8768
+  id, name, endpoint,          -- https://10.0.0.11:8790
   region,                      -- 便于按地域就近分配
   cpu_total, mem_total_mb, disk_total_gb,
   max_containers,              -- 容量上限
@@ -238,7 +244,7 @@ ubuntu:24.04
 + python3.12 / node 20 / git / ripgrep / ffmpeg / unzip / curl
 + playwright chromium（headless，供 P2）
 + gVisor runsc（官方 apt 源）
-+ agent-host daemon（Python，:8768）
++ agent-host daemon（Python，:8790）
 ```
 
 ### 5.2 agent-host daemon 接口（六个）
@@ -371,7 +377,7 @@ Manus 的工具集里 shell 与 browser 是**同一个环境**里的两组工具
 | 对象存储 | 复用现有 COS（新增 `agent-workspace-snapshots/` 前缀） | — | 卷快照 |
 | 域名/证书 | 工作机可用自签或内网 CA | — | mTLS |
 
-**没有真实工作机时**：P1 的 daemon 与调度逻辑可在本机用 Docker 验证（`agent-host` 直接跑在本机 Docker 上，调度器连 `127.0.0.1:8768`），仅 gVisor 需要在支持的内核上验证（Ubuntu 24.04 默认支持）。
+**没有真实工作机时**：P1 的 daemon 与调度逻辑可在本机用 Docker 验证（`agent-host` 直接跑在本机 Docker 上，调度器连 `127.0.0.1:8790`），仅 gVisor 需要在支持的内核上验证（Ubuntu 24.04 默认支持）。
 
 ## 10. 实施顺序与提交
 

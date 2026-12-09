@@ -593,6 +593,31 @@ checkpoint 有 TTL（默认 3 天）+ 单线程保留最近 50 个，会话彻�
 - 删除：4 组独立订阅 handler 与注册项、`ws_manager.emit_notification_to_user`、`proactive_feed_room`、以及前端 4 条独立连接实现（旧 hook 测试合并为 `use-notification-websocket.spec.ts`）。
 - 结果：每窗口 Socket.IO 连接数 **6 → 2**（统一实时信号 + 实时语音独立连接）；设备定向通知仍保留 `device:<id>` 房间（按设备隔离 + 归属校验，语义不同）。
 
+### 5.10 会员常驻工作区（P0–P2，2026-12-10）
+
+**问题**：一次性沙箱与云端浏览器都无法支撑「24 小时待命 + 跨天保留文件」——
+沙箱任务结束即销毁；云端浏览器每次新 context、无共享文件系统（Manus 自己也只
+能让用户「temporarily take control of the browser」）。
+
+**三层能力**（细节见 [12-agent-workspace.md](modules/12-agent-workspace.md)）：
+
+| 层 | 单一权威 | 说明 |
+|---|---|---|
+| 持久登录态（P0） | `BrowserProfileService`（Fernet 加密 `storage_state`）+ worker `save_profile` | 账号级一份，`browser_action` 的 `save_login`/`clear_login` 是唯一入口 |
+| 常驻工作区（P1） | `AgentWorkspaceService` → `WorkspaceScheduler` → `AgentHostClient`（**工作机在独立云服务器**） | 调用链唯一，工具/admin/定时任务都走它；daemon 单文件只依赖标准库 |
+| 文件互通（P2） | 容器内 `agent_workspace_browser.py`（persistent profile `/work/.browser-profile`） | 经 daemon 的 `exec` 通道访问 127.0.0.1:9222，不新开端口 |
+
+**关键不变量**：
+
+- `agent_workspace.account_id` 唯一（一个会员一个工作区），`host_id` 粘性（卷在那台机器）。
+- 容器：只读根 + `cap-drop ALL` + pids/memory 限额 + 只挂 `/work`；生产 `runsc`（gVisor），
+  缺失时**告警降级 runc**，不静默。
+- 停容器前必须 `close` 容器内浏览器（flush cookie/localStorage），否则休眠后登录态丢——
+  单一入口 `WorkspaceScheduler.stop_container`（用户 stop / 空闲回收 / admin 强制休眠）。
+- 会员校验走 `membership_resolver`（唯一权威），非会员返回 `membership_required` + 降级提示。
+- `host_workspace` 与一次性沙箱（`10-sandbox-runtime.md`）**分工写进工具描述**：沙箱跑一次性代码，
+  工作区才持久；不再造第二个常驻执行入口。
+
 ## 6. 设计原则
 
 ### 6.1 默认简单，必要时复杂
