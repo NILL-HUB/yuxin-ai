@@ -165,30 +165,78 @@ docker exec llmops-celery sh -c 'for p in /proc/[0-9]*; do c=$(tr "\0" " " < $p/
 
 ## 7. 需要产品决策的发现（未擅自改）
 
-### 7.1 `needs_scope_grant` 机制在 API 侧根本不存在
+### 7.1 `needs_scope_grant` 机制的真相（已修复）
 
-提示词第 19 条声称「本机工具默认只能操作安全根范围内的文件，工具返回 `needs_scope_grant` 时调用 `os_workspace_scope` 发起授权」。
+> **2026-12-09 后续修复完成。** 原判断「机制不存在」是**错的**——深入实测后发现问题在别处，详见下。
 
-实测：
+#### 实测事实（推翻了最初三个假设）
 
-```bash
-grep -rn "needs_scope_grant" api/internal
-# → 只有 os_workspace_scope.py 自己的文档提到，没有任何工具返回它
-```
+| 假设 | 实测结果 |
+|---|---|
+| API 侧没有目录校验 | **worker 有**：`os_file_task` 读 `E:\` 返回「目录越界（安全根 C:\Users\Administrator）」 |
+| 授权机制没接通 | **通的**：`grant(E:\)` → 注入 `session_scopes` → worker 放行，实测读出 E 盘目录 |
+| os_terminal 会拦越界 | **只约束 cwd**：`dir E:\` 直接执行成功（命令内容不受限） |
 
-即**这个信号从不会产生**。安全根的真实约束在桌面端 worker 二进制里（`yujianwo-worker.exe`，源码不在本仓，只有 `OS_AUTOMATION_SAFE_ROOT` 环境变量传递），且只约束**工作目录（cwd）**，不限制命令能读什么路径——实测 `os_terminal("ls /e/works")` 可读任意盘。
+真正缺的是**信号**：路径型工具的越界返回是裸文本、无 `error_code`，模型不知道可以申请授权。
 
-**影响**：Agent 遇到安全根外目录时不会收到授权提示，直接用终端绕过（实测 `dsk-scope-grant` 场景 28 次 os_terminal 扫全盘）。
+#### 同一语义有 3 种文案（这才是根因）
 
-**两个修法**（涉及安全边界，需决策）：
-- **(a)** 在 API 侧真正实现目录白名单校验；
-- **(b)** 修正提示词措辞，不再声称有这个机制（诚实但不加保护）。
+逐端点实测：
 
-### 7.2 `request_more_tools` 语义匹配错配
+| 端点 | 越界返回 |
+|---|---|
+| `/exec`, `/exec_stream` | 结构化 `{"needs_scope_grant": true, "path": ...}` ✅ |
+| `/file` (list) | 裸文本「目录越界（安全根 X）」 |
+| `/file` (read/search)、`/snapshot` | 裸文本「路径超出允许目录: X」 |
 
-`dsk-cloud-no-fallback` 样本：模型申请 `os_terminal`（本机命令执行），实际授予 `os_elevated`（条件触发的提权工具），能力错配导致任务无法推进。
+#### 修复（不做第二套路径校验）
 
-属 `orchestrator_service.build_tool_subset` 的检索精度问题（排序/阈值），改动面大且影响所有工具申请，不在夜间窗口内硬改。
+路径边界必须单一权威——worker 跑在用户机器上，只有它知道该机器的 `safe_root` 与
+「安全根 ∪ 授权根」的真实边界。API 侧重写需要同步 `safe_root`（过期缓存 → 双重真相源）。
+
+所以新增 `internal/service/host_scope_guard.py` 只做**信号转译**：
+覆盖全部已知文案形态 → 统一成 `error_code=needs_scope_grant` + `scope_path` +
+`safe_root` + 申请指引；已授权仍被拒标 `grant_mismatch`；cwd 静默回退变显式
+`notice`。挂在 `call_host_worker` / `stream_host_worker` 唯一出口。
+
+**遗留的设计限制（已诚实标注）**：`os_terminal` 命令**内容**里的路径不受安全根
+限制（shell 固有特性，无法可靠解析）。已在工具描述与提示词第 19 条明确写出，
+并引导模型优先用 `os_file_task`（路径逐次校验）。实测模型仍偏好用终端绕
+（`dir E:\` 读到 E 盘），这是该设计的必然结果。
+
+### 7.2 `request_more_tools` 语义匹配错配（已修复）
+
+> **2026-12-09 后续修复完成。** 根因比原判断更深：**三层独立成因**。
+
+#### 现象
+
+申请 `os_terminal`（本机命令执行），实际授成 `os_elevated`（提权），用户莫名
+收到「管理员权限」审批。另一条样本里授成 `github-auth` / `llama-cpp` /
+`ascii-video` 三个完全无关技能。
+
+#### 三层根因
+
+1. **精确点名被泛化关键词抢先**：申请描述里明确写了 `os_terminal`，但
+   `_fast_keyword_match` 的 Pass 1（task_keywords）早于 Pass 2（tool_name），
+   被 `cmd` 抢先标记。同时 `terminal` 这个泛化词被多个无关技能共享。
+2. **合并层丢 reason**：`_merge_llm_selection_with_ranked` 用原始候选构造结果，
+   把选择器标注的命中来源静默丢掉 → 上层无法区分「点名」与「凑数」。
+3. **申请场景把凑数当成果**：即使有 reason，也没有消费逻辑。
+4. **本机工具池漏登记 `os_elevated`**：云端会话只剔除清单内的 13 个，
+   `os_elevated` 漏网，所以云端也能申请到提权工具。
+
+#### 修复
+
+- tool_name 提到 Pass 0（最高优先级）；
+- 合并层透传 `reason` / `match_type`；
+- `request_more_tools` 只信点名/强命中，纯描述申请才接受 LLM 补充；
+- 补齐 `LOCAL_DEVICE_TOOL_NAMES` 并同步 DB 池。
+
+#### 守卫（防再犯）
+
+- `test_local_device_pool_membership.py` **遍历 host_os 目录自动比对**清单，
+  新增工具漏登记直接失败（不再靠人肉维护注释）；
+- `TestExactNamePriority` 断言点名工具与泛化词污染工具的区别。
 
 ### 7.3 视频草稿链路耗时 10 分钟
 

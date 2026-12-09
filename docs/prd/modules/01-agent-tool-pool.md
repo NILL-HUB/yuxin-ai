@@ -357,7 +357,11 @@ ToolRanker 对候选工具排序。
 | 查询服务 | `ToolSubPoolService`（`internal/service/tool_sub_pool_service.py`）：`list_tool_names_in_pool` / `list_pool_names_for_tool` / `is_tool_local_device` | 查询失败记 warning 并返回空集合/False，不阻断装配 |
 | 过滤入口 | `filter_tools_for_execution_target(tools, execution_target)`（同文件，唯一过滤入口） | 云端剔除 local_device 成员；设备/未注入目标原样返回；池查询故障时不过滤（fail-open） |
 
-播种的 14 个本机工具：`os_*`（system_inspect / disk_cleanup / disk_defrag / clipboard / terminal / recycle_bin / snapshot / workspace_scope / app_mover / file_task / notify / system_control）、`video_deconstruct`、`computer_action`。云端沙箱可用的 `execute_code` / `browser_action` 不在池内。
+本机工具清单唯一权威是 `internal/entity/tool_pool_entity.py` 的 `LOCAL_DEVICE_TOOL_NAMES`：`os_*`（system_inspect / disk_cleanup / disk_defrag / clipboard / terminal / recycle_bin / snapshot / workspace_scope / app_mover / file_task / notify / **elevated** / system_control）、`video_deconstruct`、`computer_action`。云端沙箱可用的 `execute_code` / `browser_action` 不在池内。
+
+> ⚠️ **新增 host_os 工具必须同步该清单**。2026-12-09 实测事故：`os_elevated`（12-03 新增）漏登记 → 云端会话只剔除其他 13 个，它漏网 → 模型申请本机命令能力时拿到提权工具并弹「按需提权」审批。
+> 守卫：`test/internal/service/test_local_device_pool_membership.py` **遍历 `providers/host_os/` 目录的 yaml 自动比对**清单，新增工具漏登记直接失败；同时反向断言清单无已删除工具的死名、云端可用工具不得进池。
+> DB 侧成员由 `ToolSubPoolService.ensure_local_device_pool()` 启动幂等自愈补齐。
 
 接线位置（每条装配路径都必须传执行目标）：
 
@@ -368,6 +372,32 @@ ToolRanker 对候选工具排序。
 - `SubAgentIdentityService.resolve(..., execution_target=...)`：子代理继承宿主执行目标（缺省回退 `current_execution_target()`），其 `build_runtime_tools_for_config` 调用同样过滤。
 
 **为什么放在装配而非工具内部**：工具实现仍需支持设备执行，过滤只决定「本轮模型看不看得见」；工具内部的 `device_target_or_error` 守卫保持不变，作为调用期第二道防线（不是第二套过滤机制）。
+
+#### 8.4.7 本机目录授权（安全根 → 会话工作区）
+
+路径边界判定**唯一权威在桌面端 worker**（`yujianwo-worker.exe`，源码不在本仓；`OS_AUTOMATION_SAFE_ROOT` 环境变量传入安全根）。只有它知道该机器的盘符布局与「安全根 ∪ 会话授权根」叠加后的真实边界。
+
+| 层 | 职责 | 位置 |
+| --- | --- | --- |
+| 授权存储 | `session_workspace_scope` 表 + `SessionScopeService.grant/list_active_roots/revoke` | `internal/service/session_scope_service.py` |
+| 授权申请 | `os_workspace_scope` 工具（每次调用需用户确认） | `providers/host_os/os_workspace_scope.py` |
+| 授权注入 | `_inject_session_scopes(payload)`：把活跃根写入 `payload.session_scopes` 下发给 worker | `providers/worker_client.py` |
+| 判定 | worker 校验目标路径是否在 `safe_root ∪ session_scopes` 内 | 桌面端二进制 |
+| **信号转译** | worker 的越界结果 → `error_code=needs_scope_grant` + `scope_path` + 申请指引 | `internal/service/host_scope_guard.py`（唯一入口，挂 `call_host_worker`/`stream_host_worker` 出口） |
+
+**worker 的越界返回有 3 种形态**（2026-12-09 逐端点实测），API 侧必须全部覆盖：
+
+| 端点 | 返回 |
+| --- | --- |
+| `/exec`, `/exec_stream` | 结构化 `{"needs_scope_grant": true, "path": ...}`（已完整） |
+| `/file` (list) | 裸文本「目录越界（安全根 X）」 |
+| `/file` (read/search)、`/snapshot` | 裸文本「路径超出允许目录: X」 |
+
+不覆盖的后果：模型看到裸错误只会重试或改用终端绕（实测 28 次 os_terminal 扫全盘）。新增 worker 端点若引入新文案，**必须补进 `SCOPE_VIOLATION_MARKERS` 并加测试**。
+
+**已知设计限制**：`os_terminal` 只约束 `working_dir`，**命令内容里的路径不受安全根限制**（shell 固有特性，无法可靠解析）。工具描述与提示词第 19 条已明确写出，并引导模型优先用 `os_file_task`（路径逐次校验、越界给授权提示）。
+
+`os_terminal` 的 `working_dir` 越界是**拒绝**（返回 needs_scope_grant），不是静默回退；`cwd` 与请求不一致时 `host_scope_guard.annotate_cwd_fallback` 会追加显式 `notice`（命令已执行，不掩盖事实）。
 
 ### 8.5 跨子池工具子集输出
 
