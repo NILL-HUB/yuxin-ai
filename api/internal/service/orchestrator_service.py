@@ -890,7 +890,16 @@ class OrchestratorService:
             if tool is None or key in used_keys:
                 continue
             used_keys.add(key)
-            top_selected.append(tool)
+            # 透传选择器的命中来源（2026-12-09 修）：此前这里 append 的是原始候选
+            # `tool`，把 `reason` / `match_type` 静默丢掉 —— 上层（request_more_tools）
+            # 因此无法区分「模型精确点名的工具」与「语义凑数的无关工具」。
+            # 实测后果：申请 "os_terminal ... 执行命令" 时，os_terminal 因已在池被排除，
+            # 剩下 LLM 凑数的 4 个无关技能（github-auth/llama-cpp/ascii-video）被当成
+            # 结果挂载，模型得到「已追加 4 个工具」却拿不到想要的能力。
+            merged_tool = dict(tool)
+            merged_tool["reason"] = str(sel.get("reason") or "")
+            merged_tool["match_type"] = str(sel.get("match_type") or "")
+            top_selected.append(merged_tool)
             if len(top_selected) >= max_tools:
                 break
 

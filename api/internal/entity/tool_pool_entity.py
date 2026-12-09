@@ -139,8 +139,13 @@ LOCAL_DEVICE_POOL = {
     "is_system": True,
 }
 
-# 与 providers/host_os（13 个）+ computer_control（1 个）对齐；
+# 与 providers/host_os（14 个）+ computer_control（1 个）+ video_deconstruct 对齐；
 # 云端沙箱可用的 execute_code / browser_action 不在此列。
+#
+# ⚠️ 新增 host_os 工具必须同步本清单（漏登记 = 云端会话静默不剔除该工具，
+# 模型能申请到本机工具却执行不了）。2026-12-09 实测：`os_elevated`（12-03 新增）
+# 漏登记，云端会话申请「读 C 盘」时拿到提权工具并弹「按需提权」审批。
+# 守卫：`test/internal/service/test_local_device_pool_membership.py` 遍历目录自动比对。
 LOCAL_DEVICE_TOOL_NAMES: tuple[str, ...] = (
     "os_system_inspect",
     "os_disk_cleanup",
@@ -153,6 +158,7 @@ LOCAL_DEVICE_TOOL_NAMES: tuple[str, ...] = (
     "os_app_mover",
     "os_file_task",
     "os_notify",
+    "os_elevated",
     "video_deconstruct",
     "os_system_control",
     "computer_action",

@@ -496,10 +496,24 @@ class ToolSelectorService:
     ) -> list[dict[str, str]]:
         """关键词快速匹配：零成本，毫秒级。
 
-        匹配优先级（从高到低）：
-        1. task_keywords 精确包含（用户显式配置的关键词）
-        2. tool_name 直接出现在 query 中（如 query="current_time"）
-        3. description 子串匹配（如 query="天气" 命中 description 含"天气"）
+        匹配优先级（从高到低，**顺序即权威**）：
+        1. tool_name 直接出现在 query 中（如 query="os_terminal 帮我执行…"）
+        2. task_keywords 精确包含（用户显式配置的关键词）
+        3. description 子串匹配（最宽松，仅兜底）
+
+        ## 为什么 tool_name 必须早于 task_keywords（2026-12-09 修）
+
+        此前提名与泛化词同权、且 task_keywords 先跑，导致「精确点名」被
+        「泛化词命中」抢先标记。实测 `request_more_tools` 的申请描述
+
+            "os_terminal 在用户电脑上执行 CMD/GitBash 命令，统计磁盘目录文件数量"
+
+        返回 `os_terminal: keyword_hit:cmd`（而不是 `tool_name_hit`），同时把
+        `github-auth` / `llama-cpp` / `ascii-video` 一起拉进来——这三个技能的
+        task_keywords 都含泛化的 `terminal`（它们确实要在终端跑东西）。
+        结果申请 os_terminal 时授了一堆无关技能（另一条样本表现为授成 os_elevated）。
+
+        模型明确写出工具名是最强的意图信号，必须压过泛化关键词。
 
         Args:
             query_lower: 已小写化的查询文本
@@ -526,7 +540,29 @@ class ToolSelectorService:
             for kw in {str(k).lower() for k in kws if isinstance(k, str) and len(k) >= 2}:
                 keyword_df[kw] = keyword_df.get(kw, 0) + 1
 
-        # Pass 1: task_keywords 精确匹配（最高优先级）
+        # Pass 0（最高优先级）: tool_name 直接出现在 query 中。
+        # 必须早于 task_keywords —— 精确点名不能被泛化词抢先标记。
+        for cand in candidates:
+            tool_name = str(cand.get("tool_name", "")).strip()
+            if len(tool_name) < _MIN_TOOL_NAME_LEN_FOR_SUBSTRING:
+                continue
+            if tool_name.lower() in query_lower:
+                key = self._candidate_key(cand)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                hits.append({
+                    "source_type": str(cand.get("source_type", "")),
+                    "provider_id": str(cand.get("provider_id", "")),
+                    "tool_name": tool_name,
+                    "reason": f"tool_name_hit:{tool_name}",
+                    "match_type": "keyword",
+                    "executor_type": str(cand.get("executor_type", "") or ""),
+                    # 工具名命中：具体度按名字长度（通常最长，自然排最前）
+                    "_kw_len": len(tool_name),
+                })
+
+        # Pass 1: task_keywords 精确匹配
         for cand in candidates:
             task_keywords = cand.get("task_keywords") or []
             if not isinstance(task_keywords, list):
@@ -552,25 +588,6 @@ class ToolSelectorService:
                     "_kw": kw.lower(),
                 })
                 break  # 同一工具只命中一次
-
-        # Pass 2: tool_name 直接出现
-        for cand in candidates:
-            tool_name = str(cand.get("tool_name", "")).strip()
-            if len(tool_name) < _MIN_TOOL_NAME_LEN_FOR_SUBSTRING:
-                continue
-            if tool_name.lower() in query_lower:
-                key = self._candidate_key(cand)
-                if key in seen_keys:
-                    continue
-                seen_keys.add(key)
-                hits.append({
-                    "source_type": str(cand.get("source_type", "")),
-                    "provider_id": str(cand.get("provider_id", "")),
-                    "tool_name": tool_name,
-                    "reason": f"tool_name_hit:{tool_name}",
-                    "match_type": "keyword",
-                    "_kw_len": len(tool_name),  # 工具名命中：具体度按名字长度
-                })
 
         # Pass 3: description 子串匹配（最宽松，仅当查询足够长时启用）
         if len(query_lower) >= _MIN_DESC_SUBSTRING_LEN:

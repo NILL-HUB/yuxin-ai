@@ -2994,9 +2994,46 @@ class AssistantAgentService(BaseService):
                 logger.warning("申请追加工具选择失败", exc_info=True)
                 request_state["ineffective"] += 1
                 return "申请追加工具失败，请继续用现有工具尽力完成。", []
+            # 申请场景只信「强命中」，不让 LLM 凑数（2026-12-09 实测）：
+            #
+            # 实测「os_terminal 在用户电脑上执行 CMD/GitBash 命令，统计磁盘目录文件数量」
+            # 的申请，选择器返回
+            #   ['os_terminal', '系统访问', 'github-auth', 'llama-cpp', 'ascii-video']
+            # —— 只有第 1 个是模型点名的，后 4 个是 LLM 语义词把名额填满的无关技能。
+            # 随后 os_terminal 因「已在池」被排除，剩下 4 个无关技能被当成结果挂载，
+            # 模型得到「已追加 4 个工具」却拿不到想要的能力（另一样本表现为申请
+            # os_terminal 授成 os_elevated）。根因是**把「精确点名」与「语义凑数」
+            # 混成一个列表**，无法区分。
+            #
+            # 修法：模型明确点名（tool_name_hit）时只认点名的那些；只有完全没点名
+            # （纯描述申请）才接受 LLM 语义补充——那种情况本来就是「我也不知道
+            # 具体叫什么，帮我找」。
+            raw_items = [
+                item for item in ((tool_subset or {}).get("selected_tools") or [])
+                if isinstance(item, dict)
+            ]
+            named_items = [
+                item for item in raw_items
+                if str(item.get("reason") or "").startswith("tool_name_hit:")
+            ]
+            strong_items = [
+                item for item in raw_items
+                if str(item.get("reason") or "").startswith(
+                    ("tool_name_hit:", "keyword_hit:")
+                )
+            ]
+            if named_items:
+                # 明确点名：只用点名的工具，语义凑数一律丢弃
+                chosen_items = named_items
+            elif strong_items:
+                # 关键词强命中（描述里出现了高精度词）：也只认强命中
+                chosen_items = strong_items
+            else:
+                # 纯描述申请：接受 LLM 语义补充
+                chosen_items = raw_items
             selected_names = [
                 str((item or {}).get("name") or "")
-                for item in ((tool_subset or {}).get("selected_tools") or [])
+                for item in chosen_items
             ]
             selected_names = [name for name in selected_names if name]
             if not selected_names:

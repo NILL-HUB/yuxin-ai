@@ -144,8 +144,10 @@ class TestRoutingFeaturesRegistered:
         from internal.service.public_ai_feature_service import _BUILTIN_FEATURES
 
         keys = {f["feature_key"] for f in _BUILTIN_FEATURES}
+        # 注意：`task_classification` 已于 2026-11-30 随 TaskClassifierService 下线
+        # （迁移 a1b2c3d4e5f8，全仓零调用点），不再要求注册——继续断言它会让
+        # 「已删功能」在测试里阴魂不散。
         assert {
-            "task_classification",
             "pool_intent_resolution",
             "tool_selection",
             "public_agent_router",

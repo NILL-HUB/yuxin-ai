@@ -173,19 +173,38 @@ class TestPass2ToolName:
         result = svc.select_tools("请用 abc 工具", candidates=candidates, max_tools=3)
         assert result == []
 
-    def test_pass1_takes_priority_over_pass2(self):
-        """Pass 1 命中应优先于 Pass 2，且不重复命中同一工具。"""
+    def test_tool_name_takes_priority_over_keyword(self):
+        """tool_name 精确点名必须优先于 task_keywords 泛化命中（2026-12-09 改口径）。
+
+        ## 为什么推翻旧口径
+
+        此前是「Pass 1（task_keywords）优先于 Pass 2（tool_name）」。实测
+        `request_more_tools` 的申请描述
+
+            "os_terminal 在用户电脑上执行 CMD/GitBash 命令，统计磁盘目录文件数量"
+
+        里模型**明确写出了工具名**，却被 `cmd` 这个泛化关键词抢先标记成
+        `keyword_hit:cmd`。上层因此无法区分「精确点名」与「泛化词命中」，
+        连带把 `github-auth` / `llama-cpp` / `ascii-video`（它们的 task_keywords
+        也含泛化的 `terminal`）一起挂载——模型申请 os_terminal 却拿到一堆无关技能。
+
+        模型写出工具名是最强的意图信号，必须压过泛化关键词。
+
+        跨 pass 去重仍然成立：同一工具只出现一次。
+        """
         svc = _build_service()
         candidates = [
             _make_candidate(
                 name="current_time",
-                task_keywords=["时间"],  # Pass 1 会命中
+                task_keywords=["时间"],
             ),
         ]
         result = svc.select_tools("current_time 时间", candidates=candidates, max_tools=3)
         # 只应命中一次（跨 pass 去重）
         assert len(result) == 1
-        assert result[0]["reason"].startswith("keyword_hit:")
+        assert result[0]["reason"].startswith("tool_name_hit:"), (
+            "精确点名应标记为 tool_name_hit，不应被泛化关键词抢先"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1279,3 +1298,74 @@ class TestFreshnessQueryMountsRetrievalTool:
         result = svc.select_tools_with_ranking("看看今天的热搜", candidates=candidates,
                                                max_tools=3)
         assert isinstance(result["selected"], list)  # 不抛异常即可
+
+
+class TestExactNamePriority:
+    """精确点名优先 + 申请场景只信强命中（2026-12-09）。
+
+    实测缺陷：`request_more_tools` 的申请描述里明确写了 `os_terminal`，却授了
+    `github-auth` / `llama-cpp` / `ascii-video`——这三个技能的 task_keywords
+    都含泛化的 `terminal`。链路两层问题：
+      1. task_keywords（泛化词）先于 tool_name（精确点名）匹配 → 点名被淹没；
+      2. 合并层把选择器的 `reason` 丢掉 → 上层无法区分点名与凑数。
+    两条都已修，本组用例守住。
+    """
+
+    def test_named_tool_beats_generic_keyword_pollution(self):
+        """点名工具 + 多个共享泛化词的无关工具，必须只有点名那个是 tool_name_hit。"""
+        svc = _build_service()
+        candidates = [
+            _make_candidate(name="os_terminal", task_keywords=["终端", "cmd", "命令行"]),
+            # 这三个是实测里被一起拉进来的无关技能：关键词都含 terminal
+            _make_candidate(name="github-auth", task_keywords=["terminal", "git"]),
+            _make_candidate(name="llama-cpp", task_keywords=["terminal", "模型"]),
+            _make_candidate(name="ascii-video", task_keywords=["terminal", "视频"]),
+        ]
+        query = "os_terminal 在用户电脑上执行 CMD/GitBash 命令，统计磁盘目录文件数量"
+        result = svc.select_tools(query, candidates=candidates, max_tools=5)
+
+        by_name = {r["tool_name"]: r for r in result}
+        assert by_name["os_terminal"]["reason"].startswith("tool_name_hit:"), (
+            "模型明确点名 os_terminal，不能被泛化关键词抢先标记"
+        )
+        # 其它工具即使被泛化词带进来，也绝不能冒充「点名」
+        for name in ("github-auth", "llama-cpp", "ascii-video"):
+            if name in by_name:
+                assert not by_name[name]["reason"].startswith("tool_name_hit:"), (
+                    f"{name} 不曾在查询里被点名，不该标记为 tool_name_hit"
+                )
+
+    def test_merged_selection_preserves_reason_for_upper_layer(self):
+        """合并层必须透传 reason/match_type（否则上层无法区分点名与凑数）。"""
+        from types import SimpleNamespace
+
+        from internal.service.orchestrator_service import OrchestratorService
+
+        svc = _build_service()
+        candidates = [
+            _make_candidate(name="os_terminal", task_keywords=["终端"]),
+            _make_candidate(name="github-auth", task_keywords=["terminal"]),
+        ]
+        query = "os_terminal 执行命令统计文件数"
+        selected = svc.select_tools(query, candidates=candidates, max_tools=5)
+
+        # 绕过 __init__（需要整套 DI），只注入合并所需的 ranker
+        orchestrator = OrchestratorService.__new__(OrchestratorService)
+        orchestrator.tool_subset_builder = SimpleNamespace(
+            build_ranked_subset=lambda cands, *a, **k: {
+                "selected_tools": list(cands or []),
+                "backup_tools": [],
+                "filtered_out_tools": [],
+            }
+        )
+
+        merged = orchestrator._merge_llm_selection_with_ranked(
+            candidates, selected, max_tools=5
+        )
+        reasons = {
+            t.get("name"): str(t.get("reason") or "")
+            for t in (merged.get("selected_tools") or [])
+        }
+        assert reasons.get("os_terminal", "").startswith("tool_name_hit:"), (
+            "合并层把 reason 丢了——上层将无法区分精确点名与语义凑数"
+        )
