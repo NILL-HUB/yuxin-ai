@@ -59,7 +59,6 @@ tags:
 - name: video_draft_routes
 - name: web_push_routes
 - name: work_item_routes
-- name: workflow_routes
 paths:
   /.well-known/agent-card.json:
     get:
@@ -228,6 +227,114 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /account/ai-watermark:
+    get:
+      tags:
+      - account_auth_routes
+      operationId: async_get_ai_watermark
+      summary: 查询「生成内容带 AI 水印」开关（默认关闭）
+      x-auth: user
+      x-handler: async_get_ai_watermark
+      x-source: app/http/account_auth_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        enabled: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    post:
+      tags:
+      - account_auth_routes
+      operationId: async_set_ai_watermark
+      summary: 开关「生成内容带 AI 水印」
+      x-auth: user
+      x-handler: async_set_ai_watermark
+      x-source: app/http/account_auth_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      - name: enabled
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        enabled: {}
         default:
           description: 业务错误（HTTP 200，code != success）
           content:
@@ -5941,40 +6048,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
-  /admin/apps/{app_id}/workflow/debug:
-    post:
-      tags:
-      - admin_routes_1
-      operationId: admin_app_debug_workflow
-      summary: admin_app_debug_workflow
-      x-auth: admin
-      x-handler: admin_app_debug_workflow
-      x-source: app/http/admin_routes_1.py
-      x-permission-source: global-rbac
-      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
-      x-sse: true
-      security:
-      - adminBearerAuth: []
-      parameters:
-      - name: app_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      responses:
-        '200':
-          description: SSE 事件流（分帧推送）
-          content:
-            text/event-stream:
-              schema:
-                type: string
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
   /admin/audit-logs:
     get:
       tags:
@@ -7040,348 +7113,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
-  /admin/cli:
-    get:
-      tags:
-      - admin_routes_4
-      operationId: admin_list_cli_providers
-      summary: admin_list_cli_providers
-      x-auth: admin
-      x-handler: admin_list_cli_providers
-      x-source: app/http/admin_routes_4.py
-      x-permission-source: global-rbac
-      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
-      security:
-      - adminBearerAuth: []
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      type: object
-                      properties:
-                        items: {}
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-    post:
-      tags:
-      - admin_routes_4
-      operationId: admin_create_cli_provider
-      summary: admin_create_cli_provider
-      x-auth: admin
-      x-handler: admin_create_cli_provider
-      x-source: app/http/admin_routes_4.py
-      x-permission-source: global-rbac
-      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
-      security:
-      - adminBearerAuth: []
-      parameters:
-      - name: args
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: category
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: command
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: description
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: enabled
-        in: body
-        schema:
-          type: boolean
-          x-inferred-type: true
-        x-required: unknown
-      - name: env
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: label
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: name
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: task_keywords
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: timeout_seconds
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: tool_schema
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                tool_schema:
-                  x-type: unknown
-                name:
-                  x-type: unknown
-                command:
-                  x-type: unknown
-                enabled:
-                  type: boolean
-                  x-inferred-type: true
-                label:
-                  x-type: unknown
-                description:
-                  x-type: unknown
-                category:
-                  x-type: unknown
-                args:
-                  x-type: unknown
-                env:
-                  x-type: unknown
-                task_keywords:
-                  x-type: unknown
-                timeout_seconds:
-                  x-type: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      type: object
-                      properties:
-                        id: {}
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /admin/cli/test-run:
-    post:
-      tags:
-      - admin_routes_4
-      operationId: admin_cli_test_run
-      summary: 试运行：用未保存的配置执行一次 raw 通道，返回最终命令与输出
-      x-auth: admin
-      x-handler: admin_cli_test_run
-      x-source: app/http/admin_routes_4.py
-      x-permission-source: global-rbac
-      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
-      security:
-      - adminBearerAuth: []
-      parameters:
-      - name: args
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: arguments
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: command
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: env
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: timeout_seconds
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: tool_name
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: tool_schema
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                tool_schema:
-                  x-type: unknown
-                command:
-                  x-type: unknown
-                args:
-                  x-type: unknown
-                tool_name:
-                  x-type: unknown
-                arguments:
-                  x-type: unknown
-                env:
-                  x-type: unknown
-                timeout_seconds:
-                  x-type: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiEnvelope'
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /admin/cli/{provider_id}:
-    get:
-      tags:
-      - admin_routes_4
-      operationId: admin_get_cli_provider
-      summary: admin_get_cli_provider
-      x-auth: admin
-      x-handler: admin_get_cli_provider
-      x-source: app/http/admin_routes_4.py
-      x-permission-source: global-rbac
-      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
-      security:
-      - adminBearerAuth: []
-      parameters:
-      - name: provider_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiEnvelope'
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-    put:
-      tags:
-      - admin_routes_4
-      operationId: admin_update_cli_provider
-      summary: admin_update_cli_provider
-      x-auth: admin
-      x-handler: admin_update_cli_provider
-      x-source: app/http/admin_routes_4.py
-      x-permission-source: global-rbac
-      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
-      security:
-      - adminBearerAuth: []
-      parameters:
-      - name: provider_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      nullable: true
-                      description: data 为 null
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-    delete:
-      tags:
-      - admin_routes_4
-      operationId: admin_delete_cli_provider
-      summary: admin_delete_cli_provider
-      x-auth: admin
-      x-handler: admin_delete_cli_provider
-      x-source: app/http/admin_routes_4.py
-      x-permission-source: global-rbac
-      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
-      security:
-      - adminBearerAuth: []
-      parameters:
-      - name: provider_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      nullable: true
-                      description: data 为 null
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
   /admin/cost-stats/by-dimension:
     get:
       tags:
@@ -8109,11 +7840,6 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
-      - name: tool_schema
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
       - name: transport
         in: body
         schema:
@@ -8164,8 +7890,6 @@ paths:
                 args:
                   x-type: unknown
                 env:
-                  x-type: unknown
-                tool_schema:
                   x-type: unknown
                 task_keywords:
                   x-type: unknown
@@ -8665,11 +8389,6 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
-      - name: tool_schema
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
       - name: transport
         in: body
         schema:
@@ -8720,8 +8439,6 @@ paths:
                 args:
                   x-type: unknown
                 env:
-                  x-type: unknown
-                tool_schema:
                   x-type: unknown
                 task_keywords:
                   x-type: unknown
@@ -19858,111 +19575,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
-  /admin/workflows/{workflow_id}/debug:
-    post:
-      tags:
-      - admin_routes_2
-      operationId: async_admin_workflow_debug
-      summary: 管理员调试工作流（SSE 流式）：不校验用户端归属
-      x-auth: admin
-      x-handler: async_admin_workflow_debug
-      x-source: app/http/admin_routes_2.py
-      x-permission-source: global-rbac
-      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
-      x-sse: true
-      security:
-      - adminBearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      responses:
-        '200':
-          description: SSE 事件流（分帧推送）
-          content:
-            text/event-stream:
-              schema:
-                type: string
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /admin/workflows/{workflow_id}/draft-graph:
-    get:
-      tags:
-      - admin_routes_2
-      operationId: async_admin_workflow_get_draft_graph
-      summary: async_admin_workflow_get_draft_graph
-      x-auth: admin
-      x-handler: async_admin_workflow_get_draft_graph
-      x-source: app/http/admin_routes_2.py
-      x-permission-source: global-rbac
-      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
-      security:
-      - adminBearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiEnvelope'
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-    post:
-      tags:
-      - admin_routes_2
-      operationId: async_admin_workflow_update_draft_graph
-      summary: async_admin_workflow_update_draft_graph
-      x-auth: admin
-      x-handler: async_admin_workflow_update_draft_graph
-      x-source: app/http/admin_routes_2.py
-      x-permission-source: global-rbac
-      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
-      security:
-      - adminBearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      nullable: true
-                      description: data 为 null
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
   /admin/workflows/{workflow_id}/export:
     get:
       tags:
@@ -23019,54 +22631,6 @@ paths:
                       type: object
                       properties:
                         list: {}
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /apps/{app_id}/workflow/debug:
-    post:
-      tags:
-      - apps_routes
-      operationId: async_debug_workflow_app
-      summary: async workflow 应用调试（SSE 流式）
-      x-auth: user
-      x-handler: async_debug_workflow_app
-      x-source: app/http/apps_routes.py
-      x-sse: true
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: app_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: SSE 事件流（分帧推送）
-          content:
-            text/event-stream:
-              schema:
-                type: string
         default:
           description: 业务错误（HTTP 200，code != success）
           content:
@@ -27942,6 +27506,11 @@ paths:
           description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
           x-inferred-type: true
         x-required: unknown
+      - name: include_revoked
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: X-Account-Id
         in: header
         schema:
@@ -30299,6 +29868,8 @@ paths:
                         status: {}
                         uptime_seconds: {}
                         version: {}
+                        write: {}
+                        write_events: {}
         default:
           description: 业务错误（HTTP 200，code != success）
           content:
@@ -31879,6 +31450,11 @@ paths:
           description: account_id 的 header 等价写法
           x-inferred-type: true
         x-required: unknown
+      - name: client_channel
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: pay_method
         in: body
         schema:
@@ -31898,6 +31474,8 @@ paths:
                 plan_id:
                   x-type: unknown
                 pay_method:
+                  x-type: unknown
+                client_channel:
                   x-type: unknown
       responses:
         '200':
@@ -32034,6 +31612,57 @@ paths:
         schema:
           type: string
         required: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      $ref: '#/components/schemas/OrderResp'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /orders/{order_no}/sync:
+    post:
+      tags:
+      - commerce_routes
+      operationId: order_sync
+      summary: 主动向渠道查单并同步状态（支付回调丢失时的兜底）
+      x-auth: user
+      x-handler: order_sync
+      x-source: app/http/commerce_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: order_no
+        in: path
+        schema:
+          type: string
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
       responses:
         '200':
           description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
@@ -41311,1035 +40940,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows:
-    get:
-      tags:
-      - workflow_routes
-      operationId: async_get_workflows_with_page
-      summary: async 获取工作流分页列表
-      x-auth: user
-      x-handler: async_get_workflows_with_page
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: current_page
-        in: query
-        schema:
-          type: integer
-          x-inferred-type: true
-        x-required: unknown
-      - name: page_size
-        in: query
-        schema:
-          type: integer
-          x-inferred-type: true
-        x-required: unknown
-      - name: search_word
-        in: query
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      type: object
-                      properties:
-                        list: {}
-                        paginator: {}
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-    post:
-      tags:
-      - workflow_routes
-      operationId: async_create_workflow
-      summary: async 创建工作流
-      x-auth: user
-      x-handler: async_create_workflow
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      - name: description
-        in: body
-        schema:
-          type: string
-          x-inferred-type: true
-        x-required: unknown
-      - name: icon
-        in: body
-        schema:
-          type: string
-          x-inferred-type: true
-        x-required: unknown
-      - name: name
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                name:
-                  x-type: unknown
-                description:
-                  type: string
-                  x-inferred-type: true
-                icon:
-                  type: string
-                  x-inferred-type: true
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      type: object
-                      properties:
-                        id: {}
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/generate-icon-preview:
-    post:
-      tags:
-      - workflow_routes
-      operationId: async_workflow_generate_icon_preview
-      summary: async 生成工作流图标预览
-      x-auth: user
-      x-handler: async_workflow_generate_icon_preview
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      - name: description
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: name
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                name:
-                  x-type: unknown
-                description:
-                  x-type: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      type: object
-                      properties:
-                        icon: {}
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/import:
-    post:
-      tags:
-      - workflow_routes
-      operationId: async_import_workflow
-      summary: async 导入工作流 JSON
-      x-auth: user
-      x-handler: async_import_workflow
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: overwrite_name
-        in: query
-        schema:
-          type: string
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      - name: format
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: json_data
-        in: body
-        schema:
-          x-type: unknown
-          x-inferred-type: true
-        x-required: unknown
-      - name: overwrite_name
-        in: body
-        schema:
-          type: boolean
-          x-inferred-type: true
-        x-required: unknown
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                json_data:
-                  x-type: unknown
-                  x-inferred-type: true
-                overwrite_name:
-                  type: boolean
-                  x-inferred-type: true
-                format:
-                  x-type: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      $ref: '#/components/schemas/ImportWorkflowResp'
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/{workflow_id}:
-    get:
-      tags:
-      - workflow_routes
-      operationId: async_get_workflow
-      summary: async 获取工作流详情
-      x-auth: user
-      x-handler: async_get_workflow
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      $ref: '#/components/schemas/GetWorkflowResp'
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-    post:
-      tags:
-      - workflow_routes
-      operationId: async_update_workflow
-      summary: async 更新工作流基础信息
-      x-auth: user
-      x-handler: async_update_workflow
-      x-source: app/http/workflow_routes.py
-      x-params-incomplete: true
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      nullable: true
-                      description: data 为 null
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/{workflow_id}/cancel-publish:
-    post:
-      tags:
-      - workflow_routes
-      operationId: async_cancel_publish_workflow
-      summary: async 取消发布工作流
-      x-auth: user
-      x-handler: async_cancel_publish_workflow
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      nullable: true
-                      description: data 为 null
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/{workflow_id}/debug:
-    post:
-      tags:
-      - workflow_routes
-      operationId: async_debug_workflow
-      summary: async 调试工作流（SSE 流式）
-      x-auth: user
-      x-handler: async_debug_workflow
-      x-source: app/http/workflow_routes.py
-      x-sse: true
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: SSE 事件流（分帧推送）
-          content:
-            text/event-stream:
-              schema:
-                type: string
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/{workflow_id}/delete:
-    post:
-      tags:
-      - workflow_routes
-      operationId: async_delete_workflow
-      summary: async 删除工作流（进入回收站，可指定留存天数；agent 代删默认 7 天）
-      x-auth: user
-      x-handler: async_delete_workflow
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      - name: agent_id
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: retention_days
-        in: body
-        schema:
-          x-type: unknown
-        x-required: unknown
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                retention_days:
-                  x-type: unknown
-                agent_id:
-                  x-type: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      nullable: true
-                      description: data 为 null
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/{workflow_id}/draft-graph:
-    get:
-      tags:
-      - workflow_routes
-      operationId: async_get_draft_graph
-      summary: async 获取工作流草稿配置
-      x-auth: user
-      x-handler: async_get_draft_graph
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiEnvelope'
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-    post:
-      tags:
-      - workflow_routes
-      operationId: async_update_draft_graph
-      summary: async 更新工作流草稿图配置
-      x-auth: user
-      x-handler: async_update_draft_graph
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      nullable: true
-                      description: data 为 null
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/{workflow_id}/export:
-    get:
-      tags:
-      - workflow_routes
-      operationId: async_export_workflow
-      summary: async 导出工作流 JSON
-      x-auth: user
-      x-handler: async_export_workflow
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: include_versions
-        in: query
-        schema:
-          type: string
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiEnvelope'
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/{workflow_id}/publish:
-    post:
-      tags:
-      - workflow_routes
-      operationId: async_publish_workflow
-      summary: async 发布工作流
-      x-auth: user
-      x-handler: async_publish_workflow
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      nullable: true
-                      description: data 为 null
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/{workflow_id}/regenerate-icon:
-    post:
-      tags:
-      - workflow_routes
-      operationId: async_workflow_regenerate_icon
-      summary: async 重新生成工作流图标
-      x-auth: user
-      x-handler: async_workflow_regenerate_icon
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      type: object
-                      properties:
-                        icon: {}
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/{workflow_id}/runs:
-    get:
-      tags:
-      - workflow_routes
-      operationId: async_get_workflow_runs_with_page
-      summary: async 分页查询工作流执行历史
-      x-auth: user
-      x-handler: async_get_workflow_runs_with_page
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: page
-        in: query
-        schema:
-          type: integer
-          x-inferred-type: true
-        x-required: unknown
-      - name: page_size
-        in: query
-        schema:
-          type: integer
-          x-inferred-type: true
-        x-required: unknown
-      - name: status
-        in: query
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: trigger_source
-        in: query
-        schema:
-          x-type: unknown
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      type: object
-                      properties:
-                        list: {}
-                        paginator: {}
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/{workflow_id}/runs/{run_id}:
-    get:
-      tags:
-      - workflow_routes
-      operationId: async_get_workflow_run
-      summary: async 获取单条执行记录详情
-      x-auth: user
-      x-handler: async_get_workflow_run
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: run_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      nullable: true
-                      description: data 为 null
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-  /workflows/{workflow_id}/runs/{run_id}/node-executions:
-    get:
-      tags:
-      - workflow_routes
-      operationId: async_get_workflow_run_node_executions
-      summary: async 获取执行记录节点回放数据
-      x-auth: user
-      x-handler: async_get_workflow_run_node_executions
-      x-source: app/http/workflow_routes.py
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: run_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: workflow_id
-        in: path
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - name: account_id
-        in: query
-        schema:
-          type: string
-          format: uuid
-          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
-          x-inferred-type: true
-        x-required: unknown
-      - name: X-Account-Id
-        in: header
-        schema:
-          type: string
-          format: uuid
-          description: account_id 的 header 等价写法
-          x-inferred-type: true
-        x-required: unknown
-      responses:
-        '200':
-          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
-          content:
-            application/json:
-              schema:
-                allOf:
-                - $ref: '#/components/schemas/ApiEnvelope'
-                - type: object
-                  properties:
-                    data:
-                      type: object
-                      properties:
-                        list: {}
-        default:
-          description: 业务错误（HTTP 200，code != success）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
 components:
   schemas:
     ApiEnvelope:
@@ -43425,6 +42025,9 @@ components:
         video_urls:
           type: array
           items: {}
+        file_urls:
+          type: array
+          items: {}
         conversation_id:
           type: string
           description: conversation_id
@@ -44086,6 +42689,9 @@ components:
           type: string
           description: billing_unit
           maxLength: 32
+        quantity_tiers:
+          type: array
+          items: {}
         peak_price_per_call:
           type: string
           description: peak_price_per_call
@@ -44320,8 +42926,6 @@ components:
           type: array
           items: {}
         env:
-          type: object
-        tool_schema:
           type: object
         timeout_seconds:
           type: integer
@@ -44621,6 +43225,9 @@ components:
           type: array
           items: {}
         video_urls:
+          type: array
+          items: {}
+        file_urls:
           type: array
           items: {}
         conversation_id:
@@ -46487,90 +45094,6 @@ components:
       x-source: internal/schema/platform_schema.py
       x-kind: schema
       x-schema-partial: true
-    GetWorkflowResp:
-      type: object
-      properties:
-        id:
-          type: string
-          format: uuid
-        name:
-          type: string
-        tool_call_name:
-          type: string
-        icon:
-          type: string
-        description:
-          type: string
-        status:
-          type: string
-        is_debug_passed:
-          type: boolean
-        node_count:
-          type: integer
-        task_keywords:
-          type: array
-          items:
-            type: string
-        updated_at:
-          type: integer
-        created_at:
-          type: integer
-      x-source: internal/schema/workflow_schema.py
-      x-kind: schema
-      x-schema-partial: true
-    GetWorkflowsWithPageReq:
-      type: object
-      properties:
-        current_page:
-          type: integer
-          description: current_page
-          maximum: 9999
-        page_size:
-          type: integer
-          description: page_size
-        status:
-          type: string
-          description: status
-        search_word:
-          type: string
-          description: search_word
-      x-source: internal/schema/workflow_schema.py
-      x-kind: form
-    GetWorkflowsWithPageResp:
-      type: object
-      properties:
-        id:
-          type: string
-          format: uuid
-        name:
-          type: string
-        tool_call_name:
-          type: string
-        icon:
-          type: string
-        description:
-          type: string
-        status:
-          type: string
-        is_debug_passed:
-          type: boolean
-        node_count:
-          type: integer
-        task_keywords:
-          type: array
-          items:
-            type: string
-        creator_name:
-          type: string
-        creator_avatar:
-          type: string
-        updated_at:
-          type: integer
-        created_at:
-          type: integer
-      x-source: internal/schema/workflow_schema.py
-      x-kind: schema
-      x-schema-partial: true
     GraphResp:
       type: object
       properties:
@@ -46879,8 +45402,6 @@ components:
           items:
             type: string
         env:
-          type: object
-        tool_schema:
           type: object
         timeout_seconds:
           type: integer
@@ -49369,6 +47890,9 @@ components:
           type: string
           description: billing_unit
           maxLength: 32
+        quantity_tiers:
+          type: array
+          items: {}
         peak_price_per_call:
           type: string
           description: peak_price_per_call
@@ -49635,8 +48159,6 @@ components:
           items: {}
         env:
           type: object
-        tool_schema:
-          type: object
         timeout_seconds:
           type: integer
           description: timeout_seconds
@@ -49824,34 +48346,6 @@ components:
           type: string
           description: wechat_token
       x-source: internal/schema/platform_schema.py
-      x-kind: form
-    UpdateWorkflowReq:
-      type: object
-      properties:
-        name:
-          type: string
-          description: name
-          maxLength: 50
-        tool_call_name:
-          type: string
-          description: tool_call_name
-          maxLength: 50
-        icon:
-          type: string
-          description: icon
-        description:
-          type: string
-          description: description
-          maxLength: 1024
-        task_keywords:
-          type: array
-          items: {}
-      required:
-      - name
-      - tool_call_name
-      - icon
-      - description
-      x-source: internal/schema/workflow_schema.py
       x-kind: form
     UploadFileReq:
       type: object
@@ -50048,6 +48542,9 @@ components:
           type: array
           items: {}
         video_urls:
+          type: array
+          items: {}
+        file_urls:
           type: array
           items: {}
       required:

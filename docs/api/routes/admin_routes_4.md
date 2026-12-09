@@ -8,18 +8,12 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/admin_routes_4.py`
-- 路由数：36
-- 鉴权分布：admin(rbac) 36
+- 路由数：30
+- 鉴权分布：admin(rbac) 30
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
-| GET | `/admin/cli` | admin(rbac) | — | {items} | — |
-| POST | `/admin/cli` | admin(rbac) | body(tool_schema:?, name:?, command:?, enabled:bool, label:?, description:?, category:?, args:?, env:?, task_keywords:?, timeout_seconds:?) | {id} | — |
-| POST | `/admin/cli/test-run` | admin(rbac) | body(tool_schema:?, command:?, args:?, tool_name:?, arguments:?, env:?, timeout_seconds:?) | unknown | 试运行：用未保存的配置执行一次 raw 通道，返回最终命令与输出 |
-| DELETE | `/admin/cli/{provider_id}` | admin(rbac) | path(provider_id:str!) | null | — |
-| GET | `/admin/cli/{provider_id}` | admin(rbac) | path(provider_id:str!) | unknown | — |
-| PUT | `/admin/cli/{provider_id}` | admin(rbac) | path(provider_id:str!) | null | — |
-| POST | `/admin/mcp` | admin(rbac) | body(label:str, icon:str, category:str, transport:str, url:str, command:str, timeout_seconds:int, name:?, description:?, headers:?, tool_names:?, args:?, env:?, tool_schema:?, task_keywords:?) | {id} | — |
+| POST | `/admin/mcp` | admin(rbac) | body(label:str, icon:str, category:str, transport:str, url:str, command:str, timeout_seconds:int, name:?, description:?, headers:?, tool_names:?, args:?, env:?, task_keywords:?) | {id} | — |
 | GET | `/admin/mcp/categories` | admin(rbac) | — | {categories} | — |
 | POST | `/admin/mcp/generate-icon-preview` | admin(rbac) | body(name:?, description:?) | {icon} | 生成 MCP 图标预览（不落库）——admin 配置面专用（用户侧写端点已移除 2026-10-11） |
 | POST | `/admin/mcp/import-json` | admin(rbac) | body(config_json:?, overwrite:bool) | unknown | — |
@@ -29,7 +23,7 @@
 | POST | `/admin/mcp/resolve-source` | admin(rbac) | — | unknown | 开源探测：判断一个 MCP 应「本地收录」还是「远端直连」 |
 | DELETE | `/admin/mcp/{provider_id}` | admin(rbac) | path(provider_id:str!); body(retention_days:?) | null | — |
 | GET | `/admin/mcp/{provider_id}` | admin(rbac) | path(provider_id:str!) | McpProviderResp | — |
-| PATCH | `/admin/mcp/{provider_id}` | admin(rbac) | path(provider_id:str!); body(label:str, icon:str, category:str, transport:str, url:str, command:str, timeout_seconds:int, name:?, description:?, headers:?, tool_names:?, args:?, env:?, tool_schema:?, task_keywords:?) | null | — |
+| PATCH | `/admin/mcp/{provider_id}` | admin(rbac) | path(provider_id:str!); body(label:str, icon:str, category:str, transport:str, url:str, command:str, timeout_seconds:int, name:?, description:?, headers:?, tool_names:?, args:?, env:?, task_keywords:?) | null | — |
 | POST | `/admin/mcp/{provider_id}/probe` | admin(rbac) | path(provider_id:str!) | unknown | 测试 MCP 连通性：返回是否可达、工具数量与失败原因（不写库） |
 | POST | `/admin/mcp/{provider_id}/publish` | admin(rbac) | path(provider_id:str!) | null | — |
 | POST | `/admin/mcp/{provider_id}/regenerate-icon` | admin(rbac) | path(provider_id:str!) | {icon} | — |

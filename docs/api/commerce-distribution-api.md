@@ -79,21 +79,46 @@
 
 > 实现：`api/app/http/user_routes_9.py`；任务聚合逻辑在 `RedeemCodeService.list_credit_transactions / _build_task_flow_rows`。**任务口径**：一次用户提问（message）执行期间产生的多笔模型调用扣费归并为一行——`description/task_message`=用户消息原文，`amount`=该任务全部扣费合计（负值），`tx_count`=内部模型调用笔数；充值/到账（redeem_grant/order_grant）各自成行。归属规则=每条消费归到「不晚于其发生时间的最近一条用户提问」，保证「算力流水」与「最近任务消耗」口径一致、可读（修复早期把每笔模型请求拆成 -1/-2 碎片、一屏看不出任务总消耗的问题）。修复背景：早期会员页只读 `summary.recent_transactions`（最近 10 条原始流水）且流水接口直接暴露 credit_transaction 明细，用户看到个位数碎片扣费误以为消耗很少；实际累计消耗（如 NILL 2,226 条模型调用流水 / 2,058 算力，聚合后 487 个任务行）以角标「累计消耗」对照余额账本。
 
-### 4. 套餐 / 统一订单 / 在线支付（预留）
+### 4. 套餐 / 统一订单 / 在线支付
 
 | 方法/路径 | 说明 |
 |---|---|
 | `GET /plans?current_page&page_size` | 可购套餐列表（仅 `status=active` 且未软删，按 `sort_order, created_at` 升序，分页）：`{list:[{id,code,name,description,plan_type,duration_days,grant_token_credits,price,auto_renew_threshold_percent,auto_renew_threshold_days,purchase_limit,purchase_limit_period,quota_refresh_period,auto_renew_default,sort_order,status}], paginator}`；`price` 为两位小数字符串 |
 | `GET /payment-methods` | **用户侧可用支付方式（只读）**：`{list:[{provider,name,online}]}`。`balance`（余额）恒在首位；微信/支付宝仅在后台对应渠道 `enabled=true` 时出现（与 `payment_provider_config.enabled` 同步）。会员中心据此动态渲染充值渠道/购买方式，后台停用后用户端不再显示该渠道 |
-| `POST /orders` | `{plan_id, pay_method}`；`pay_method=balance/wechatpay/alipay`。规则：余额充值类订单仅支持在线渠道；直购支持余额/在线；在线渠道需已配置启用。余额即时支付返回 `{order:{...}, payment_params:null}`；在线返回订单 + `payment_params`（未接入 SDK 时明确报"支付渠道暂未开通"） |
+| `POST /orders` | `{plan_id, pay_method, client_channel?}`；`pay_method=balance/wechat/alipay`。规则：余额充值类订单仅支持在线渠道；直购支持余额/在线；在线渠道需已配置启用。余额即时支付返回 `{order:{...}, payment_params:null}`；在线返回订单 + `payment_params`（形态见下节） |
 | `GET /orders?current_page&page_size` | 我的订单：`{list:[{order_no,plan_id,plan_type,amount,pay_method,order_source,status,transaction_id,paid_at,created_at}], paginator}` |
 | `GET /orders/:order_no` | 订单详情 |
 | `POST /orders/:order_no/cancel` | 取消待支付订单（仅 pending→closed） |
+| `POST /orders/:order_no/sync` | **主动查单同步**（支付回调丢失时的兜底）：向渠道 `query_status` 查询，只有 `TRADE_SUCCESS`/`TRADE_FINISHED`/`SUCCESS` 才调 `confirm_paid`；仅对 pending + 在线渠道 + 已启用渠道生效，渠道异常只记 warning 不改状态。`confirm_paid` 幂等，重复调用不会重复发放权益 |
 | `POST /orders/:order_no/mock-paid` | 模拟支付成功（仅 `ALLOW_MOCK_PAYMENT=1` 时启用，联调用） |
-| `POST /payments/notify/:provider` | 网关异步回调（provider=wechatpay/alipay；验签骨架，SDK 接入时补真实验签） |
+| `POST /payments/notify/:provider` | 网关异步回调：微信走 v3 AES-GCM 解密 + 平台证书验签，支付宝走 RSA2 验签 |
 
 订单状态：`pending / paid / failed / closed / refunded / refund_hold`；`order_source=normal/auto_renew`。
 支付成功即履约+返佣：membership→会员+额度；credits→永久算力；balance 型→余额充值入账（不返佣、不给权益）。
+
+#### 客户端形态与支付形态（`client_channel`）
+
+`client_channel` ∈ `web` / `h5`，决定渠道 API 与返回形态。缺省按 `User-Agent` 推断（含 `android`/`iphone`/`ipad`/`mobile` → `h5`），兜底 `web`。选 `h5` 的理由是**手机上点一下就能唤起微信/支付宝 App**，少一步操作。
+
+| 渠道 | `client_channel` | 渠道接口 | `pay_type` | 返回字段 |
+|---|---|---|---|---|
+| 支付宝 | `web` | `alipay.trade.page.pay`（`FAST_INSTANT_TRADE_PAY`） | `page` | `pay_url` |
+| 支付宝 | `h5` | `alipay.trade.wap.pay`（`QUICK_WAP_WAY` + `quit_url`） | `h5` | `pay_url` |
+| 微信 | `web` | `/v3/pay/transactions/native` | `native` | `code_url`（二维码内容） |
+| 微信 | `h5` | `/v3/pay/transactions/h5` | `h5` | `pay_url` |
+
+**`pay_type` 不等于「只有一种用法」**，四种形态在手机上都付得了：
+
+| `pay_type` | 原生用法 | 手机上的等价路径 |
+|---|---|---|
+| `native` | PC 扫码 | 二维码**保存到相册** → 微信/支付宝「扫一扫 → 从相册选取」；或**长按识别** |
+| `page` / `h5` | 点按钮跳转 | `pay_url` 本身是 URL，**渲染成二维码**同样可扫/长按/保存；或点按钮唤起 App |
+
+因此收银台（`ui/src/shared/components/PaymentCheckoutModal.vue`）**两种形态都同时给二维码与跳转按钮**（`native` 无 `pay_url` 时只给二维码），不按 `pay_type` 二选一。
+
+- 微信 H5 必须带 `scene_info.payer_client_ip`（取 `X-Forwarded-For` 首段 → `X-Real-IP` → `remote_addr`）与 `h5_info.type=Wap`，否则风控直接拒绝。
+- 前端显式传 `client_channel`（`ui/src/shared/services/commerce.ts::resolveClientChannel`）：App 内用系统浏览器打开时 UA 可能被改写，前端明确知道自己跑在什么容器里；后端 UA 推断只是缺省兜底。
+- **App 内也走 Web 支付**：用系统浏览器（`Browser.open`）打开支付页，不在 App 内完成支付，因此不触发应用商店内购规则。
 
 ### 5. 自动续费（连续包月）
 

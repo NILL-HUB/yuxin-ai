@@ -33,7 +33,7 @@
 | GET | `/memory/digest/{user_id}` | user | path(user_id:str!); query(refresh:str) | MemoryDigestResp | — |
 | GET | `/memory/graph/{user_id}` | user | path(user_id:str!) | GraphResp | — |
 | GET | `/memory/graph/{user_id}/cluster/{cluster_type}` | user | path(user_id:str!, cluster_type:str!) | ClusterSubgraphResp | — |
-| GET | `/memory/health` | public | — | {neo4j, pgvector, recall, recall_wait, redis, status, uptime_seconds, version} | — |
+| GET | `/memory/health` | public | — | {neo4j, pgvector, recall, recall_wait, redis, status, uptime_seconds, version, write, write_events} | — |
 | POST | `/memory/retrieve` | user | body(view_names:?); schema=MemoryRetrieveReq; +dynamic | MemoryRetrieveResp | — |
 | GET | `/memory/skills/{user_id}` | user | path(user_id:str!) | SkillListResp | — |
 | GET | `/memory/timeline` | user | query(days:int, limit:int) | {days, periods, total} | 记忆时间线：按天聚合日记（用户侧「最近我做了什么」的回看入口） |

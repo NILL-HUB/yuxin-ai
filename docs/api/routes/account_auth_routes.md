@@ -8,12 +8,14 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/account_auth_routes.py`
-- 路由数：47
-- 鉴权分布：user 31、public 16
+- 路由数：49
+- 鉴权分布：user 33、public 16
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
 | GET | `/account` | user | — | GetCurrentUserResp | async 获取当前账号信息 |
+| GET | `/account/ai-watermark` | user | — | {enabled} | 查询「生成内容带 AI 水印」开关（默认关闭） |
+| POST | `/account/ai-watermark` | user | body(enabled:?) | {enabled} | 开关「生成内容带 AI 水印」 |
 | POST | `/account/avatar` | user | body(avatar:?) | null | async 更新账号头像（avatar 为空串表示清空头像） |
 | POST | `/account/email` | user | body(email:?, code:?, current_password:?) | null | async 更新绑定邮箱 |
 | POST | `/account/email/send-code` | user | body(email:?) | null | async 发送换绑邮箱验证码 |

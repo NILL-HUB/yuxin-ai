@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/commerce_routes.py`
-- 路由数：23
-- 鉴权分布：user 19、public 4
+- 路由数：24
+- 鉴权分布：user 20、public 4
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -27,10 +27,11 @@
 | PUT | `/distribution/referral-code` | user | body(code:?) | MyDistributionResp | — |
 | GET | `/distribution/subordinates` | user | query(current_page:int, page_size:int) | SubordinateListResp | — |
 | GET | `/orders` | user | query(current_page:int, page_size:int) | OrderListResp | — |
-| POST | `/orders` | user | body(plan_id:?, pay_method:?) | OrderCreateResultResp | — |
+| POST | `/orders` | user | body(plan_id:?, pay_method:?, client_channel:?) | OrderCreateResultResp | — |
 | GET | `/orders/{order_no}` | user | path(order_no:str!) | OrderResp | — |
 | POST | `/orders/{order_no}/cancel` | user | path(order_no:str!) | OrderResp | — |
 | POST | `/orders/{order_no}/mock-paid` | public | path(order_no:str!) | OrderResp | 本地联调：模拟在线支付成功（仅 ALLOW_MOCK_PAYMENT 开启时生效） |
+| POST | `/orders/{order_no}/sync` | user | path(order_no:str!) | OrderResp | 主动向渠道查单并同步状态（支付回调丢失时的兜底） |
 | GET | `/payment-methods` | public | — | unknown | — |
 | POST | `/payments/notify/{provider}` | public | path(provider:str!) | unknown | 支付网关异步回调：微信（JSON body + Wechatpay-* 头）与支付宝（表单）走真实验签 |
 | GET | `/plans` | public | query(current_page:int, page_size:int) | unknown | — |

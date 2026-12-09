@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/admin_routes_1.py`
-- 路由数：51
-- 鉴权分布：admin(rbac) 51
+- 路由数：50
+- 鉴权分布：admin(rbac) 50
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -60,7 +60,6 @@
 | GET | `/admin/apps/{app_id}/versions` | admin(rbac) | path(app_id:str!) | {list} | — |
 | GET | `/admin/apps/{app_id}/wechat-config` | admin(rbac) | path(app_id:str!) | GetWechatConfigResp | — |
 | POST | `/admin/apps/{app_id}/wechat-config` | admin(rbac) | path(app_id:str!); body(wechat_app_id:str, wechat_app_secret:str, wechat_token:str) | null | — |
-| POST | `/admin/apps/{app_id}/workflow/debug` | admin(rbac) | path(app_id:str!) | SSE | — |
 | GET | `/admin/chat-runs/{run_id}` | admin(rbac) | path(run_id:str!) | unknown | — |
 | POST | `/admin/chat-runs/{run_id}/stop` | admin(rbac) | path(run_id:str!) | {cancel_requested, run_id} | — |
 | GET | `/admin/chat-runs/{run_id}/stream` | admin(rbac) | path(run_id:str!); query(after:int) | SSE | — |

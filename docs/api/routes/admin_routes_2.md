@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/admin_routes_2.py`
-- 路由数：33
-- 鉴权分布：admin(rbac) 33
+- 路由数：30
+- 鉴权分布：admin(rbac) 30
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -35,9 +35,6 @@
 | DELETE | `/admin/workflows/{workflow_id}` | admin(rbac) | path(workflow_id:str!); body(retention_days:?) | null | — |
 | GET | `/admin/workflows/{workflow_id}` | admin(rbac) | path(workflow_id:str!) | AdminWorkflowResp | — |
 | PATCH | `/admin/workflows/{workflow_id}` | admin(rbac) | path(workflow_id:str!); body(task_keywords:?, status:?) | AdminWorkflowResp | — |
-| POST | `/admin/workflows/{workflow_id}/debug` | admin(rbac) | path(workflow_id:str!) | SSE | 管理员调试工作流（SSE 流式）：不校验用户端归属 |
-| GET | `/admin/workflows/{workflow_id}/draft-graph` | admin(rbac) | path(workflow_id:str!) | unknown | — |
-| POST | `/admin/workflows/{workflow_id}/draft-graph` | admin(rbac) | path(workflow_id:str!) | null | — |
 | GET | `/admin/workflows/{workflow_id}/export` | admin(rbac) | path(workflow_id:str!); query(include_versions:str) | unknown | — |
 | POST | `/admin/workflows/{workflow_id}/offline` | admin(rbac) | path(workflow_id:str!) | null | — |
 | POST | `/admin/workflows/{workflow_id}/publish` | admin(rbac) | path(workflow_id:str!); body(summary:?) | null | — |

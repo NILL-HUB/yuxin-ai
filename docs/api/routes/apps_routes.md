@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/apps_routes.py`
-- 路由数：35
-- 鉴权分布：user 35
+- 路由数：34
+- 鉴权分布：user 34
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -40,7 +40,6 @@
 | GET | `/apps/{app_id}/summary` | user | path(app_id:str!) | {summary} | async 获取调试会话长期记忆 |
 | POST | `/apps/{app_id}/summary` | user | path(app_id:str!); body(summary:?) | null | async 更新调试会话长期记忆 |
 | GET | `/apps/{app_id}/versions` | user | path(app_id:str!) | {list} | async 获取应用版本对比数据 |
-| POST | `/apps/{app_id}/workflow/debug` | user | path(app_id:str!) | SSE | async workflow 应用调试（SSE 流式） |
 | GET | `/my/apps` | user | — | MyAppListResp | async 获取我的应用列表 |
 | POST | `/my/apps/{app_id}/chat` | user | path(app_id:str!); body(query:?, conversation_id:?, image_urls:?, reasoning_effort:?) | SSE | async 我的应用会话（SSE 流式） |
 | POST | `/my/apps/{app_id}/chat/{task_id}/stop` | user | path(app_id:str!, task_id:str!) | null | async 停止「我的应用」会话（与 /my/apps/<app_id>/chat 同一道使用权校验） |
