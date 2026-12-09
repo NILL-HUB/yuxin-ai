@@ -53,6 +53,9 @@ class BrowserActionInput(BaseModel):
         # P0（2026-12-10）：保存当前登录态 / 清除已保存的登录态
         "save_login",
         "clear_login",
+        # P2（2026-12-10）：工作区模式下的文件互通（shell 下载 → 浏览器上传）
+        "upload_file",
+        "download_file",
     ] = Field(
         "navigate",
         description=(
@@ -61,7 +64,9 @@ class BrowserActionInput(BaseModel):
             "back=返回，press=按键（Enter/Escape 等），get_images=列出页面图片，"
             "console=读取页面控制台日志，screenshot=截取当前页面，"
             "save_login=把当前页面的登录态保存下来（之后长期复用），"
-            "clear_login=清除已保存的登录态（退出登录）"
+            "clear_login=清除已保存的登录态（退出登录），"
+            "upload_file=把工作区 /work 下的文件上传到页面文件框（需 selector+path），"
+            "download_file=点击下载并保存到工作区 /work（需 selector+path）"
         ),
     )
     url: str = Field(
@@ -92,6 +97,13 @@ class BrowserActionInput(BaseModel):
         le=120000,
         description="浏览器操作超时毫秒数，默认 30000（locator 等待内部上限 10s）",
     )
+    path: str = Field(
+        "",
+        description=(
+            "upload_file 要上传的容器内文件路径，或 download_file 的保存路径"
+            "（必须以 /work/ 开头；仅在工作区模式下有效）"
+        ),
+    )
 
 
 def _normalize_text(value: Any) -> str:
@@ -103,6 +115,41 @@ def _normalize_text(value: Any) -> str:
 # 预算默认 60 次，80% 时返回收尾提醒；到顶才结束本轮，并明确告知可继续。
 MAX_ACTIONS_PER_RUN = 60
 BUDGET_WARNING_RATIO = 0.8
+
+# ── 工作区模式（P2，2026-12-10）────────────────────────────────────────
+# 会员若有常驻工作区，浏览器优先跑在**工作区容器内**：shell 与浏览器共享
+# /work，于是「shell 下载 → 浏览器上传」天然成立（P0 的独立 worker 没有共享
+# 文件系统，做不到）。
+#
+# 降级策略：容器里没起桥（旧镜像 / 内存不足 / curl 失败）时，**静默回退**
+# 到 P0 云端浏览器，并把该账号标记冷却 5 分钟，避免每次动作都先失败一次。
+_WORKSPACE_BROWSER_COOLDOWN_SECONDS = 300
+_workspace_browser_down: dict[str, float] = {}
+_workspace_browser_lock = threading.Lock()
+WORKSPACE_BROWSER_PORT = 9222
+
+
+def _workspace_browser_ready(account_id: str) -> bool:
+    import time as _time
+
+    with _workspace_browser_lock:
+        until = _workspace_browser_down.get(account_id) or 0.0
+    return _time.time() >= until
+
+
+def _mark_workspace_browser_down(account_id: str, reason: str) -> None:
+    import time as _time
+
+    with _workspace_browser_lock:
+        _workspace_browser_down[account_id] = (
+            _time.time() + _WORKSPACE_BROWSER_COOLDOWN_SECONDS
+        )
+    logger.warning(
+        "工作区浏览器不可用，%ss 内回退云端浏览器 account=%s: %s",
+        _WORKSPACE_BROWSER_COOLDOWN_SECONDS,
+        account_id[:8],
+        reason,
+    )
 
 # 只有强信号才判定 Captcha，避免把普通页面里提到 captcha 的文案误判。
 _CAPTCHA_STRONG_MARKERS = (
@@ -269,6 +316,154 @@ class BrowserActionTool(BaseTool):
             )
 
     # ── 登录态（P0，2026-12-10）──────────────────────────────────────
+    # ── 工作区模式（P2，2026-12-10）──────────────────────────────────
+    def _workspace_service(self):
+        """返回可用的工作区服务；未启用/非会员/冷却中返回 None。
+
+        这里只判「能力是否可用」，会员校验仍由 AgentWorkspaceService 负责
+        （单一权威），避免两处口径分叉。
+        """
+        account_id = _normalize_text(self.requester)
+        if not account_id:
+            return None
+        if not _workspace_browser_ready(account_id):
+            return None
+        try:
+            from internal.service.global_control_config_service import (
+                GlobalControlConfigService,
+            )
+
+            cfg = GlobalControlConfigService.get_agent_workspace()
+            if not cfg.get("enabled") or not cfg.get("browser_in_workspace", True):
+                return None
+        except Exception:
+            return None
+        try:
+            from internal.service.agent_workspace_service import AgentWorkspaceService
+
+            return AgentWorkspaceService()
+        except Exception:
+            return None
+
+    def _workspace_profile_action(self, action: str) -> str | None:
+        """工作区模式下 save_login / clear_login 的语义。"""
+        service = self._workspace_service()
+        if service is None:
+            return None
+        account_id = _normalize_text(self.requester)
+        try:
+            status = service.status(account_id)
+        except Exception:
+            return None
+        if not status.get("has_workspace") or status.get("status") not in {
+            "running",
+            "stopped",
+        }:
+            return None
+        if action == "save_login":
+            return json.dumps(
+                {
+                    "ok": True,
+                    "workspace": True,
+                    "message": (
+                        "工作区浏览器的登录态已自动保存在持久卷 "
+                        "/work/.browser-profile，无需单独保存"
+                    ),
+                },
+                ensure_ascii=False,
+            )
+        try:
+            result = service.exec(
+                account_id,
+                command="rm -rf /work/.browser-profile && echo cleared",
+                timeout_seconds=30,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps(
+                {"ok": False, "workspace": True, "error": f"清除失败：{exc}"},
+                ensure_ascii=False,
+            )
+        ok = result.get("exit_code") == 0 and "cleared" in result.get("stdout", "")
+        return json.dumps(
+            {
+                "ok": ok,
+                "workspace": True,
+                "message": "已清除工作区浏览器的登录态" if ok else "清除失败",
+            },
+            ensure_ascii=False,
+        )
+
+    def _try_workspace_browser(self, payload: dict) -> dict | None:
+        """尝试在工作区容器内执行浏览器动作；不可用时返回 None（降级 P0）。"""
+        service = self._workspace_service()
+        if service is None:
+            return None
+        account_id = _normalize_text(self.requester)
+        try:
+            status = service.status(account_id)
+        except Exception:
+            return None
+        if not status.get("has_workspace") or status.get("status") not in {
+            "running",
+            "stopped",
+        }:
+            return None
+
+        bridge_payload = {
+            "action": payload.get("action") or "navigate",
+            "url": payload.get("url") or "",
+            "selector": payload.get("selector") or "",
+            "text": payload.get("text") or "",
+            "timeout_ms": min(int(payload.get("timeout") or 30000), 60000),
+            "seconds": max(0.0, min(int(payload.get("wait_ms") or 0) / 1000.0, 30.0))
+            or 1.0,
+            "path": payload.get("path") or "",
+        }
+        import base64
+
+        encoded = base64.b64encode(
+            json.dumps(bridge_payload, ensure_ascii=False).encode("utf-8")
+        ).decode("ascii")
+        # 经 daemon 的 exec 通道访问容器内 127.0.0.1，不需要端口映射。
+        # base64 传输避开 JSON 里引号与 shell 的相互转义。
+        command = (
+            f"printf %s '{encoded}' | base64 -d | "
+            f"curl -s -m 90 -X POST http://127.0.0.1:{WORKSPACE_BROWSER_PORT}/act "
+            "-H 'Content-Type: application/json' --data-binary @-"
+        )
+        try:
+            result = service.exec(account_id, command=command, timeout_seconds=120)
+        except Exception as exc:  # noqa: BLE001 - 任何失败都降级，不打断用户
+            _mark_workspace_browser_down(account_id, f"exec 失败：{exc}")
+            return None
+        if result.get("exit_code") != 0 or not str(result.get("stdout") or "").strip():
+            _mark_workspace_browser_down(
+                account_id,
+                f"桥无响应 exit={result.get('exit_code')} err={str(result.get('stderr') or '')[:120]}",
+            )
+            return None
+        try:
+            data = json.loads(str(result.get("stdout") or ""))
+        except Exception:
+            _mark_workspace_browser_down(account_id, "桥返回非 JSON（镜像未更新？）")
+            return None
+        if not isinstance(data, dict):
+            _mark_workspace_browser_down(account_id, "桥返回非对象")
+            return None
+        if data.get("ok") is False and "Connection refused" in str(data.get("error") or ""):
+            _mark_workspace_browser_down(account_id, "容器内浏览器桥未启动")
+            return None
+        # 验证码/人机验证同样是「当前入口需要人工」：作用域停止（与 P0 同口径），
+        # 不能因为跑在容器里就绕过这条护栏。
+        if _detect_captcha_signal(data):
+            return _captcha_blocked_result(
+                session_key=_normalize_text(payload.get("session_id") or account_id),
+                url=str(data.get("url") or payload.get("url") or ""),
+                original={**data, "action": payload.get("action")},
+            )
+        data["workspace"] = True
+        return data
+
     def _handle_profile_action(self, action: str, session_key: str) -> str:
         """save_login / clear_login：账号级登录态的保存与清除。
 
@@ -442,6 +637,9 @@ class BrowserActionTool(BaseTool):
         # 当前 storage_state 并落库（加密）；clear_login 删库。
         action_name = _normalize_text(kwargs.get("action") or "navigate").lower()
         if action_name in {"save_login", "clear_login"}:
+            workspace_reply = self._workspace_profile_action(action_name)
+            if workspace_reply is not None:
+                return workspace_reply
             return self._handle_profile_action(action_name, session_key)
 
         self.action_count += 1
@@ -465,10 +663,16 @@ class BrowserActionTool(BaseTool):
             "text": str(kwargs.get("text") or ""),
             "wait_ms": int(kwargs.get("wait_ms") or 0),
             "timeout": int(kwargs.get("timeout") or 30000),
+            "path": _normalize_text(kwargs.get("path")),
             "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
             "session_id": _normalize_text(self.session_id),
         }
+        # ── 工作区模式（P2）：有常驻工作区时浏览器跑在容器内 ────────────
+        workspace_result = self._try_workspace_browser(payload)
+        if workspace_result is not None:
+            return json.dumps(workspace_result, ensure_ascii=False)
+
         # 登录态注入（P0）：把该账号加密保存的 storage_state 交给 worker，
         # worker 在新建 context 时应用一次 → 用户登录一次、后续长期复用。
         self._inject_profile_state(payload)

@@ -258,6 +258,7 @@ export default {
       'The catalog stores metadata only: it never installs or connects to third parties. Installation always goes through tool acquisition proposal approval.',
     agentWorkspaceEnabled: 'Enable member workspaces',
     agentWorkspaceMembersOnly: 'Members only',
+    agentWorkspaceBrowser: 'Run the browser inside the workspace (shares files with the shell; falls back to the cloud browser when the bridge is missing)',
     agentWorkspaceVcpu: 'vCPU per workspace',
     agentWorkspaceMemMb: 'Memory per workspace (MB)',
     agentWorkspaceDiskGb: 'Disk per workspace (GB)',

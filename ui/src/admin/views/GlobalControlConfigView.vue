@@ -162,6 +162,8 @@ const form = reactive({
     disk_gb: 10,
     idle_stop_minutes: 30,
     dormant_destroy_days: 30,
+    // P2：浏览器优先跑在工作区容器内（shell 与浏览器共享 /work，可文件互通）
+    browser_in_workspace: true,
   },
   realtime_voice: {
     enabled: false,
@@ -1928,6 +1930,12 @@ onMounted(() => {
               field="members_only"
             >
               <a-switch v-model="form.agent_workspace.members_only" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentWorkspaceBrowser')"
+              field="browser_in_workspace"
+            >
+              <a-switch v-model="form.agent_workspace.browser_in_workspace" />
             </a-form-item>
             <a-form-item
               :label="t('admin.globalControlConfig.fields.agentWorkspaceVcpu')"

@@ -255,6 +255,7 @@ export default {
       '目录只存元数据，不安装、不连接第三方服务；安装必须经工具获取提案审批。',
     agentWorkspaceEnabled: '启用会员工作区',
     agentWorkspaceMembersOnly: '仅会员可用',
+    agentWorkspaceBrowser: '浏览器跑在工作区内（可与 shell 共享文件；容器无桥时自动回退云端浏览器）',
     agentWorkspaceVcpu: '每个工作区 CPU 核数',
     agentWorkspaceMemMb: '每个工作区内存（MB）',
     agentWorkspaceDiskGb: '每个工作区磁盘（GB）',

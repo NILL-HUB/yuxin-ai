@@ -257,7 +257,7 @@ class AgentWorkspaceService:
         if host is None:
             raise WorkspaceError("工作区所在的工作机记录已丢失，请联系管理员")
         try:
-            self.scheduler.client_for(host).stop(str(row.id))
+            self.scheduler.stop_container(host, row.id)
         except AgentHostError as exc:
             row.last_error = exc.message[:500]
             self.session.commit()
@@ -351,7 +351,7 @@ class AgentWorkspaceService:
                 failed += 1
                 continue
             try:
-                self.scheduler.client_for(host).stop(str(row.id))
+                self.scheduler.stop_container(host, row.id)
                 row.status = "stopped"
                 self.session.commit()
                 stopped += 1

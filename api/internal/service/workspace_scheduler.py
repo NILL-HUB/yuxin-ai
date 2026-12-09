@@ -46,6 +46,17 @@ def _utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+# 停止容器前让容器内浏览器把 cookie/localStorage 落盘。
+# chromium 的 profile 是**异步写入**的，直接 SIGKILL 会丢掉最近的登录态
+# （2026-12-10 P2 实测：设置 cookie 后 stop，唤醒后 cookie 消失）。
+# `close` 会 context.close() → flush profile；桥不在时 curl 立刻失败，无副作用。
+_BROWSER_FLUSH_COMMAND = (
+    "curl -s -m 10 -X POST http://127.0.0.1:9222/act "
+    "-H 'Content-Type: application/json' -d '{\"action\":\"close\"}' "
+    ">/dev/null 2>&1 || true"
+)
+
+
 class WorkspaceCapacityError(RuntimeError):
     """没有可用工作机（容量满 / 全部离线）。"""
 
@@ -123,6 +134,27 @@ class WorkspaceScheduler:
                 )
                 token = ""
         return AgentHostClient(host.endpoint, token)
+
+    def stop_container(self, host: AgentHost, workspace_id) -> None:
+        """停止容器（唯一入口）：先 flush 容器内浏览器 profile，再 stop。
+
+        三处调用方（用户主动 stop / 空闲回收 / admin 强制休眠）都走这里——
+        漏任何一处都会让「休眠后登录态丢失」重新出现。
+        """
+        client = self.client_for(host)
+        try:
+            client.exec(
+                workspace_id=str(workspace_id),
+                command=_BROWSER_FLUSH_COMMAND,
+                timeout_seconds=20,
+            )
+        except AgentHostError:
+            # 容器里没有桥 / 容器已停：flush 失败不影响 stop
+            logger.info(
+                "停止前 flush 浏览器 profile 失败（无桥或已停止）workspace=%s",
+                str(workspace_id)[:8],
+            )
+        client.stop(str(workspace_id))
 
     # ------------------------------------------------------------------
     # 探活

@@ -334,9 +334,7 @@ class AdminAgentWorkspaceService:
         if host is None:
             raise AdminAgentWorkspaceError("工作区缺少所在工作机记录")
         try:
-            WorkspaceScheduler(session=self.session).client_for(host).stop(
-                str(workspace.id)
-            )
+            WorkspaceScheduler(session=self.session).stop_container(host, workspace.id)
         except AgentHostError as exc:
             raise AdminAgentWorkspaceError(f"休眠失败：{exc.message}") from None
         workspace.status = "stopped"

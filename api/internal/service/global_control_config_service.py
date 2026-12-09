@@ -221,6 +221,9 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "disk_gb": 10,
         "idle_stop_minutes": 30,
         "dormant_destroy_days": 30,
+        # P2：browser_action 优先走工作区容器内浏览器（shell 与浏览器共享 /work，
+        # 可「shell 下载 → 浏览器上传」）。容器无桥时自动降级到 P0 云端浏览器。
+        "browser_in_workspace": True,
     },
     # 会话上下文治理（2026-10-29）：预算比例、压缩阈值、checkpoint TTL 与
     # 请求级数据保留。所有项都是运行时读取，禁止再散落 env。
@@ -425,6 +428,7 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "disk_gb": int,
         "idle_stop_minutes": int,
         "dormant_destroy_days": int,
+        "browser_in_workspace": bool,
     },
 }
 

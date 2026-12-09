@@ -81,11 +81,17 @@ RUN pip3 install --no-cache-dir --break-system-packages playwright==1.49.1 \
        playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* /root/.cache
 
+# P2（2026-12-10）：容器内常驻浏览器桥。shell 与浏览器共享 /work，
+# 于是「shell 下载 → 浏览器上传」天然成立（Manus 的工具集形态）。
+# 桥只监听 127.0.0.1，主项目经 daemon 的 exec 通道调用，不开端口映射。
+COPY agent_workspace_browser.py /opt/agent-tools/agent_workspace_browser.py
+
 # 工作卷挂载点。daemon 以 -v <host>/ws/<id>:/work 覆盖它。
-RUN mkdir -p /work /opt/ms-playwright \
+RUN mkdir -p /work /opt/ms-playwright /opt/agent-tools \
     && chmod 1777 /work
 
 WORKDIR /work
 
-# 容器常驻；具体命令由 daemon 的 `docker exec` 注入
-CMD ["sleep", "infinity"]
+# 先拉起浏览器桥（后台），再常驻；具体命令仍由 daemon 的 `docker exec` 注入。
+# 桥启动失败不影响容器可用（browser_action 会自动降级到 P0 云端浏览器）。
+CMD ["sh", "-c", "python3 /opt/agent-tools/agent_workspace_browser.py >> /tmp/browser-bridge.log 2>&1 & exec sleep infinity"]
