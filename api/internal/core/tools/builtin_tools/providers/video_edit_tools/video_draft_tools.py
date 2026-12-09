@@ -125,8 +125,14 @@ class VideoCreateDraftInput(BaseModel):
         default_factory=dict,
         description=(
             "编辑计划（与 video_finish 同 schema：clips/transitions/overlays/audio/"
-            "subtitles/output）；留空时按 knowledge_base_id 自动生成朴素初稿"
-            "（最近视频各取开头 8 秒，最多 6 段）"
+            "subtitles/output，另可选 **script** 分镜脚本）；"
+            "**只给主题、还没定素材时**用 script 形态："
+            '{"script": {"only": true, "hook": "...", "shots": [{"index":1,'
+            '"duration_sec":3,"visual":"这一镜要什么画面","subtitle":"字幕",'
+            '"material":{"status":"ready|needs_edit|needs_generate|missing",'
+            '"document_id":"","generate_prompt":""}}], "cta": "..."}}'
+            "——此时 clips 可为空（脚本态草稿，用户先看分镜再补素材）。"
+            "留空 plan 且给了 knowledge_base_id 时按该库最近视频自动生成朴素初稿"
         ),
     )
 

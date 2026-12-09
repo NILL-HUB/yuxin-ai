@@ -435,12 +435,15 @@ class VideoDraftService(BaseService):
         使 plan **自包含**（草稿可独立渲染，不依赖创建时的上下文）。
         """
         if not isinstance(plan, dict) or not plan:
-            raise ValidateErrorException("plan 不能为空（至少需要 clips）")
+            raise ValidateErrorException("plan 不能为空（至少需要 clips 或 script）")
         candidate = copy.deepcopy(plan)
         self.fill_missing_item_knowledge_base(candidate, knowledge_base_id)
 
         try:
-            normalized = normalize_plan(candidate)
+            # 草稿允许「只有脚本、没有 clips」的规划态（script.only=true）：
+            # 用户先看分镜、确认后再补素材是正确链路（2026-12-09 用户要求）。
+            # 出片路径（video_finish）仍必须严格——没有素材必然渲染失败。
+            normalized = normalize_plan(candidate, allow_script_only=True)
         except ValueError as exc:
             raise ValidateErrorException(f"编辑计划不合法：{exc}")
 

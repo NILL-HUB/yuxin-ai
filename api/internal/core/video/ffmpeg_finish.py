@@ -287,16 +287,120 @@ def atempo_chain(speed: float) -> str:
     return ",".join(parts)
 
 
-def normalize_plan(plan: Any) -> dict[str, Any]:
+#: 脚本（分镜表）里每一镜的素材状态枚举。
+#: - ready         已有可用素材（material.document_id 必填）
+#: - needs_edit    有素材但要先加工（去水印/裁剪/变速）
+#: - needs_generate 确实缺，需要生成（material.generate_prompt 建议填写）
+#: - missing       缺口未定（既没素材也没生成描述）
+SCRIPT_MATERIAL_STATUSES: tuple[str, ...] = (
+    "ready",
+    "needs_edit",
+    "needs_generate",
+    "missing",
+)
+
+
+def normalize_script(script: Any) -> dict[str, Any]:
+    """校验并归一「分镜脚本」（plan.script）；非法抛 ``ValueError``。
+
+    ## 为什么引入 script 字段（2026-12-09 用户要求）
+
+    用户明确指出视频创作应「先根据主题做好脚本，再按脚本选素材，最后缺的才生成」。
+    但草稿 plan 只有 clips（必须带 document_id 的真实素材），没有承载「计划要什么画面」
+    的位置——用户只给主题时，模型只能先生成素材凑 clips（实测 250s 烧 4 次视频生成）。
+
+    script 是**规划层**：它描述「每一镜要什么」，material.status 标明该镜素材从哪来。
+    脚本态草稿（``script.only=true``）允许 clips 为空；渲染前必须由调用方把 script
+    落成 clips（单一方向：script → clips，不反向推导）。
+    """
+    if not isinstance(script, dict):
+        raise ValueError("script 必须是对象")
+    shots_in = script.get("shots")
+    if not isinstance(shots_in, list) or not shots_in:
+        raise ValueError("script.shots 至少需要一镜")
+    shots: list[dict[str, Any]] = []
+    total_sec = 0.0
+    for index, raw in enumerate(shots_in):
+        if not isinstance(raw, dict):
+            raise ValueError(f"script.shots[{index}] 必须是对象")
+        try:
+            duration = float(raw.get("duration_sec") or 0)
+        except (TypeError, ValueError):
+            raise ValueError(f"script.shots[{index}].duration_sec 必须是数字")
+        if duration <= 0:
+            raise ValueError(f"script.shots[{index}].duration_sec 必须大于 0")
+        visual = str(raw.get("visual") or "").strip()
+        if not visual:
+            raise ValueError(f"script.shots[{index}].visual 不能为空（写清这一镜要什么画面）")
+        material_in = raw.get("material") if isinstance(raw.get("material"), dict) else {}
+        status = str(material_in.get("status") or "").strip().lower()
+        if status and status not in SCRIPT_MATERIAL_STATUSES:
+            raise ValueError(
+                f"script.shots[{index}].material.status 非法：{status}"
+                f"（可选 {'/'.join(SCRIPT_MATERIAL_STATUSES)}）"
+            )
+        if not status:
+            # 未标注时按「有 document_id 就是 ready，否则 missing」推断，
+            # 避免模型漏填导致后续无法判断缺口
+            status = "ready" if str(material_in.get("document_id") or "").strip() else "missing"
+        if status in {"ready", "needs_edit"} and not str(
+            material_in.get("document_id") or ""
+        ).strip():
+            raise ValueError(
+                f"script.shots[{index}] 标了 {status} 但没有 material.document_id"
+            )
+        shots.append(
+            {
+                "index": int(raw.get("index") or index + 1),
+                "duration_sec": round(duration, 2),
+                "visual": visual,
+                "subtitle": str(raw.get("subtitle") or "").strip(),
+                "material": {
+                    "status": status,
+                    "document_id": str(material_in.get("document_id") or "").strip(),
+                    "generate_prompt": str(material_in.get("generate_prompt") or "").strip(),
+                    "note": str(material_in.get("note") or "").strip(),
+                },
+            }
+        )
+        total_sec += duration
+    return {
+        "only": bool(script.get("only")),
+        "hook": str(script.get("hook") or "").strip(),
+        "shots": shots,
+        "cta": str(script.get("cta") or "").strip(),
+        "planned_duration_sec": round(total_sec, 2),
+        "missing_count": sum(
+            1 for s in shots if s["material"]["status"] in {"needs_generate", "missing"}
+        ),
+    }
+
+
+def normalize_plan(plan: Any, *, allow_script_only: bool = False) -> dict[str, Any]:
     """校验并补全编辑计划；非法输入抛 ``ValueError``（可读中文原因）。
 
     计划形状见 ``video_finish`` 工具描述；这里只做**确定性归一**，不猜测意图。
+
+    ``allow_script_only``（2026-12-09）：草稿允许「只有脚本、没有 clips」的规划态
+    （``plan.script.only=true``）。**出片路径必须保持 False**——渲染没有素材是
+    必然失败，提前拒绝比跑一半再报错好。
     """
     if not isinstance(plan, dict):
         raise ValueError("编辑计划必须是对象")
+    script_in = plan.get("script")
+    script = normalize_script(script_in) if isinstance(script_in, dict) else None
     clips_in = plan.get("clips")
     if not isinstance(clips_in, list) or not clips_in:
-        raise ValueError("编辑计划至少需要一段 clips")
+        if not (allow_script_only and script and script.get("only")):
+            raise ValueError(
+                "编辑计划至少需要一段 clips"
+                + (
+                    ""
+                    if not allow_script_only
+                    else "（只有脚本时请设 script.only=true）"
+                )
+            )
+        clips_in = []
     # 段数上限（2026-11-21 从「硬顶 12 段」改为按时长推导）：
     #   一条 60 秒成片用 25 个 2.4 秒镜头是正常剪辑节奏，硬顶 12 段会被迫拉长镜头、
     #   锁死表达。真实约束是 ffmpeg filter 链规模（甚至可写 script 文件规避命令行
@@ -496,7 +600,7 @@ def normalize_plan(plan: Any) -> dict[str, Any]:
     if fps not in {24, 25, 30, 50, 60}:
         raise ValueError("output.fps 仅支持 24/25/30/50/60")
 
-    return {
+    result: dict[str, Any] = {
         "clips": clips,
         "transitions": {"type": transition_type, "duration_sec": duration},
         "overlays": overlays,
@@ -514,6 +618,12 @@ def normalize_plan(plan: Any) -> dict[str, Any]:
             "name": str(output.get("name") or "").strip(),
         },
     }
+    # 脚本（分镜表）随计划一起持久化：它是「这一版要拍什么」的规划层，
+    # 工作台据此展示镜头表、渲染前据此校验缺口。**不要**在这里丢掉——
+    # 白名单重建是本仓高频丢字段点。
+    if script is not None:
+        result["script"] = script
+    return result
 
 
 def _filter_path(path: Any) -> str:

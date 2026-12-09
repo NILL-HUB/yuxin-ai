@@ -740,3 +740,118 @@ def test_format_draft_ts_is_safe_on_bad_input():
     assert _format_draft_ts(None) == ""
     assert _format_draft_ts("2026-12-09 07:00") == "2026-12-09 07:00"
     assert _format_draft_ts("not-a-number") == "not-a-number"
+
+
+# ---------------------------------------------------------------------------
+# plan.script 分镜脚本（2026-12-09 字段补全）
+#
+# 用户要求：「先根据主题做好视频脚本，再按脚本选素材，最后缺少的部分再考虑生成」。
+# 但草稿 plan 此前只有 clips（必须带真实 document_id），没有承载「计划要什么画面」
+# 的位置——用户只给主题时模型只能先生成素材凑 clips（实测 250s 烧 4 次视频生成）。
+# ---------------------------------------------------------------------------
+
+
+def _script_plan(**script_overrides):
+    script = {
+        "only": True,
+        "hook": "早春西湖",
+        "shots": [
+            {
+                "index": 1,
+                "duration_sec": 3,
+                "visual": "苏堤垂柳晨雾",
+                "subtitle": "早春西湖",
+                "material": {"status": "ready", "document_id": "doc-a"},
+            },
+            {
+                "index": 2,
+                "duration_sec": 3,
+                "visual": "桃花特写",
+                "material": {"status": "needs_generate", "generate_prompt": "桃花竖屏"},
+            },
+        ],
+        "cta": "来杭州走走",
+    }
+    script.update(script_overrides)
+    return {
+        "script": script,
+        "output": {"width": 1080, "height": 1920, "fps": 24, "name": "西湖"},
+    }
+
+
+def test_script_only_draft_allows_empty_clips():
+    """草稿允许脚本态：只有 script.only=true 时 clips 可为空。"""
+    from internal.core.video.ffmpeg_finish import normalize_plan
+
+    out = normalize_plan(_script_plan(), allow_script_only=True)
+
+    assert out["clips"] == []
+    assert out["script"]["planned_duration_sec"] == 6.0
+    assert out["script"]["missing_count"] == 1  # needs_generate 计入缺口
+    assert out["script"]["shots"][1]["material"]["status"] == "needs_generate"
+
+
+def test_render_path_still_requires_clips():
+    """出片路径（allow_script_only=False）必须拒绝脚本态——没有素材渲染必然失败。"""
+    from internal.core.video.ffmpeg_finish import normalize_plan
+
+    with pytest.raises(ValueError, match="至少需要一段 clips"):
+        normalize_plan(_script_plan())
+
+
+def test_empty_clips_without_script_only_rejected():
+    from internal.core.video.ffmpeg_finish import normalize_plan
+
+    with pytest.raises(ValueError, match="script.only"):
+        normalize_plan({"clips": [], "output": {}}, allow_script_only=True)
+
+
+def test_script_validation_rejects_bad_status():
+    from internal.core.video.ffmpeg_finish import normalize_script
+
+    with pytest.raises(ValueError, match="material.status 非法"):
+        normalize_script(
+            {"shots": [{"duration_sec": 3, "visual": "x", "material": {"status": "whatever"}}]}
+        )
+
+
+def test_script_validation_requires_document_id_when_ready():
+    from internal.core.video.ffmpeg_finish import normalize_script
+
+    with pytest.raises(ValueError, match="没有 material.document_id"):
+        normalize_script(
+            {"shots": [{"duration_sec": 3, "visual": "x", "material": {"status": "ready"}}]}
+        )
+
+
+def test_script_validation_requires_visual():
+    from internal.core.video.ffmpeg_finish import normalize_script
+
+    with pytest.raises(ValueError, match="visual 不能为空"):
+        normalize_script({"shots": [{"duration_sec": 3, "visual": ""}]})
+
+
+def test_script_status_inferred_when_omitted():
+    """没标 status 时按有无 document_id 推断，避免模型漏填导致缺口判断失效。"""
+    from internal.core.video.ffmpeg_finish import normalize_script
+
+    out = normalize_script(
+        {
+            "shots": [
+                {"duration_sec": 3, "visual": "有素材", "material": {"document_id": "d1"}},
+                {"duration_sec": 3, "visual": "没素材"},
+            ]
+        }
+    )
+    assert out["shots"][0]["material"]["status"] == "ready"
+    assert out["shots"][1]["material"]["status"] == "missing"
+    assert out["missing_count"] == 1
+
+
+def test_script_survives_plan_normalization():
+    """守卫：normalize_plan 不得在返回时丢掉 script（白名单重建丢字段高发点）。"""
+    from internal.core.video.ffmpeg_finish import normalize_plan
+
+    out = normalize_plan(_script_plan(), allow_script_only=True)
+    assert "script" in out, "script 被 normalize_plan 的白名单重建丢弃"
+    assert out["script"]["hook"] == "早春西湖"
