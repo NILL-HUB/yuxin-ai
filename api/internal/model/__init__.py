@@ -89,10 +89,12 @@ from .tool_usage_daily import ToolUsageDaily
 from .tool_source_catalog import ToolSourceCatalog, ToolCatalogSourceState
 from .tool_acquisition import CapabilityGapEvent, ToolAcquisitionProposal
 from .ai_video_job import AiVideoJob
+from .browser_profile import BrowserProfile
 
 __all__ = [
     "ModelPoolConfig", "ModelProviderConfig",
     "DesktopDevice", "SessionWorkspaceScope",
+    "BrowserProfile",
     "KnowledgeBase", "KnowledgeDocument", "KnowledgeSegment", "KnowledgePartition", "KnowledgeBaseTag", "KnowledgeDocumentTag", "UserMemory", "ExternalDataSource", "MemoryMediaAsset",
     "ToolConfirmation",
     "WorkItem", "WorkMandate", "WorkItemEvent", "Effect",

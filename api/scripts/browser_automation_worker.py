@@ -73,6 +73,10 @@ _ALLOWED_ACTIONS = frozenset(
         "wait",
         "close",
         "cancel",
+        # 导出当前 storage_state（登录态），由主项目加密落库（2026-12-10 P0）
+        "save_profile",
+        # 清除会话内的 profile 应用（下次新建 context 不注入）
+        "clear_profile",
     }
 )
 
@@ -218,6 +222,11 @@ class BrowserRuntime:
         self._playwright: Any = None
         self._browser: Any = None
         self._reaper: asyncio.Task | None = None
+        # 待注入的 storage_state（key → dict）：主项目在 payload 里随请求传入，
+        # 新建 context 时消费一次（之后由 context 自身持有登录态）。
+        self._pending_states: dict[str, dict] = {}
+        # 已应用过 profile 的会话键：用于 clear_profile 与观测（不重复注入）
+        self._profile_keys: set[str] = set()
         self._started = threading.Event()
         self._thread = threading.Thread(
             target=self._run_loop, name="browser-automation-loop", daemon=True
@@ -249,12 +258,58 @@ class BrowserRuntime:
     async def _handle(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = str(payload.get("action") or "navigate").strip().lower()
         key = _session_key(payload)
+        # 登录态随请求传入（主项目从加密 profile 解出）：先登记，等
+        # `_get_or_create` 新建 context 时消费。已存在的会话不重复注入
+        # （否则每次请求都覆盖 context，登录态反而丢）。
+        incoming_state = payload.get("storage_state")
+        if isinstance(incoming_state, dict) and incoming_state.get("cookies"):
+            if key not in self._sessions:
+                self._pending_states[key] = incoming_state
         if action == "close":
             await self._close_key(key)
             return {"ok": True, "action": "close", "session_id": key, "closed": True}
         if action == "cancel":
             await self._cancel_key(key)
             return {"ok": True, "action": "cancel", "session_id": key, "cancelled": True}
+        if action == "save_profile":
+            # 导出当前登录态（storage_state），交给主项目加密落库。
+            # 要求会话存在（没打开过浏览器就没有可保存的登录态）。
+            session = self._sessions.get(key)
+            if session is None or session.closed:
+                return {
+                    "ok": False,
+                    "action": action,
+                    "session_id": key,
+                    "error": "浏览器会话不存在或已结束，请先打开页面并登录",
+                    "error_code": "no_session",
+                }
+            if session.lock.locked():
+                return {
+                    "ok": False,
+                    "action": action,
+                    "session_id": key,
+                    "error": "浏览器正在执行操作，请稍后重试",
+                    "error_code": "busy",
+                }
+            try:
+                state = await session.context.storage_state()
+            except Exception as exc:
+                return await self._error_result(
+                    session, f"读取登录态失败: {exc}", "storage_state_error"
+                )
+            cookies = state.get("cookies") if isinstance(state, dict) else None
+            return {
+                "ok": True,
+                "action": action,
+                "session_id": key,
+                "storage_state": state,
+                "cookie_count": len(cookies or []),
+            }
+        if action == "clear_profile":
+            # 只清「会话内已应用的 profile」标记：不动 context（当前页面继续可用），
+            # 下次新建 context 时不再注入。用户「退出登录」时用。
+            self._profile_keys.discard(key)
+            return {"ok": True, "action": action, "session_id": key, "cleared": True}
 
         timeout_ms = max(int(payload.get("timeout") or 30000), 1000)
         wait_ms = max(int(payload.get("wait_ms") or 0), 0)
@@ -466,7 +521,21 @@ class BrowserRuntime:
             self._sessions.pop(oldest.key, None)
 
         await self._ensure_browser()
+        # 登录态注入（2026-12-10 P0）：主项目从加密 profile 解出 storage_state
+        # 随请求传入；新建 context 时应用一次，之后 context 自己持有。
+        # 这是「登录一次、长期复用」的落地方式——worker 保持无状态，
+        # profile 的加密存储与按账号隔离都在主项目侧。
+        storage_state = self._pending_states.pop(key, None)
+        context_kwargs: dict[str, Any] = {}
+        if isinstance(storage_state, dict) and storage_state.get("cookies"):
+            context_kwargs["storage_state"] = storage_state
+            self._profile_keys.add(key)
+            logger.info(
+                "浏览器会话注入登录态 session=%s cookies=%d",
+                key, len(storage_state.get("cookies") or []),
+            )
         context = await self._browser.new_context(
+            **context_kwargs,
             viewport={"width": 1280, "height": 800},
             locale="zh-CN",
             timezone_id="Asia/Shanghai",

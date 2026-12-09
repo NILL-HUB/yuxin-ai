@@ -50,13 +50,18 @@ class BrowserActionInput(BaseModel):
         "get_images",
         "console",
         "screenshot",
+        # P0（2026-12-10）：保存当前登录态 / 清除已保存的登录态
+        "save_login",
+        "clear_login",
     ] = Field(
         "navigate",
         description=(
             "浏览器操作：navigate=打开页面，snapshot=读取页面文本与可交互元素"
             "（含建议选择器），click=点击元素，type=填充输入，scroll=滚动到元素，"
             "back=返回，press=按键（Enter/Escape 等），get_images=列出页面图片，"
-            "console=读取页面控制台日志，screenshot=截取当前页面"
+            "console=读取页面控制台日志，screenshot=截取当前页面，"
+            "save_login=把当前页面的登录态保存下来（之后长期复用），"
+            "clear_login=清除已保存的登录态（退出登录）"
         ),
     )
     url: str = Field(
@@ -263,6 +268,160 @@ class BrowserActionTool(BaseTool):
                 "停止浏览器会话失败（会话可能已结束）: %s", session_key, exc_info=True
             )
 
+    # ── 登录态（P0，2026-12-10）──────────────────────────────────────
+    def _handle_profile_action(self, action: str, session_key: str) -> str:
+        """save_login / clear_login：账号级登录态的保存与清除。
+
+        ## 为什么放在工具层而不是 worker
+
+        worker 是无状态 HTTP 服务（可能多副本），profile 存它本地会丢、
+        也无法按账号隔离。**加密存储与账号隔离都在主项目侧**
+        （`BrowserProfileService` → `browser_profile` 表），worker 只负责
+        「导出/注入 storage_state」。
+
+        ## save_login 的流程
+
+        ① 让 worker 导出当前 context 的 `storage_state`
+        ② 用 `BrowserProfileService.save()` 加密落库（按 requester=account_id）
+        ③ 返回 cookie 数量与保存时间，供 Agent 告知用户「已记住登录」
+        """
+        account_id = _normalize_text(
+            self.requester or self.session_id or self.device_id
+        )
+        from internal.service.browser_profile_service import BrowserProfileService
+
+        service = BrowserProfileService()
+
+        if action == "clear_login":
+            if not account_id:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "action": action,
+                        "error": "缺少账号标识，无法清除登录态",
+                        "error_code": "no_account",
+                    },
+                    ensure_ascii=False,
+                )
+            service.clear(account_id)
+            # 顺带让 worker 丢掉「已应用 profile」标记，下次不注入
+            try:
+                _call_worker(
+                    {
+                        "action": "clear_profile",
+                        "session_id": session_key,
+                        "requester": self.requester,
+                    },
+                    timeout=5,
+                )
+            except Exception:
+                logger.debug("通知 worker 清除 profile 失败（忽略）", exc_info=True)
+            return json.dumps(
+                {
+                    "ok": True,
+                    "action": action,
+                    "session_id": session_key,
+                    "cleared": True,
+                    "hint": "已清除保存的登录态，下次操作需要重新登录。",
+                },
+                ensure_ascii=False,
+            )
+
+        # save_login
+        if not account_id:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "action": action,
+                    "error": "缺少账号标识，无法保存登录态",
+                    "error_code": "no_account",
+                },
+                ensure_ascii=False,
+            )
+        try:
+            exported = _call_worker(
+                {
+                    "action": "save_profile",
+                    "session_id": session_key,
+                    "requester": self.requester,
+                    "device_id": self.device_id,
+                },
+                timeout=30,
+            )
+        except Exception as exc:
+            logger.warning("导出浏览器登录态失败: %s", exc, exc_info=True)
+            return json.dumps(
+                {
+                    "ok": False,
+                    "action": action,
+                    "error": f"导出登录态失败：{exc}",
+                    "error_code": "worker_error",
+                },
+                ensure_ascii=False,
+            )
+        if not isinstance(exported, dict) or not exported.get("ok"):
+            return json.dumps(
+                {
+                    "ok": False,
+                    "action": action,
+                    "error": str(
+                        (exported or {}).get("error")
+                        or "当前没有可保存的登录态，请先在页面上完成登录"
+                    ),
+                    "error_code": str((exported or {}).get("error_code") or "no_state"),
+                },
+                ensure_ascii=False,
+            )
+        state = exported.get("storage_state")
+        if not isinstance(state, dict) or not state.get("cookies"):
+            return json.dumps(
+                {
+                    "ok": False,
+                    "action": action,
+                    "error": "当前页面还没有任何登录 cookie，请先完成登录再保存",
+                    "error_code": "empty_state",
+                },
+                ensure_ascii=False,
+            )
+        saved = service.save(account_id, state)
+        return json.dumps(
+            {
+                "ok": bool(saved),
+                "action": action,
+                "session_id": session_key,
+                "cookie_count": int(exported.get("cookie_count") or 0),
+                "saved": bool(saved),
+                "hint": (
+                    "登录态已保存，之后的操作会自动复用（无需再次登录）。"
+                    if saved
+                    else "登录态保存失败（服务端存储异常），请稍后重试。"
+                ),
+            },
+            ensure_ascii=False,
+        )
+
+    def _inject_profile_state(self, payload: dict[str, Any]) -> None:
+        """把账号的登录态注入 payload（worker 新建 context 时应用）。
+
+        只在**真正的页面动作**前注入（navigate/click/...），且：
+        - 无 profile 时静默跳过（不影响未登录用户）；
+        - 解密失败静默跳过（按未登录处理，不让坏数据阻断操作）；
+        - 已存在的 worker 会话不会重复注入（worker 侧按 key 判断）。
+        """
+        account_id = _normalize_text(
+            self.requester or self.session_id or self.device_id
+        )
+        if not account_id:
+            return
+        try:
+            from internal.service.browser_profile_service import BrowserProfileService
+
+            state = BrowserProfileService().load(account_id)
+            if isinstance(state, dict) and state.get("cookies"):
+                payload["storage_state"] = state
+        except Exception:
+            logger.debug("注入浏览器登录态失败（按未登录继续）", exc_info=True)
+
     def _run(self, **kwargs: Any) -> str:
         session_key = self._effective_session_key()
         cancel_token = self.cancel_token
@@ -277,6 +436,13 @@ class BrowserActionTool(BaseTool):
                 },
                 ensure_ascii=False,
             )
+
+        # ── 登录态（P0，2026-12-10）────────────────────────────────────
+        # 这两个 action 不走「普通页面动作」路径：save_login 要求 worker 导出
+        # 当前 storage_state 并落库（加密）；clear_login 删库。
+        action_name = _normalize_text(kwargs.get("action") or "navigate").lower()
+        if action_name in {"save_login", "clear_login"}:
+            return self._handle_profile_action(action_name, session_key)
 
         self.action_count += 1
         if self.action_count > MAX_ACTIONS_PER_RUN:
@@ -303,6 +469,9 @@ class BrowserActionTool(BaseTool):
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
             "session_id": _normalize_text(self.session_id),
         }
+        # 登录态注入（P0）：把该账号加密保存的 storage_state 交给 worker，
+        # worker 在新建 context 时应用一次 → 用户登录一次、后续长期复用。
+        self._inject_profile_state(payload)
 
         # 看门狗：用户停止 → 立刻关闭 worker 页面，打断正在 await 的 Playwright 动作。
         stop_watch = threading.Event()
