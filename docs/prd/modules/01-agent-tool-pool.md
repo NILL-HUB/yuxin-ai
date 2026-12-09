@@ -3129,3 +3129,46 @@ qwen/siliconflow 在**生产**有 12 次调用记录，但全部集中在 `2026-
 `newsapi_search`（+`page_size`/`language`，默认语种改 `zh`）、`newsapi_top_headlines`
 （+`page_size`，默认国家改 `cn`）、`tavily_search`（+`max_results`）、`youtube_search`
 （`max_results` 原为读了不用的死代码，现真正声明）。
+
+#### 11F.2 草稿脚本态：`plan.script` 分镜表（2026-12-09）
+
+> **为什么要它**：用户要求「先根据主题做好脚本，再按脚本选素材，最后缺的才生成」。
+> 但 plan 此前只有 `clips`（必须带真实 `document_id`），没有承载「计划要什么画面」
+> 的位置——用户只给主题时模型只能先生成素材凑 clips（实测 250s 烧 4 次视频生成）。
+
+**结构**（`normalize_script` 校验，单一权威 `internal/core/video/ffmpeg_finish.py`）：
+
+```json
+"script": {
+  "only": true,                    // true = 脚本态草稿，允许 clips 为空
+  "hook": "前 3 秒钩子文案",
+  "shots": [
+    {"index": 1, "duration_sec": 3.8, "visual": "这一镜要什么画面（必填）",
+     "subtitle": "字幕文案",
+     "material": {"status": "ready|needs_edit|needs_generate|missing",
+                  "document_id": "",        // ready/needs_edit 必填
+                  "generate_prompt": "",    // needs_generate 建议填
+                  "note": ""}}
+  ],
+  "cta": "结尾行动号召"
+}
+```
+
+**校验规则**：
+- `duration_sec > 0`、`visual` 非空（写不清画面就不算脚本）；
+- `material.status` 未填时按有无 `document_id` 推导（`ready` / `missing`）；
+- `ready`/`needs_edit` 必须带 `document_id`；
+- 归一后附 `planned_duration_sec` 与 `missing_count`（缺几镜）。
+
+**两条路径的严格度不同**（关键）：
+
+| 入口 | `allow_script_only` | 原因 |
+| --- | --- | --- |
+| `VideoDraftService.create_draft` | **True** | 用户先看分镜、确认后再补素材是正确链路 |
+| `video_finish`（出片） | **False**（默认） | 没有素材渲染必然失败，提前拒绝 |
+
+**持久化**：`normalize_plan` 返回时**保留 `script`**（白名单重建点，不显式保留会被丢掉；
+`clips: []` + `script.only=true` 即脚本态草稿）。
+
+**已知未做（P1/P2）**：工作台逐镜展示脚本、脚本→clips 的单向转换、渲染前「还有 N 镜
+缺素材」校验。详见 `docs/superpowers/plans/2026-12-09-video-script-first-pipeline.md`。
