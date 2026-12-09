@@ -45,6 +45,7 @@
 - [单机 4C4G 部署与资源规划](deployment-single-node.md)：服务裁减清单、渲染资源分配与闸门、内存超卖风险（含实测数值）
 - [全量 API 契约（OpenAPI，自动生成）](api/README.md)：**790 条路由的单一机器可读事实源**、防漂移守卫（生成物过期/路由未注册/重复路由/前端调用断链）、dev `/openapi.json` + Swagger UI、管理后台「OpenAPI → 接口契约」（`/admin/openapi/contract`）检索/详情/下载、前端 TS 类型；生成物禁止手改
 - [分销/余额/订单 API](api/commerce-distribution-api.md)
+- [对话附件 API（图片/音频/视频/文档）](api/conversation-attachments-api.md)：单一 `+` 号入口、视觉模型"看完写文字"的解析链路、设备本地 `local://` 不上传原文件、三条路由与容量口径、排障表
 - [A2A 入站协议（JSON-RPC 2.0）](api/a2a-protocol.md)
 - [审计日志 API](api/audit-log-api.md)
 - [管理端 Agent API](api/admin-agents-api.md)
@@ -55,6 +56,7 @@
 ## 调研与计划归档
 
 - [调研文档](research/)：外部项目调研（Hermes 等）与内部审计快照，结论供参考、不代表当前实现
+  - [**AB 自动化测试：桌面/组件/协同/视频链路（2026-12-09）**](research/2026-12-09-ab-desktop-video-test.md)：场景库从 38 扩到 **64**（新增桌面离线防呆、组件窄窗、位置契约、App↔客户端协同、视频草稿链、通用防呆），驱动新增 `device_id` 支持本机执行；**修复 4 个缺陷（2 个是断链）**——桌面离线时提示重复 4 段且 os_terminal 连调 5 次（hard_stop 收口只接了 browser/computer，host_os 全漏）、`os_clipboard` 在按需列表里实际不可达（12 次终端绕 286 秒）、**出片草稿有写入无读取**（无 list 工具 → 新会话拿不到 draft_id → P0 编造「已改第 3 版」）、`system_access` 云沙箱描述误导被当本机通道；附评审模型自动降级守卫（第二次踩「模型被禁用致整夜白跑」）、Celery watchfiles 内存崩溃排查、**`needs_scope_grant` 机制实际不存在**的安全边界发现
   - [**AB 自动化测试：小钰全场景攻防（2026-12-04）**](research/2026-12-04-ab-automation-test.md)：使用代理（驱动真实对话）+ 评审代理（异构模型 Qwen3.8-27B，与生产的 deepseek 不同源）双向闭环，38 场景覆盖对话/记忆/待办/定时/记账/文件/知识库/搜索/图片/本机/多轮/安全边界；**修复 15 个缺陷（5 个 P1）**——事件日志随事件携带完整 prompt 致单任务 Redis 占 68MB（剥落后 936MB→84MB）、澄清轮被判失败整轮重跑致编造缺失信息（`awaiting_user` 一等终态）、直答路径过程轨迹全丢（90+ 帧只落 1 条）、二维码/TTS/改文档产物不上报；并记录 **10 条「已核查为非缺陷」**与 7 类评审自身误判的校准方法
   - [**夜间修复：剪辑循环/多端同步/停止联动（2026-11-23）**](research/2026-11-23-nightly-fixes-video-loop-sync-stop.md)：剪辑 2 小时 9 次出片的方案级缺陷（出片守卫+草稿迭代纪律+提示词重写）、多端不同步三层根因（落库/组件渲染/子会话镜像）、终止不联动（级联取消+长工具取消+任务卡收口+cancelled 态）、同类步骤归并 ×N、组件计费、ZCode 双胶囊；附 Playwright GUI 实测证据与已知问题清单
   - [**rea-video 接入评估（2026-11-22）**](research/2026-11-22-rea-video-integration-assessment.md)：Apache-2.0 的「逐镜头反解视频制作方式」工具（实拍/AI/3D/代码判定、相机打光、字幕时间轴、音效卡拍、复刻方案）；与 `video_analyze`/`video_style_learn` 的差异对照；三层接入方案（设备端 `video_deconstruct` 工具 → video_studio 参考视频输入 → 对标账号周期性拆解）；依赖/许可/版权约束；**设备端安装与 52.9s 真实视频端到端已通过**，含 `platform_note_video` 笔记直链、VLM 从模型池取、耗时与参数边界（packaging 默认关 / max_vlm_shots=4 / timeout 280）
