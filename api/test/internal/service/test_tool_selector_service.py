@@ -1369,3 +1369,64 @@ class TestExactNamePriority:
         assert reasons.get("os_terminal", "").startswith("tool_name_hit:"), (
             "合并层把 reason 丢了——上层将无法区分精确点名与语义凑数"
         )
+
+
+class TestUserOwnedSkillNotDemoted:
+    """用户私有 prompt 技能不得被降权（2026-12-09 实测断链）。
+
+    `_prioritize_native_tools` 会把「prompt 型技能」排到原生工具之后，理由是
+    「有原生工具能干同样的事，别走教程」（docx 案例）。但**用户自己沉淀的资产**
+    （如 style__* 内容风格技能）没有等价原生工具——它是参数与风格的唯一来源。
+    实测：风格技能在关键词通道排第 1，重排后落到 near_miss → 加载器不装配 →
+    模型拿不到，只能去逐张分析素材、搜画像文档（456s、video_analyze×57）。
+
+    判据用 `owner_account_id` 非空（用户私有），不是靠 skill 名猜。
+    """
+
+    def test_user_owned_prompt_skill_keeps_position(self):
+        from internal.service.tool_selector_service import ToolSelectorService
+
+        hits = [
+            {"source_type": "skill", "executor_type": "prompt", "owner_account_id": "acc-1",
+             "tool_name": "内容风格 · 钰安", "_kw_len": 5},
+            {"source_type": "builtin", "tool_name": "video_create_draft", "_kw_len": 3},
+        ]
+        ordered = ToolSelectorService._prioritize_native_tools(hits)
+        assert ordered[0]["tool_name"] == "内容风格 · 钰安", (
+            "用户私有 prompt 技能被降到原生工具之后——它没有等价原生工具可替代"
+        )
+
+    def test_platform_prompt_skill_still_demoted(self):
+        """平台教程类 prompt 技能仍要降权（原生工具优先，避免绕远路）。"""
+        from internal.service.tool_selector_service import ToolSelectorService
+
+        hits = [
+            {"source_type": "skill", "executor_type": "prompt", "owner_account_id": "",
+             "tool_name": "docx", "_kw_len": 5},
+            {"source_type": "builtin", "tool_name": "export_document", "_kw_len": 3},
+        ]
+        ordered = ToolSelectorService._prioritize_native_tools(hits)
+        assert ordered[0]["tool_name"] == "export_document"
+
+    def test_normalize_candidates_keeps_executor_and_owner(self):
+        """守卫：`_normalize_candidates` 不得丢掉 executor_type / owner_account_id。
+
+        这里是选择器内部的白名单重建点，历史上丢过 fingerprint 与这两个字段——
+        每一次都导致下游判定静默失效（无报错）。
+        """
+        from internal.service.tool_selector_service import ToolSelectorService
+
+        svc = ToolSelectorService()
+        norm = svc._normalize_candidates([
+            {
+                "source_type": "skill",
+                "name": "内容风格 · 钰安",
+                "executor_type": "prompt",
+                "owner_account_id": "acc-1",
+                "description": "x",
+                "task_keywords": ["按钰安风格"],
+            }
+        ])
+        assert norm, "候选被整体丢弃"
+        assert norm[0]["executor_type"] == "prompt"
+        assert norm[0]["owner_account_id"] == "acc-1"

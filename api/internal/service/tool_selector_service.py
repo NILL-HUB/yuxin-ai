@@ -402,6 +402,8 @@ class ToolSelectorService:
                 "reason": f"freshness_forced:{decision.category or decision.reason}",
                 "match_type": "freshness",
                 "executor_type": str(cand.get("executor_type", "") or ""),
+                    # 用户私有技能判据：_prioritize_native_tools 据此决定是否降权
+                    "owner_account_id": str(cand.get("owner_account_id") or ""),
             }
             logger.info(
                 "时效性查询确定性挂载检索工具 query=%s tool=%s reason=%s",
@@ -474,6 +476,8 @@ class ToolSelectorService:
                 ),
                 "match_type": "required_capability",
                 "executor_type": str(cand.get("executor_type", "") or ""),
+                    # 用户私有技能判据：_prioritize_native_tools 据此决定是否降权
+                    "owner_account_id": str(cand.get("owner_account_id") or ""),
             })
             present.add(name)
 
@@ -558,6 +562,8 @@ class ToolSelectorService:
                     "reason": f"tool_name_hit:{tool_name}",
                     "match_type": "keyword",
                     "executor_type": str(cand.get("executor_type", "") or ""),
+                    # 用户私有技能判据：_prioritize_native_tools 据此决定是否降权
+                    "owner_account_id": str(cand.get("owner_account_id") or ""),
                     # 工具名命中：具体度按名字长度（通常最长，自然排最前）
                     "_kw_len": len(tool_name),
                 })
@@ -583,6 +589,8 @@ class ToolSelectorService:
                     "reason": f"keyword_hit:{kw}",
                     "match_type": "keyword",
                     "executor_type": str(cand.get("executor_type", "") or ""),
+                    # 用户私有技能判据：_prioritize_native_tools 据此决定是否降权
+                    "owner_account_id": str(cand.get("owner_account_id") or ""),
                     # 具体度：命中关键词的长度 + 池内稀有度（见 _rank_keyword_hits）
                     "_kw_len": len(kw),
                     "_kw": kw.lower(),
@@ -652,11 +660,25 @@ class ToolSelectorService:
         模型照做就落到沙箱/本机命令（实测：说「导出成 Word」命中 docx 提示词技能，
         Agent 于是用 execute_code 绕远路，而平台其实有原生 export_document）。
         原生工具（builtin/api_tool/mcp/workflow/cli）与可执行型技能（scf）保持在前。
+
+        ## 用户私有技能不降权（2026-12-09 修）
+
+        降权的理由是「有原生工具能干同样的事，别走教程」。但**用户自己沉淀的资产**
+        （如 `style__*` 内容风格技能）没有等价原生工具——它是参数与风格的唯一来源，
+        排在最后会直接掉出 selected（实测：风格技能在关键词通道排第 1，重排后落到
+        near_miss → 加载器不装配 → 模型拿不到，只能去搜画像文档）。
+
+        判据用 `owner_account_id` 非空（用户私有）而非 skill 名猜：
+        平台教程类（owner 为空）仍降权，用户资产保序。
         """
+
         def _rank(item: dict[str, str]) -> int:
             if str(item.get("source_type", "")).lower() != "skill":
                 return 0
             if str(item.get("executor_type", "")).lower() == "prompt":
+                # 用户私有 prompt 技能（owner 非空）不降权：它是用户资产而非平台教程
+                if str(item.get("owner_account_id") or "").strip():
+                    return 0
                 return 2
             return 1
 
@@ -1167,14 +1189,28 @@ class ToolSelectorService:
             # 若只读 `name`，第二次会拿到空串 → 所有候选的 tool_name 变 ''，
             # 实测表现为 `SELECTED=['', '']`（选什么都没名字，等于全废）。
             tool_name = str(cand.get("name") or cand.get("tool_name") or "")
-            entry: dict[str, object] = {
-                "source_type": source_type,
-                "provider_id": str(cand.get("provider_id", "")),
-                "provider_name": str(cand.get("provider_name", "")),
-                "tool_name": tool_name,
-                "description": str(cand.get("description", "")),
-                "task_keywords": list(cand.get("task_keywords") or []),
-            }
+            # 以**原始候选为基底**（不再空 dict 白名单重填）：本函数只是字段名归一，
+            # 不该顺手丢掉下游要用的字段。历史在此丢过两次：
+            #   - 2026-12-05 `fingerprint` 丢失 → 技能指纹到不了 LLM，
+            #     用户换个说法就召不回技能；
+            #   - 2026-12-09 `executor_type` / `owner_account_id` 丢失
+            #     → `_prioritize_native_tools` 把用户私有的风格技能误判成
+            #     「平台教程类 prompt 技能」降到末尾，直接掉出 selected；
+            #     实测风格技能在关键词通道排第 1，却从未被装配、模型也没拿到过。
+            entry: dict[str, object] = dict(cand)
+            entry.update(
+                {
+                    "source_type": source_type,
+                    "provider_id": str(cand.get("provider_id", "")),
+                    "provider_name": str(cand.get("provider_name", "")),
+                    "tool_name": tool_name,
+                    "description": str(cand.get("description", "")),
+                    "task_keywords": list(cand.get("task_keywords") or []),
+                    # 显式归一（缺省时给空串，避免下游 `item.get(...)` 拿到 None 类型歧义）
+                    "executor_type": str(cand.get("executor_type") or ""),
+                    "owner_account_id": str(cand.get("owner_account_id") or ""),
+                }
+            )
             # 技能包专有字段（选择器需要，见 _format_tools_for_llm / 排序）
             fingerprint = cand.get("fingerprint")
             if isinstance(fingerprint, dict) and fingerprint:

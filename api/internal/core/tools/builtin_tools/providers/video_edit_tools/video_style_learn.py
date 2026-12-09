@@ -179,10 +179,11 @@ class VideoStyleLearnTool(BaseTool):
     description: str = (
         "学习剪辑风格（**在你自己的电脑上做节奏分析**）：给一条分享链接或已在库的参考素材，"
         "产出「风格画像」——节奏（平均镜头长度/切点密度）、画幅/帧率、响度、参考素材清单，"
-        "并把参考视频入库（自动转写与视觉解析，供后续归纳文案风格与结构）。"
+        "并把参考视频入库（自动转写与视觉解析）。"
+        "**学习完成后会自动沉淀成一个「内容风格」技能**（返回 style_skill.loader_tool，"
+        f"如 skill_prompt__style__xxx）——之后做这个风格时**加载那个技能即可**，"
+        "不要重复调用本工具。"
         "给多条链接（links）可一次学多个作品（如自己账号的最近几条）。"
-        "产出的画像存入「风格画像」库；之后按用户主题创作时，用它设定 video_finish 的"
-        "每段时长、转场、字幕节奏与调色，做到「像那个账号」。"
     )
     args_schema: type[BaseModel] = VideoStyleLearnInput
     account_id: str = ""
@@ -386,22 +387,58 @@ class VideoStyleLearnTool(BaseTool):
                 ensure_ascii=False,
             )
 
-        return json.dumps(
-            {
-                "ok": True,
-                "profile_document_id": stored_profile.get("document_id"),
-                "knowledge_base_id": str(base.id),
-                "profile": profile,
-                "reference_document_ids": [s.get("document_id") for s in samples],
-                "frame_preview": frames_preview[:2],
-                "link_error": link_error,
-                "message": (
-                    "风格画像已生成并存入库（参考视频同时入库，稍后自动完成转写与视觉解析，"
-                    "可据此归纳文案风格与结构）"
-                ),
-            },
-            ensure_ascii=False,
+        # 5) 沉淀为用户私有的「内容风格」技能（2026-12-09 核心改造）：
+        #    风格不应每次重跑、也不该只留在画像文档里等模型每次读+自己换算。
+        #    这里把它转成 prompt-only skill（硬参数已换算、结构模板成文），
+        #    之后创作时一次 `skill_prompt__style__xxx` 加载即可照做。
+        #    沉淀失败不影响本次学习结果（画像已落库），只在返回体里标记原因。
+        style_skill: dict[str, Any] | None = None
+        style_skill_error = ""
+        try:
+            from internal.service.video_style_skill_service import upsert_style_skill
+
+            owner_name = ""
+            for candidate in (name, profile.get("source"), (raw_links[0] if raw_links else "")):
+                text = str(candidate or "").strip()
+                if text:
+                    owner_name = text[:40]
+                    break
+            style_skill = upsert_style_skill(
+                account_id=account_id,
+                profile=profile,
+                owner_name=owner_name,
+                source_link=str(link or "").strip() or (raw_links[0] if raw_links else ""),
+            )
+        except Exception as exc:  # noqa: BLE001 - 沉淀失败不阻断学习结果
+            logger.warning("风格技能沉淀失败（画像已落库）", exc_info=True)
+            style_skill_error = str(exc)
+
+        message = (
+            "风格画像已生成并存入库（参考视频同时入库，稍后自动完成转写与视觉解析，"
+            "可据此归纳文案风格与结构）"
         )
+        if style_skill:
+            message += (
+                f"。已沉淀为可复用的内容风格技能：{style_skill.get('loader_tool')}"
+                "——以后做这个风格时**加载它即可**，不要重新学一遍"
+            )
+
+        payload: dict[str, Any] = {
+            "ok": True,
+            "profile_document_id": stored_profile.get("document_id"),
+            "knowledge_base_id": str(base.id),
+            "profile": profile,
+            "reference_document_ids": [s.get("document_id") for s in samples],
+            "frame_preview": frames_preview[:2],
+            "link_error": link_error,
+            "message": message,
+        }
+        if style_skill:
+            payload["style_skill"] = style_skill
+        if style_skill_error:
+            payload["style_skill_error"] = style_skill_error
+
+        return json.dumps(payload, ensure_ascii=False)
 
 
 def video_style_learn(**kwargs: Any) -> BaseTool:
