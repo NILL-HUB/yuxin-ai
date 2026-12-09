@@ -82,6 +82,16 @@ version = VSVersionInfo(
 _computer_datas = []
 _computer_binaries = []
 _computer_hiddenimports = []
+# 唤醒词引擎依赖（可选：构建环境未安装时跳过，不影响其它 worker）。
+# vosk 内含原生库（libvosk），必须进 binaries；中文模型不随包。
+for _pkg in ('vosk', 'sounddevice', 'numpy'):
+    try:
+        _d, _b, _h = collect_all(_pkg)
+    except Exception:
+        continue
+    _computer_datas += _d
+    _computer_binaries += _b
+    _computer_hiddenimports += _h
 for _pkg in (
     'pyautogui',
     'pyscreeze',
