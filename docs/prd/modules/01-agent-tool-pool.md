@@ -2150,21 +2150,41 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 ### 11F.1 导演提示词 `short_video_director`（按需注入）
 
 提示词内容存 `api/internal/core/prompts/system_prompts.yaml`（YAML seed，admin 可改），
-覆盖七条纪律（2026-10-14 重排为 1–7）：
+2026-12-09 重排为**五步执行顺序**（用户明确指出「先生成一堆用不上的素材再糊在一起」是错的）：
 
-| # | 纪律 | 要点 |
+| 步 | 阶段 | 要点 |
 | --- | --- | --- |
-| 1 | 先看素材，再动手 | 用 `list_knowledge_base_documents` 拿真实名称与片段信息，禁止猜素材名 |
-| 2 | **先学风格，再动手剪** | 创作前先查「风格画像」库；用户给了对标链接/提到自己账号 → 先 `video_style_learn` 产出画像再剪；都没给 → 按第 4 条平台默认规范剪，不空等 |
-| 3 | 素材缺什么自己去补 | 库内找不到 → `web_search`/`media_fetch` 取回并**先加工**（去水印/提清晰度/抽音频）；**落库要选对板块**（纯 video 板块拒收 png/音频 → 放 mixed 库，可 `create_knowledge_base` 新建「视频创作素材」）；图片产物的 `artifact.id` 用 `upload_to_knowledge_base` 建档拿到 document_id |
-| 4 | 成片硬指标 | **必备要素**：① 开场大标题（`role: "title"`，≤8 字，前 3 秒）② BGM（没说不要就必须有，禁止只留原声）③ 画中画/贴纸（`overlays` 至少一处）；另含每段 2–5s、转场 0.3–0.5s、20–40s、字幕 ≤14 字、统一调色、-14 LUFS |
-| 5 | 重任务在用户电脑上跑 | 通道不可用时如实告知用户打开桌面端，不硬做 |
-| 6 | **检索要少而准（省迭代）** | 清单拿到即够用，不反复检索——历史实测因反复检索把迭代预算耗光、成片反而没出来 |
-| 7 | 交付说明 | 用了哪些素材、做了什么处理、成片时长与入库位置 |
+| **第 0 步** | **盘点已有资产（必须先做）** | ① `list_knowledge_base_documents` 看素材库（视频/图片/音频分开）② `file_center` 看近期上传/生成 ③ `platform_my_works` 看自己已发布作品。**跳过这步直接生成 = 在不知道家底时凭空造** |
+| **第 1 步** | **先写脚本，不是先做素材** | 镜头表：每镜写清 画面内容 / 时长 / 对应文案（字幕）；结构 钩子(前3秒) → 场景/价值点 → CTA。脚本先用文字给用户看（可改），**脚本确定前不许生成素材或剪辑**；每镜标注素材来源：已有可用 / 需加工 / 需生成 |
+| **第 2 步** | **按脚本从已有资产选材** | 逐镜对照脚本挑；信息不足用 `video_analyze` / `video_batch_analyze`（≤12 段一次）确认画面，**不凭文件名猜**；选中素材必须入库拿 `document_id`（只有文件中心不算可用） |
+| **第 3 步** | **只对「确实缺」的镜头补（最后手段）** | 代价从低到高：换关键词再检索 → `web_search`+`media_fetch` → 生成（图片 `image_generate` / 视频 `video_generate`·`bailian_video_generate` / 文字卡 `render_video`）。**显式禁止**：先批量生成再回头拼、为未定稿脚本大量生成、同镜头重复生成。落库选对板块（纯 video 库拒收 png/音频 → mixed 库）；外部素材先 `video_asset_clean` 加工 |
+| **第 4 步** | 建草稿 / 出片 | 素材齐了再动手：先看方案用 `video_create_draft`（后续用 `video_edit_draft` 在同一条草稿上改、可回滚）；直接成片用 `video_finish`；找不回草稿用 `video_list_drafts`，不猜 draft_id |
+
+风格对齐（在第 1 步写脚本时一并考虑）：查「风格画像」库 → 有就按其节奏/画幅/字幕节奏写脚本；
+用户给了对标链接或提到自己账号 → 先 `video_style_learn` 产出画像再写；都没有 → 按平台默认规范，不空等。
+
+成片硬指标（不达标就重做）：① 开场大标题（`subtitles.cues` 开场条加 `role: "title"`，≤8 字，前 3 秒）
+② BGM（没说不要就必须有，禁止只留原声）③ 画中画/贴纸（`overlays` 至少一处）；
+另含每段 2–5s、转场 0.3–0.5s、20–40s、字幕 ≤14 字、统一调色、-14 LUFS。
 
 **注入条件**（`assistant_agent_service._build_director_section`）：本轮工具池**选中或近失**的工具名
-命中视频工具集合（`_VIDEO_TOOL_NAMES`）时才追加——导演规范有几百字，与视频无关的对话不该背上这份 token。
-代码只负责「什么时候注入」，内容归提示词库（DB 侧由 `SystemPromptLibraryService.ensure_seed_prompts()` 同步，
+命中 `_VIDEO_TOOL_NAMES` 时才追加——导演规范有几千字，与视频无关的对话不该背上这份 token。
+
+> ⚠️ **`_VIDEO_TOOL_NAMES` 漏登记是致命断链**：漏一个工具，走它的轮次就**完全没有导演规范**。
+> 2026-12-09 实测：出片草稿链（`video_create_draft`/`get`/`edit`/`list`/`render_draft`，2026-10-15 新增）
+> 与素材生成（`video_generate`/`image_generate`/`bailian_video_generate`）、素材解析
+> （`video_analyze`/`video_batch_analyze`/`video_deconstruct`）**全部未登记**，于是「先建草稿」的轮次
+> 模型看不到任何纪律，直接调 `video_generate`×4 + `image_generate`×4（250 秒、烧算力）。
+> 守卫：`test/internal/service/test_video_director_prompt.py` 遍历 `video_edit_tools/` 目录的 yaml
+> 自动比对 `_VIDEO_TOOL_NAMES`，新增视频工具漏登记直接失败；同时断言提示词含
+> 「盘点在前 / 脚本在选材前 / 生成是最后手段 / 禁止先批量生成」。
+
+**已知工具层缺口（待改造）**：草稿 `plan` 只有 `clips/transitions/overlays/audio/subtitles/output`，
+没有 `script` / `storyboard` 字段——脚本目前只能以文字形式存在于对话里，工作台看不到、跨轮易忘。
+改造方案（放宽 plan + 脚本→字幕/clips 转换 + 工作台脚本视图）见
+`docs/superpowers/plans/2026-12-09-video-script-first-pipeline.md`。
+
+内容归提示词库（DB 侧由 `SystemPromptLibraryService.ensure_seed_prompts()` 同步，
 双源保护：admin 改过的 `source=custom` 不被 YAML 覆盖）。
 
 ---

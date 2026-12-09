@@ -194,8 +194,15 @@ _INTERRUPTED_ANSWER_MARKER = "（已停止生成，等待你的新指令）"
 # 判据：**几乎每个请求都会用到**（文件/搜索/沙箱/记忆/待办）才留在预挂载；
 # 其余一律按需。新增工具默认按需（无需改本表），只有确认"处处需要"才加入核心集。
 # 视频创作相关工具名：出现即注入「短视频导演规范」（见 _build_director_section）
+#
+# ⚠️ 新增视频工具必须补进本集合。2026-12-09 实测断链：出片草稿链（create/get/
+# edit/list/render draft，2026-10-15 新增）与素材生成（video_generate /
+# image_generate / bailian_video_generate）**全部没登记**，于是走「先建草稿」
+# 或「先生成素材」的轮次里导演规范根本不注入——模型没有「先查资产、先写脚本」
+# 的纪律约束，直接开生成，实测 250 秒里调了 video_generate×4 + image_generate×4。
 _VIDEO_TOOL_NAMES = frozenset(
     {
+        # 剪辑/成片引擎
         "video_finish",
         "video_asset_clean",
         "video_style_learn",
@@ -204,6 +211,20 @@ _VIDEO_TOOL_NAMES = frozenset(
         "video_subtitle",
         "video_reassemble",
         "render_video",
+        # 出片草稿链（创建/读取/编辑/列表/渲染）——2026-10-15 新增，此前漏登记
+        "video_create_draft",
+        "video_get_draft",
+        "video_edit_draft",
+        "video_list_drafts",
+        "video_render_draft",
+        # 素材生成（脚本确定缺口后才该用；登记进来自动获得导演纪律约束）
+        "video_generate",
+        "bailian_video_generate",
+        "image_generate",
+        # 素材解析（脚本选材前要看清素材内容）
+        "video_analyze",
+        "video_batch_analyze",
+        "video_deconstruct",
     }
 )
 
