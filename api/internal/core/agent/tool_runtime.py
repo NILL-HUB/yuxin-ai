@@ -151,6 +151,9 @@ _WORKER_MODULE_HINTS = (
     "providers.code_execution_tool",
     "providers.browser_automation",
     "providers.computer_control",
+    # 会员常驻工作区（P1，2026-12-10）：exec 最长 600s，同步等内网 HTTP；
+    # 走 worker 线程池，不阻塞事件循环，也不会被 120s 前台硬顶误杀。
+    "providers.host_workspace",
 )
 
 _INLINE_MODULE_HINTS = (

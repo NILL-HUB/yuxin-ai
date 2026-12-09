@@ -138,6 +138,13 @@
   background: "#F2F7F2"
   category: automation
   created_at: 1787200000
+- name: host_workspace
+  label: 常驻工作区
+  description: 会员的常驻 Linux 工作区（持久 /work、无图形界面），用于跨天任务与需要保留文件/环境的串行工作；仅会员可用。
+  icon: ""
+  background: "#EEF6F0"
+  category: automation
+  created_at: 1796850000
 - name: computer_control
   label: 计算机控制
   description: 在用户授权的主机执行屏幕、鼠标、键盘操作；默认关闭，需配置 computer worker。

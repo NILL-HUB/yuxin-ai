@@ -55,11 +55,20 @@ _DEFAULT_MEDIUM_RISK_TOOL_NAMES = (
     "execute_code",
     "os_app_mover",
     "os_disk_defrag",
+    # 会员常驻工作区（P1，2026-12-10）：命令/文件写入只影响该会员自己的隔离容器，
+    # 不进宿主；读类动作在 requires_confirmation 里免确认。
+    "host_workspace",
 )
 
 # browser_action 的只读动作：与 action_consequence 的 read 档保持一致。
 BROWSER_ACTION_READ_ACTIONS: frozenset[str] = frozenset(
     {"navigate", "snapshot", "scroll", "back", "get_images", "console", "screenshot", "wait"}
+)
+
+# host_workspace 的只读动作：看状态/读文件/列目录零写入，与文件读取同档免确认；
+# exec / write_file 仍按 medium 进确认链路（由后果授权决定是否真正弹卡）。
+HOST_WORKSPACE_READ_ACTIONS: frozenset[str] = frozenset(
+    {"status", "read_file", "list_files"}
 )
 
 # 每次调用都必须用户确认的工具（不受「轮内已授权列表」与智能审批策略影响）：
@@ -226,4 +235,8 @@ class ToolPolicy(BaseModel):
         if normalized == "browser_action":
             action = str((tool_input or {}).get("action") or "").strip().lower()
             return action not in BROWSER_ACTION_READ_ACTIONS
+        # host_workspace 的只读动作（状态/读文件/列目录）同理
+        if normalized == "host_workspace":
+            action = str((tool_input or {}).get("action") or "").strip().lower()
+            return action not in HOST_WORKSPACE_READ_ACTIONS
         return True

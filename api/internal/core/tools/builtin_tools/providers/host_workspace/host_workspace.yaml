@@ -1,0 +1,17 @@
+name: host_workspace
+label: 常驻工作区
+description: 在会员的常驻 Linux 工作区（持久文件系统 /work，无图形界面）执行 shell 命令、读写文件。用于跨多步或跨天保留文件的串行任务、用户离线后继续的长任务、需要安装软件包并保留环境的工作。一次性代码验证请用 execute_code。
+params: []
+task_keywords:
+  - 工作区
+  - 常驻
+  - 持久文件
+  - 24小时
+  - 全天候
+  - 后台继续
+  - 下载解压处理上传
+  - 安装依赖
+  - 保留文件
+  - sandbox
+  - shell
+  - workspace
