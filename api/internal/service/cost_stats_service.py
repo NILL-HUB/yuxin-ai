@@ -311,7 +311,7 @@ class CostStatsService(BaseService):
         if dimension in ("source", "channel"):
             return invoke_from_expr().label("name")
         if dimension == "provider":
-            # provider 未写入 routing_log，按模型名回查 model_pool_config（chat 模型名唯一）
+            # provider 未写入 routing_log，按模型名回查 resource_pool_config（chat 模型名唯一）
             provider_subquery = (
                 select(ModelPoolConfig.provider)
                 .where(

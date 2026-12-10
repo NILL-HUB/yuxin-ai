@@ -65,11 +65,11 @@ _NEW_PRICING_COLUMNS = [
 
 
 def _ensure_new_pricing_columns(db):
-    """为 model_pool_config 补齐峰谷/缓存定价新列（conftest DDL 尚未包含）。"""
-    existing = {row[1] for row in db.session.execute(text("PRAGMA table_info(model_pool_config)"))}
+    """为 resource_pool_config 补齐峰谷/缓存定价新列（conftest DDL 尚未包含）。"""
+    existing = {row[1] for row in db.session.execute(text("PRAGMA table_info(resource_pool_config)"))}
     for name, ddl in _NEW_PRICING_COLUMNS:
         if name not in existing:
-            db.session.execute(text(f"ALTER TABLE model_pool_config ADD COLUMN {name} {ddl}"))
+            db.session.execute(text(f"ALTER TABLE resource_pool_config ADD COLUMN {name} {ddl}"))
     db.session.commit()
 
 

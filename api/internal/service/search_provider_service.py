@@ -1,6 +1,6 @@
 """搜索端点服务：API 工具域（`api_tool.engine='search'`）的 seed/读取、KEY 池取 key、按次计费。
 
-**2026-12-10 迁移**：搜索从「模型池（`model_pool_config.model_type='web_search'`）+
+**2026-12-10 迁移**：搜索从「模型池（`resource_pool_config.model_type='web_search'`）+
 公共 AI 配置（`public_ai_feature_config.web_search`）」迁到 **API 工具域**。
 搜索是**工具面**能力——每新增一个端点（首个案例：DeepSeek 官方搜索）都应走工具域的
 配置池/凭证池/计费池，而不是塞进「AI 功能绑模型」的公共 AI 配置板块。
@@ -10,7 +10,7 @@
   `adapter_key` 指向适配器、`priority` 决定降级顺序、`enabled` 是端点开关）；
 - **凭证池**：`model_key_config`，`provider='api_tool:<tool_id>'`（与其它 API 工具同一套，
   admin 入口 `ApiToolCredentialPanel`），`resource_kind='web_search'` 区分搜索 KEY；
-- **计价资源**：`api_tool.resource_id` → `model_pool_config` 资源行（`price_per_call` /
+- **计价资源**：`api_tool.resource_id` → `resource_pool_config` 资源行（`price_per_call` /
   `pricing_mode='per_call'`），价格与模型/其它工具共用同一套 `PricingEngine`；
 - **计费**：`charge_api_tool`（统一内核 `charge_resource`，`feature_key='api_tool'`）；
 - **执行层**：仍是 `web_search.SEARCH_PROVIDER_ADAPTERS` 的专用适配器——响应必须归一化为
@@ -83,7 +83,7 @@ def ensure_search_tools() -> int:
     对齐 StorageConfigService.ensure_default_config 范式（app.py 的 ensure 序列调用）。
     对每个 seed 供应商：
     1. 建/取 `api_tool_provider`（按 name）；
-    2. 建/取计价资源行 `model_pool_config(model_type='web_search')`（`api_tool.resource_id` 指向它，
+    2. 建/取计价资源行 `resource_pool_config(model_type='web_search')`（`api_tool.resource_id` 指向它，
        价格统一 `SEARCH_SELL_PRICE_PER_CALL`，成本仅对账用）；
     3. 建/取 `api_tool(engine='search', adapter_key=<provider>)`；
     4. **KEY 池归属迁移**（一次性、幂等）：`model_key_config` 里 `provider=<供应商名>` 且
@@ -219,7 +219,7 @@ def list_candidates() -> list[dict[str, Any]]:
                 "搜索端点 %s 无执行适配器（adapter_key=%s），已跳过", tool.name, adapter_key
             )
             continue
-        provider = session.query(ApiToolProvider).get(tool.provider_id)
+        provider = session.get(ApiToolProvider, tool.provider_id)
         candidates.append(
             {
                 "tool": tool,

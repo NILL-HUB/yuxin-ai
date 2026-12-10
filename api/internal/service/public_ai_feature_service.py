@@ -611,7 +611,7 @@ class PublicAIFeatureService:
             return None
 
     def get_feature_model_config(self, feature_key: str) -> ModelPoolConfig | None:
-        """读取功能绑定的 model_pool_config 记录。
+        """读取功能绑定的 resource_pool_config 记录。
 
         优先返回 model_config_id 指向的模型；未配置或不可用时返回 None
         （调用方应根据 fallback_tier 自动降级）。
@@ -670,7 +670,7 @@ class PublicAIFeatureService:
     def get_feature_fallback_tier(self, feature_key: str) -> str:
         """读取功能的回退档位，未配置返回默认档位。
 
-        档位口径为模型池的数字档位字符串（"0"~"5"，见 model_pool_config.tier /
+        档位口径为模型池的数字档位字符串（"0"~"5"，见 resource_pool_config.tier /
         model_tier_policy.tier_code），缺省回落到标准档 "2"。历史字符串档位
         （cheap/standard/strong）经 canonical_tier_code 归一化；无法识别时显式
         告警并回落默认档，绝不把未知值透传给档位解析（否则会静默走默认模型）。

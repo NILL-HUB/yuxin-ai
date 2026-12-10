@@ -1,7 +1,7 @@
 """web_search 工具测试（模型池候选 + KEY 池凭证 + 按次计费）。
 
 架构（2026-10-10 起）：
-- 候选来自 model_pool_config（model_type='web_search'，按 priority 降序）；
+- 候选来自 resource_pool_config（model_type='web_search'，按 priority 降序）；
 - 凭证来自 model_key_config（KEY 池，Fernet 加密；解密密钥在测试中由
   model_pool_db fixture 注入为稳定测试密钥）；
 - 返回非空结果后经 search_provider_service.charge_search 计费（本文件用

@@ -23,8 +23,23 @@ def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-class ModelPoolConfig(Base):
-    __tablename__ = "model_pool_config"
+class ResourcePoolConfig(Base):
+    """**平台统一资源池**（模型 / 生成能力 / 工具资源共用一张表）。
+
+    2026-12-10 重命名（原 `ModelPoolConfig` / 原表 `model_pool_config`）：这张表承载的
+    不只是模型——`web_search` / `api_tool` 等**工具资源行**从一开始就在这里（API 工具的
+    资源定义见 `api_tool_resource_service` 头注释），`scope` 全为 `platform`。
+    表名与类名改为「资源池」以消除「工具价格挂在模型表上」的误解；
+    `model_type` / `model_name` 等**字段名保留**（是资源通用字段的历史命名）。
+
+    为什么工具价格不另建表：`PricingEngine` 只认这一张资源表
+    （`billing_usage_event.resource_id` 即其外键语义），按次/按量/谷峰/缓存价/信用/对账
+    共用同一内核；拆表会让账单、对账、调账、毛利全链路分叉成两套数据源。
+    """
+    __tablename__ = "resource_pool_config"
+    # 约束/索引名沿用历史的 `model_pool_config_*`：迁移 zd4e5f6a7b8c 只重命名表，
+    # PostgreSQL 不会连带重命名索引/约束；此处若写成新名会与库内实际名字不一致，
+    # 让 alembic autogenerate 产生噪音差异。语义与表名解耦，索引名不代表表身份。
     __table_args__ = (
         PrimaryKeyConstraint("id", name="pk_model_pool_config_id"),
         Index("model_pool_config_provider_idx", "provider"),
@@ -195,3 +210,12 @@ class ModelTierPolicy(Base):
         default=_utcnow_naive,
     )
     created_at = Column(DateTime, nullable=False, default=_utcnow_naive, server_default=text("CURRENT_TIMESTAMP(0)"))
+
+
+# ── 兼容别名（一次性过渡，2026-12-10）──────────────────────────────────────────
+# 资源池从 `ModelPoolConfig` 重命名为 `ResourcePoolConfig`；全仓 290+ 处引用暂未改，
+# 通过**同一类的别名**继续工作（不是子类，SQLAlchemy mapper 唯一）。
+# 收编计划：随「资源池管理视图拆分」任务批量替换 import 后删除本别名，届时全仓只留
+# `ResourcePoolConfig` 一个名字（见 docs/prerun 计划：2026-12-10-search-tool-domain.md）。
+PATCH_RENAME_SCOPE = "resource-pool-rename"
+ModelPoolConfig = ResourcePoolConfig

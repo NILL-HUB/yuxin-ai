@@ -9,7 +9,7 @@
 | Doubao-Seedream-5.5 | P≤2.61M 像素 0.13 元/张；2.61M<P≤4.63M 0.23；4.63M<P≤8.30M 0.52 |
 | 部分音频/视频模型 | 按时长/分辨率分段 |
 
-而 `model_pool_config` 只有单一 `price_per_call`，只能取某一档：
+而 `resource_pool_config` 只有单一 `price_per_call`，只能取某一档：
 要么低档亏本、要么高档多收，无法按实际用量精确计费。
 
 ## 设计

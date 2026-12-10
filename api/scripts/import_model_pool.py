@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TABLE_ORDER = (
     "model_provider_config",
     "model_tier_policy",
-    "model_pool_config",
+    "resource_pool_config",
     "model_key_config",
     "public_ai_feature_config",
 )

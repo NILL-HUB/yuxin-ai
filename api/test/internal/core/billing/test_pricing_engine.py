@@ -149,7 +149,7 @@ def test_non_uuid_model_id_should_query_by_model_name():
 
     assert len(session.filter_conditions) == 1
     assert "model_name" in session.filter_conditions[0]
-    assert "model_pool_config.id" not in session.filter_conditions[0]
+    assert "resource_pool_config.id" not in session.filter_conditions[0]
     assert plan.billing_basis == "model_price"
     assert plan.sell_credits == 120  # ceil(1000×1.2/1000×100) = ceil(120) = 120
 
@@ -163,7 +163,7 @@ def test_uuid_model_id_should_query_by_pool_config_id():
     plan = engine.plan_usage(str(uuid4()), input_tokens=1000, output_tokens=0)
 
     assert len(session.filter_conditions) == 1
-    assert "model_pool_config.id" in session.filter_conditions[0]
+    assert "resource_pool_config.id" in session.filter_conditions[0]
 
 
 def test_model_query_error_should_rollback_savepoint_and_not_poison():

@@ -9,7 +9,7 @@
 可搬（与运行环境无关的业务配置）：
 - ``global_control_config`` 的**除 ``site_filing`` 外的全部 section**
 - ``public_ai_feature_config``（功能 → 模型绑定 / 开关）
-- ``model_provider_config`` / ``model_tier_policy`` / ``model_pool_config`` /
+- ``model_provider_config`` / ``model_tier_policy`` / ``resource_pool_config`` /
   ``model_key_config``（模型池；KEY 在源端解密、目标端用**目标环境自己的**
   ``MODEL_KEY_ENCRYPTION_KEY`` 重新加密）
 - ``sandbox_config``（沙箱后端 + 加密凭据，同样重加密）
@@ -41,7 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TABLES_IN_ORDER = (
     "model_provider_config",
     "model_tier_policy",
-    "model_pool_config",
+    "resource_pool_config",
     "model_key_config",
     "public_ai_feature_config",
     "sandbox_config",

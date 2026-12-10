@@ -106,7 +106,7 @@ def _fake_model(**kwargs):
 
 
 def test_build_model_summary_reads_active_models_directly():
-    """模型摘要直查 model_pool_config（不再走向量索引快照），且 cost_tier 取真实档位。
+    """模型摘要直查 resource_pool_config（不再走向量索引快照），且 cost_tier 取真实档位。
 
     口径更新（2026-12-02 实现改为「按 model_type 分组配额」后本测试未同步）：
     - 不再调用 `.limit()`——改为一次查回全部可见类型，再在 Python 侧按

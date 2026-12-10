@@ -229,7 +229,7 @@ def test_dimension_expression_maps_agent_pool_and_provider():
     assert "agent_pool_hits->0->>'agent_pool'" in agent_pool_expr
 
     provider_expr = str(service._dimension_expression("provider"))
-    assert "model_pool_config" in provider_expr
+    assert "resource_pool_config" in provider_expr
     assert "model_selection->>'model_display_name'" in provider_expr
 
 

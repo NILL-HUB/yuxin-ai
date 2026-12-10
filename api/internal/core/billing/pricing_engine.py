@@ -104,7 +104,7 @@ class PricingEngine:
           4.63M<P≤8.30M 0.52
         - 音频按时长、视频按分辨率/时长等也有类似分段
 
-        而 `model_pool_config` 只有单一 `price_per_call`。此前只能取某一档
+        而 `resource_pool_config` 只有单一 `price_per_call`。此前只能取某一档
         （要么低档亏本、要么高档多收），无法按实际用量精确计费。
 
         ## 存放位置

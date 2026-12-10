@@ -229,10 +229,10 @@ class AppConfig(Base):
     review_config = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))  # 审核配置
     # 新版知识库 id 列表，App 配置主用字段
     knowledge_base_ids = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
-    # Agent 绑定的 embedding 模型 ID（FK → model_pool_config.id）
+    # Agent 绑定的 embedding 模型 ID（FK → resource_pool_config.id）
     # 为空时使用系统默认 embedding 模型（priority 最高的 active 模型）
     # 非空时按此模型维度路由到对应的 user_memory_embedding_{dim} 表
-    embedding_model_id = Column(UUID, ForeignKey("model_pool_config.id"), nullable=True)
+    embedding_model_id = Column(UUID, ForeignKey("resource_pool_config.id"), nullable=True)
     updated_at = Column(
         DateTime,
         nullable=False,
@@ -266,7 +266,7 @@ class AppConfigVersion(Base):
     knowledge_base_ids = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     # App 级别绑定的 embedding 模型 ID（用于按维度路由向量存储）
     # 为空时使用系统默认 embedding 模型（priority 最高的 active 模型）
-    embedding_model_id = Column(UUID, ForeignKey("model_pool_config.id"), nullable=True)
+    embedding_model_id = Column(UUID, ForeignKey("resource_pool_config.id"), nullable=True)
     retrieval_config = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))  # 检索配置
     long_term_memory = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))  # 长期记忆配置
     opening_statement = Column(Text, nullable=False, server_default=text("''::text"))  # 开场白文案

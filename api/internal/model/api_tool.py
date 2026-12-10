@@ -40,7 +40,7 @@ class ApiToolProvider(Base):
     description = Column(Text, nullable=False, server_default=text("''::text"))
     openapi_schema = Column(Text, nullable=False, server_default=text("''::text"))
     headers = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
-    # 资源池行（model_pool_config.id, model_type='api_tool'）；为空时运行时回退旧 headers
+    # 资源池行（resource_pool_config.id, model_type='api_tool'）；为空时运行时回退旧 headers
     resource_id = Column(String(36), nullable=True)
     updated_at = Column(
         DateTime,
@@ -87,7 +87,7 @@ class ApiTool(Base):
     engine = Column(String(32), nullable=False, server_default=text("'http'::character varying"))
     # engine='search' 时对应的适配器键（bocha / deepseek / ddgs / …）
     adapter_key = Column(String(64), nullable=False, server_default=text("''::character varying"))
-    # 搜索端点降级链顺序（沿用原 model_pool_config.priority 语义：数值越大越优先）
+    # 搜索端点降级链顺序（沿用原 resource_pool_config.priority 语义：数值越大越优先）
     priority = Column(Integer, nullable=False, server_default=text("0"))
     enabled = Column(Boolean, nullable=False, server_default=text("true"))
     updated_at = Column(
@@ -102,4 +102,4 @@ class ApiTool(Base):
     @property
     def provider(self) -> "ApiToolProvider":
         """只读属性，返回当前工具关联/归属的工具提供者信息"""
-        return db.session.query(ApiToolProvider).get(self.provider_id)
+        return db.session.get(ApiToolProvider, self.provider_id)

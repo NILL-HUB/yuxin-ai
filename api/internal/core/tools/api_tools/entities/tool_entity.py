@@ -9,7 +9,7 @@ class ToolEntity(BaseModel):
     description: str = Field(default="",description="API工具的描述信息")
     headers: list[dict] = Field(default_factory=list,description="API工具的请求头信息（已解析明文，凭证来自模型池 KEY 池）")
     parameters: list[dict] = Field(default_factory=list,description="API工具的参数列表信息")
-    # 资源池与计费上下文：resource_id = model_pool_config(id, model_type='api_tool')
+    # 资源池与计费上下文：resource_id = resource_pool_config(id, model_type='api_tool')
     resource_id: str = Field(default="",description="模型池资源行ID（按次计价与凭证来源）")
     account_id: str = Field(default="",description="用户账号ID；为空表示平台承担、不扣费")
     task_id: str = Field(default="",description="任务/消息ID，用于计费幂等")

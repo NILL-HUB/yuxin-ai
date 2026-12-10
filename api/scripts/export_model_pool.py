@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 TABLES = (
     "model_provider_config",
-    "model_pool_config",
+    "resource_pool_config",
     "model_key_config",
     "model_tier_policy",
     "public_ai_feature_config",

@@ -1758,7 +1758,7 @@ class LanguageModelService(BaseService):
     def get_language_models(self) -> list[dict[str, Any]]:
         """获取 钰见我 项目中的所有模型列表信息
 
-        从动态 model_pool_config 表中读取模型，
+        从动态 resource_pool_config 表中读取模型，
         使 AppConfig 选模型时能看到管理端配置的全部模型。
         """
         # 1.从数据库获取所有活跃模型，按 provider 分组
@@ -1789,7 +1789,7 @@ class LanguageModelService(BaseService):
                     "parameters": [],
                 })
         except Exception:
-            logger.warning("查询 model_pool_config 动态模型失败", exc_info=True)
+            logger.warning("查询 resource_pool_config 动态模型失败", exc_info=True)
 
         # 2.获取 provider 元数据列表（从数据库懒加载）
         providers = self.language_model_manager.get_providers()
@@ -2129,6 +2129,10 @@ class LanguageModelService(BaseService):
                     "base_url": base_url,
                     "model": model_name,
                     "provider": model_record.provider,
+                    # 资源行 id：调用方按实际用量计费时必须用它去 charge_resource。
+                    # 2026-12-03 核查发现：图片/视频生成工具只拿到凭证、没有资源 id，
+                    # 于是「模型池已配按次价、工具却从不扣费」——计费链路断在这一层。
+                    "id": str(model_record.id),
                 }
             )
         return results

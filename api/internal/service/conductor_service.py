@@ -284,7 +284,7 @@ def _infer_model_sub_pool(capabilities: list, model_type: str) -> str:
 
 
 def _build_model_summary(top_k: int = 12) -> list[dict[str, Any]]:
-    """构建模型池摘要（直查 model_pool_config，实时数据，轻量）。
+    """构建模型池摘要（直查 resource_pool_config，实时数据，轻量）。
 
     只暴露：model_id + model_name + capabilities + sub_pool + cost_tier + model_type
     不暴露完整 description，避免上下文爆炸。

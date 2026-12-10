@@ -71,16 +71,16 @@ class KnowledgeBase(Base):
     created_from = Column(String(64), nullable=False, server_default=text("'manual_upload'::character varying"))
     settings = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     enabled = Column(Boolean, nullable=False, server_default=text("true"))
-    # 知识库绑定的 embedding 模型 ID（FK → model_pool_config.id）
+    # 知识库绑定的 embedding 模型 ID（FK → resource_pool_config.id）
     # 为空时使用系统默认 embedding 模型（priority 最高的 active 模型）
     # 非空时按此模型维度路由到对应的 knowledge_segment_embedding_{dim} 表
-    embedding_model_id = Column(UUID, ForeignKey("model_pool_config.id"), nullable=True)
+    embedding_model_id = Column(UUID, ForeignKey("resource_pool_config.id"), nullable=True)
     updated_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"), server_onupdate=text("CURRENT_TIMESTAMP(0)"), default=_utcnow_naive)
     created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))
 
     owner_account = relationship("Account", foreign_keys=[owner_account_id], lazy="joined")
     owner_admin_user = relationship("AdminUser", foreign_keys=[owner_admin_user_id], lazy="joined")
-    embedding_model = relationship("ModelPoolConfig", foreign_keys=[embedding_model_id], lazy="joined")
+    embedding_model = relationship("ResourcePoolConfig", foreign_keys=[embedding_model_id], lazy="joined")
 
 
 class KnowledgeDocument(Base):

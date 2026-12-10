@@ -1526,7 +1526,7 @@ ToolPolicyFilter 通过此映射在运行时查询对应工具的治理策略。
 
 工具"装配完成"不等于"模型能用"。`FunctionCallAgent._llm_node` 仅在
 `ModelFeature.TOOL_CALL ∈ llm.features` 时才 `bind_tools(tools)`；`llm.features`
-由模型池 `model_pool_config.capabilities` 经 `LanguageModelManager._build_model_entity`
+由模型池 `resource_pool_config.capabilities` 经 `LanguageModelManager._build_model_entity`
 → `_normalize_capability_to_feature` 归一化得到。
 
 - **能力标签归一化（`language_model_manager.py`）**：`_CAPABILITY_LABEL_TO_FEATURE` **同时识别中英文**（`tool_call`/`工具调用`/`函数调用`；`reasoning`/`深度推理`；`image_input`/`多模态`/`视觉` 等），并对 `多模态理解…`、`内置工具调用能力` 等复合中文标签做高精度子串兜底。历史缺陷：只认英文，中文能力标签被静默丢弃 → 闸门误判为"模型不支持工具调用"，工具装配了却永不绑定、模型转而编造伪工具调用。
@@ -1614,7 +1614,7 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
 | --- | --- | --- |
 | 配置池 | `api_tool_provider` + `api_tool`（`engine='search'`） | 供应商与端点；`adapter_key` 指向适配器、`priority` 是降级顺序、`enabled` 是端点开关（唯一权威）；7 家 seed 由 `search_provider_service.ensure_search_tools()` 启动幂等补齐 |
 | 凭证池 | `model_key_config`（`provider='api_tool:<tool_id>'`） | API key（Fernet）、`tenant_quota`、熔断、轮换；`resource_kind='web_search'` 区分用途；admin 入口 = 「API 工具」页凭证面板 |
-| 计价资源 | `model_pool_config`（`model_type='web_search'`，被 `api_tool_provider.resource_id` 指向） | 仅承载 `price_per_call` / `pricing_mode='per_call'`，与模型/其它工具共用 `PricingEngine`（不再作为可选的模型类型暴露） |
+| 计价资源 | `resource_pool_config`（`model_type='web_search'`，被 `api_tool_provider.resource_id` 指向） | 仅承载 `price_per_call` / `pricing_mode='per_call'`，与模型/其它工具共用 `PricingEngine`（不再作为可选的模型类型暴露） |
 | 执行层 | `SEARCH_PROVIDER_ADAPTERS`（代码） | HTTP 请求与字段归一化（`{title,url,snippet}`）；只登记已实装家 |
 
 **计费**：`charge_api_tool`（统一内核 `charge_resource`，`feature_key='api_tool'`），
@@ -2740,7 +2740,7 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 
 ### 计量与计价
 
-- `model_pool_config.pricing_mode='per_call'` 的口径是「元 / `billing_unit`」，不再固定为「元/次」；
+- `resource_pool_config.pricing_mode='per_call'` 的口径是「元 / `billing_unit`」，不再固定为「元/次」；
   数字人按秒：`billing_unit='second'`、`price_per_call=0.9` 表示 0.9 元/秒。
 - `PricingEngine.plan_usage(..., quantity, unit)` 支持显式单位，优先级：调用方 > 资源行 `billing_unit` > `model_type` 推导。
 - `billing_usage_event` 已补 `account_id / resource_id / resource_kind / tool_name`，计费中心按资源与账号聚合不依赖空表的 `tool_usage_daily`。

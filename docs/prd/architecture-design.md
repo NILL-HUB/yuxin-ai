@@ -156,7 +156,12 @@
 - 多个 Agent 子池。
 - 多个工具子池。
 - MCP Provider。
-- 模型池。
+- **统一资源池**（表 `resource_pool_config`，2026-12-10 由 `model_pool_config` 重命名）：
+  模型、生成能力（image/video/tts/asr/ocr/…）与**工具资源**（`web_search` / `api_tool` 等）
+  共用一张资源表，靠 `model_type` 区分、`scope` 全为 `platform`；按次/按量/谷峰/缓存价
+  与对账由同一个 `PricingEngine` + `billing_usage_event.resource_id` 承担。
+  **不拆表**：拆分会让账单/对账/调账/毛利分叉成两套数据源（等价于两套计费）。
+  字段名 `model_type`/`model_name` 是资源通用字段的历史命名，语义上不限于模型。
 - Key 池。
 - 成本策略。
 - 用户积分 / token 扣费策略。
@@ -444,7 +449,7 @@
 11. ToolPolicyFilter 过滤未授权、高风险、不健康、超作用域工具。
 12. ToolRanker 在子池内和跨子池排序，CrossPoolToolSubsetBuilder 裁剪出本次 Agent 可见工具子集。
 13. RuntimeToolMountService 将工具子集转换为运行时 tools，只挂载给对应 Agent。（当前实现落点见 §25.1.7）
-14. 模型档位对齐：指挥官 model_tier（`1`/`2`/`3` 算力档位）+ capability 自动升级（vision→`4`，long_context→`5`），与 `public_ai_feature_config.fallback_tier`、`model_pool_config.tier` 共用同一套 `model_tier_policy.tier_code` 档位码体系。
+14. 模型档位对齐：指挥官 model_tier（`1`/`2`/`3` 算力档位）+ capability 自动升级（vision→`4`，long_context→`5`），与 `public_ai_feature_config.fallback_tier`、`resource_pool_config.tier` 共用同一套 `model_tier_policy.tier_code` 档位码体系。
 15. ModelGateway 从模型池和 Key 池中选择可用模型和 Key，支持管理员对 Agent 的底座模型配置。
 16. ExecutionCoordinator 执行 direct/single/multi/deep 路径，Agent 间通过 A2A 协作，工具通过统一 ToolInvoker 调用。
 17. AgentResultNormalizer 将不同 Agent 输出标准化。
@@ -1020,7 +1025,7 @@ Agent 不应只依赖名称和描述被路由。每个可调度 Agent 需要结�
 | 余额 | balance_credits | 用户剩余积分 |
 | 图片数量 | image_url_count | 输入模态判断 |
 | Agent 池摘要 | _build_agent_pool_summary | 轻量，仅 name+label+description+capabilities+task_keywords |
-| 模型池摘要 | _build_model_summary | 直查 `model_pool_config`（status=active，按 tier 升序，实时数据），仅 model_id+name+capabilities+sub_pool+cost_tier+model_type |
+| 模型池摘要 | _build_model_summary | 直查 `resource_pool_config`（status=active，按 tier 升序，实时数据），仅 model_id+name+capabilities+sub_pool+cost_tier+model_type |
 | 系统 Prompt | prompt_template 表 | admin 后台可编辑，YAML→DB 同步 |
 
 #### 25.1.3 输出 ConductorPlan
@@ -1232,7 +1237,7 @@ api/internal/core/prompts/
 
 ### 计费覆盖矩阵（2026-12-03 全量核查后）
 
-计费有**两道闸门**，缺任一即静默免单：① 资源行（`model_pool_config`，含 `pricing_mode=per_call` 与价格）；② `public_ai_feature_config` 对应行的 `billable=True`（`feature_billable()` **缺行即 False**）。
+计费有**两道闸门**，缺任一即静默免单：① 资源行（`resource_pool_config`，含 `pricing_mode=per_call` 与价格）；② `public_ai_feature_config` 对应行的 `billable=True`（`feature_billable()` **缺行即 False**）。
 
 | 能力 | 资源类型 | 计量方式 | 计费入口 | feature_key |
 |---|---|---|---|---|

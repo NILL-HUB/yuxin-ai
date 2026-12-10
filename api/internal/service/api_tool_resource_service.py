@@ -1,6 +1,6 @@
 """API 工具 ↔ 模型池资源池同步与凭证解析（api_tool 资源类型的唯一入口）。
 
-- 资源定义：`model_pool_config(model_type='api_tool')`，`resource_config` 存 OpenAPI schema
+- 资源定义：`resource_pool_config(model_type='api_tool')`，`resource_config` 存 OpenAPI schema
   与**普通请求头**（`secret=false`，明文，如 Content-Type/Accept）；
 - 凭证：`model_key_config`，多字段存 `credentials_encrypted`（认证头名 → 密文）；
 - 运行时：`resolve_header_map(provider)` 返回明文请求头（普通头 + 认证头）；

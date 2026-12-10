@@ -37,7 +37,7 @@ BILLING_COLS = ["code", "value_numeric", "value_string"]
 
 async def main():
     async with db.engine.connect() as c:
-        rows = (await c.execute(text("SELECT " + ", ".join(cols) + " FROM model_pool_config ORDER BY id"))).fetchall()
+        rows = (await c.execute(text("SELECT " + ", ".join(cols) + " FROM resource_pool_config ORDER BY id"))).fetchall()
         bills = (
             await c.execute(
                 text(
@@ -50,7 +50,7 @@ async def main():
     for b in bills:
         print("\t".join(str(x) for x in b))
     print()
-    print("== model_pool_config ==")
+    print("== resource_pool_config ==")
     print("\t".join(cols))
     for r in rows:
         print("\t".join(str(x) for x in r))

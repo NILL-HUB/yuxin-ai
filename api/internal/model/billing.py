@@ -245,7 +245,7 @@ class BillingUsageEvent(Base):
     model_id = Column(String(64), nullable=True)
     # 计费归属：扣谁的算力（访客/系统承担时为空，但成本仍记账）
     account_id = Column(UUID, nullable=True)
-    # 资源池行 id（model_pool_config.id）：模型事件等于 model_id，工具事件指向资源行
+    # 资源池行 id（resource_pool_config.id）：模型事件等于 model_id，工具事件指向资源行
     resource_id = Column(String(64), nullable=True)
     # 资源类型：model / api_tool / web_search / digital_human / mcp / cli / skill / builtin
     resource_kind = Column(String(32), nullable=False, server_default=text("''::character varying"))

@@ -1,7 +1,7 @@
 """统一网页搜索工具（模型池候选 + KEY 池凭证 + 用户按次计费）。
 
 分层：
-- **配置层**（模型池）：`model_pool_config`（`model_type='web_search'`）承载供应商
+- **配置层**（模型池）：`resource_pool_config`（`model_type='web_search'`）承载供应商
   开关/优先级（质量映射）/按次价格；`model_key_config`（KEY 池）承载 API key、
   免费额度（`tenant_quota`）、失败计数——见 `internal/service/search_provider_service.py`；
 - **执行层**（本模块）：`SEARCH_PROVIDER_ADAPTERS` 的 HTTP 适配器（请求构造与
@@ -291,7 +291,7 @@ def _duckduckgo_search(query: str, max_results: int, api_key: str) -> list[dict]
 
 @dataclass(frozen=True)
 class SearchProviderAdapter:
-    name: str                                      # 与 model_pool_config.provider 对齐
+    name: str                                      # 与 resource_pool_config.provider 对齐
     label: str
     requires_key: bool                             # True=无 KEY 时跳过（免凭证通道为 False）
     default_quality_tier: float                    # 建行 seed 的默认质量（priority = ×10）
@@ -383,7 +383,7 @@ class WebSearchTool(BaseTool):
 
             billing = search_provider_service.charge_search(
                 self.account_id or None,
-                # 计价资源行：api_tool.resource_id → model_pool_config（按次价格）
+                # 计价资源行：api_tool.resource_id → resource_pool_config（按次价格）
                 model_id=item["resource_id"],
                 task_id=self.task_id,
                 provider=provider_name,

@@ -3,7 +3,7 @@ KEY 池取 key、按次计费。
 
 2026-12-10 迁移：搜索从「模型池 + 公共 AI 配置 web_search」迁到「API 工具域」——
 配置池 `api_tool_provider`/`api_tool`、凭证池 `model_key_config(provider='api_tool:<id>')`、
-计费池 `charge_api_tool`。本文件按新语义重写；旧语义（读 model_pool_config 选供应商）已废弃。
+计费池 `charge_api_tool`。本文件按新语义重写；旧语义（读 resource_pool_config 选供应商）已废弃。
 
 依赖 model_pool_db fixture（内存 SQLite + 测试 Fernet 密钥，已含 api_tool 两张表）。
 计费链路 patch CreditService.consume_units 断言参数（不实际扣费）。

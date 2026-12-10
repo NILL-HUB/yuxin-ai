@@ -1,4 +1,4 @@
-"""一次性迁移：把 model_pool_config 售价列从旧 credits/1k 语义归一化为 人民币元/1k。
+"""一次性迁移：把 resource_pool_config 售价列从旧 credits/1k 语义归一化为 人民币元/1k。
 
 背景：
 - 此前 backfill 按 credits 语义写入售价 = 成本 × (1+0.3) × credits_per_yuan(100)。
@@ -78,7 +78,7 @@ async def main(apply: bool) -> None:
                 text(
                     "SELECT id, provider, model_name, "
                     + ", ".join(SELL_COLS + list({_COST_OF[c] for c in SELL_COLS}))
-                    + " FROM model_pool_config ORDER BY provider, model_name"
+                    + " FROM resource_pool_config ORDER BY provider, model_name"
                 )
             )
         ).fetchall()
@@ -111,7 +111,7 @@ async def main(apply: bool) -> None:
                 changed.append(f"{col}: {sell} -> {new_val:.6f}")
                 if apply:
                     await conn.execute(
-                        text(f"UPDATE model_pool_config SET {col} = :v WHERE id = :id"),
+                        text(f"UPDATE resource_pool_config SET {col} = :v WHERE id = :id"),
                         {"v": round(new_val, 6), "id": row_id},
                     )
             if changed:

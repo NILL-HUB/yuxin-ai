@@ -137,7 +137,7 @@ def app():
 _TEST_FERNET = Fernet(Fernet.generate_key())
 
 _MODEL_POOL_CONFIG_DDL = """
-CREATE TABLE model_pool_config (
+CREATE TABLE resource_pool_config (
     id VARCHAR(36) NOT NULL PRIMARY KEY,
     provider VARCHAR(128) NOT NULL,
     model_name VARCHAR(255) NOT NULL,

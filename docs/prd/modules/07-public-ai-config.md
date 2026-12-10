@@ -49,7 +49,7 @@
 | `feature_category` | VARCHAR(64) | 分类。代码 `_BUILTIN_FEATURES` 实际使用：`icon` / `memory` / `routing` / `assistant` / `conversation` / `chat` / `tool`（`general` 为历史默认值，内置清单已不再使用） |
 | `feature_description` | VARCHAR(512) | 功能描述，系统预设 |
 | `model_type` | VARCHAR(32) | 模型类型：`chat` / `image_generation` / `web_search` / `embedding` / `rerank` / `audio` 等，决定下拉过滤范围 |
-| `model_config_id` | UUID FK→`model_pool_config.id` | 绑定的模型配置（可为空，表示走 fallback）。保存时必须是存在且 `status='active'` 的模型（见 §24.7.4） |
+| `model_config_id` | UUID FK→`resource_pool_config.id` | 绑定的模型配置（可为空，表示走 fallback）。保存时必须是存在且 `status='active'` 的模型（见 §24.7.4） |
 | `fallback_tier` | VARCHAR(64) | 降级档位，**统一为模型池数字档位 `0`~`5`**（`runtime_model_pool_service.TIER_CODES`；`0`免费/极低成本、`1`经济、`2`标准、`3`高性能、`4`视觉、`5`长上下文）。缺省/非法值回落到默认档 `2`（`DEFAULT_TIER`）。历史字符串（`cheap/standard/strong/premium/vision/long_context`）只作为**输入别名**经 `canonical_tier_code` 归一，不再是可选值 |
 | `enabled` | BOOLEAN | 是否启用，禁用时直接跳过该 AI 能力 |
 | `billable` | BOOLEAN | 是否计费：true=扣用户配额，false=系统承担 |
@@ -224,7 +224,7 @@ def get_feature_model(cls, feature_key: str):
     return llm
 ```
 
-> **档位口径（2026-10-27 统一）**：`public_ai_feature_config.fallback_tier` 与 `model_pool_config.tier` 统一为**模型池数字档位 `0`~`5`**（`runtime_model_pool_service.TIER_CODES`，`DEFAULT_TIER="2"`）。`PublicAIFeatureService.get_feature_fallback_tier()` 的处理顺序：空值 → 默认档 `2`；历史字符串（`cheap/standard/strong/premium/vision/long_context`）经 `canonical_tier_code` 归一；仍不是合法档位 → **显式 `logger.warning` 并回落默认档 `2`**，绝不把未知值透传给档位解析（否则会静默走默认模型）。映射表的唯一权威是 `runtime_model_pool_service.LEGACY_TIER_ALIASES`，`public_ai_feature_service` 不再维护第二份。
+> **档位口径（2026-10-27 统一）**：`public_ai_feature_config.fallback_tier` 与 `resource_pool_config.tier` 统一为**模型池数字档位 `0`~`5`**（`runtime_model_pool_service.TIER_CODES`，`DEFAULT_TIER="2"`）。`PublicAIFeatureService.get_feature_fallback_tier()` 的处理顺序：空值 → 默认档 `2`；历史字符串（`cheap/standard/strong/premium/vision/long_context`）经 `canonical_tier_code` 归一；仍不是合法档位 → **显式 `logger.warning` 并回落默认档 `2`**，绝不把未知值透传给档位解析（否则会静默走默认模型）。映射表的唯一权威是 `runtime_model_pool_service.LEGACY_TIER_ALIASES`，`public_ai_feature_service` 不再维护第二份。
 >
 > **迁移**：`e5f6a7b8c9d0_normalize_public_ai_fallback_tier` 把库内历史字符串档位改写为数字（`cheap→1`、`standard→2`、`strong/premium→3`、`vision→4`、`long_context→5`，可回滚），使后台下拉与模型池口径一致。
 >
@@ -440,7 +440,7 @@ fallback_tier 池 (Level 2)
 
 | 字段 | 控件 | 数据源 |
 |---|---|---|
-| `model_config_id` | 下拉单选 | `model_pool_config WHERE model_type=:type AND status='active'`（含 image/audio 别名族）；**保存时后端二次校验存在且 active**，非法/失效绑定返回 400；传 null 表示解绑 |
+| `model_config_id` | 下拉单选 | `resource_pool_config WHERE model_type=:type AND status='active'`（含 image/audio 别名族）；**保存时后端二次校验存在且 active**，非法/失效绑定返回 400；传 null 表示解绑 |
 | `fallback_tier` | 下拉单选 | 模型池**数字档位 `0`~`5`**（数据源 `model_tier_policy.tier_code`，档位名由管理员维护，如 免费/低价/均衡/高价）；历史字符串档位在读取时归一，非法值告警并回落 `2` |
 | `enabled` | 复选框 | true / false |
 | `billable` | 单选 | true=扣用户额度 / false=系统承担 |
@@ -472,7 +472,7 @@ fallback_tier 池 (Level 2)
 
 ### 24.8.1 与 §12 模型路由的关系
 
-`public_ai_feature_config` 是 §12 模型池的**消费方**：从 `model_pool_config` 表中按 `model_config_id` 引用具体的模型配置。`fallback_tier` 字段也复用 §12 定义的模型池档位码。
+`public_ai_feature_config` 是 §12 模型池的**消费方**：从 `resource_pool_config` 表中按 `model_config_id` 引用具体的模型配置。`fallback_tier` 字段也复用 §12 定义的模型池档位码。
 
 ### 24.8.2 与 §16 记忆系统的关系
 

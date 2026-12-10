@@ -438,7 +438,7 @@ UI 展示原则：
 在用对话模型的成本列全为 0，因此实际按 priority/创建时间选择；要让价格参与决策，
 需在 `/admin/models` 补齐成本列。
 
-**模型池「回退模型」已接线**：`model_pool_config.fallback_model_id` 从此真正被运行时消费——某模型无可用 Key 时先按它跳一跳（**单跳、防链环**）再走档位候选链；同时去掉选中模型后重复查询 Key 的一次冗余读（`LanguageModelService._select_pool_candidate`）。
+**模型池「回退模型」已接线**：`resource_pool_config.fallback_model_id` 从此真正被运行时消费——某模型无可用 Key 时先按它跳一跳（**单跳、防链环**）再走档位候选链；同时去掉选中模型后重复查询 Key 的一次冗余读（`LanguageModelService._select_pool_candidate`）。
 
 ### 13.0.1 上下文装配与会话级检查点（2026-10-19 成本事故修复）
 
@@ -1294,7 +1294,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 - **token**：`overview` 不再恒返回 0；`total_input_tokens = Σ cost_summary.message_token_count`、`total_output_tokens = Σ cost_summary.answer_token_count`。取值用 `_token_col()` 的 SQL 正则守卫（`^[0-9]+(\.[0-9]+)?$`），非法/缺失按 0，不抛 SQL 错误。
 - **维度白名单** `SUPPORTED_DIMENSIONS = user / model / model_tier / status / agent_pool / source / channel / provider`；非法维度 → `ValueError` → 路由 400 `validate_error`。`source` 与 `channel` 同义（均为 `invoke_from`），保留两个名字兼容不同调用方。
-- **维度取值**：`model` 依次取 `model_display_name → model_id → execution_model`（**不再回退 model_tier**，避免模型名混入档位数字）；`model_tier` 取 `routing_decision.recommended_model_tier → model_selection.model_tier`（0-5 档位）；`agent_pool` 取首个 `agent_pool_hits[*].agent_pool`（否则 `metadata.primary_pool`），返回 `general/coding/...` 等池名；`provider` 不在 routing_log 中，按模型名回查 `model_pool_config`（`model_type='chat'`，子查询 limit 1），查不到归 `unknown`。前端「模型档位」对应 `model_tier`，「Agent 池」对应 `agent_pool`，两者不得混用（2026-11-13 修复）。
+- **维度取值**：`model` 依次取 `model_display_name → model_id → execution_model`（**不再回退 model_tier**，避免模型名混入档位数字）；`model_tier` 取 `routing_decision.recommended_model_tier → model_selection.model_tier`（0-5 档位）；`agent_pool` 取首个 `agent_pool_hits[*].agent_pool`（否则 `metadata.primary_pool`），返回 `general/coding/...` 等池名；`provider` 不在 routing_log 中，按模型名回查 `resource_pool_config`（`model_type='chat'`，子查询 limit 1），查不到归 `unknown`。前端「模型档位」对应 `model_tier`，「Agent 池」对应 `agent_pool`，两者不得混用（2026-11-13 修复）。
 - **枚举语义**：`source/channel` 的名称经 `invoke_from_label` 输出中文语义（`assistant_agent→助手`、`web_app→Web 应用`、`debugger→调试`、`schedule→定时任务`、`service_api→开放 API`、`sms→短信`；未登记代码原样，空/unknown→`未知`），不把 Python repr 直接给前端。
 - **粒度**：`timeseries` 仅接受 `day` / `hour`（`SUPPORTED_GRANULARITIES`），其余 → 400；`by_dimension` 的 `limit` 夹紧到 1~200。
 - **时区分桶**（2026-11-26）：`timeseries` 新增 `tz_offset_minutes`（分钟，UTC 东为正，夹紧 −720..840，默认 0 保持 UTC）。`routing_log.created_at` 是 naive UTC，直接 `date_trunc` 会把东八区自然日拆到两个 UTC 日桶（00:00–08:00 落到前一日）。实现为先 `created_at + make_interval(secs => offset)` 再截断，返回的 `timestamp` 减回偏移，语义是「本地桶起点对应的 UTC epoch」；前端按本地时区格式化即用户看到的日期/小时。`overview` / `by_dimension` 的时间过滤不受影响（前端按本地日边界换算 Unix 秒）。
