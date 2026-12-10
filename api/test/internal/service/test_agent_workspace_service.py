@@ -549,6 +549,86 @@ class TestReclaim:
         destroy_call = [c for c in fake.calls if c[0] == "destroy"][-1][1]
         assert destroy_call["purge"] is False, "沉睡回收必须保留卷（会员可恢复）"
 
+    def test_capacity_error_does_not_leave_provisioning(self, monkeypatch, tracker):
+        """容量满时新行必须收敛为 error，不能永远「准备中」（实测残留 3 条）。"""
+        _allow_member(monkeypatch, True)
+        _make_host(tracker, max_containers=1, count=1)  # 已满
+        svc, _ = _service_with_fake(monkeypatch)
+        account = uuid.uuid4()
+        tracker["accounts"].append(account)
+
+        from internal.service.agent_workspace_service import WorkspaceError
+
+        with pytest.raises(WorkspaceError):
+            svc.ensure_workspace(account)
+
+        from internal.model.agent_workspace import AgentWorkspace
+
+        row = (
+            svc.session.query(AgentWorkspace)
+            .filter(AgentWorkspace.account_id == account)
+            .one()
+        )
+        assert row.status == "error"
+        assert "容量" in row.last_error
+
+    def test_stale_provisioning_reaped(self, monkeypatch, tracker):
+        """进程崩溃留下的 provisioning 行由回收收敛为 error（可读原因）。"""
+        _allow_member(monkeypatch, True)
+        _make_host(tracker)
+        svc, _ = _service_with_fake(monkeypatch)
+        account = uuid.uuid4()
+        tracker["accounts"].append(account)
+
+        from internal.model.agent_workspace import AgentWorkspace
+
+        now = _utcnow()
+        row = AgentWorkspace(
+            account_id=account,
+            status="provisioning",
+            vcpu=1,
+            mem_mb=512,
+            disk_gb=1,
+            workdir="/work",
+            created_at=now - timedelta(hours=1),
+            updated_at=now - timedelta(hours=1),
+        )
+        svc.session.add(row)
+        svc.session.commit()
+
+        reaped = svc._reap_stale_provisioning(minutes=15)
+        svc.session.refresh(row)
+        assert reaped >= 1
+        assert row.status == "error"
+        assert "超时" in row.last_error
+
+    def test_fresh_provisioning_not_reaped(self, monkeypatch, tracker):
+        _allow_member(monkeypatch, True)
+        _make_host(tracker)
+        svc, _ = _service_with_fake(monkeypatch)
+        account = uuid.uuid4()
+        tracker["accounts"].append(account)
+
+        from internal.model.agent_workspace import AgentWorkspace
+
+        now = _utcnow()
+        row = AgentWorkspace(
+            account_id=account,
+            status="provisioning",
+            vcpu=1,
+            mem_mb=512,
+            disk_gb=1,
+            workdir="/work",
+            created_at=now,
+            updated_at=now,
+        )
+        svc.session.add(row)
+        svc.session.commit()
+
+        svc._reap_stale_provisioning(minutes=15)
+        svc.session.refresh(row)
+        assert row.status == "provisioning"
+
     def test_disabled_reclaim_is_noop(self, monkeypatch):
         svc, fake = _service_with_fake(monkeypatch, config=_config(enabled=False))
         assert svc.stop_idle_workspaces()["skipped"] == "disabled"

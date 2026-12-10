@@ -346,11 +346,38 @@ class AgentWorkspaceService:
     # ------------------------------------------------------------------
     # 定时回收（Celery beat 入口）
     # ------------------------------------------------------------------
+    def _reap_stale_provisioning(self, *, minutes: int = 15) -> int:
+        """把超时未收敛的 provisioning 标成 error（可读原因），返回条数。
+
+        正常路径不会有这类行：create 成功→running，失败→error。只有进程在
+        create 途中崩溃才会留下「永远准备中」。用户下次 ensure 会因为
+        status != running 自动重试，但 admin 页面需要一个诚实的状态。
+        """
+        threshold = _utcnow() - timedelta(minutes=minutes)
+        rows = (
+            self.session.query(AgentWorkspace)
+            .filter(
+                AgentWorkspace.status == "provisioning",
+                AgentWorkspace.updated_at < threshold,
+            )
+            .limit(100)
+            .all()
+        )
+        for row in rows:
+            row.status = "error"
+            row.last_error = (
+                "创建超时未完成（工作机可能不可达），下次使用会自动重试"
+            )[:500]
+        if rows:
+            self.session.commit()
+        return len(rows)
+
     def stop_idle_workspaces(self, *, limit: int = 50) -> dict:
         """空闲超阈值 → stop（保留卷）。返回统计，失败不抛出。"""
         cfg = self.config()
         if not cfg.get("enabled"):
             return {"scanned": 0, "stopped": 0, "failed": 0, "skipped": "disabled"}
+        reaped = self._reap_stale_provisioning()
         idle_minutes = max(1, int(cfg.get("idle_stop_minutes") or 30))
         threshold = _utcnow() - timedelta(minutes=idle_minutes)
         from sqlalchemy import func
@@ -387,7 +414,12 @@ class AgentWorkspaceService:
                 logger.warning(
                     "空闲休眠失败 workspace=%s: %s", str(row.id)[:8], exc.message
                 )
-        return {"scanned": len(rows), "stopped": stopped, "failed": failed}
+        return {
+            "scanned": len(rows),
+            "stopped": stopped,
+            "failed": failed,
+            "reaped_provisioning": reaped,
+        }
 
     def destroy_dormant_workspaces(self, *, limit: int = 20) -> dict:
         """长期未使用 → 销毁容器，**保留卷**（会员可恢复）。"""
@@ -489,10 +521,13 @@ class AgentWorkspaceService:
             self.session.commit()
             raise WorkspaceError(str(exc)) from None
         except WorkspaceCapacityError as exc:
-            row.status = "error" if row.status != "provisioning" else row.status
+            # 首次创建就选不到机器：标 error，别停在 provisioning——
+            # 否则 admin 页面会永远显示「准备中」，用户也不知道该重试（实测残留 3 条）。
+            # 对外统一抛 WorkspaceError，工具层只认这一种（否则漏成 500）。
+            row.status = "error"
             row.last_error = str(exc)[:500]
             self.session.commit()
-            raise
+            raise WorkspaceError(str(exc)) from None
 
     def _mark_error(
         self, row: AgentWorkspace, host: AgentHost | None, exc: Exception
