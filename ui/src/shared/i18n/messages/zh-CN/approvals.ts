@@ -194,6 +194,7 @@ export default {
     undoPrefix: '刚刚：',
     undo: '撤销上一步',
     undoDone: '已撤销上一步',
+    undoDoneWith: '已撤销：{summary}',
     undoFailed: '撤销失败',
   },
   statusPending: '待处理',

@@ -194,6 +194,7 @@ export default {
     undoPrefix: 'Just now: ',
     undo: 'Undo last step',
     undoDone: 'Last step undone',
+    undoDoneWith: 'Reverted: {summary}',
     undoFailed: 'Undo failed',
   },
   statusPending: 'Pending',

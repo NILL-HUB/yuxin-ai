@@ -168,22 +168,49 @@ class AgentUndoService(BaseService):
                 return None
 
         conversation_uuid = _uuid_or_none(conversation_id)
-        if reversible:
-            self.supersede_current(account_id, conversation_uuid)
 
-        return self.create(
-            AgentUndoEntry,
-            account_id=account_id,
-            conversation_id=conversation_uuid,
-            action_type=str(action_type or "")[:64],
-            target_type=str(target_type or "")[:64],
-            target_id=str(target_id or "")[:128],
-            summary=str(summary or "")[:2000],
-            before_snapshot=before_snapshot or {},
-            compensation=compensation or {},
-            reversible=bool(reversible),
-            status=UNDO_ACTIVE if reversible else UNDO_IRREVERSIBLE,
+        def _build() -> AgentUndoEntry:
+            return AgentUndoEntry(
+                account_id=account_id,
+                conversation_id=conversation_uuid,
+                action_type=str(action_type or "")[:64],
+                target_type=str(target_type or "")[:64],
+                target_id=str(target_id or "")[:128],
+                summary=str(summary or "")[:2000],
+                before_snapshot=before_snapshot or {},
+                compensation=compensation or {},
+                reversible=bool(reversible),
+                status=UNDO_ACTIVE if reversible else UNDO_IRREVERSIBLE,
+            )
+
+        if not reversible:
+            # 不可逆动作只留审计，不占槽位
+            audit_entry = _build()
+            self.db.session.add(audit_entry)
+            self.db.session.commit()
+            return audit_entry
+
+        # 单槽语义靠**唯一索引**兜底（并发登记时两个 supersede 会都跑在对方
+        # insert 之前 → 各插一条 active，用户点一次撤销只撤一条）。
+        # 冲突即说明另一个请求抢占了槽位：关掉它再重试。
+        from sqlalchemy.exc import IntegrityError
+
+        last_error: Exception | None = None
+        for _ in range(4):
+            self.supersede_current(account_id, conversation_uuid)
+            entry = _build()
+            self.db.session.add(entry)
+            try:
+                self.db.session.commit()
+                return entry
+            except IntegrityError as exc:  # 并发插入同一槽位的 active
+                self.db.session.rollback()
+                last_error = exc
+        logger.warning(
+            "单槽撤销登记连续冲突（极端并发），本步不提供撤销 account=%s",
+            str(account_id)[:8],
         )
+        raise last_error or RuntimeError("单槽撤销登记失败")
 
     # ------------------------------------------------------------------
     # 撤销

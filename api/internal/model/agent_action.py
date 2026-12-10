@@ -76,6 +76,19 @@ class AgentUndoEntry(Base):
             "status",
         ),
         Index("agent_undo_entry_account_created_idx", "account_id", "created_at"),
+        # 单槽撤销的**结构性**保证：同一槽位同时只允许一条 active。
+        # 应用层「先 supersede 再 insert」在并发登记时会漏（实测同一批两个任务
+        # 间隔 0.5ms 各插一条 active，用户点一次撤销只撤一条、刷新又出现）。
+        Index(
+            "agent_undo_entry_single_active_idx",
+            "account_id",
+            text(
+                "COALESCE(conversation_id, "
+                "'00000000-0000-0000-0000-000000000000'::uuid)"
+            ),
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))

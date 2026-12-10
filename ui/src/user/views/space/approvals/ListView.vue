@@ -915,7 +915,14 @@ const doUndo = async () => {
   try {
     const resp = await undoLastAction()
     if (resp.data.ok) {
-      Message.success(t('approvals.actionGrants.undoDone'))
+      // 带上被撤销条目的摘要：只说「已撤销」用户无法判断撤的是哪一条
+      // （2026-12-10 实测：批量改两个定时任务时摘要极像，被误认为「没生效」）。
+      const summary = resp.data.entry?.summary
+      Message.success(
+        summary
+          ? t('approvals.actionGrants.undoDoneWith', { summary })
+          : t('approvals.actionGrants.undoDone'),
+      )
     } else {
       Message.warning(resp.data.reason || t('approvals.actionGrants.undoFailed'))
     }
