@@ -255,12 +255,12 @@ def estimate_charge(
 ) -> dict:
     """只估价不扣费（异步任务预扣前调算力、展示预估消耗）。"""
     from internal.core.billing.pricing_engine import PricingEngine
-    from internal.model.model_pool_entity import ModelPoolConfig
+    from internal.model.resource_pool_entity import ResourcePoolConfig
 
     session = _session()
     resource = (
-        session.query(ModelPoolConfig)
-        .filter(ModelPoolConfig.id == str(resource_id))
+        session.query(ResourcePoolConfig)
+        .filter(ResourcePoolConfig.id == str(resource_id))
         .one_or_none()
     )
     if resource is None:

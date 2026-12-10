@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from internal.model.api_tool import ApiTool, ApiToolProvider
-from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig
 from internal.service import search_provider_service as svc
 from internal.service import resource_billing_service as rbs
 from internal.service.admin_model_pool_service import encrypt_key_value
@@ -34,7 +34,7 @@ def _search_tool_row(model_pool_db, provider="bocha", *, priority=50, enabled=Tr
     prov = ApiToolProvider(id=uuid4(), name=provider, description="", headers=[])
     model_pool_db.session.add(prov)
     model_pool_db.session.flush()
-    resource = ModelPoolConfig(
+    resource = ResourcePoolConfig(
         provider=provider,
         model_name=svc.SEARCH_MODEL_NAME,
         display_name=provider,
@@ -99,7 +99,7 @@ def test_ensure_search_tools_seeds_api_tool_and_migrates_keys(model_pool_db):
     # 计价资源行挂在 provider 上
     provider = model_pool_db.session.get(ApiToolProvider, bocha_tool.provider_id)
     assert provider.resource_id
-    resource = model_pool_db.session.get(ModelPoolConfig, UUID(provider.resource_id))
+    resource = model_pool_db.session.get(ResourcePoolConfig, UUID(provider.resource_id))
     assert resource is not None and resource.pricing_mode == "per_call"
     # 旧 KEY 归属已迁移
     migrated = (

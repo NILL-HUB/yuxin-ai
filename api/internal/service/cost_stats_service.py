@@ -5,7 +5,7 @@ from injector import inject
 from sqlalchemy import func, cast, Integer, literal_column, select, text
 from sqlalchemy.types import Text
 
-from internal.model import ModelPoolConfig
+from internal.model import ResourcePoolConfig
 from internal.model.routing_log import RoutingLog
 from internal.model.account import Account
 from pkg.sqlalchemy import SQLAlchemy
@@ -313,10 +313,10 @@ class CostStatsService(BaseService):
         if dimension == "provider":
             # provider 未写入 routing_log，按模型名回查 resource_pool_config（chat 模型名唯一）
             provider_subquery = (
-                select(ModelPoolConfig.provider)
+                select(ResourcePoolConfig.provider)
                 .where(
-                    ModelPoolConfig.model_name == self._model_name_expr(),
-                    ModelPoolConfig.model_type == "chat",
+                    ResourcePoolConfig.model_name == self._model_name_expr(),
+                    ResourcePoolConfig.model_type == "chat",
                 )
                 .limit(1)
                 .scalar_subquery()

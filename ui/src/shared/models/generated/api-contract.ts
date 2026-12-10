@@ -9,12 +9,13 @@ export interface ApiEnvelope<T = unknown> {
 
 export type ApiRoute =
   'DELETE /account/tool-grants/{tool_name}'
+  | 'DELETE /account/voiceprint'
   | 'DELETE /admin/admin-users/{admin_id}'
+  | 'DELETE /admin/agent-hosts/{host_id}'
   | 'DELETE /admin/agents/{agent_id}'
   | 'DELETE /admin/api-tools/{provider_id}'
   | 'DELETE /admin/apps/{app_id}'
   | 'DELETE /admin/apps/{app_id}/conversations/{conversation_id}/queue/{item_id}'
-  | 'DELETE /admin/cli/{provider_id}'
   | 'DELETE /admin/mcp/{provider_id}'
   | 'DELETE /admin/model-keys/{key_id}'
   | 'DELETE /admin/model-providers/{provider_id}'
@@ -44,16 +45,21 @@ export type ApiRoute =
   | 'GET /.well-known/agent-card.json'
   | 'GET /account'
   | 'GET /account/action-grants'
+  | 'GET /account/ai-watermark'
   | 'GET /account/balance'
   | 'GET /account/login-history'
   | 'GET /account/privacy'
   | 'GET /account/sessions'
   | 'GET /account/tool-grants'
   | 'GET /account/undo-current'
+  | 'GET /account/voiceprint'
+  | 'GET /account/voiceprint/vector'
   | 'GET /admin/admin-users'
   | 'GET /admin/admin-users/{admin_id}'
   | 'GET /admin/agent-evolution'
+  | 'GET /admin/agent-hosts'
   | 'GET /admin/agent-proposals'
+  | 'GET /admin/agent-workspaces'
   | 'GET /admin/agents'
   | 'GET /admin/agents/assignable-permissions'
   | 'GET /admin/agents/boards'
@@ -96,8 +102,6 @@ export type ApiRoute =
   | 'GET /admin/capability-gaps'
   | 'GET /admin/chat-runs/{run_id}'
   | 'GET /admin/chat-runs/{run_id}/stream'
-  | 'GET /admin/cli'
-  | 'GET /admin/cli/{provider_id}'
   | 'GET /admin/cost-stats/by-dimension'
   | 'GET /admin/cost-stats/overview'
   | 'GET /admin/cost-stats/timeseries'
@@ -215,7 +219,6 @@ export type ApiRoute =
   | 'GET /admin/workflows'
   | 'GET /admin/workflows/components'
   | 'GET /admin/workflows/{workflow_id}'
-  | 'GET /admin/workflows/{workflow_id}/draft-graph'
   | 'GET /admin/workflows/{workflow_id}/export'
   | 'GET /admin/workflows/{workflow_id}/versions'
   | 'GET /admin/workspace/inbox'
@@ -385,14 +388,8 @@ export type ApiRoute =
   | 'GET /work-items'
   | 'GET /work-items/needs-person/count'
   | 'GET /work-items/{work_item_id}'
-  | 'GET /workflows'
-  | 'GET /workflows/{workflow_id}'
-  | 'GET /workflows/{workflow_id}/draft-graph'
-  | 'GET /workflows/{workflow_id}/export'
-  | 'GET /workflows/{workflow_id}/runs'
-  | 'GET /workflows/{workflow_id}/runs/{run_id}'
-  | 'GET /workflows/{workflow_id}/runs/{run_id}/node-executions'
   | 'PATCH /admin/admin-users/{admin_id}'
+  | 'PATCH /admin/agent-hosts/{host_id}'
   | 'PATCH /admin/agents/{agent_id}'
   | 'PATCH /admin/api-tools/{provider_id}'
   | 'PATCH /admin/apps/{app_id}'
@@ -416,6 +413,7 @@ export type ApiRoute =
   | 'PATCH /space/files/{entry_id}'
   | 'PATCH /video-drafts/{draft_id}'
   | 'POST /a2a'
+  | 'POST /account/ai-watermark'
   | 'POST /account/avatar'
   | 'POST /account/email'
   | 'POST /account/email/send-code'
@@ -444,9 +442,14 @@ export type ApiRoute =
   | 'POST /admin/admin-users/{admin_id}/reset-password'
   | 'POST /admin/admin-users/{admin_id}/sessions/revoke'
   | 'POST /admin/agent-evolution/run'
+  | 'POST /admin/agent-hosts'
+  | 'POST /admin/agent-hosts/probe-all'
+  | 'POST /admin/agent-hosts/{host_id}/probe'
   | 'POST /admin/agent-proposals'
   | 'POST /admin/agent-proposals/{proposal_id}/approve'
   | 'POST /admin/agent-proposals/{proposal_id}/reject'
+  | 'POST /admin/agent-workspaces/{workspace_id}/destroy'
+  | 'POST /admin/agent-workspaces/{workspace_id}/stop'
   | 'POST /admin/agents'
   | 'POST /admin/agents/{agent_id}/chat'
   | 'POST /admin/agents/{agent_id}/drafts/{draft_id}/apply'
@@ -484,15 +487,12 @@ export type ApiRoute =
   | 'POST /admin/apps/{app_id}/summary'
   | 'POST /admin/apps/{app_id}/unshare-from-square'
   | 'POST /admin/apps/{app_id}/wechat-config'
-  | 'POST /admin/apps/{app_id}/workflow/debug'
   | 'POST /admin/auth/login'
   | 'POST /admin/auth/logout'
   | 'POST /admin/auth/password'
   | 'POST /admin/auth/theme'
   | 'POST /admin/builtin-tools/credential-providers/{provider_name}/probe'
   | 'POST /admin/chat-runs/{run_id}/stop'
-  | 'POST /admin/cli'
-  | 'POST /admin/cli/test-run'
   | 'POST /admin/desktop-update/check'
   | 'POST /admin/global-control-config/voice-preview'
   | 'POST /admin/mail-config/test'
@@ -607,8 +607,6 @@ export type ApiRoute =
   | 'POST /admin/workflows/batch/offline'
   | 'POST /admin/workflows/batch/publish'
   | 'POST /admin/workflows/import'
-  | 'POST /admin/workflows/{workflow_id}/debug'
-  | 'POST /admin/workflows/{workflow_id}/draft-graph'
   | 'POST /admin/workflows/{workflow_id}/offline'
   | 'POST /admin/workflows/{workflow_id}/publish'
   | 'POST /admin/workflows/{workflow_id}/versions/{version_id}/approve'
@@ -641,7 +639,6 @@ export type ApiRoute =
   | 'POST /apps/{app_id}/share-to-square'
   | 'POST /apps/{app_id}/summary'
   | 'POST /apps/{app_id}/unshare-from-square'
-  | 'POST /apps/{app_id}/workflow/debug'
   | 'POST /assistant-agent/chat'
   | 'POST /assistant-agent/chat/background'
   | 'POST /assistant-agent/chat/runs/{run_id}/force-stop'
@@ -725,6 +722,7 @@ export type ApiRoute =
   | 'POST /orders'
   | 'POST /orders/{order_no}/cancel'
   | 'POST /orders/{order_no}/mock-paid'
+  | 'POST /orders/{order_no}/sync'
   | 'POST /payments/notify/{provider}'
   | 'POST /personas'
   | 'POST /personas/guide'
@@ -811,21 +809,11 @@ export type ApiRoute =
   | 'POST /wechat/{app_id}'
   | 'POST /work-items/{work_item_id}/cancel'
   | 'POST /work-items/{work_item_id}/resume'
-  | 'POST /workflows'
-  | 'POST /workflows/generate-icon-preview'
-  | 'POST /workflows/import'
-  | 'POST /workflows/{workflow_id}'
-  | 'POST /workflows/{workflow_id}/cancel-publish'
-  | 'POST /workflows/{workflow_id}/debug'
-  | 'POST /workflows/{workflow_id}/delete'
-  | 'POST /workflows/{workflow_id}/draft-graph'
-  | 'POST /workflows/{workflow_id}/publish'
-  | 'POST /workflows/{workflow_id}/regenerate-icon'
   | 'PUT /account/action-grants'
+  | 'PUT /account/voiceprint'
   | 'PUT /admin/apps/{app_id}/system-protection'
   | 'PUT /admin/billing-config'
   | 'PUT /admin/builtin-tools/credential-providers/{provider_name}'
-  | 'PUT /admin/cli/{provider_id}'
   | 'PUT /admin/desktop-client-config'
   | 'PUT /admin/global-control-config'
   | 'PUT /admin/mail-config'
@@ -1404,6 +1392,7 @@ export interface AssistantAgentChat {
   image_urls?: Array<unknown>;
   audio_urls?: Array<unknown>;
   video_urls?: Array<unknown>;
+  file_urls?: Array<unknown>;
   /** conversation_id */
   conversation_id?: string;
   /** device_id */
@@ -1770,6 +1759,7 @@ export interface CreateAdminModelReq {
   pricing_mode?: string;
   /** billing_unit */
   billing_unit?: string;
+  quantity_tiers?: Array<unknown>;
   /** peak_price_per_call */
   peak_price_per_call?: string;
   /** peak_cost_per_call */
@@ -1892,7 +1882,6 @@ export interface CreateMcpProviderReq {
   tool_names?: Array<unknown>;
   args?: Array<unknown>;
   env?: Record<string, unknown>;
-  tool_schema?: Record<string, unknown>;
   /** timeout_seconds */
   timeout_seconds?: number;
   task_keywords?: Array<unknown>;
@@ -2045,6 +2034,7 @@ export interface DebugChatReq {
   image_urls?: Array<unknown>;
   audio_urls?: Array<unknown>;
   video_urls?: Array<unknown>;
+  file_urls?: Array<unknown>;
   /** conversation_id */
   conversation_id?: string;
   /** query */
@@ -3025,50 +3015,6 @@ export interface GetWechatConfigResp {
   created_at: number;
 }
 
-/** 来源：internal/schema/workflow_schema.py（schema） */
-export interface GetWorkflowResp {
-  id: string;
-  name: string;
-  tool_call_name: string;
-  icon: string;
-  description: string;
-  status: string;
-  is_debug_passed: boolean;
-  node_count: number;
-  task_keywords: Array<string>;
-  updated_at: number;
-  created_at: number;
-}
-
-/** 来源：internal/schema/workflow_schema.py（form） */
-export interface GetWorkflowsWithPageReq {
-  /** current_page */
-  current_page?: number;
-  /** page_size */
-  page_size?: number;
-  /** status */
-  status?: string;
-  /** search_word */
-  search_word?: string;
-}
-
-/** 来源：internal/schema/workflow_schema.py（schema） */
-export interface GetWorkflowsWithPageResp {
-  id: string;
-  name: string;
-  tool_call_name: string;
-  icon: string;
-  description: string;
-  status: string;
-  is_debug_passed: boolean;
-  node_count: number;
-  task_keywords: Array<string>;
-  creator_name: string;
-  creator_avatar: string;
-  updated_at: number;
-  created_at: number;
-}
-
 /** 来源：internal/schema/memory_schema.py（schema） */
 export interface GraphResp {
   user_id: string;
@@ -3238,7 +3184,6 @@ export interface McpProviderResp {
   tool_names: Array<string>;
   args: Array<string>;
   env: Record<string, unknown>;
-  tool_schema: Record<string, unknown>;
   timeout_seconds: number;
   task_keywords: Array<string>;
   sync_status: string;
@@ -4546,6 +4491,7 @@ export interface UpdateAdminModelReq {
   pricing_mode?: string;
   /** billing_unit */
   billing_unit?: string;
+  quantity_tiers?: Array<unknown>;
   /** peak_price_per_call */
   peak_price_per_call?: string;
   /** peak_cost_per_call */
@@ -4697,7 +4643,6 @@ export interface UpdateMcpProviderReq {
   tool_names?: Array<unknown>;
   args?: Array<unknown>;
   env?: Record<string, unknown>;
-  tool_schema?: Record<string, unknown>;
   /** timeout_seconds */
   timeout_seconds?: number;
   task_keywords?: Array<unknown>;
@@ -4805,19 +4750,6 @@ export interface UpdateWechatConfigReq {
   wechat_token?: string;
 }
 
-/** 来源：internal/schema/workflow_schema.py（form） */
-export interface UpdateWorkflowReq {
-  /** name */
-  name: string;
-  /** tool_call_name */
-  tool_call_name: string;
-  /** icon */
-  icon: string;
-  /** description */
-  description: string;
-  task_keywords?: Array<unknown>;
-}
-
 /** 来源：internal/schema/upload_file_schema.py（form） */
 export interface UploadFileReq {
   /** file */
@@ -4921,6 +4853,7 @@ export interface WebAppChatReq {
   image_urls?: Array<unknown>;
   audio_urls?: Array<unknown>;
   video_urls?: Array<unknown>;
+  file_urls?: Array<unknown>;
 }
 
 /** 来源：internal/schema/withdraw_schema.py（form） */
@@ -5144,6 +5077,7 @@ export interface ApiResponseMap {
   'GET /orders/{order_no}': OrderResp;
   'POST /orders/{order_no}/cancel': OrderResp;
   'POST /orders/{order_no}/mock-paid': OrderResp;
+  'POST /orders/{order_no}/sync': OrderResp;
   'GET /platform/{app_id}/wechat-config': GetWechatConfigResp;
   'GET /public/apps/tags': GetAppTagsResp;
   'POST /public/apps/{app_id}/fork': ForkAppResp;
@@ -5166,6 +5100,4 @@ export interface ApiResponseMap {
   'GET /tags/{tag_id}': TagResp;
   'POST /upload-files/file': UploadFileResp;
   'GET /web-apps/{token}/conversations': GetConversationsResp;
-  'POST /workflows/import': ImportWorkflowResp;
-  'GET /workflows/{workflow_id}': GetWorkflowResp;
 }

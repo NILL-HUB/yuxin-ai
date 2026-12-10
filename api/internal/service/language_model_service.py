@@ -1762,13 +1762,13 @@ class LanguageModelService(BaseService):
         使 AppConfig 选模型时能看到管理端配置的全部模型。
         """
         # 1.从数据库获取所有活跃模型，按 provider 分组
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
         from internal.extension.database_extension import db
 
         dynamic_by_provider: dict[str, list[dict[str, Any]]] = {}
         try:
-            dynamic_models = db.session.query(ModelPoolConfig).filter(
-                ModelPoolConfig.status == "active",
+            dynamic_models = db.session.query(ResourcePoolConfig).filter(
+                ResourcePoolConfig.status == "active",
             ).all()
             for m in dynamic_models:
                 if m.provider not in dynamic_by_provider:
@@ -1899,17 +1899,17 @@ class LanguageModelService(BaseService):
         Raises:
             NotFoundException: 数据库无可用模型
         """
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
 
-        query = self.db.session.query(ModelPoolConfig).filter_by(status="active")
+        query = self.db.session.query(ResourcePoolConfig).filter_by(status="active")
         # 默认对话模型必须是 chat 类型：tier 为空时若不过滤，可能选中 embedding/rerank
         # 等非对话模型作为对话兜底，导致模型调用返回非 JSON 报错
-        query = query.filter(ModelPoolConfig.model_type == "chat")
+        query = query.filter(ResourcePoolConfig.model_type == "chat")
         if tier:
-            query = query.filter(ModelPoolConfig.tier == tier)
+            query = query.filter(ResourcePoolConfig.tier == tier)
         config = query.order_by(
-            ModelPoolConfig.priority.desc(),
-            ModelPoolConfig.created_at.asc(),
+            ResourcePoolConfig.priority.desc(),
+            ResourcePoolConfig.created_at.asc(),
         ).first()
         if config is None:
             raise NotFoundException(
@@ -2058,7 +2058,7 @@ class LanguageModelService(BaseService):
         scenes: tuple[str, ...] = (),
         match_all_scenes: bool = False,
     ) -> list[dict[str, str]]:
-        from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+        from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig
         from internal.model.model_provider_entity import ModelProviderConfig
         from internal.service.admin_model_pool_service import (
             decrypt_key_value,
@@ -2068,9 +2068,9 @@ class LanguageModelService(BaseService):
         if not model_type:
             return []
         models = (
-            self.db.session.query(ModelPoolConfig)
+            self.db.session.query(ResourcePoolConfig)
             .filter_by(status="active", model_type=model_type)
-            .order_by(ModelPoolConfig.priority.desc(), ModelPoolConfig.created_at.asc())
+            .order_by(ResourcePoolConfig.priority.desc(), ResourcePoolConfig.created_at.asc())
             .all()
         )
         results: list[dict[str, str]] = []
@@ -2143,21 +2143,21 @@ class LanguageModelService(BaseService):
         model_type: str | None = None,
     ) -> dict[str, str]:
         """从数据库查询 provider 凭证。"""
-        from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+        from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig
         from internal.model.model_provider_entity import ModelProviderConfig
         from internal.service.admin_model_pool_service import decrypt_key_value, normalize_provider_base_url
 
         if not provider and not model_type:
             return {}
 
-        query = self.db.session.query(ModelPoolConfig).filter_by(status="active")
+        query = self.db.session.query(ResourcePoolConfig).filter_by(status="active")
         if provider:
-            query = query.filter(ModelPoolConfig.provider == provider)
+            query = query.filter(ResourcePoolConfig.provider == provider)
         if model_type:
-            query = query.filter(ModelPoolConfig.model_type == model_type)
+            query = query.filter(ResourcePoolConfig.model_type == model_type)
         model_record = query.order_by(
-            ModelPoolConfig.priority.desc(),
-            ModelPoolConfig.created_at.asc(),
+            ResourcePoolConfig.priority.desc(),
+            ResourcePoolConfig.created_at.asc(),
         ).first()
         if model_record is None:
             return {}
@@ -2239,7 +2239,7 @@ class LanguageModelService(BaseService):
         """
         with _ensure_app_context():
             from app.http.module import injector
-            from internal.model.model_pool_entity import ModelPoolConfig
+            from internal.model.resource_pool_entity import ResourcePoolConfig
             from internal.service.runtime_model_pool_service import RuntimeModelPoolService
 
             text = str(model_id or "").strip()
@@ -2248,8 +2248,8 @@ class LanguageModelService(BaseService):
             svc = injector.get(LanguageModelService)
             try:
                 target = (
-                    svc.db.session.query(ModelPoolConfig)
-                    .filter(str(ModelPoolConfig.id) == text, ModelPoolConfig.status == "active")
+                    svc.db.session.query(ResourcePoolConfig)
+                    .filter(str(ResourcePoolConfig.id) == text, ResourcePoolConfig.status == "active")
                     .one_or_none()
                 )
             except Exception:
@@ -2351,7 +2351,7 @@ class LanguageModelService(BaseService):
         """根据公共 AI 功能键返回非 Chat 类凭证（api_key + base_url + model）。
 
         用于 image_generation / audio / rerank 等非 Chat 类功能的凭证获取。
-        直接从功能绑定的 model_config_id 对应 ModelPoolConfig 记录读取凭证
+        直接从功能绑定的 model_config_id 对应 ResourcePoolConfig 记录读取凭证
         （provider + base_url + API Key）。未绑定模型时返回空字典。
 
         Args:
@@ -2380,7 +2380,7 @@ class LanguageModelService(BaseService):
 
     @classmethod
     def _instantiate_model_from_pool_config(cls, model_config) -> object | None:
-        """从 ModelPoolConfig 记录实例化 LLM。"""
+        """从 ResourcePoolConfig 记录实例化 LLM。"""
         try:
             svc = cls._get_service_instance()
             config_dict = {
@@ -2878,7 +2878,7 @@ class LanguageModelService(BaseService):
         """
         try:
             from internal.service.runtime_model_pool_service import RuntimeModelPoolService
-            from internal.model.model_pool_entity import ModelPoolConfig
+            from internal.model.resource_pool_entity import ResourcePoolConfig
 
             provider = (model_config or {}).get("provider", "")
             model_name = (model_config or {}).get("model", "")
@@ -2889,11 +2889,11 @@ class LanguageModelService(BaseService):
             # 按 provider + model_name 精确查找模型池记录
             model_record = (
                 pool_service._session()
-                .query(ModelPoolConfig)
+                .query(ResourcePoolConfig)
                 .filter(
-                    ModelPoolConfig.provider == provider,
-                    ModelPoolConfig.model_name == model_name,
-                    ModelPoolConfig.status == "active",
+                    ResourcePoolConfig.provider == provider,
+                    ResourcePoolConfig.model_name == model_name,
+                    ResourcePoolConfig.status == "active",
                 )
                 .first()
             )
@@ -3157,7 +3157,7 @@ class LanguageModelService(BaseService):
 
         def _loader() -> list[Any]:
             try:
-                from internal.model.model_pool_entity import ModelPoolConfig
+                from internal.model.resource_pool_entity import ResourcePoolConfig
                 from internal.service.runtime_model_pool_service import RuntimeModelPoolService
 
                 pool_service = RuntimeModelPoolService(
@@ -3165,11 +3165,11 @@ class LanguageModelService(BaseService):
                 )
                 model_record = (
                     pool_service._session()
-                    .query(ModelPoolConfig)
+                    .query(ResourcePoolConfig)
                     .filter(
-                        ModelPoolConfig.provider == provider,
-                        ModelPoolConfig.model_name == model_name,
-                        ModelPoolConfig.status == "active",
+                        ResourcePoolConfig.provider == provider,
+                        ResourcePoolConfig.model_name == model_name,
+                        ResourcePoolConfig.status == "active",
                     )
                     .first()
                 )
@@ -3519,14 +3519,14 @@ class LanguageModelService(BaseService):
     def _lookup_pool_tier(self, requested_ref: dict[str, str], pool_service: Any) -> str | None:
         """按 provider+model 反查当前模型在模型池中的档位（同档匹配精度）。"""
         try:
-            from internal.model.model_pool_entity import ModelPoolConfig
+            from internal.model.resource_pool_entity import ResourcePoolConfig
 
             pool_model = (
-                self.db.session.query(ModelPoolConfig)
+                self.db.session.query(ResourcePoolConfig)
                 .filter(
-                    ModelPoolConfig.provider == requested_ref["provider"],
-                    ModelPoolConfig.model_name == requested_ref["model"],
-                    ModelPoolConfig.status == "active",
+                    ResourcePoolConfig.provider == requested_ref["provider"],
+                    ResourcePoolConfig.model_name == requested_ref["model"],
+                    ResourcePoolConfig.status == "active",
                 )
                 .first()
             )
@@ -3551,14 +3551,14 @@ class LanguageModelService(BaseService):
         return True
 
     def _resolve_pool_model_as_llm(self, pool_model: Any) -> Any | None:
-        """把模型池实体（ModelPoolConfig）实例化为 LLM，并递归套运行时兜底代理。
+        """把模型池实体（ResourcePoolConfig）实例化为 LLM，并递归套运行时兜底代理。
 
         复用 _try_resolve_pool_llm 的实例化路径（provider/key/base_url 解析），
         使候选与主模型具备一致的运行参数与故障转移能力。
         """
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
 
-        if not isinstance(pool_model, ModelPoolConfig):
+        if not isinstance(pool_model, ResourcePoolConfig):
             return None
         try:
             key_overrides = self._try_load_key_overrides_for_config(
@@ -3647,16 +3647,16 @@ class LanguageModelService(BaseService):
         # 模型池无可用模型时，直接从数据库取任意 active 模型 + active key 构建实例
         # 不再回退到硬编码 deepseek/deepseek-chat
         from internal.core.language_model.model_class_registry import ModelClassRegistry
-        from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+        from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig
         from internal.model.model_provider_entity import ModelProviderConfig
         from internal.service.admin_model_pool_service import decrypt_key_value, normalize_provider_base_url
 
-        model = self.db.session.query(ModelPoolConfig).filter(
-            ModelPoolConfig.status == "active",
-            ModelPoolConfig.model_type == "chat",
+        model = self.db.session.query(ResourcePoolConfig).filter(
+            ResourcePoolConfig.status == "active",
+            ResourcePoolConfig.model_type == "chat",
         ).order_by(
-            ModelPoolConfig.priority.desc(),
-            ModelPoolConfig.created_at.asc(),
+            ResourcePoolConfig.priority.desc(),
+            ResourcePoolConfig.created_at.asc(),
         ).first()
         if model is None:
             raise RuntimeError("无可用兜底模型，请在 admin 中配置模型池")
@@ -3687,7 +3687,7 @@ class LanguageModelService(BaseService):
         raw_instance = model_class(**kwargs)
         # 用 RuntimeFallbackLanguageModelProxy 包装，确保具有
         # features/metadata/convert_to_human_message/get_pricing 等方法
-        # 注意：ModelPoolConfig 是 SQLAlchemy 模型，其 .metadata 是表元数据(MetaData)而非 dict
+        # 注意：ResourcePoolConfig 是 SQLAlchemy 模型，其 .metadata 是表元数据(MetaData)而非 dict
         safe_features: list[Any] = []
         try:
             raw_features = getattr(model, "features", None)

@@ -16,9 +16,9 @@ from internal.exception import (
 )
 from internal.extension.database_extension import db
 from internal.lib.helper import escape_like_pattern
-from internal.model.model_pool_entity import (
+from internal.model.resource_pool_entity import (
     ModelKeyConfig,
-    ModelPoolConfig,
+    ResourcePoolConfig,
     ModelTierPolicy,
 )
 from internal.service.tool_credential_encryptor import mask_value
@@ -308,26 +308,26 @@ class AdminModelPoolService:
                     model_type: str = "", exclude_model_type: str = "",
                     current_page: int = 1, page_size: int = 20) -> dict:
         current_page, page_size = clamp_pagination(current_page, page_size)
-        query = self.session.query(ModelPoolConfig)
+        query = self.session.query(ResourcePoolConfig)
         search = (search or "").strip()
         if search:
             like_value = f"%{escape_like_pattern(search)}%"
             query = query.filter(
-                (ModelPoolConfig.model_name.ilike(like_value))
-                | (ModelPoolConfig.display_name.ilike(like_value))
+                (ResourcePoolConfig.model_name.ilike(like_value))
+                | (ResourcePoolConfig.display_name.ilike(like_value))
             )
         if provider:
-            query = query.filter(ModelPoolConfig.provider == provider)
+            query = query.filter(ResourcePoolConfig.provider == provider)
         if tier:
-            query = query.filter(ModelPoolConfig.tier == tier)
+            query = query.filter(ResourcePoolConfig.tier == tier)
         if status:
-            query = query.filter(ModelPoolConfig.status == status)
+            query = query.filter(ResourcePoolConfig.status == status)
         if model_type:
-            query = query.filter(ModelPoolConfig.model_type == model_type)
+            query = query.filter(ResourcePoolConfig.model_type == model_type)
         if exclude_model_type:
-            query = query.filter(ModelPoolConfig.model_type != exclude_model_type)
+            query = query.filter(ResourcePoolConfig.model_type != exclude_model_type)
         total = query.count()
-        models = query.order_by(ModelPoolConfig.created_at.desc()).offset((current_page - 1) * page_size).limit(page_size).all()
+        models = query.order_by(ResourcePoolConfig.created_at.desc()).offset((current_page - 1) * page_size).limit(page_size).all()
         return {
             "list": [self._serialize_model(model) for model in models],
             "paginator": {
@@ -353,7 +353,7 @@ class AdminModelPoolService:
             raise NotFoundException(f"供应商 {provider_name} 不存在或已禁用")
 
         # 校验同 provider 下 model_name 唯一
-        existing = self.session.query(ModelPoolConfig).filter_by(
+        existing = self.session.query(ResourcePoolConfig).filter_by(
             provider=provider_name, model_name=payload["model_name"]
         ).first()
         if existing:
@@ -374,7 +374,7 @@ class AdminModelPoolService:
             max_input_tokens = int(payload.get("max_input_tokens") or 0)
             max_output_tokens = int(payload.get("max_output_tokens") or 4096)
 
-        model = ModelPoolConfig(
+        model = ResourcePoolConfig(
             provider=payload["provider"],
             model_name=payload["model_name"],
             display_name=payload.get("display_name") or "",
@@ -683,14 +683,14 @@ class AdminModelPoolService:
 
     def _create_api_tool_key(self, payload: dict) -> dict:
         """创建/覆盖 API 工具凭证（多字段存 KEY 池，复用额度/熔断/轮换）。"""
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
 
         provider_name = str(payload.get("provider") or "").strip()
         resource = (
-            self.session.query(ModelPoolConfig)
+            self.session.query(ResourcePoolConfig)
             .filter(
-                ModelPoolConfig.provider == provider_name,
-                ModelPoolConfig.model_type == "api_tool",
+                ResourcePoolConfig.provider == provider_name,
+                ResourcePoolConfig.model_type == "api_tool",
             )
             .one_or_none()
         )
@@ -795,7 +795,7 @@ class AdminModelPoolService:
         # 若填了 model_id，校验模型存在且 provider 一致
         model = None
         if payload.get("model_id"):
-            model = self.session.query(ModelPoolConfig).filter_by(id=payload["model_id"]).first()
+            model = self.session.query(ResourcePoolConfig).filter_by(id=payload["model_id"]).first()
             if not model:
                 raise NotFoundException("关联模型不存在")
             if model.provider != provider_name:
@@ -808,7 +808,7 @@ class AdminModelPoolService:
             resource_kind = str(model.model_type or "chat")
         else:
             same_provider_model = (
-                self.session.query(ModelPoolConfig)
+                self.session.query(ResourcePoolConfig)
                 .filter_by(provider=provider_name)
                 .first()
             )
@@ -951,14 +951,14 @@ class AdminModelPoolService:
         if policy is None:
             raise NotFoundException("档位策略不存在")
         # 前置校验：仍有模型引用该档位时不允许删除
-        ref_count = self.session.query(ModelPoolConfig).filter(ModelPoolConfig.tier == tier_code).count()
+        ref_count = self.session.query(ResourcePoolConfig).filter(ResourcePoolConfig.tier == tier_code).count()
         if ref_count > 0:
             raise ConflictException(f"仍有 {ref_count} 个模型引用该档位，请先迁移后再删除")
         self.session.delete(policy)
         self.session.commit()
 
-    def _get_model_or_raise(self, model_id: UUID) -> ModelPoolConfig:
-        model = self.session.query(ModelPoolConfig).filter(ModelPoolConfig.id == model_id).one_or_none()
+    def _get_model_or_raise(self, model_id: UUID) -> ResourcePoolConfig:
+        model = self.session.query(ResourcePoolConfig).filter(ResourcePoolConfig.id == model_id).one_or_none()
         if model is None:
             raise NotFoundException("模型配置不存在")
         return model
@@ -1167,7 +1167,7 @@ class AdminModelPoolService:
             raise NotFoundException("模型Key不存在")
         return key
 
-    def _serialize_model(self, model: ModelPoolConfig) -> dict:
+    def _serialize_model(self, model: ResourcePoolConfig) -> dict:
         return {
             "id": str(model.id),
             "provider": model.provider,

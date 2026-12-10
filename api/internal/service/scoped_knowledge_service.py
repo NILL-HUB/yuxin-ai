@@ -120,7 +120,7 @@ class SystemKnowledgeService(KnowledgeBaseService):
         admin_user: AdminUser | None = None,
     ) -> KnowledgeBase:
         from internal.exception import ValidateErrorException
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
 
         knowledge_base = self.get_system_knowledge(knowledge_base_id)
         # 记录变更前数据用于审计
@@ -146,7 +146,7 @@ class SystemKnowledgeService(KnowledgeBaseService):
         if embedding_model_id is not None:
             new_model_id = str(embedding_model_id).strip() or None
             if new_model_id:
-                new_model = self.db.session.query(ModelPoolConfig).filter_by(id=new_model_id).first()
+                new_model = self.db.session.query(ResourcePoolConfig).filter_by(id=new_model_id).first()
                 if new_model is None or new_model.model_type != "embedding" or new_model.status != "active":
                     raise ValidateErrorException("目标 embedding 模型不存在或不可用")
                 current_dim = int(getattr(knowledge_base, "embedding_model", None).embedding_dimension or 0) if knowledge_base.embedding_model else 0

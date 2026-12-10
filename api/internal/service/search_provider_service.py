@@ -93,7 +93,7 @@ def ensure_search_tools() -> int:
     只补不删：端点下线时把 `enabled` 置 false，不要删行（保留价格与对账关联）。
     """
     from internal.model.api_tool import ApiTool, ApiToolProvider
-    from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+    from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig
 
     session = _session()
     inserted = 0
@@ -126,15 +126,15 @@ def ensure_search_tools() -> int:
         # 计价资源行挂在 **provider** 上（`api_tool_provider.resource_id`）：
         # `api_tool` 自身没有 resource_id 字段（2026-12-10 迁移时确认）。
         resource = (
-            session.query(ModelPoolConfig)
+            session.query(ResourcePoolConfig)
             .filter(
-                ModelPoolConfig.provider == provider,
-                ModelPoolConfig.model_name == SEARCH_MODEL_NAME,
+                ResourcePoolConfig.provider == provider,
+                ResourcePoolConfig.model_name == SEARCH_MODEL_NAME,
             )
             .one_or_none()
         )
         if resource is None:
-            resource = ModelPoolConfig(
+            resource = ResourcePoolConfig(
                 provider=provider,
                 model_name=SEARCH_MODEL_NAME,
                 display_name=display_name,
@@ -241,7 +241,7 @@ def resolve_key(tool_id: str, resource_kind: str | None = "web_search") -> tuple
     返回 (key_id, 明文密钥)；无可用 key 返回 ("", "")。
     解密经 admin_model_pool_service.decrypt_key_value（Fernet，与模型 KEY 同一体系）。
     """
-    from internal.model.model_pool_entity import ModelKeyConfig
+    from internal.model.resource_pool_entity import ModelKeyConfig
     from internal.service.admin_model_pool_service import decrypt_key_value
 
     normalized = str(tool_id or "").strip()
@@ -274,7 +274,7 @@ def record_key_success(key_id: str) -> None:
     """
     if not key_id:
         return
-    from internal.model.model_pool_entity import ModelKeyConfig
+    from internal.model.resource_pool_entity import ModelKeyConfig
 
     try:
         key = _session().get(ModelKeyConfig, _as_uuid(key_id))
@@ -293,7 +293,7 @@ def record_key_failure(key_id: str) -> None:
     """KEY 失败记账（best-effort）：该 key 的 failure_count 递增（熔断语义由 KEY 池承担）。"""
     if not key_id:
         return
-    from internal.model.model_pool_entity import ModelKeyConfig
+    from internal.model.resource_pool_entity import ModelKeyConfig
 
     try:
         key = _session().get(ModelKeyConfig, _as_uuid(key_id))

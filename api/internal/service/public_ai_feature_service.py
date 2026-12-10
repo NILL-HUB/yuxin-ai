@@ -11,7 +11,7 @@ from typing import Any
 from injector import inject
 
 from internal.model import PublicAIFeatureConfig
-from internal.model.model_pool_entity import ModelPoolConfig
+from internal.model.resource_pool_entity import ResourcePoolConfig
 from internal.service.runtime_model_pool_service import (
     DEFAULT_TIER,
     canonical_tier_code,
@@ -610,7 +610,7 @@ class PublicAIFeatureService:
             logger.warning("get_feature_config: 读取失败 feature_key=%s", feature_key, exc_info=True)
             return None
 
-    def get_feature_model_config(self, feature_key: str) -> ModelPoolConfig | None:
+    def get_feature_model_config(self, feature_key: str) -> ResourcePoolConfig | None:
         """读取功能绑定的 resource_pool_config 记录。
 
         优先返回 model_config_id 指向的模型；未配置或不可用时返回 None
@@ -620,7 +620,7 @@ class PublicAIFeatureService:
         if cfg is None or not cfg.enabled or cfg.model_config_id is None:
             return None
         try:
-            model = self.db.session.query(ModelPoolConfig).filter_by(
+            model = self.db.session.query(ResourcePoolConfig).filter_by(
                 id=cfg.model_config_id,
             ).first()
         except Exception:

@@ -159,7 +159,7 @@ class AdminBillingCenterService:
         self, *, group: str = "", kind: str = "", search: str = "", start: str = "", end: str = ""
     ) -> dict:
         from internal.model.billing import BillingUsageEvent
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
         from internal.service.resource_billing_service import feature_billable
 
         start_dt, end_dt = self._range(start, end)
@@ -290,10 +290,18 @@ class AdminBillingCenterService:
         }
 
     def create_pricing_resource(self, payload: dict) -> dict:
-        """admin 为 MCP/CLI/Skill/内置工具等新建计费资源行（价格 0 起步）。"""
+        """admin 为 MCP/CLI/Skill/内置工具等新建计费资源行（价格 0 起步）。
+
+        为什么这些类型不在模型池 `MODEL_TYPES` 白名单里：它们不是模型，而是
+        「可计费的工具」，价格口径是「元/次」；但计费内核与用量事件是同一套。
+        此前**没有任何入口**能创建 `builtin`/`mcp`/`skill` 行，而
+        `tool_billing_wrapper.resolve_tool_resource()` 只按这些类型查行——
+        于是所有工具计费一条都没落过账（2026-12-03 全量核查实测）。
+        本方法是这些类型的**唯一创建入口**。
+        """
         from uuid import uuid4
 
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
 
         provider = str((payload or {}).get("provider") or "").strip()
         model_type = str((payload or {}).get("model_type") or "").strip()
@@ -393,7 +401,7 @@ class AdminBillingCenterService:
         self, *, group: str = "", start: str = "", end: str = ""
     ) -> dict:
         from internal.model.billing import BillingUsageEvent
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
         start_dt, end_dt = self._range(start, end)
         rid = func.coalesce(BillingUsageEvent.resource_id, BillingUsageEvent.model_id)
         query = self.session.query(
@@ -458,7 +466,7 @@ class AdminBillingCenterService:
     ) -> dict:
         from internal.model.account import Account
         from internal.model.billing import BillingUsageEvent
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
         from pkg.paginator.paginator import clamp_pagination
 
         current_page, page_size = clamp_pagination(current_page, page_size)

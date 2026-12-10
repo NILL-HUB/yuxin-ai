@@ -1059,20 +1059,20 @@ class KnowledgeBaseService(BaseService):
             2. 同维度内：按 provider 健康度排序
                - 该 provider 下所有 active keys 的 failure_count 总和（升序）
                - 该 provider 下所有 active keys 的 used_credits 总和（升序，负载均衡）
-               - ModelPoolConfig.priority（降序，优先级高者优先）
+               - ResourcePoolConfig.priority（降序，优先级高者优先）
             3. 必须有至少一条 active 状态的 API key
 
         Returns:
-            ModelPoolConfig 实例
+            ResourcePoolConfig 实例
 
         Raises:
             FailException: 系统无可用 embedding 模型
         """
-        from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+        from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig
 
         # 1. 查询所有 active embedding 模型
         models = (
-            self.db.session.query(ModelPoolConfig)
+            self.db.session.query(ResourcePoolConfig)
             .filter_by(model_type="embedding", status="active")
             .all()
         )

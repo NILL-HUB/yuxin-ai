@@ -54,8 +54,8 @@ class TestModelSummaryCoverage:
         from internal.service import conductor_service as mod
 
         src = inspect.getsource(mod._build_model_summary)
-        assert "ModelPoolConfig.model_type.asc()" in src
-        assert "ModelPoolConfig.tier.asc()" in src
+        assert "ResourcePoolConfig.model_type.asc()" in src
+        assert "ResourcePoolConfig.tier.asc()" in src
 
 
 class TestSummaryRuntime:
@@ -70,11 +70,11 @@ class TestSummaryRuntime:
         types = {m["model_type"] for m in summary}
         # 只要池里有生成类模型，摘要就必须包含该类型
         from internal.extension.database_extension import db
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
 
         for mtype in ("image_generation", "tts"):
             exists = (
-                db.session.query(ModelPoolConfig)
+                db.session.query(ResourcePoolConfig)
                 .filter_by(status="active", model_type=mtype)
                 .first()
             )

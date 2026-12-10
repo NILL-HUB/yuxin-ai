@@ -1915,9 +1915,9 @@ class AppService(BaseService):
                 except Exception:
                     raise ValidateErrorException("embedding_model_id 必须是有效的 UUID")
                 # 校验对应模型是否存在且为 embedding 类型
-                from internal.model.model_pool_entity import ModelPoolConfig
-                model_record = self.db.session.query(ModelPoolConfig).filter(
-                    ModelPoolConfig.id == UUID(embedding_model_id_str),
+                from internal.model.resource_pool_entity import ResourcePoolConfig
+                model_record = self.db.session.query(ResourcePoolConfig).filter(
+                    ResourcePoolConfig.id == UUID(embedding_model_id_str),
                 ).one_or_none()
                 if not model_record:
                     raise ValidateErrorException("embedding_model_id 对应的模型不存在")

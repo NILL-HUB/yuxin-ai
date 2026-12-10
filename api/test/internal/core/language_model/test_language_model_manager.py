@@ -8,7 +8,7 @@ import pytest
 from internal.exception import NotFoundException
 from internal.core.language_model.entities.provider_entity import ProviderEntity
 from internal.core.language_model.language_model_manager import LanguageModelManager
-from internal.model.model_pool_entity import ModelPoolConfig
+from internal.model.resource_pool_entity import ResourcePoolConfig
 
 
 class TestLanguageModelManager:
@@ -233,7 +233,7 @@ class TestBuildModelEntityPricingMetadata:
         assert pricing["peak_windows"] == [{"days": "0-6", "start": "09:00", "end": "23:00"}]
 
     def test_build_model_entity_pricing_missing_attrs_default_to_zero(self):
-        config = ModelPoolConfig(
+        config = ResourcePoolConfig(
             model_name="bare",
             display_name="",
             model_type="chat",

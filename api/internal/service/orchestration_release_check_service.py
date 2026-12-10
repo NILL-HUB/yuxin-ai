@@ -187,7 +187,7 @@ class OrchestrationReleaseCheckService:
     def _check_circuit_breaker(self) -> bool:
         """检查是否有配置了熔断的 Key。"""
         try:
-            from internal.model.model_pool_entity import ModelKeyConfig
+            from internal.model.resource_pool_entity import ModelKeyConfig
             from pkg.sqlalchemy import SQLAlchemy
             from injector import Injector
 
@@ -211,7 +211,7 @@ class OrchestrationReleaseCheckService:
         }
 
         try:
-            from internal.model.model_pool_entity import ModelTierPolicy
+            from internal.model.resource_pool_entity import ModelTierPolicy
             from pkg.sqlalchemy import SQLAlchemy
             from injector import Injector
 

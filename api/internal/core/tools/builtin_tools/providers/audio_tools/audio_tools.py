@@ -117,17 +117,17 @@ def _charge_audio_usage(
         return
     try:
         from internal.extension.database_extension import db
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
         from internal.service.resource_billing_service import charge_resource
 
         resource = (
-            db.session.query(ModelPoolConfig)
+            db.session.query(ResourcePoolConfig)
             .filter(
-                ModelPoolConfig.model_name == model_name,
-                ModelPoolConfig.model_type == model_type,
-                ModelPoolConfig.status == "active",
+                ResourcePoolConfig.model_name == model_name,
+                ResourcePoolConfig.model_type == model_type,
+                ResourcePoolConfig.status == "active",
             )
-            .order_by(ModelPoolConfig.priority.desc())
+            .order_by(ResourcePoolConfig.priority.desc())
             .first()
         )
         if resource is None:

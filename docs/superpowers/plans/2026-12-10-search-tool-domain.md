@@ -1,6 +1,11 @@
 # 搜索端点迁移到 API 工具域（配置池 / 凭证池 / 计费池）
 
-- 状态：**待审核**（2026-12-10 提出，用户口径：「搜索应该只是工具面…作为 API 工具进入 API 工具的配置池凭证池以及计费池」）
+- 状态：**已实现**（2026-12-10）
+  - 任务 1–4（表结构 / 迁移 / 执行层 / 计费）：`0ba5c5ca`
+  - 资源池重命名（C）：`5d7bfb50`（表 `model_pool_config` → `resource_pool_config`）
+  - 资源域拆分（A）：`e89a22a4`（模型池页只列模型类 + 工具页按次改价）
+  - 收编别名与模块改名：随「收尾」提交（`ModelPoolConfig` → `ResourcePoolConfig`，
+    `model_pool_entity.py` → `resource_pool_entity.py`，别名已删除）
 - 提出背景：新接入 DeepSeek 主力搜索端点后，搜索供应商仍出现在「公共 AI 配置」板块（`public_ai_feature_config.web_search`），
   与「公共 AI 配置 = 给 AI 功能绑定 LLM 模型」的语义冲突；未来每加一个搜索端点都会污染该板块。
 

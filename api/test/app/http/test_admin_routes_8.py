@@ -972,7 +972,7 @@ class TestAdminPublicAIFeature:
         from contextlib import contextmanager
         from internal.extension import database_extension
         from internal.lib import runtime_context
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
 
         class _Query:
             def __init__(self, target):
@@ -982,7 +982,7 @@ class TestAdminPublicAIFeature:
                 return self
 
             def first(self):
-                return model if self._target is ModelPoolConfig else record
+                return model if self._target is ResourcePoolConfig else record
 
         fake_db = SimpleNamespace(
             session=SimpleNamespace(

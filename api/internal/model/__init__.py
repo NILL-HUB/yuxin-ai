@@ -77,7 +77,7 @@ from .public_ai_feature_config import PublicAIFeatureConfig
 from .prompt_template import PromptTemplate
 from .recycle_bin import RecycleBin
 from .schedule_task import ScheduleTask, ScheduleTaskRun
-from .model_pool_entity import ModelPoolConfig
+from .resource_pool_entity import ResourcePoolConfig, ResourcePoolConfig
 from .model_provider_entity import ModelProviderConfig
 from .desktop_device import DesktopDevice
 from .session_workspace_scope import SessionWorkspaceScope
@@ -94,7 +94,7 @@ from .browser_profile import BrowserProfile
 from .agent_workspace import AgentHost, AgentWorkspace
 
 __all__ = [
-    "ModelPoolConfig", "ModelProviderConfig",
+    "ResourcePoolConfig", "ModelProviderConfig",
     "DesktopDevice", "SessionWorkspaceScope",
     "BrowserProfile",
     "AgentHost", "AgentWorkspace",

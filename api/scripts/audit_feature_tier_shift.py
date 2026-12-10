@@ -30,7 +30,7 @@ except Exception:
 
 from app.http import asgi_app  # noqa: F401  (导入即完成 db/扩展初始化)
 from internal.extension.database_extension import db
-from internal.model.model_pool_entity import ModelTierPolicy
+from internal.model.resource_pool_entity import ModelTierPolicy
 from internal.service.public_ai_feature_service import (
     DEFAULT_FALLBACK_TIER,
     PublicAIFeatureService,

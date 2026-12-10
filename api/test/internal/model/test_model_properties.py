@@ -55,6 +55,13 @@ class _SessionStub:
             return self._queries.pop(0)
         return _QueryStub()
 
+    def get(self, _model, _pk=None):
+        """模拟 SQLAlchemy 2.x 的 session.get：按顺序消费 query stub 的 get_result。"""
+        if self._queries:
+            stub = self._queries.pop(0)
+            return stub.get()
+        return None
+
     def add(self, obj):
         self.added.append(obj)
 

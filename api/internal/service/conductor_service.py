@@ -306,7 +306,7 @@ def _build_model_summary(top_k: int = 12) -> list[dict[str, Any]]:
     """
     try:
         from internal.extension.database_extension import db
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
 
         # 按 model_type 分组：只对「会被模型选择决策用到」的类型露出，
         # embedding / rerank / api_tool / web_search 这类是系统内部资源，
@@ -317,22 +317,22 @@ def _build_model_summary(top_k: int = 12) -> list[dict[str, Any]]:
             "ocr", "asr", "digital_human",
         )
         models = (
-            db.session.query(ModelPoolConfig)
+            db.session.query(ResourcePoolConfig)
             .filter(
-                ModelPoolConfig.status == "active",
-                ModelPoolConfig.model_type.in_(visible_types),
+                ResourcePoolConfig.status == "active",
+                ResourcePoolConfig.model_type.in_(visible_types),
             )
             .order_by(
-                ModelPoolConfig.model_type.asc(),
-                ModelPoolConfig.tier.asc(),
-                ModelPoolConfig.created_at.asc(),
+                ResourcePoolConfig.model_type.asc(),
+                ResourcePoolConfig.tier.asc(),
+                ResourcePoolConfig.created_at.asc(),
             )
             .all()
         )
 
         # 每个 model_type 取前 top_k 个（配额），保证各能力都有代表
         per_type: dict[str, int] = {}
-        picked: list[ModelPoolConfig] = []
+        picked: list[ResourcePoolConfig] = []
         for model in models:
             mtype = str(model.model_type or "chat")
             used = per_type.get(mtype, 0)

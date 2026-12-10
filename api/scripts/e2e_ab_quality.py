@@ -440,10 +440,10 @@ from internal.service.language_model_service import _ensure_app_context
 with _ensure_app_context():
     from app.http.module import injector
     from internal.service.language_model_service import LanguageModelService as L
-    from internal.model.model_pool_entity import ModelPoolConfig
+    from internal.model.resource_pool_entity import ResourcePoolConfig
     svc = injector.get(L)
-    row = svc.db.session.query(ModelPoolConfig).filter(
-        ModelPoolConfig.id == uuid.UUID({model_id!r})
+    row = svc.db.session.query(ResourcePoolConfig).filter(
+        ResourcePoolConfig.id == uuid.UUID({model_id!r})
     ).one_or_none()
     if row is None:
         print("<<<ERR>>> review model not found"); sys.exit(0)

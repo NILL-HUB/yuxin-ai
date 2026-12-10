@@ -327,7 +327,7 @@ class _TieredQuery:
         return self
 
     def one_or_none(self):
-        if self.cls.__name__ == "ModelPoolConfig" and self.session.fail_model:
+        if self.cls.__name__ == "ResourcePoolConfig" and self.session.fail_model:
             raise RuntimeError("model query failed (simulated, stale pool)")
         if self.cls.__name__ == "BillingConfig" and self.session.fail_config:
             raise RuntimeError("billing_config query failed (simulated)")

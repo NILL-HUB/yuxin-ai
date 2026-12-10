@@ -26,7 +26,7 @@ def _utcnow_naive() -> datetime:
 class ResourcePoolConfig(Base):
     """**平台统一资源池**（模型 / 生成能力 / 工具资源共用一张表）。
 
-    2026-12-10 重命名（原 `ModelPoolConfig` / 原表 `model_pool_config`）：这张表承载的
+    2026-12-10 重命名（原 `ResourcePoolConfig` / 原表 `model_pool_config`）：这张表承载的
     不只是模型——`web_search` / `api_tool` 等**工具资源行**从一开始就在这里（API 工具的
     资源定义见 `api_tool_resource_service` 头注释），`scope` 全为 `platform`。
     表名与类名改为「资源池」以消除「工具价格挂在模型表上」的误解；
@@ -210,12 +210,3 @@ class ModelTierPolicy(Base):
         default=_utcnow_naive,
     )
     created_at = Column(DateTime, nullable=False, default=_utcnow_naive, server_default=text("CURRENT_TIMESTAMP(0)"))
-
-
-# ── 兼容别名（一次性过渡，2026-12-10）──────────────────────────────────────────
-# 资源池从 `ModelPoolConfig` 重命名为 `ResourcePoolConfig`；全仓 290+ 处引用暂未改，
-# 通过**同一类的别名**继续工作（不是子类，SQLAlchemy mapper 唯一）。
-# 收编计划：随「资源池管理视图拆分」任务批量替换 import 后删除本别名，届时全仓只留
-# `ResourcePoolConfig` 一个名字（见 docs/prerun 计划：2026-12-10-search-tool-domain.md）。
-PATCH_RENAME_SCOPE = "resource-pool-rename"
-ModelPoolConfig = ResourcePoolConfig

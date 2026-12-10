@@ -36,21 +36,21 @@ def _session():
 
 def ensure_digital_human_resource():
     """启动幂等 seed：数字人资源行（价格 0，待 admin 定价）。"""
-    from internal.model.model_pool_entity import ModelPoolConfig
+    from internal.model.resource_pool_entity import ResourcePoolConfig
 
     session = _session()
     try:
         row = (
-            session.query(ModelPoolConfig)
+            session.query(ResourcePoolConfig)
             .filter(
-                ModelPoolConfig.provider == DIGITAL_HUMAN_RESOURCE_PROVIDER,
-                ModelPoolConfig.model_type == "digital_human",
+                ResourcePoolConfig.provider == DIGITAL_HUMAN_RESOURCE_PROVIDER,
+                ResourcePoolConfig.model_type == "digital_human",
             )
             .one_or_none()
         )
         if row is not None:
             return row
-        row = ModelPoolConfig(
+        row = ResourcePoolConfig(
             id=uuid4(),
             provider=DIGITAL_HUMAN_RESOURCE_PROVIDER,
             model_name=DIGITAL_HUMAN_MODEL_NAME,
@@ -76,14 +76,14 @@ def ensure_digital_human_resource():
 
 
 def _resource():
-    from internal.model.model_pool_entity import ModelPoolConfig
+    from internal.model.resource_pool_entity import ResourcePoolConfig
 
     return (
         _session()
-        .query(ModelPoolConfig)
+        .query(ResourcePoolConfig)
         .filter(
-            ModelPoolConfig.provider == DIGITAL_HUMAN_RESOURCE_PROVIDER,
-            ModelPoolConfig.model_type == "digital_human",
+            ResourcePoolConfig.provider == DIGITAL_HUMAN_RESOURCE_PROVIDER,
+            ResourcePoolConfig.model_type == "digital_human",
         )
         .one_or_none()
     )
@@ -198,7 +198,7 @@ def settle(
 ) -> dict:
     """任务完成后结算：按真实时长补差/退款，并写一条计费事件（幂等）。"""
     from internal.model.billing import BillingUsageEvent
-    from internal.model.model_pool_entity import ModelPoolConfig
+    from internal.model.resource_pool_entity import ResourcePoolConfig
     from internal.service.credit_service import CreditService
 
     session = _session()
@@ -221,7 +221,7 @@ def settle(
 
     account_uuid = _account_uuid(account_id)
     resource = (
-        session.query(ModelPoolConfig)
+        session.query(ResourcePoolConfig)
         .filter_by(id=resource_id)
         .one_or_none()
         if resource_id

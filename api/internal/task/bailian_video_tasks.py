@@ -450,6 +450,56 @@ def _reattach(db, job_id):
     return db.session.query(AiVideoJob).filter(AiVideoJob.id == job_id).one_or_none()
 
 
+def _charge_video_job(*, job_id, db) -> None:
+    """出片成功后按**实际时长**计费（模型池按秒计价）。
+
+    - 量：`duration_seconds`（供应商返回的实际时长；拿不到回退请求 duration，
+      再兜底 5 秒——与各家默认时长一致）；
+    - 幂等：`billing_charged` 标记，轮询重试/多 worker 不会重复扣；
+    - 失败不阻断：作业已成功入库，扣费异常只记 warning。
+    """
+    from internal.model import AiVideoJob
+
+    job = _reattach(db, job_id)
+    if job is None or bool(job.billing_charged):
+        return
+    seconds = int(getattr(job, "duration_seconds", 0) or 0) or 5
+    try:
+        from internal.extension.database_extension import db as runtime_db
+        from internal.model.resource_pool_entity import ResourcePoolConfig
+        from internal.service.resource_billing_service import charge_resource
+
+        resource = (
+            runtime_db.session.query(ResourcePoolConfig)
+            .filter(
+                ResourcePoolConfig.model_name == str(job.model or ""),
+                ResourcePoolConfig.model_type == "video_generation",
+            )
+            .order_by(ResourcePoolConfig.priority.desc())
+            .first()
+        )
+        if resource is None:
+            logger.info("视频作业跳过计费：模型池无匹配资源 model=%s", job.model)
+        else:
+            charge_resource(
+                str(job.account_id),
+                resource_id=str(resource.id),
+                quantity=seconds,
+                unit="second",
+                source_type="video_generation",
+                feature_key="video_generation",
+                resource_kind="video_generation",
+                task_id=str(job.message_id or job.id),
+                description=f"视频生成：{seconds} 秒",
+                tool_name="video_generate",
+                provider=str(resource.provider or ""),
+            )
+        job.billing_charged = True
+        db.session.commit()
+    except Exception:  # noqa: BLE001 - 计费失败不影响已出片
+        logger.warning("视频作业计费失败 job_id=%s", job_id, exc_info=True)
+
+
 def _advance_job(*, job_id, service, db, now) -> int:
     """推进单个作业；返回 1 表示状态有变化（含进入终态）。"""
     from internal.model import AiVideoJob

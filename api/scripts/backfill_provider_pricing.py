@@ -24,7 +24,7 @@ except Exception:
 
 from app.http import asgi_app  # noqa: F401
 from internal.extension.database_extension import db
-from internal.model.model_pool_entity import ModelPoolConfig
+from internal.model.resource_pool_entity import ResourcePoolConfig
 from sqlalchemy import text
 
 
@@ -67,8 +67,8 @@ def run(apply: bool) -> None:
     with db.auto_commit() as s:
         for (provider, model_name), cfg in PLAN.items():
             row = (
-                s.query(ModelPoolConfig)
-                .filter(ModelPoolConfig.provider == provider, ModelPoolConfig.model_name == model_name)
+                s.query(ResourcePoolConfig)
+                .filter(ResourcePoolConfig.provider == provider, ResourcePoolConfig.model_name == model_name)
                 .one_or_none()
             )
             if row is None:
@@ -103,9 +103,9 @@ def run(apply: bool) -> None:
 
 def _report_uncovered(s, apply: bool) -> None:
     """PLAN 之外但已存在于模型池的模型：不强行回填，仅提示人工处理。"""
-    rows = s.query(ModelPoolConfig).filter(
-        (ModelPoolConfig.provider.in_(["SiliconFlow", "opencode"]))
-        | (ModelPoolConfig.model_name.ilike("%deepseek%"))
+    rows = s.query(ResourcePoolConfig).filter(
+        (ResourcePoolConfig.provider.in_(["SiliconFlow", "opencode"]))
+        | (ResourcePoolConfig.model_name.ilike("%deepseek%"))
     ).all()
     for row in rows:
         key = (row.provider, row.model_name)

@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 from internal.extension.database_extension import db
 from internal.model.billing import BillingConfig
-from internal.model.model_pool_entity import ModelPoolConfig
+from internal.model.resource_pool_entity import ResourcePoolConfig
 
 logger = logging.getLogger(__name__)
 
@@ -467,15 +467,15 @@ class PricingEngine:
         except Exception:
             logger.warning("pricing_engine model_session_unavailable model_id=%s", model_id, exc_info=True)
             return None
-        # ModelPoolConfig.id 为 UUID 主键；非 UUID 的 model_id（如模型名 deepseek-v4-flash）
+        # ResourcePoolConfig.id 为 UUID 主键；非 UUID 的 model_id（如模型名 deepseek-v4-flash）
         # 直接按 model_name 匹配，避免 Postgres 对 UUID 列做类型转换报错中止当前事务。
         # 注意：按 id 匹配时必须绑定 UUID 对象（SQLite 的 UUID 绑定器要求 .hex 方法），
         # 不能预转成字符串，否则在测试/小存储后端会绑定失败。
         try:
             pool_id = uuid.UUID(str(model_id))
         except (TypeError, ValueError, AttributeError):
-            return self._query_model(session, ModelPoolConfig.model_name == str(model_id), model_id=model_id)
-        return self._query_model(session, ModelPoolConfig.id == pool_id, model_id=model_id)
+            return self._query_model(session, ResourcePoolConfig.model_name == str(model_id), model_id=model_id)
+        return self._query_model(session, ResourcePoolConfig.id == pool_id, model_id=model_id)
 
     @staticmethod
     def _query_within_savepoint(session, query_fn, *, kind: str, key: str):
@@ -531,7 +531,7 @@ class PricingEngine:
         """在 SAVEPOINT 内执行模型查询；失败记 WARN 并返回 None（调用方走全局汇率兜底）。"""
         return PricingEngine._query_within_savepoint(
             session,
-            lambda: session.query(ModelPoolConfig).filter(condition).one_or_none(),
+            lambda: session.query(ResourcePoolConfig).filter(condition).one_or_none(),
             kind="model",
             key=model_id or str(condition),
         )

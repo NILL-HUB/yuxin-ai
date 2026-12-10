@@ -31,16 +31,16 @@ def main() -> None:
     with app.app_context():
         from app.http.admin_routes_8 import _update_public_ai_feature
         from internal.extension.database_extension import db
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
         from internal.service.public_ai_feature_service import PublicAIFeatureService
 
         row = (
-            db.session.query(ModelPoolConfig)
+            db.session.query(ResourcePoolConfig)
             .filter_by(model_name=MODEL_NAME)
             .first()
         )
         if row is None:
-            row = ModelPoolConfig(
+            row = ResourcePoolConfig(
                 id=uuid.uuid4(),
                 provider="SiliconFlow",
                 model_name=MODEL_NAME,

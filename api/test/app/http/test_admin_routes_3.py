@@ -5,7 +5,7 @@ from uuid import uuid4
 import app.http.asgi_app as asgi_app
 from app.http import support
 from app.http.admin_routes_3 import register_routes
-from internal.model.model_pool_entity import ModelTierPolicy
+from internal.model.resource_pool_entity import ModelTierPolicy
 
 register_routes(asgi_app.quart_app)
 

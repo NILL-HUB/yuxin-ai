@@ -30,7 +30,7 @@ from sqlalchemy import case, func
 from internal.entity.agent_entity import normalize_agent_metadata
 from internal.model.agent_evolution_state import AgentEvolutionState
 from internal.model.knowledge import KnowledgeBase
-from internal.model.model_pool_entity import ModelPoolConfig
+from internal.model.resource_pool_entity import ResourcePoolConfig
 from internal.model.task_episode import TaskEpisode
 from internal.service.base_service import BaseService
 from pkg.sqlalchemy import SQLAlchemy
@@ -264,14 +264,14 @@ class AgentEvolutionService(BaseService):
     def _default_model_config(self, tier: str) -> dict[str, Any]:
         try:
             row = (
-                self.db.session.query(ModelPoolConfig)
+                self.db.session.query(ResourcePoolConfig)
                 .filter(
-                    ModelPoolConfig.status == "active",
-                    ModelPoolConfig.model_type == "chat",
-                    ModelPoolConfig.tier == tier,
+                    ResourcePoolConfig.status == "active",
+                    ResourcePoolConfig.model_type == "chat",
+                    ResourcePoolConfig.tier == tier,
                 )
                 .order_by(
-                    ModelPoolConfig.priority.desc(), ModelPoolConfig.created_at.asc()
+                    ResourcePoolConfig.priority.desc(), ResourcePoolConfig.created_at.asc()
                 )
                 .first()
             )

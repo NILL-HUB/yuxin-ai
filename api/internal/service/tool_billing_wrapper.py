@@ -19,27 +19,50 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+#: 由工具内部按真实用量计费的 provider（图片/视频/语音/生成类）。
+#: 这些工具在 `_run` 内调用 `charge_resource` 并传入精确的 quantity/meter_value，
+#: 包装层必须**跳过**，否则会按「调用一次」再扣一遍（重复计费）。
+SELF_BILLED_PROVIDERS = frozenset(
+    {
+        "generation",       # image_generate / video_generate
+        "audio_tools",      # tts_speak / audio_transcribe
+        "web_tools",        # web_search（已有专用 search_provider 计费链路）
+        "talking_video_tools",  # 数字人（talking_video_billing_service 专用链路）
+    }
+)
 
-def _resource_id_for(provider_key: str, resource_kind: str) -> str:
+
+def resolve_tool_resource(
+    provider_key: str, resource_kind: str
+) -> tuple[str, str]:
+    """解析工具计费资源行：返回 ``(resource_id, skip_reason)``。
+
+    `resource_id` 非空表示可计费；`skip_reason` 说明为什么跳过（供排障，
+    不再静默）。按 per_call 且有价才算可计费——未配价保持原行为。
+
+    `resource_kind` 只接受工具类（builtin/mcp/skill）。这些行由
+    `AdminBillingCenterService.create_pricing_resource` 显式创建；admin 的
+    `MODEL_TYPES` 白名单不含它们是有意的（它们不是模型），因此**不能**
+    复用模型池创建入口，见 `docs/prd/architecture-design.md` 计费章节。
+    """
     from internal.extension.database_extension import db
-    from internal.model.model_pool_entity import ModelPoolConfig
+    from internal.model.resource_pool_entity import ResourcePoolConfig
 
     row = (
-        db.session.query(ModelPoolConfig)
+        db.session.query(ResourcePoolConfig)
         .filter(
-            ModelPoolConfig.provider == provider_key,
-            ModelPoolConfig.model_type == resource_kind,
+            ResourcePoolConfig.provider == provider_key,
+            ResourcePoolConfig.model_type == resource_kind,
         )
         .one_or_none()
     )
     if row is None:
-        return ""
-    pricing_mode = str(getattr(row, "pricing_mode", "") or "").lower()
-    if pricing_mode != "per_call":
-        return ""
+        return "", "resource_row_missing"
+    if str(getattr(row, "pricing_mode", "") or "").lower() != "per_call":
+        return "", "not_per_call"
     if float(getattr(row, "price_per_call", 0) or 0) <= 0:
-        return ""
-    return str(row.id)
+        return "", "zero_price"
+    return str(row.id), ""
 
 
 def _charge(

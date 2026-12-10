@@ -187,9 +187,9 @@ class BillingReconciliationService:
         # 模型名映射：模型池是小表，一次全量读取避免 N+1；失败时只返回 model_id。
         model_labels = {}
         try:
-            from internal.model.model_pool_entity import ModelPoolConfig
+            from internal.model.resource_pool_entity import ResourcePoolConfig
 
-            for model in self.session.query(ModelPoolConfig).all() or []:
+            for model in self.session.query(ResourcePoolConfig).all() or []:
                 model_labels[str(model.id)] = {
                     "provider": str(getattr(model, "provider", "") or ""),
                     "model_name": str(getattr(model, "model_name", "") or ""),

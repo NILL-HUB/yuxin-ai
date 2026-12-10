@@ -19,7 +19,7 @@ from internal.core.tools.builtin_tools.providers.web_tools.web_search import (
     _normalize_bocha,
     _normalize_tavily,
 )
-from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig
 from internal.service import search_provider_service
 from internal.service.admin_model_pool_service import encrypt_key_value
 
@@ -33,7 +33,7 @@ def _service_uses_test_session(model_pool_db, monkeypatch):
 
 def _insert_provider(session, provider, *, priority, status="active", price="0.020000"):
     session.add(
-        ModelPoolConfig(
+        ResourcePoolConfig(
             provider=provider,
             model_name="web-search",
             display_name=f"{provider} 搜索",

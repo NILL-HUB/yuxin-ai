@@ -239,7 +239,7 @@ def _resolve_vlm_env() -> dict[str, str]:
         from app.http.module import injector
         from pkg.sqlalchemy import SQLAlchemy
 
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
         from internal.service.admin_model_pool_service import decrypt_key_value
         from internal.service.language_model_service import LanguageModelService
         from internal.service.runtime_model_pool_service import RuntimeModelPoolService
@@ -251,10 +251,10 @@ def _resolve_vlm_env() -> dict[str, str]:
             return {}
         db = injector.get(SQLAlchemy)
         record = (
-            db.session.query(ModelPoolConfig)
+            db.session.query(ResourcePoolConfig)
             .filter(
-                ModelPoolConfig.model_name == model,
-                ModelPoolConfig.status == "active",
+                ResourcePoolConfig.model_name == model,
+                ResourcePoolConfig.status == "active",
             )
             .first()
         )

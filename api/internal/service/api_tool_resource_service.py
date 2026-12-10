@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig
 from internal.service.tool_credential_encryptor import decrypt_headers, encrypt_value
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ def _decrypt_key_credentials(key: ModelKeyConfig | None) -> dict[str, str]:
     return result
 
 
-def _plain_headers_of(resource: ModelPoolConfig | None) -> dict[str, str]:
+def _plain_headers_of(resource: ResourcePoolConfig | None) -> dict[str, str]:
     config = (resource.resource_config or {}) if resource is not None else {}
     items = config.get("plain_headers") if isinstance(config, dict) else None
     result: dict[str, str] = {}
@@ -74,10 +74,10 @@ def sync_provider_resource(
     scope = "account" if account_id else "platform"
 
     resource = (
-        session.query(ModelPoolConfig)
+        session.query(ResourcePoolConfig)
         .filter(
-            ModelPoolConfig.provider == provider_key,
-            ModelPoolConfig.model_type == "api_tool",
+            ResourcePoolConfig.provider == provider_key,
+            ResourcePoolConfig.model_type == "api_tool",
         )
         .one_or_none()
     )
@@ -119,7 +119,7 @@ def sync_provider_resource(
         schema.append({"name": name, "secret": True})
 
     if resource is None:
-        resource = ModelPoolConfig(
+        resource = ResourcePoolConfig(
             id=uuid4(),
             provider=provider_key,
             model_name=str(getattr(provider, "name", "") or "api_tool"),
@@ -176,7 +176,7 @@ def resolve_credential(provider) -> tuple[list[dict[str, str]], str]:
     if resource_id:
         session = _session()
         resource = (
-            session.query(ModelPoolConfig).filter(ModelPoolConfig.id == resource_id).one_or_none()
+            session.query(ResourcePoolConfig).filter(ResourcePoolConfig.id == resource_id).one_or_none()
         )
         # 复用 KEY 池的动态路由语义：只选 active、未生效前/未过期、额度未耗尽的 key，
         # 按 used_credits 升序轮换（与 RuntimeModelPoolService.select_key 同口径）。
@@ -288,7 +288,7 @@ def delete_provider_resource(provider) -> None:
     session = _session()
     try:
         session.query(ModelKeyConfig).filter(ModelKeyConfig.model_id == resource_id).delete()
-        session.query(ModelPoolConfig).filter(ModelPoolConfig.id == resource_id).delete()
+        session.query(ResourcePoolConfig).filter(ResourcePoolConfig.id == resource_id).delete()
         session.commit()
     except Exception:
         session.rollback()
@@ -306,8 +306,8 @@ def cleanup_orphan_api_tool_resources() -> int:
     session = _session()
     try:
         resources = (
-            session.query(ModelPoolConfig)
-            .filter(ModelPoolConfig.model_type == "api_tool")
+            session.query(ResourcePoolConfig)
+            .filter(ResourcePoolConfig.model_type == "api_tool")
             .all()
         )
     except Exception:

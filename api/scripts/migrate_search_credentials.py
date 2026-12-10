@@ -29,7 +29,7 @@ except Exception:
 from app.http import asgi_app  # noqa: F401
 from internal.extension.database_extension import db
 from internal.model.builtin_tool import BuiltinToolProvider
-from internal.model.model_pool_entity import ModelKeyConfig
+from internal.model.resource_pool_entity import ModelKeyConfig
 from internal.service.admin_model_pool_service import encrypt_key_value
 from internal.service.tool_credential_encryptor import decrypt_value
 

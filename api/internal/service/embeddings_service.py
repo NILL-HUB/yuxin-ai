@@ -80,17 +80,17 @@ class EmbeddingsService:
         creds.setdefault("embedding_dimension", 0)
         creds.setdefault("model_id", None)
         try:
-            from internal.model.model_pool_entity import ModelPoolConfig
+            from internal.model.resource_pool_entity import ResourcePoolConfig
             from internal.extension.database_extension import db
             model_record = (
-                db.session.query(ModelPoolConfig)
+                db.session.query(ResourcePoolConfig)
                 .filter_by(
                     provider=creds["provider"],
                     model_name=creds["model"],
                     status="active",
                     model_type="embedding",
                 )
-                .order_by(ModelPoolConfig.priority.desc())
+                .order_by(ResourcePoolConfig.priority.desc())
                 .first()
             )
             if model_record is not None:
@@ -210,7 +210,7 @@ class EmbeddingsService:
         """查询指定 embedding 模型的向量维度。
 
         优先级：
-            1. ModelPoolConfig.embedding_dimension（DB 配置）
+            1. ResourcePoolConfig.embedding_dimension（DB 配置）
             2. _EMBEDDING_MODEL_DIMENSIONS 内置字典
             3. DEFAULT_EMBEDDING_DIMENSION (1536)
 
@@ -220,10 +220,10 @@ class EmbeddingsService:
         if model_id is None:
             return DEFAULT_EMBEDDING_DIMENSION
         try:
-            from internal.model.model_pool_entity import ModelPoolConfig
+            from internal.model.resource_pool_entity import ResourcePoolConfig
             from internal.extension.database_extension import db
 
-            model = db.session.query(ModelPoolConfig).filter_by(id=model_id).first()
+            model = db.session.query(ResourcePoolConfig).filter_by(id=model_id).first()
             if model is None:
                 return DEFAULT_EMBEDDING_DIMENSION
             if model.embedding_dimension and model.embedding_dimension > 0:
@@ -261,12 +261,12 @@ class EmbeddingsService:
 
         # 查 DB 获取模型配置
         try:
-            from internal.model.model_pool_entity import ModelPoolConfig, ModelKeyConfig
+            from internal.model.resource_pool_entity import ResourcePoolConfig, ModelKeyConfig
             from internal.model.model_provider_entity import ModelProviderConfig
             from internal.extension.database_extension import db
             from internal.service.admin_model_pool_service import decrypt_key_value, normalize_provider_base_url
 
-            model = db.session.query(ModelPoolConfig).filter_by(
+            model = db.session.query(ResourcePoolConfig).filter_by(
                 id=model_id_str, status="active", model_type="embedding"
             ).first()
             if model is None:

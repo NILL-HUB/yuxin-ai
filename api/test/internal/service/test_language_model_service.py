@@ -472,7 +472,7 @@ class TestLanguageModelService:
         assert not hasattr(llm, "repetition_penalty")
 
     def test_load_default_language_model_should_use_expected_defaults(self, monkeypatch):
-        from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+        from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig
         from internal.model.model_provider_entity import ModelProviderConfig
 
         class _OneResultQuery:
@@ -504,7 +504,7 @@ class TestLanguageModelService:
                 self._key_record = key_record
 
             def query(self, model_class):
-                if model_class is ModelPoolConfig:
+                if model_class is ResourcePoolConfig:
                     return _OneResultQuery(self._model)
                 if model_class is ModelProviderConfig:
                     return _OneResultQuery(self._provider_record)

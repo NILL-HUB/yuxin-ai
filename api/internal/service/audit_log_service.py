@@ -46,7 +46,7 @@ _RESOURCE_NAME_LOOKUPS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
         "provider",
         ("name", "provider"),
     ),
-    "model": ("internal.model.model_pool_entity", "ModelPoolConfig", "id", ("display_name", "model_name")),
+    "model": ("internal.model.resource_pool_entity", "ResourcePoolConfig", "id", ("display_name", "model_name")),
     "model_provider": ("internal.model.model_provider_entity", "ModelProviderConfig", "id", ("label", "name")),
     "orchestration_flag": (
         "internal.model.orchestration_feature_flag",

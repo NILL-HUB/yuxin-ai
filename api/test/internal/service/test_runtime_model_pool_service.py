@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
-from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig
 from internal.service.runtime_model_pool_service import RuntimeModelPoolService
 
 
@@ -11,7 +11,7 @@ def _now():
 
 
 def _make_model(db, **overrides):
-    model = ModelPoolConfig(
+    model = ResourcePoolConfig(
         id=overrides.pop("id", uuid4()),
         provider=overrides.pop("provider", "openai"),
         model_name=overrides.pop("model_name", "gpt-4o"),

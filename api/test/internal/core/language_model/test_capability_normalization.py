@@ -8,7 +8,7 @@ from internal.core.language_model.entities.model_entity import ModelFeature
 from internal.core.language_model.language_model_manager import (
     _normalize_capability_to_feature,
 )
-from internal.model.model_pool_entity import ModelPoolConfig
+from internal.model.resource_pool_entity import ResourcePoolConfig
 
 from internal.core.language_model.entities.provider_entity import ProviderEntity
 from internal.core.language_model.language_model_manager import LanguageModelManager
@@ -48,7 +48,7 @@ class TestNormalizeCapabilityToFeature:
 
 class TestBuildModelEntityFeatures:
     def _build(self, capabilities):
-        config = ModelPoolConfig(
+        config = ResourcePoolConfig(
             model_name="m",
             display_name="",
             model_type="chat",

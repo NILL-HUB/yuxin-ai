@@ -7,7 +7,7 @@ from typing import Any, Optional
 from injector import inject
 
 from internal.core.language_model.language_model_manager import LanguageModelManager
-from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig, ModelTierPolicy
+from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig, ModelTierPolicy
 from internal.model.model_provider_entity import ModelProviderConfig
 from internal.service.admin_model_pool_service import decrypt_key_value, CONTEXT_LESS_MODEL_TYPES, normalize_provider_base_url
 from pkg.sqlalchemy import SQLAlchemy
@@ -135,19 +135,19 @@ class RuntimeModelPoolService:
             logger.warning("读取 model_key_pool 配置失败，使用内置默认值", exc_info=True)
         return defaults
 
-    def get_active_models(self, tier: str | None = None, model_type: str | None = None) -> list[ModelPoolConfig]:
-        query = self._session().query(ModelPoolConfig).filter(ModelPoolConfig.status == "active")
+    def get_active_models(self, tier: str | None = None, model_type: str | None = None) -> list[ResourcePoolConfig]:
+        query = self._session().query(ResourcePoolConfig).filter(ResourcePoolConfig.status == "active")
         if tier:
-            query = query.filter(ModelPoolConfig.tier == tier)
+            query = query.filter(ResourcePoolConfig.tier == tier)
         if model_type:
-            query = query.filter(ModelPoolConfig.model_type == model_type)
+            query = query.filter(ResourcePoolConfig.model_type == model_type)
         return query.order_by(
-            ModelPoolConfig.priority.desc(),
-            ModelPoolConfig.created_at.asc(),
+            ResourcePoolConfig.priority.desc(),
+            ResourcePoolConfig.created_at.asc(),
         ).all()
 
     @staticmethod
-    def _cost_reference(model: ModelPoolConfig) -> float:
+    def _cost_reference(model: ResourcePoolConfig) -> float:
         """同档成本参考：按 3:1 输入输出均衡权重，成本值取自成本基准（元/1k）。
         返回越小越省；两个成本都未配置时返回很大值（排最后，仍可用但非优先）。"""
         in_cost = float(getattr(model, "input_cost_per_1k_tokens", 0) or 0)
@@ -227,7 +227,7 @@ class RuntimeModelPoolService:
         self,
         tier: str = "2",
         model_type: str | None = None,
-    ) -> tuple[ModelPoolConfig | None, list[ModelPoolConfig]]:
+    ) -> tuple[ResourcePoolConfig | None, list[ResourcePoolConfig]]:
         """按档位选模；请求档位缺模型时走**显式降级**（与 resolve_dispatch_tier 同源）。
 
         不在此处静默返回 None：否则上游（如 ModelGateway 的档位回填）会把
@@ -245,7 +245,7 @@ class RuntimeModelPoolService:
 
         # 读取档位策略配置
         policy = self._get_tier_policy(effective_tier)
-        chosen: ModelPoolConfig | None = None
+        chosen: ResourcePoolConfig | None = None
         if policy is not None:
             # 应用 allowed_models 白名单过滤（如果配置了非空白名单）
             allowed = policy.allowed_models or []
@@ -269,7 +269,7 @@ class RuntimeModelPoolService:
         self._log_selection(effective_tier, chosen, models)
         return chosen, [m for m in models if str(m.id) != str(chosen.id)]
 
-    def _log_selection(self, tier: str, chosen: ModelPoolConfig, candidates: list[ModelPoolConfig]) -> None:
+    def _log_selection(self, tier: str, chosen: ResourcePoolConfig, candidates: list[ResourcePoolConfig]) -> None:
         """记录「为什么选它」与「成本排序是否真的生效」，便于运营核对同档位价格差。
 
         排序链（2026-10-19 明确，也是回给运营的口径）：
@@ -304,7 +304,7 @@ class RuntimeModelPoolService:
         *,
         model_type: str = "chat",
         tier: str | None = None,
-    ) -> tuple[ModelPoolConfig | None, list[ModelPoolConfig], str]:
+    ) -> tuple[ResourcePoolConfig | None, list[ResourcePoolConfig], str]:
         """按**能力标签**从模型池挑模型（admin 配置驱动，代码不写死"谁擅长什么"）。
 
         与 `select_model_with_fallback` 的分工：后者回答「这个档位用哪个模型」（成本/优先级驱动），
@@ -328,7 +328,7 @@ class RuntimeModelPoolService:
         if not models:
             return None, [], f"模型池无可用模型（tier={tier or '*'} type={model_type}）"
 
-        scored: list[tuple[int, ModelPoolConfig]] = []
+        scored: list[tuple[int, ResourcePoolConfig]] = []
         for model in models:
             tags = _normalize_tags(getattr(model, "capabilities", None) or [])
             hits = sum(1 for req in wanted if any(_tag_matches(req, tag) for tag in tags))
@@ -361,20 +361,20 @@ class RuntimeModelPoolService:
             f"（priority={best.priority}，成本参考={self._cost_reference(best):.6g}）"
         )
 
-    def get_model(self, model_id: Any) -> ModelPoolConfig | None:
+    def get_model(self, model_id: Any) -> ResourcePoolConfig | None:
         """按 id 取模型池记录（不存在返回 None）。"""
         text = str(model_id or "").strip()
         if not text:
             return None
         try:
-            return self._session().query(ModelPoolConfig).filter(ModelPoolConfig.id == text).one_or_none()
+            return self._session().query(ResourcePoolConfig).filter(ResourcePoolConfig.id == text).one_or_none()
         except Exception:
             logger.warning("按 id 读取模型失败 id=%s", text, exc_info=True)
             return None
 
     def get_keys_for_model(self, model_id: Any) -> list[ModelKeyConfig]:
         session = self._session()
-        model = session.query(ModelPoolConfig).filter(ModelPoolConfig.id == model_id).one_or_none()
+        model = session.query(ResourcePoolConfig).filter(ResourcePoolConfig.id == model_id).one_or_none()
         if model is None:
             return []
         self._recover_cooled_down_keys(session, provider=model.provider)
@@ -475,7 +475,7 @@ class RuntimeModelPoolService:
             "Key 池冷却恢复 %d 个 Key provider=%s", len(recovered), provider
         )
 
-    def build_llm_config(self, model: ModelPoolConfig, key: ModelKeyConfig) -> dict[str, Any]:
+    def build_llm_config(self, model: ResourcePoolConfig, key: ModelKeyConfig) -> dict[str, Any]:
         api_key = decrypt_key_value(key.key_value_encrypted)
         parameters: dict[str, Any] = {}
         # 注入输出长度上限：按模型池配置的 max_output_tokens 限制单次生成长度，

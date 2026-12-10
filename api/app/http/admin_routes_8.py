@@ -154,15 +154,15 @@ def _list_available_models(model_type):
     """列出可选模型池配置（与 admin_public_ai_feature_handler.list_available_models 一致）。"""
     from internal.extension.database_extension import db
     from internal.lib.runtime_context import app_session_scope
-    from internal.model.model_pool_entity import ModelPoolConfig
+    from internal.model.resource_pool_entity import ResourcePoolConfig
 
     with app_session_scope():
-        query = db.session.query(ModelPoolConfig).filter_by(status="active")
+        query = db.session.query(ResourcePoolConfig).filter_by(status="active")
         if model_type:
-            query = query.filter(ModelPoolConfig.model_type == model_type)
+            query = query.filter(ResourcePoolConfig.model_type == model_type)
         models = query.order_by(
-            ModelPoolConfig.provider.asc(),
-            ModelPoolConfig.model_name.asc(),
+            ResourcePoolConfig.provider.asc(),
+            ResourcePoolConfig.model_name.asc(),
         ).all()
         return [
             {
@@ -189,7 +189,7 @@ def _update_public_ai_feature(feature_key, payload):
     from internal.extension.database_extension import db
     from internal.lib.runtime_context import app_session_scope
     from internal.model import PublicAIFeatureConfig
-    from internal.model.model_pool_entity import ModelPoolConfig
+    from internal.model.resource_pool_entity import ResourcePoolConfig
 
     with app_session_scope():
         record = (
@@ -209,7 +209,7 @@ def _update_public_ai_feature(feature_key, payload):
                 raise ValidateErrorException(
                     message, data={"model_config_id": [message]}
                 )
-            model = db.session.query(ModelPoolConfig).filter_by(id=model_config_id).first()
+            model = db.session.query(ResourcePoolConfig).filter_by(id=model_config_id).first()
             if model is None:
                 message = f"模型配置不存在: {model_config_id}"
                 raise ValidateErrorException(
@@ -285,10 +285,10 @@ def _resolve_target_model(model_config_id: str) -> dict:
     from internal.exception import FailException
     from internal.extension.database_extension import db
     from internal.lib.runtime_context import app_session_scope
-    from internal.model.model_pool_entity import ModelPoolConfig
+    from internal.model.resource_pool_entity import ResourcePoolConfig
 
     with app_session_scope():
-        model = db.session.query(ModelPoolConfig).filter_by(id=model_config_id).first()
+        model = db.session.query(ResourcePoolConfig).filter_by(id=model_config_id).first()
         if model is None:
             raise FailException(f"模型配置不存在: {model_config_id}")
         if model.status != "active":

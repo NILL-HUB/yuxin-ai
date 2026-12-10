@@ -235,7 +235,7 @@ class EmbeddingTableRouter:
         """解析 App 绑定的 embedding 模型维度。
 
         优先级：
-            1. app_config.embedding_model_id → ModelPoolConfig.embedding_dimension
+            1. app_config.embedding_model_id → ResourcePoolConfig.embedding_dimension
             2. 系统默认 embedding 模型（priority 最高的 active 模型）的维度
             3. DEFAULT_FALLBACK_DIMENSION (1536)
 
@@ -263,7 +263,7 @@ class EmbeddingTableRouter:
         """解析知识库绑定的 embedding 模型维度。
 
         优先级：
-            1. knowledge_base.embedding_model_id → ModelPoolConfig.embedding_dimension
+            1. knowledge_base.embedding_model_id → ResourcePoolConfig.embedding_dimension
             2. 系统默认 embedding 模型的维度
             3. DEFAULT_FALLBACK_DIMENSION (1536)
 
@@ -329,7 +329,7 @@ class EmbeddingTableRouter:
             return None
         try:
             from internal.model.app import AppConfig
-            from internal.model.model_pool_entity import ModelPoolConfig
+            from internal.model.resource_pool_entity import ResourcePoolConfig
 
             # 查找 App 的已发布配置
             row = db.session.execute(
@@ -344,7 +344,7 @@ class EmbeddingTableRouter:
             ).first()
 
             if row and row.embedding_model_id:
-                model = db.session.query(ModelPoolConfig).filter_by(
+                model = db.session.query(ResourcePoolConfig).filter_by(
                     id=row.embedding_model_id
                 ).first()
                 if model and model.embedding_dimension and model.embedding_dimension > 0:
@@ -367,8 +367,8 @@ class EmbeddingTableRouter:
 
             kb = db.session.query(KnowledgeBase).filter_by(id=kb_id).first()
             if kb and kb.embedding_model_id:
-                from internal.model.model_pool_entity import ModelPoolConfig
-                model = db.session.query(ModelPoolConfig).filter_by(
+                from internal.model.resource_pool_entity import ResourcePoolConfig
+                model = db.session.query(ResourcePoolConfig).filter_by(
                     id=kb.embedding_model_id
                 ).first()
                 if model and model.embedding_dimension and model.embedding_dimension > 0:
@@ -387,14 +387,14 @@ class EmbeddingTableRouter:
         if db is None:
             return None
         try:
-            from internal.model.model_pool_entity import ModelPoolConfig
+            from internal.model.resource_pool_entity import ResourcePoolConfig
 
             model = (
-                db.session.query(ModelPoolConfig)
+                db.session.query(ResourcePoolConfig)
                 .filter_by(status="active", model_type="embedding")
                 .order_by(
-                    ModelPoolConfig.priority.desc(),
-                    ModelPoolConfig.created_at.asc(),
+                    ResourcePoolConfig.priority.desc(),
+                    ResourcePoolConfig.created_at.asc(),
                 )
                 .first()
             )
@@ -414,18 +414,18 @@ class EmbeddingTableRouter:
                 DEFAULT_EMBEDDING_DIMENSION,
                 _EMBEDDING_MODEL_DIMENSIONS,
             )
-            from internal.model.model_pool_entity import ModelPoolConfig
+            from internal.model.resource_pool_entity import ResourcePoolConfig
 
             db = self._get_db()
             if db is None:
                 return None
 
             model = (
-                db.session.query(ModelPoolConfig)
+                db.session.query(ResourcePoolConfig)
                 .filter_by(status="active", model_type="embedding")
                 .order_by(
-                    ModelPoolConfig.priority.desc(),
-                    ModelPoolConfig.created_at.asc(),
+                    ResourcePoolConfig.priority.desc(),
+                    ResourcePoolConfig.created_at.asc(),
                 )
                 .first()
             )

@@ -189,7 +189,7 @@ class GetApiToolProvidersWithPageResp(Schema):
                 from uuid import UUID
 
                 from internal.extension.database_extension import db
-                from internal.model.model_pool_entity import ResourcePoolConfig
+                from internal.model.resource_pool_entity import ResourcePoolConfig
 
                 resource = db.session.get(ResourcePoolConfig, UUID(resource_id))
                 if resource is not None:

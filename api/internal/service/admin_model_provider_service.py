@@ -9,7 +9,7 @@ from injector import inject
 from internal.exception import ConflictException, NotFoundException, ValidateErrorException
 from internal.extension.database_extension import db
 from internal.lib.helper import escape_like_pattern
-from internal.model.model_pool_entity import ModelPoolConfig
+from internal.model.resource_pool_entity import ResourcePoolConfig
 from internal.model.model_provider_entity import ModelProviderConfig
 from pkg.sqlalchemy import SQLAlchemy
 
@@ -190,10 +190,10 @@ class AdminModelProviderService:
         provider = self._get_provider_or_raise(provider_id)
         # 前置校验：无关联 active 模型
         active_models_count = (
-            self.session.query(ModelPoolConfig)
+            self.session.query(ResourcePoolConfig)
             .filter(
-                ModelPoolConfig.provider == provider.name,
-                ModelPoolConfig.status == "active",
+                ResourcePoolConfig.provider == provider.name,
+                ResourcePoolConfig.status == "active",
             )
             .count()
         )
@@ -212,10 +212,10 @@ class AdminModelProviderService:
         if status == "disabled":
             # 级联禁用所有 active 模型
             affected_models = (
-                self.session.query(ModelPoolConfig)
+                self.session.query(ResourcePoolConfig)
                 .filter(
-                    ModelPoolConfig.provider == provider.name,
-                    ModelPoolConfig.status == "active",
+                    ResourcePoolConfig.provider == provider.name,
+                    ResourcePoolConfig.status == "active",
                 )
                 .all()
             )
@@ -243,8 +243,8 @@ class AdminModelProviderService:
     def _serialize_provider(self, provider: ModelProviderConfig) -> dict:
         # 查询关联模型数量
         model_count = (
-            self.session.query(ModelPoolConfig)
-            .filter(ModelPoolConfig.provider == provider.name)
+            self.session.query(ResourcePoolConfig)
+            .filter(ResourcePoolConfig.provider == provider.name)
             .count()
         )
         return {

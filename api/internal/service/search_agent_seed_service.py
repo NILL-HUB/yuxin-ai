@@ -106,15 +106,15 @@ def _resolve_model_config() -> dict:
     `model_config` 有 provider + model，提前判掉比抛异常干净）。
     """
     try:
-        from internal.model.model_pool_entity import ModelPoolConfig
+        from internal.model.resource_pool_entity import ResourcePoolConfig
 
         row = (
-            db.session.query(ModelPoolConfig)
+            db.session.query(ResourcePoolConfig)
             .filter(
-                ModelPoolConfig.status == "active",
-                ModelPoolConfig.model_type.in_(("chat", "multimodal")),
+                ResourcePoolConfig.status == "active",
+                ResourcePoolConfig.model_type.in_(("chat", "multimodal")),
             )
-            .order_by(ModelPoolConfig.tier.asc(), ModelPoolConfig.created_at.asc())
+            .order_by(ResourcePoolConfig.tier.asc(), ResourcePoolConfig.created_at.asc())
             .first()
         )
         if row is None:

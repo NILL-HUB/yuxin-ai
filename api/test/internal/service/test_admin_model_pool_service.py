@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import text
 
 from internal.exception import FailException
-from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
+from internal.model.resource_pool_entity import ModelKeyConfig, ResourcePoolConfig
 from internal.model.model_provider_entity import ModelProviderConfig
 from internal.service.admin_model_pool_service import AdminModelPoolService, decrypt_key_value
 
@@ -192,8 +192,8 @@ class TestAdminModelPoolPeakValleyPricing:
                 ]),
             })
         assert "时段重叠" in str(exc.value)
-        count = model_pool_db.session.query(ModelPoolConfig).filter(
-            ModelPoolConfig.model_name == "pv-overlap"
+        count = model_pool_db.session.query(ResourcePoolConfig).filter(
+            ResourcePoolConfig.model_name == "pv-overlap"
         ).count()
         assert count == 0
 
@@ -211,8 +211,8 @@ class TestAdminModelPoolPeakValleyPricing:
                 ]),
             })
         assert "start 时间格式非法" in str(exc.value)
-        count = model_pool_db.session.query(ModelPoolConfig).filter(
-            ModelPoolConfig.model_name == "pv-badtime"
+        count = model_pool_db.session.query(ResourcePoolConfig).filter(
+            ResourcePoolConfig.model_name == "pv-badtime"
         ).count()
         assert count == 0
 
@@ -256,8 +256,8 @@ class TestAdminModelPoolPeakValleyPricing:
             })
         assert "恒空" in str(exc.value)
         model_pool_db.session.rollback()
-        raw = model_pool_db.session.query(ModelPoolConfig).filter(
-            ModelPoolConfig.id == model_id
+        raw = model_pool_db.session.query(ResourcePoolConfig).filter(
+            ResourcePoolConfig.id == model_id
         ).one()
         assert raw.peak_windows == [
             {"days": "1-5", "start": "09:00", "end": "18:00"}
@@ -305,8 +305,8 @@ class TestAdminModelPoolPerCallPricing:
         assert created["pricing_mode"] == "per_call"
         assert created["price_per_call"] == "0.200000"
         assert created["cost_per_call"] == "0.100000"
-        raw = model_pool_db.session.query(ModelPoolConfig).filter(
-            ModelPoolConfig.id == UUID(created["id"])
+        raw = model_pool_db.session.query(ResourcePoolConfig).filter(
+            ResourcePoolConfig.id == UUID(created["id"])
         ).one()
         assert raw.pricing_mode == "per_call"
 
@@ -366,8 +366,8 @@ class TestAdminModelPoolPerCallPricing:
             })
         assert "至少需要配置一个售价" in str(exc.value)
 
-        assert model_pool_db.session.query(ModelPoolConfig).filter(
-            ModelPoolConfig.model_name.in_(["call-loss", "call-empty"])
+        assert model_pool_db.session.query(ResourcePoolConfig).filter(
+            ResourcePoolConfig.model_name.in_(["call-loss", "call-empty"])
         ).count() == 0
 
 
@@ -383,7 +383,7 @@ class TestWriteContractValidation:
             service.create_model({})
 
         assert set(exc.value.data) == {"provider", "model_name"}
-        assert model_pool_db.session.query(ModelPoolConfig).count() == 0
+        assert model_pool_db.session.query(ResourcePoolConfig).count() == 0
 
     def test_create_model_blank_string_is_rejected(self, model_pool_db):
         from internal.exception import ValidateErrorException

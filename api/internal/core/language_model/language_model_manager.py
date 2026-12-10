@@ -15,7 +15,7 @@ from pydantic import BaseModel, PrivateAttr
 
 from internal.exception import NotFoundException
 from internal.model.model_provider_entity import ModelProviderConfig
-from internal.model.model_pool_entity import ModelPoolConfig
+from internal.model.resource_pool_entity import ResourcePoolConfig
 from .entities.model_entity import ModelEntity, ModelFeature
 from .entities.provider_entity import ProviderEntity
 
@@ -270,7 +270,7 @@ class LanguageModelManager(BaseModel):
                 raise NotFoundException(f"数据库未初始化，无法加载模型: {model_name}")
 
             model_config = (
-                self._db.session.query(ModelPoolConfig)
+                self._db.session.query(ResourcePoolConfig)
                 .filter_by(provider=provider_name, model_name=model_name, status="active")
                 .first()
             )
@@ -330,7 +330,7 @@ class LanguageModelManager(BaseModel):
 
     def _build_model_entity(
         self,
-        model_config: ModelPoolConfig,
+        model_config: ResourcePoolConfig,
         provider_entity: ProviderEntity,
     ) -> ModelEntity:
         """从 DB 记录构建 ModelEntity（替代从 yaml 构建）"""
