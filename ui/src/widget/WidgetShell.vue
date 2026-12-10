@@ -1077,6 +1077,7 @@ onMounted(() => {
     if (!loggedIn.value) {
       toggleExpanded(true)
       activeTab.value = 'chat'
+      Message.info(t('desktopDevice.wakeLoginRequired'))
       return
     }
     toggleExpanded(true)

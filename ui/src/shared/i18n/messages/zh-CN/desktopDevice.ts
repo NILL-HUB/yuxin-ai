@@ -81,6 +81,7 @@ export default  {
     voiceprintDeleted: '声纹已删除',
     voiceprintDeleteFailed: '删除声纹失败',
     voiceprintMicFailed: '无法打开麦克风，请检查系统权限',
+    wakeLoginRequired: '已触发唤醒，请先登录后再使用语音对话',
     diagnosticsTitle: '诊断信息',
     diagnosticsShow: '展开',
     diagnosticsHide: '收起',

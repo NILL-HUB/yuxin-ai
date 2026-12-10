@@ -150,6 +150,9 @@ let wakeBridgePort = Number(process.env.DESKTOP_BRIDGE_PORT || 9876)
 let wakeHttpPort = 0
 let wakeHttpToken = ''
 let wakeHttpIdleTimer = null
+// 唤醒监听自愈：异常退出后自动重启（带退避与次数上限，避免坏配置无限重启）
+let wakeRestartTimer = null
+let wakeRestartAttempts = []
 let widgetExpanded = false
 // 收起态状态栏悬停展开的额外高度（0=胶囊基准高度）；不写入尺寸记忆。
 let widgetStatusPeek = 0
@@ -1030,6 +1033,25 @@ function startWorker(name, env) {
   child.on('exit', (code) => {
     console.log(`[desktop] ${name} worker exited: ${code}`)
     workers.delete(name)
+    // 唤醒监听自愈（体验优先）：用户开着唤醒词时，worker 异常退出意味着
+    // 「开关亮着但喊了没反应」——这是最差的体感。自动重启，5 分钟内最多 3 次，
+    // 超限说明配置/依赖有问题，交给设置页的「未就绪」原因，不再空转。
+    if (name === 'wake' && !isQuitting && appModeState.wakeEnabled) {
+      const now = Date.now()
+      wakeRestartAttempts = wakeRestartAttempts.filter((t) => now - t < 5 * 60 * 1000)
+      if (wakeRestartAttempts.length < 3) {
+        wakeRestartAttempts.push(now)
+        if (wakeRestartTimer) clearTimeout(wakeRestartTimer)
+        wakeRestartTimer = setTimeout(() => {
+          wakeRestartTimer = null
+          if (!isQuitting && appModeState.wakeEnabled) {
+            console.warn('[desktop] 唤醒监听异常退出，自动重启')
+            startWakeWordWorker(true)
+          }
+        }, 3000)
+        return
+      }
+    }
     if (!isQuitting) {
       // 异常退出最常见的原因是**端口被残留进程占用**（上一次运行留下的孤儿
       // worker 会继续占着 8765-8768）：此时桥仍会把请求转发到那个旧 worker，

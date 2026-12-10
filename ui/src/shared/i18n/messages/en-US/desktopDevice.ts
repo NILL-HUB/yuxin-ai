@@ -82,6 +82,7 @@ export default  {
     voiceprintDeleted: 'Voiceprint deleted',
     voiceprintDeleteFailed: 'Failed to delete voiceprint',
     voiceprintMicFailed: 'Cannot open the microphone — check system permissions',
+    wakeLoginRequired: 'Wake word detected — please sign in to use voice chat',
     diagnosticsTitle: 'Diagnostics',
     diagnosticsShow: 'Show',
     diagnosticsHide: 'Hide',

@@ -2533,6 +2533,7 @@ onMounted(async () => {
   offWake = desktopBridge?.onWake?.(() => {
     if (!isAuthenticated.value) {
       queryTextareaRef.value?.focus()
+      Message.info(t('desktopDevice.wakeLoginRequired'))
       return
     }
     voiceMode.value = true
