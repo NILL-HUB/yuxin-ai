@@ -66,7 +66,11 @@ describe('saveArtifact', () => {
 
   it('fetches a blob on web so the download keeps the readable filename', async () => {
     const blob = new Blob(['x'], { type: 'application/pdf' })
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, blob: async () => blob })
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: () => '1024' },
+      blob: async () => blob,
+    })
     vi.stubGlobal('fetch', fetchMock)
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 

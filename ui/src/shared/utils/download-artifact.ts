@@ -90,10 +90,17 @@ export const saveArtifact = async (
     }
   }
 
-  // Web：先取 blob 才能保证文件名（跨域直链的 download 属性无效）
+  // Web：先取 blob 才能保证文件名（跨域直链的 download 属性无效）。
+  // 超大文件（>256MB）不进内存：直接走浏览器原生流式下载（文件名可能受服务端限制）。
+  const BLOB_MAX_BYTES = 256 * 1024 * 1024
   try {
     const response = await fetch(href, { mode: 'cors' })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const contentLength = Number(response.headers.get('content-length') || 0)
+    if (contentLength > BLOB_MAX_BYTES) {
+      triggerBrowserDownload(href, filename)
+      return { ok: true }
+    }
     const blob = await response.blob()
     const objectUrl = URL.createObjectURL(blob)
     triggerBrowserDownload(objectUrl, filename)
