@@ -586,6 +586,13 @@ def _admin_route_permission(method: str, path: str) -> str | None:
         if method == "DELETE":
             return "role:delete"
         return None
+    # 会员工作机与常驻工作区（P1/P2）。全局门禁是 fail-closed：漏登记这条
+    # 映射会让新路由永远 403「无权限访问该管理接口」（2026-12-10 实测踩到）。
+    if _admin_match(segments, ("admin", "agent-hosts")) or _admin_match(
+        segments, ("admin", "agent-workspaces")
+    ):
+        return "agent_host:read" if method == "GET" else "agent_host:manage"
+
     # 管理员 Agent 工作台（BFF）：入口只要求工作台只读权限；
     # 决议动作在服务层再按待办类型校验底层权限（agent_pool:manage / app:update /
     # tool_governance:manage / workflow:update），不在这里用单一权限放大。
@@ -925,7 +932,9 @@ _USER_API_BLOCKED_PREFIXES = (
     "/ai/mcp-schema-chat",
     "/api/async/chat/completion",
     "/async/chat/completion",
-    "/upload-files/file",
+    # 注：`/upload-files/file` 曾在此清单（管理员专用）。2026-12-04 起它是对话附件的
+    # **文档上传入口**（用户传 PDF/PPT 等），必须对普通用户开放。安全边界改由
+    # 「白名单扩展名 + 单文件体积上限 + upload_file 归属校验」保证，不再依赖路径黑名单。
 )
 
 # 资源管理接口的用户域版本已无 UI 消费；写操作与只读 GET 一律拒绝普通用户 JWT。

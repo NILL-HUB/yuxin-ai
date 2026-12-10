@@ -1,4 +1,5 @@
 import { get, post, patch, del } from '@/shared/utils/request'
+import type { BaseResponse } from '@/shared/models/base'
 
 /** 一台专用工作机（承载会员常驻工作区的云服务器） */
 export interface AgentHostItem {
@@ -45,8 +46,12 @@ export interface AgentWorkspaceItem {
   created_at: string | null
 }
 
+// 注意：`request` resolve 的是**整个** {code, message, data}（不是 data），
+// 调用方必须取 `.data`。2026-12-10 实测：这里按 data 声明类型会让页面永远空态。
 export const listAgentHosts = () =>
-  get<{ items: AgentHostItem[]; stats: AgentHostStats }>('/admin/agent-hosts')
+  get<BaseResponse<{ items: AgentHostItem[]; stats: AgentHostStats }>>(
+    '/admin/agent-hosts',
+  )
 
 export const createAgentHost = (body: {
   name?: string
@@ -55,7 +60,7 @@ export const createAgentHost = (body: {
   auth_token: string
   max_containers?: number
   enabled?: boolean
-}) => post<{ id: string }>('/admin/agent-hosts', { body })
+}) => post<BaseResponse<{ id: string }>>('/admin/agent-hosts', { body })
 
 export const updateAgentHost = (
   id: string,
@@ -67,15 +72,16 @@ export const updateAgentHost = (
     status: 'healthy' | 'draining' | 'offline'
     auth_token: string
   }>,
-) => patch<{ id: string }>(`/admin/agent-hosts/${id}`, { body })
+) => patch<BaseResponse<{ id: string }>>(`/admin/agent-hosts/${id}`, { body })
 
-export const deleteAgentHost = (id: string) => del<{ deleted: boolean }>(`/admin/agent-hosts/${id}`)
+export const deleteAgentHost = (id: string) =>
+  del<BaseResponse<{ deleted: boolean }>>(`/admin/agent-hosts/${id}`)
 
 export const probeAgentHost = (id: string) =>
-  post<Record<string, unknown>>(`/admin/agent-hosts/${id}/probe`)
+  post<BaseResponse<Record<string, unknown>>>(`/admin/agent-hosts/${id}/probe`)
 
 export const probeAllAgentHosts = () =>
-  post<Record<string, unknown>>('/admin/agent-hosts/probe-all')
+  post<BaseResponse<Record<string, unknown>>>('/admin/agent-hosts/probe-all')
 
 export const listAgentWorkspaces = (params: {
   current_page?: number
@@ -83,15 +89,22 @@ export const listAgentWorkspaces = (params: {
   status?: string
   keyword?: string
 }) =>
-  get<{
-    list: AgentWorkspaceItem[]
-    pagination: { current_page: number; page_size: number; total: number; total_pages: number }
-  }>('/admin/agent-workspaces', { params })
+  get<
+    BaseResponse<{
+      list: AgentWorkspaceItem[]
+      pagination: {
+        current_page: number
+        page_size: number
+        total: number
+        total_pages: number
+      }
+    }>
+  >('/admin/agent-workspaces', { params })
 
 export const stopAgentWorkspace = (id: string) =>
-  post<{ id: string; status: string }>(`/admin/agent-workspaces/${id}/stop`)
+  post<BaseResponse<{ id: string; status: string }>>(`/admin/agent-workspaces/${id}/stop`)
 
 export const destroyAgentWorkspace = (id: string, purgeVolume = false) =>
-  post<{ id: string; status: string }>(`/admin/agent-workspaces/${id}/destroy`, {
+  post<BaseResponse<{ id: string; status: string }>>(`/admin/agent-workspaces/${id}/destroy`, {
     body: { purge_volume: purgeVolume },
   })

@@ -573,6 +573,31 @@ class TestWiring:
         ):
             assert task in source, f"beat 缺少派发点：{task}"
 
+    def test_admin_routes_have_global_permission_mapping(self):
+        """全局 RBAC 门禁 fail-closed：新 admin 路由漏登记映射会永远 403。
+
+        2026-12-10 实测踩到：路由已注册、权限点已落库，但
+        `support._admin_route_permission` 没有 `/admin/agent-hosts` 分支 → 403
+        「无权限访问该管理接口」。
+        """
+        from app.http import support
+
+        cases = [
+            ("GET", "/admin/agent-hosts", "agent_host:read"),
+            ("POST", "/admin/agent-hosts", "agent_host:manage"),
+            ("PATCH", "/admin/agent-hosts/abc", "agent_host:manage"),
+            ("DELETE", "/admin/agent-hosts/abc", "agent_host:manage"),
+            ("POST", "/admin/agent-hosts/abc/probe", "agent_host:manage"),
+            ("POST", "/admin/agent-hosts/probe-all", "agent_host:manage"),
+            ("GET", "/admin/agent-workspaces", "agent_host:read"),
+            ("POST", "/admin/agent-workspaces/abc/stop", "agent_host:manage"),
+            ("POST", "/admin/agent-workspaces/abc/destroy", "agent_host:manage"),
+        ]
+        for method, path, expected in cases:
+            assert support._admin_route_permission(method, path) == expected, (
+                f"{method} {path} 的全局权限映射缺失/错误——全局门禁会 fail-closed 成 403"
+            )
+
     def test_admin_routes_registered(self):
         from pathlib import Path
 

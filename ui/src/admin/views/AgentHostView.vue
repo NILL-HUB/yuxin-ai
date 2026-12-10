@@ -77,9 +77,9 @@ const statusLabel = (status: AgentHostItem['status']) =>
 async function loadHosts() {
   hostsLoading.value = true
   try {
-    const data = await listAgentHosts()
-    hosts.value = data.items || []
-    stats.value = data.stats || null
+    const resp = await listAgentHosts()
+    hosts.value = resp.data?.items || []
+    stats.value = resp.data?.stats || null
   } catch (error) {
     Message.error(getErrorMessage(error))
   } finally {
@@ -115,7 +115,7 @@ async function submitCreate() {
 
 async function probeOne(host: AgentHostItem) {
   try {
-    const result = await probeAgentHost(host.id)
+    const result = (await probeAgentHost(host.id)).data || {}
     if (result.ok === false) {
       Message.warning(t('admin.agentHosts.probe.failed', { reason: result.error }))
     } else if (result.runtime_degraded) {
@@ -134,7 +134,7 @@ async function probeOne(host: AgentHostItem) {
 async function probeAll() {
   probing.value = true
   try {
-    const result = await probeAllAgentHosts()
+    const result = (await probeAllAgentHosts()).data || {}
     Message.success(
       t('admin.agentHosts.probe.allDone', {
         healthy: result.healthy ?? 0,
@@ -222,14 +222,14 @@ const workspaceStatusVariant = (status: AgentWorkspaceItem['status']) => {
 async function loadWorkspaces() {
   workspacesLoading.value = true
   try {
-    const data = await listAgentWorkspaces({
+    const resp = await listAgentWorkspaces({
       current_page: page.value,
       page_size: pageSize.value,
       status: workspaceStatus.value,
       keyword: keyword.value.trim(),
     })
-    workspaces.value = data.list || []
-    total.value = data.pagination?.total ?? 0
+    workspaces.value = resp.data?.list || []
+    total.value = resp.data?.pagination?.total ?? 0
   } catch (error) {
     Message.error(getErrorMessage(error))
   } finally {
