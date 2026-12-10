@@ -80,6 +80,7 @@ export default {
       failed: 'Failed',
       done: 'Done',
       cancelled: 'Cancelled',
+      unknown: 'Unknown state ({value})',
     },
     kinds: {
       chat_run: 'Chat task',

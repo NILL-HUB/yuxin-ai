@@ -87,7 +87,7 @@
         <div v-if="item.events.length" class="flex flex-col gap-1">
           <p class="font-medium text-text">{{ t('approvals.workItems.timeline') }}</p>
           <p v-for="(event, index) in item.events.slice(0, 8)" :key="index" class="text-subtle">
-            {{ formatTime(event.created_at) }} · {{ event.from_state || '-' }} → {{ event.to_state || '-' }} · {{ event.reason }}
+            {{ formatTime(event.created_at) }} · {{ stateLabel(event.from_state) }} → {{ stateLabel(event.to_state) }} · {{ event.reason }}
           </p>
         </div>
         <p v-else class="text-subtle">{{ t('approvals.workItems.noEvents') }}</p>
@@ -115,7 +115,7 @@ import {
   type WorkItemState,
 } from '@/shared/services/work-items'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 
 const loading = ref(false)
 const items = ref<WorkItem[]>([])
@@ -133,6 +133,13 @@ const stateVariant = (state: WorkItemState) => {
   if (state === 'review' || state === 'waiting_person') return 'warning'
   if (state === 'running') return 'brand'
   return 'neutral'
+}
+
+const stateLabel = (state?: string) => {
+  if (!state) return '—'
+  const key = `approvals.workItems.states.${state}`
+  // 未知状态回退为可读文案（带原值便于排障），禁止把内部枚举直接展示给用户
+  return te(key) ? t(key) : t('approvals.workItems.states.unknown', { value: state })
 }
 
 const formatTime = (value: string) => {

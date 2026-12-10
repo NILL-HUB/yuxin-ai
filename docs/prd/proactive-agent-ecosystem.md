@@ -845,6 +845,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 表达 | 未读角标 | ✅ 已实现（2026-10-22） | `GET /proactive-feed/unread-count` + 侧栏 `LayoutSidebar` 角标（共享 `useProactiveUnread`） |
 | 表达 | 注意力排序 / 待人计数 | ✅ 已实现（2026-11-03） | `proactive_feed.requires_action` / `attention_rank` + `GET /proactive-feed/attention-count`；列表按注意力等级排序；confirm/execute/requires_action 置顶 |
 | 表达 | 审批页「工作项」页签 | ✅ 已实现（2026-11-03） | `WorkItemsPanel.vue`：列出待人工作项、恢复 chat_run/schedule_run、取消 chat_run、查看状态时间线 |
+| 表达 | 工作项状态文案语义化 | ✅ 已实现（2026-12-10） | 底层状态不再裸枚举：`work_item_labels.py` 统一把 chat_run / schedule_run / task_session / tool_confirmation 状态翻译成中文（未知值带原值兜底）；对账原因改为「系统核对：底层X状态为「已失败」，工作项已同步更新」；时间线 `from_state → to_state` 走 `approvals.workItems.states.*` i18n。守卫：`test_work_item_labels.py` |
 | 表达 | WebSocket 跨进程广播 | ✅ 修复（2026-10-22） | `socketio_extension.init_socketio_asgi` 显式注入 `AsyncRedisManager`；此前 `message_queue` 被 `AsyncServer` 静默忽略，跨进程事件全断 |
 | 表达 | 短信（审批） | ✅ 已实现 | `api/internal/service/sms_notify_service.py` |
 | 表达 | 桌面 toast | ✅ 已实现 | `providers/host_os/os_notify.py`（要求设备在线） |

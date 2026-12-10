@@ -23,6 +23,7 @@ from sqlalchemy import desc
 from internal.extension.redis_extension import redis_client
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
+from .work_item_labels import describe_task_session_transition
 from .work_item_service import (
     KIND_TASK_SESSION,
     STATE_CANCELLED,
@@ -422,7 +423,7 @@ class TaskSessionService(BaseService):
             WorkItemService(db=self.db, redis_client=redis_client).transition(
                 session.work_item_id,
                 target,
-                f"子任务状态：{status}",
+                describe_task_session_transition(status),
                 summary=summary or None,
                 actor_type="system",
             )

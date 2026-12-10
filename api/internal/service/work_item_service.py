@@ -24,6 +24,7 @@ from internal.exception import FailException, NotFoundException
 from internal.model import WorkItem, WorkItemEvent, WorkMandate
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
+from .work_item_labels import describe_reconcile
 
 logger = logging.getLogger(__name__)
 
@@ -465,24 +466,24 @@ class WorkItemService(BaseService):
                 run_id = str((row.assignment or {}).get("run_id") or row.ref_id)
                 status = (chat_runs.get(run_id) or {}).get("status")
                 target = {"completed": STATE_DONE, "failed": STATE_FAILED, "cancelled": STATE_CANCELLED}.get(status)
-                reason = f"对账：chat run 状态 {status}"
+                reason = describe_reconcile(KIND_CHAT_RUN, status)
             elif row.kind == KIND_SCHEDULE_RUN:
                 run = self.db.session.query(ScheduleTaskRun).get(_as_uuid(row.ref_id))
                 if run is not None:
                     target = {"success": STATE_DONE, "failed": STATE_FAILED}.get(str(run.status or ""))
-                    reason = f"对账：定时运行状态 {run.status}"
+                    reason = describe_reconcile(KIND_SCHEDULE_RUN, run.status)
             elif row.kind == KIND_TASK_SESSION:
                 session = self.db.session.query(TaskSession).get(_as_uuid(row.ref_id))
                 if session is not None:
                     target = {"completed": STATE_DONE, "failed": STATE_FAILED}.get(str(session.status or ""))
-                    reason = f"对账：任务会话状态 {session.status}"
+                    reason = describe_reconcile(KIND_TASK_SESSION, session.status)
             elif row.kind == KIND_TOOL_CONFIRMATION:
                 confirmation = self.db.session.query(ToolConfirmation).get(_as_uuid(row.ref_id))
                 if confirmation is not None:
                     target = {"confirmed": STATE_DONE, "cancelled": STATE_CANCELLED}.get(
                         str(confirmation.status or "")
                     )
-                    reason = f"对账：审批状态 {confirmation.status}"
+                    reason = describe_reconcile(KIND_TOOL_CONFIRMATION, confirmation.status)
             if target and target != row.state:
                 try:
                     self.transition(row.id, target, reason, actor_type="system")

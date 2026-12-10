@@ -229,6 +229,7 @@ def _finish_work_item(work_item_id: str, status: str, error: str = "") -> None:
     try:
         from internal.extension.database_extension import db
         from internal.extension.redis_extension import redis_client
+        from internal.service.work_item_labels import describe_chat_run_transition
         from internal.service.work_item_service import (
             STATE_CANCELLED,
             STATE_DONE,
@@ -244,7 +245,7 @@ def _finish_work_item(work_item_id: str, status: str, error: str = "") -> None:
         WorkItemService(db=db, redis_client=redis_client).transition(
             work_item_id,
             target,
-            error or f"对话 run 状态：{status}",
+            error or describe_chat_run_transition(status),
             summary=(error or "")[:4000] or None,
             actor_type="system",
         )

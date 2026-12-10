@@ -80,6 +80,7 @@ export default {
       failed: '失败',
       done: '完成',
       cancelled: '已取消',
+      unknown: '未知状态（{value}）',
     },
     kinds: {
       chat_run: '对话任务',
