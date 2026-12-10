@@ -406,6 +406,7 @@ export default  {
       downloadAttachment: '下载附件',
       downloadingAttachment: '正在保存…',
       downloadStarted: '已开始下载',
+      downloadSaved: '已保存到你选择的位置',
       downloadSavedTo: '已保存到 {path}',
       downloadAttachmentFailed: '保存失败：{reason}',
       previewAttachment: '预览',

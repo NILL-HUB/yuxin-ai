@@ -17,10 +17,56 @@ export type SaveArtifactResult = {
   path?: string
   cancelled?: boolean
   error?: string
+  /** 实际保存方式：桌面桥 / 浏览器另存为 / 普通下载 */
+  method?: 'desktop' | 'picker' | 'browser'
 }
 
 type DesktopSaveBridge = {
   saveFile?: (payload: { url: string; name: string }) => Promise<SaveArtifactResult>
+}
+
+type FileSystemWritableLike = {
+  write: (data: unknown) => Promise<void>
+  close: () => Promise<void>
+  abort?: () => Promise<void>
+}
+
+type FileSystemFileHandleLike = {
+  name?: string
+  createWritable: () => Promise<FileSystemWritableLike>
+}
+
+type WindowWithSaveFilePicker = {
+  showSaveFilePicker?: (options: {
+    suggestedName?: string
+    types?: Array<{ description?: string; accept: Record<string, string[]> }>
+  }) => Promise<FileSystemFileHandleLike>
+}
+
+/** 从文件名推导 picker 的 accept 类型（拿不准时返回空，不限制）。 */
+const buildPickerTypes = (filename: string) => {
+  const ext = (filename.match(/\.([a-z0-9]{1,8})$/i) || [])[1]
+  if (!ext) return undefined
+  const mimeByExt: Record<string, string> = {
+    mp4: 'video/mp4',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+    pdf: 'application/pdf',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    zip: 'application/zip',
+    txt: 'text/plain',
+    md: 'text/markdown',
+  }
+  const mime = mimeByExt[ext.toLowerCase()]
+  return mime ? [{ description: ext.toUpperCase(), accept: { [mime]: [`.${ext}`] } }] : undefined
 }
 
 /**
@@ -81,7 +127,8 @@ export const saveArtifact = async (
   const bridge = (window as unknown as { yujianwoDesktop?: DesktopSaveBridge }).yujianwoDesktop
   if (bridge?.saveFile) {
     try {
-      return await bridge.saveFile({ url: href, name: filename })
+      const result = await bridge.saveFile({ url: href, name: filename })
+      return { ...result, method: 'desktop' }
     } catch (error) {
       return {
         ok: false,
@@ -90,7 +137,47 @@ export const saveArtifact = async (
     }
   }
 
-  // Web：先取 blob 才能保证文件名（跨域直链的 download 属性无效）。
+  // Web 优先：Chromium 的 File System Access API —— 用户选保存位置，流式写入
+  // （不占内存、也不进浏览器默认下载目录）。必须在用户手势内**先弹选择器**。
+  const picker = (window as unknown as WindowWithSaveFilePicker).showSaveFilePicker
+  if (typeof picker === 'function') {
+    let handle: FileSystemFileHandleLike | null = null
+    try {
+      handle = await picker({ suggestedName: filename, types: buildPickerTypes(filename) })
+    } catch (error) {
+      // DOMException 不一定是 Error 子类：按 name 判定用户取消
+      if ((error as { name?: string } | null)?.name === 'AbortError') {
+        return { ok: true, cancelled: true, method: 'picker' }
+      }
+      // 权限被拒/非安全上下文：回退到普通下载
+    }
+    if (handle) {
+      try {
+        const response = await fetch(href, { mode: 'cors' })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const writable = await handle.createWritable()
+        if (response.body) {
+          const reader = response.body.getReader()
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            await writable.write(value)
+          }
+        } else {
+          await writable.write(await response.blob())
+        }
+        await writable.close()
+        return { ok: true, method: 'picker' }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'save_failed',
+        }
+      }
+    }
+  }
+
+  // 其它浏览器：先取 blob 才能保证文件名（跨域直链的 download 属性无效）。
   // 超大文件（>256MB）不进内存：直接走浏览器原生流式下载（文件名可能受服务端限制）。
   const BLOB_MAX_BYTES = 256 * 1024 * 1024
   try {
@@ -99,16 +186,16 @@ export const saveArtifact = async (
     const contentLength = Number(response.headers.get('content-length') || 0)
     if (contentLength > BLOB_MAX_BYTES) {
       triggerBrowserDownload(href, filename)
-      return { ok: true }
+      return { ok: true, method: 'browser' }
     }
     const blob = await response.blob()
     const objectUrl = URL.createObjectURL(blob)
     triggerBrowserDownload(objectUrl, filename)
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
-    return { ok: true }
+    return { ok: true, method: 'browser' }
   } catch {
     // 兜底：直链新窗口下载（文件名可能仍受服务端限制，但至少能下到）
     triggerBrowserDownload(href, filename)
-    return { ok: true }
+    return { ok: true, method: 'browser' }
   }
 }

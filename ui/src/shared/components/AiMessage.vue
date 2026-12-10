@@ -80,6 +80,8 @@ const downloadArtifactPart = async (part: { key?: string; name?: string; url?: s
     if (result.cancelled) return
     if (result.path) {
       Message.success(t('chat.deepTimeline.downloadSavedTo', { path: result.path }))
+    } else if (result.method === 'picker') {
+      Message.success(t('chat.deepTimeline.downloadSaved'))
     } else {
       Message.success(t('chat.deepTimeline.downloadStarted'))
     }

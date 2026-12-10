@@ -36,6 +36,7 @@ describe('saveArtifact', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     Object.defineProperty(window, 'yujianwoDesktop', { configurable: true, value: undefined })
+    delete (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL })
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL })
   })
@@ -61,7 +62,7 @@ describe('saveArtifact', () => {
     Object.defineProperty(window, 'yujianwoDesktop', { configurable: true, value: { saveFile } })
 
     const result = await saveArtifact('https://cdn/x/a.pdf', 'a.pdf')
-    expect(result).toEqual({ ok: true, cancelled: true })
+    expect(result).toMatchObject({ ok: true, cancelled: true })
   })
 
   it('fetches a blob on web so the download keeps the readable filename', async () => {
@@ -79,7 +80,7 @@ describe('saveArtifact', () => {
     expect(fetchMock).toHaveBeenCalled()
     expect(createObjectURL).toHaveBeenCalledWith(blob)
     expect(clickSpy).toHaveBeenCalled()
-    expect(result).toEqual({ ok: true })
+    expect(result).toMatchObject({ ok: true, method: 'browser' })
   })
 
   it('falls back to a direct link when fetch fails', async () => {
@@ -88,6 +89,52 @@ describe('saveArtifact', () => {
 
     const result = await saveArtifact('https://cdn/x/abc.pdf', '报告.pdf')
     expect(clickSpy).toHaveBeenCalled()
-    expect(result).toEqual({ ok: true })
+    expect(result).toMatchObject({ ok: true, method: 'browser' })
   })
 })
+
+  it('uses showSaveFilePicker on Chromium web to let the user choose the location', async () => {
+    const writes: unknown[] = []
+    const handle = {
+      createWritable: vi.fn().mockResolvedValue({
+        write: vi.fn(async (chunk: unknown) => {
+          writes.push(chunk)
+        }),
+        close: vi.fn().mockResolvedValue(undefined),
+      }),
+    }
+    const showSaveFilePicker = vi.fn().mockResolvedValue(handle)
+    Object.defineProperty(window, 'showSaveFilePicker', {
+      configurable: true,
+      value: showSaveFilePicker,
+    })
+    const chunk = new Uint8Array([1, 2, 3])
+    const reader = {
+      read: vi
+        .fn()
+        .mockResolvedValueOnce({ done: false, value: chunk })
+        .mockResolvedValueOnce({ done: true, value: undefined }),
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => reader } }),
+    )
+
+    const result = await saveArtifact('https://cdn/x/abc.mp4', '成片')
+
+    expect(showSaveFilePicker).toHaveBeenCalledWith(
+      expect.objectContaining({ suggestedName: '成片.mp4' }),
+    )
+    expect(writes).toEqual([chunk])
+    expect(result).toMatchObject({ ok: true, method: 'picker' })
+  })
+
+  it('treats picker cancellation as a normal cancel', async () => {
+    Object.defineProperty(window, 'showSaveFilePicker', {
+      configurable: true,
+      value: vi.fn().mockRejectedValue({ name: 'AbortError' }),
+    })
+
+    const result = await saveArtifact('https://cdn/x/abc.pdf', '报告.pdf')
+    expect(result).toMatchObject({ ok: true, cancelled: true, method: 'picker' })
+  })

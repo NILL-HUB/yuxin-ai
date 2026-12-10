@@ -206,8 +206,11 @@ Electron 主进程（desktop/main.js，唯一入口）
   `ui/src/shared/utils/download-artifact.ts`——桌面端经 `desktop:save-file` 弹系统
   「另存为」（默认「下载」目录 + 从产物名/URL 推导的可读文件名），主进程流式写盘
   （先 `.part` 再改名，失败不留半截文件，进度经 `desktop:save-progress` 回传）；
-  Web 端先取 blob 再以 `<a download=文件名>` 保存（跨域直链的 download 属性会被浏览器
-  忽略，直接点会得到一串哈希文件名）。产物卡片不再用 `target=_blank` 直链打开。
+  Web 端优先用 **File System Access API**（Chromium）：`showSaveFilePicker` 让用户
+  选择保存位置，再把响应流写入（大文件不进内存）；不支持的浏览器回退为
+  「先 fetch blob → `<a download=文件名>`」（跨域直链的 download 属性会被浏览器忽略，
+  直接点会得到一串哈希文件名），>256MB 回退浏览器原生下载。产物卡片不再用
+  `target=_blank` 直链打开。
 - `desktopApi` 桥经 contextBridge 暴露；`platformSessions / wakeStatus / wakeEnable / wakeDisable / wakeConfigure / wakeProbe / onWake` 见 `desktop/preload.js`。
 
 ### 4.1 平台扫码登录窗口（判据与收敛）

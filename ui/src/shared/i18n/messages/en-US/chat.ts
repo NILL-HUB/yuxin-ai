@@ -397,6 +397,7 @@ export default  {
       downloadAttachment: 'Download attachment',
       downloadingAttachment: 'Saving…',
       downloadStarted: 'Download started',
+      downloadSaved: 'Saved to the location you chose',
       downloadSavedTo: 'Saved to {path}',
       downloadAttachmentFailed: 'Failed to save: {reason}',
       previewAttachment: 'Preview',

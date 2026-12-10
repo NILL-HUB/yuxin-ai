@@ -327,6 +327,10 @@ test('产物下载：桌面端走「另存为」保存到本机（不弹浏览�
   )
   assert.ok(downloadUtil.includes('bridge.saveFile'), '下载工具必须优先走桌面保存桥')
   assert.ok(downloadUtil.includes('resolveArtifactFilename'), '必须用可读文件名')
+  assert.ok(
+    downloadUtil.includes('showSaveFilePicker'),
+    'Web 端应优先用 File System Access API（用户选保存位置）',
+  )
   const aiMessage = fs.readFileSync(
     path.join(repoRoot, 'ui', 'src', 'shared', 'components', 'AiMessage.vue'),
     'utf-8',
