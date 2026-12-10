@@ -58,7 +58,7 @@ class AgentHost(Base):
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"), primary_key=True)
     name = Column(String(64), nullable=False, server_default=text("''::character varying"))
-    # daemon 的内网地址，如 https://10.0.1.11:8768
+    # daemon 的内网地址，如 https://10.0.1.11:8790（8768 是桌面端 render worker）
     endpoint = Column(String(255), nullable=False, server_default=text("''::character varying"))
     # 区域/机房，便于就近分配（首版单区域可留空）
     region = Column(String(32), nullable=False, server_default=text("''::character varying"))

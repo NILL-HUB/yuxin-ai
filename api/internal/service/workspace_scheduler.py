@@ -58,7 +58,16 @@ _BROWSER_FLUSH_COMMAND = (
 
 
 class WorkspaceCapacityError(RuntimeError):
-    """没有可用工作机（容量满 / 全部离线）。"""
+    """没有可用工作机（容量满 / 全部离线），且该账号**还没有** placement。"""
+
+
+class WorkspaceHostUnavailable(RuntimeError):
+    """该账号已有 placement，但所在工作机现在不可用。
+
+    此时**绝不能换机**：用户的 /work 卷在原来那台机器上，换机会建一个空容器，
+    用户看到的就是「文件全没了」且没有任何提示。正确做法是报错让用户稍后重试，
+    或由管理员做卷迁移（未实现）。
+    """
 
 
 class WorkspaceScheduler:
@@ -83,9 +92,11 @@ class WorkspaceScheduler:
     ) -> AgentHost:
         """为账号选一台工作机。
 
-        顺序：① 已有 placement 且该机健康 → 同机（粘性）
-              ② 健康 + 有余量的机器里负载最低
-              ③ 都没有 → WorkspaceCapacityError（可读：容量已满）
+        **严格粘性**：已有 placement 时只用该机，不可用就报错——卷在原来那台机器上，
+        换机等于把用户文件留在一台他再也回不去的机器上。
+
+        只有首次分配（row.host_id 为空）才按「健康 + 余量 + 负载最低」选机；
+        一台都选不出来时抛 WorkspaceCapacityError。
         """
         if existing is not None and existing.host_id:
             sticky = (
@@ -93,15 +104,20 @@ class WorkspaceScheduler:
                 .filter(AgentHost.id == existing.host_id)
                 .one_or_none()
             )
-            if sticky is not None and sticky.enabled and sticky.status == "healthy":
-                return sticky
-            if sticky is not None:
-                logger.warning(
-                    "工作区粘性主机不可用，准备换机 account=%s host=%s status=%s",
-                    str(account_id)[:8],
-                    str(sticky.id)[:8],
-                    sticky.status,
+            if sticky is None:
+                raise WorkspaceHostUnavailable(
+                    "工作区所在的工作机记录已丢失（可能被管理员删除）。"
+                    "为避免丢失文件，系统不会自动换机；请联系管理员恢复工作机记录"
                 )
+            if not sticky.enabled or sticky.status != "healthy":
+                raise WorkspaceHostUnavailable(
+                    f"工作区所在的工作机暂时不可用"
+                    f"（{sticky.name or str(sticky.id)[:8]}："
+                    f"{'已停用' if not sticky.enabled else sticky.status}）。"
+                    "你的文件仍保存在该机器上，请稍后重试；"
+                    "如需迁移到其他机器请联系管理员（卷迁移目前需人工操作）"
+                )
+            return sticky
 
         candidates = (
             self.session.query(AgentHost)

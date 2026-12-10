@@ -182,6 +182,18 @@ class TestContainerRedLinesSourceGuards:
         assert daemon.MAX_EXEC_TIMEOUT_SECONDS <= 600
         assert daemon.MAX_EXEC_TIMEOUT_SECONDS >= 60
 
+    def test_host_ownership_label(self, source):
+        """多台 daemon 共用一个 Docker engine（本机模拟分机）时必须按归属过滤。
+
+        实测：不过滤时三台都把全部容器算进 assigned_count，三台同时报满载。
+        """
+        assert "LABEL_HOST" in source
+        assert 'f"label={LABEL_HOST}={self.host_name}"' in source, (
+            "枚举容器必须按本机归属过滤"
+        )
+        assert 'f"{LABEL_HOST}={self.host_name}"' in source, "创建容器必须打归属标签"
+        assert "--name" in source, "必须能用 --name / AGENT_HOST_NAME 设置归属名"
+
     def test_exec_timeout_reported_not_hidden(self, source):
         assert "timed_out" in source and "容器内进程可能仍在运行" in source, (
             "超时必须如实返回并提示进程可能仍在跑，不能伪装成普通失败"

@@ -287,6 +287,108 @@ class TestScheduler:
             svc.ensure_workspace(uuid.uuid4())
         assert "容量" in str(exc.value)
 
+    def test_offline_sticky_host_raises_instead_of_moving(self, monkeypatch, tracker):
+        """卷在原机：粘性机不可用必须报错，不能静默换机建空容器。
+
+        2026-12-10 分机实测暴露：C 机 daemon 挂掉后，绑 C 的账号被静默迁到 A
+        新建容器——用户的 /work 文件留在 C 上，界面上却「正常运行」。
+        """
+        _allow_member(monkeypatch, True)
+        _make_host(tracker)
+        svc, fake = _service_with_fake(monkeypatch)
+        account = uuid.uuid4()
+        tracker["accounts"].append(account)
+        svc.ensure_workspace(account)
+
+        from internal.model.agent_workspace import AgentHost, AgentWorkspace
+
+        row = (
+            svc.session.query(AgentWorkspace)
+            .filter(AgentWorkspace.account_id == account)
+            .one()
+        )
+        original_host_id = row.host_id
+        svc.stop(account)
+
+        # 原机故障，同时新增一台完全空闲的机器（诱惑换机）
+        original_host = (
+            svc.session.query(AgentHost)
+            .filter(AgentHost.id == original_host_id)
+            .one()
+        )
+        original_host.status = "offline"
+        svc.session.commit()
+        _make_host(tracker, count=0)
+        fake.calls.clear()
+
+        from internal.service.agent_workspace_service import WorkspaceError
+
+        with pytest.raises(WorkspaceError) as exc:
+            svc.ensure_workspace(account)
+        assert "不可用" in str(exc.value)
+        assert not any(c[0] == "create" for c in fake.calls), (
+            "粘性机不可用时不得在新机器上创建容器（会把用户文件留在旧机）"
+        )
+        svc.session.refresh(row)
+        assert str(row.host_id) == str(original_host_id), "host_id 不能被改写"
+
+    def test_running_but_host_offline_raises(self, monkeypatch, tracker):
+        """DB 的 running 会过期：机器刚挂时 row 仍是 running，不能直接返回成功。"""
+        _allow_member(monkeypatch, True)
+        host = _make_host(tracker)
+        svc, fake = _service_with_fake(monkeypatch)
+        account = uuid.uuid4()
+        tracker["accounts"].append(account)
+        svc.ensure_workspace(account)
+
+        from internal.model.agent_workspace import AgentHost
+
+        db_host = (
+            svc.session.query(AgentHost).filter(AgentHost.id == host.id).one()
+        )
+        db_host.status = "offline"
+        svc.session.commit()
+        fake.calls.clear()
+
+        from internal.service.agent_workspace_service import WorkspaceError
+
+        with pytest.raises(WorkspaceError) as exc:
+            svc.ensure_workspace(account)
+        assert "不可用" in str(exc.value)
+        assert not any(c[0] == "create" for c in fake.calls), (
+            "机器离线时不能新建容器（会换机丢文件）"
+        )
+
+    def test_missing_sticky_host_row_raises(self, monkeypatch, tracker):
+        """管理员删掉 host 行：同样报错，不换机。"""
+        _allow_member(monkeypatch, True)
+        host = _make_host(tracker)
+        svc, fake = _service_with_fake(monkeypatch)
+        account = uuid.uuid4()
+        tracker["accounts"].append(account)
+        svc.ensure_workspace(account)
+        svc.stop(account)
+
+        from internal.model.agent_workspace import AgentHost, AgentWorkspace
+
+        row = (
+            svc.session.query(AgentWorkspace)
+            .filter(AgentWorkspace.account_id == account)
+            .one()
+        )
+        # 模拟 host 行被外部删除（tracker 里去掉，避免重复清理）
+        svc.session.query(AgentHost).filter(AgentHost.id == host.id).delete()
+        svc.session.commit()
+        tracker["hosts"].remove(host.id)
+        fake.calls.clear()
+
+        from internal.service.agent_workspace_service import WorkspaceError
+
+        with pytest.raises(WorkspaceError) as exc:
+            svc.ensure_workspace(account)
+        assert "丢失" in str(exc.value)
+        assert not any(c[0] == "create" for c in fake.calls)
+
     def test_create_failure_marks_error(self, monkeypatch, tracker):
         _allow_member(monkeypatch, True)
         _make_host(tracker)

@@ -53,6 +53,7 @@ from internal.model.agent_workspace import AgentHost, AgentWorkspace
 from internal.service.agent_host_client import AgentHostError
 from internal.service.workspace_scheduler import (
     WorkspaceCapacityError,
+    WorkspaceHostUnavailable,
     WorkspaceScheduler,
 )
 
@@ -162,6 +163,27 @@ class AgentWorkspaceService:
             self.session.commit()
 
         if row.status == "running":
+            # DB 的 running 会过期（机器刚挂、daemon 刚停）。不校验就返回成功，
+            # 用户会看到「正常运行」但实际每次命令都失败，且不知道该等还是该换机器。
+            host = self._host_of(row)
+            if host is None:
+                raise WorkspaceError(
+                    "工作区所在的工作机记录已丢失（可能被管理员删除）。"
+                    "为避免丢失文件，系统不会自动换机；请联系管理员恢复工作机记录"
+                )
+            if not host.enabled or host.status != "healthy":
+                row.last_error = (
+                    f"工作机不可用（{host.name or str(host.id)[:8]}）："
+                    f"{'已停用' if not host.enabled else host.status}"
+                )[:500]
+                self.session.commit()
+                raise WorkspaceError(
+                    f"工作区所在的工作机暂时不可用"
+                    f"（{host.name or str(host.id)[:8]}："
+                    f"{'已停用' if not host.enabled else host.status}）。"
+                    "你的文件仍保存在该机器上，请稍后重试；"
+                    "如需迁移到其他机器请联系管理员（卷迁移目前需人工操作）"
+                )
             return self._describe(row)
 
         host = self._choose_host(account_uuid, row)
@@ -235,8 +257,11 @@ class AgentWorkspaceService:
             self.session.commit()
             # 命令失败不回滚工作区状态（容器可能仍健康，只是这次命令没跑成）
             if exc.error_code in {"not_found", "unreachable"}:
+                # 严格粘性：不会换机重建（卷在原机）。容器被人工删除时 daemon 的
+                # create 会原地重建，属于「稍后重试」范畴。
                 raise WorkspaceError(
-                    f"工作区不可用：{exc.message}（下次调用会自动重建）"
+                    f"工作区不可用：{exc.message}"
+                    "（文件仍在该机器上，请稍后重试；持续失败请联系管理员）"
                 ) from None
             raise WorkspaceError(exc.message) from None
 
@@ -457,6 +482,12 @@ class AgentWorkspaceService:
     def _choose_host(self, account_uuid: UUID, row: AgentWorkspace) -> AgentHost:
         try:
             return self.scheduler.choose_host(account_uuid, existing=row)
+        except WorkspaceHostUnavailable as exc:
+            # 机器故障不是工作区本身的错误：保持原状态，只记可读原因。
+            # 关键：**不换机**（卷在原机上），让调用方按「稍后重试」处理。
+            row.last_error = str(exc)[:500]
+            self.session.commit()
+            raise WorkspaceError(str(exc)) from None
         except WorkspaceCapacityError as exc:
             row.status = "error" if row.status != "provisioning" else row.status
             row.last_error = str(exc)[:500]

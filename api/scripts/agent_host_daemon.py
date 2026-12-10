@@ -103,6 +103,8 @@ DEFAULT_MAX_CONTAINERS = 12
 LABEL_MANAGED = "agent-managed-by=openagent"
 LABEL_WORKSPACE = "agent-workspace-id"
 LABEL_ACCOUNT = "agent-account-id"
+#: 本 daemon 的归属标签（多机共用同一个 Docker engine 时必须按它过滤）
+LABEL_HOST = "agent-host"
 
 # 单次 exec 的硬上限：主项目工具层还有自己的超时，这里只是最后的兜底。
 MAX_EXEC_TIMEOUT_SECONDS = 600
@@ -166,6 +168,7 @@ class ContainerRuntime:
         runtime: str,
         network: str,
         max_containers: int,
+        host_name: str = "",
     ) -> None:
         # 必须是绝对路径：docker 的 -v 在 Windows 上不接受相对路径
         self.data_root = os.path.abspath(data_root)
@@ -173,6 +176,8 @@ class ContainerRuntime:
         self.requested_runtime = runtime
         self.network = network
         self.max_containers = max_containers
+        # 归属名：多台 daemon 共用一个 Docker engine（本机模拟分机）时区分容器
+        self.host_name = str(host_name or "").strip() or socket.gethostname()
         self._effective_runtime: str | None = None
         self._runtime_warning = ""
         os.makedirs(os.path.join(self.data_root, "ws"), exist_ok=True)
@@ -297,6 +302,10 @@ class ContainerRuntime:
                 "-a",
                 "--filter",
                 f"label={LABEL_MANAGED}",
+                # 只算本机的容器：多台 daemon 共用一个 Docker engine（本机模拟分机）时，
+                # 不过滤会把别人的容器算进 assigned_count → 三台同时报满载（实测）。
+                "--filter",
+                f"label={LABEL_HOST}={self.host_name}",
                 "--format",
                 "{{.ID}}\t{{.State}}\t{{.Names}}",
             ],
@@ -385,6 +394,8 @@ class ContainerRuntime:
             name,
             "--label",
             LABEL_MANAGED,
+            "--label",
+            f"{LABEL_HOST}={self.host_name}",
             "--label",
             f"{LABEL_WORKSPACE}={workspace_id}",
             "--label",
@@ -591,6 +602,7 @@ class ContainerRuntime:
         running = [row for row in containers if row["state"].lower() == "running"]
         return {
             "hostname": socket.gethostname(),
+            "host_name": self.host_name,
             "runtime_requested": self.requested_runtime,
             "runtime": self.runtime_name(),
             "runtime_degraded": bool(self._runtime_warning),
@@ -767,6 +779,11 @@ def main() -> None:
     )
     parser.add_argument("--data-root", default=_env("AGENT_HOST_DATA_ROOT", _default_data_root()))
     parser.add_argument("--image", default=_env("AGENT_HOST_IMAGE", DEFAULT_IMAGE))
+    parser.add_argument(
+        "--name",
+        default=_env("AGENT_HOST_NAME", ""),
+        help="本机归属名（多台 daemon 共用一个 Docker engine 时区分容器；默认 hostname）",
+    )
     parser.add_argument("--runtime", default=_env("AGENT_HOST_RUNTIME", "runsc"))
     parser.add_argument("--network", default=_env("AGENT_HOST_NETWORK", "bridge"))
     parser.add_argument(
@@ -790,15 +807,17 @@ def main() -> None:
         runtime=args.runtime,
         network=args.network,
         max_containers=args.max_containers,
+        host_name=args.name,
     )
     if not runtime.docker_ok():
         logger.error("docker 不可用，拒绝启动（检查 dockerd 与当前用户权限）")
         raise SystemExit(1)
     effective = runtime.runtime_name()
     logger.info(
-        "agent-host 启动 bind=%s:%s runtime=%s image=%s data_root=%s",
+        "agent-host 启动 bind=%s:%s name=%s runtime=%s image=%s data_root=%s",
         args.host,
         args.port,
+        runtime.host_name,
         effective,
         args.image,
         args.data_root,

@@ -91,6 +91,33 @@ P0 的 `browser_profile` 表：`z9b0c1d2e3f4_browser_profile.py`。
 
 规格默认 1C1G/10GB，admin 在「全局控制配置 → 会员常驻工作区」按需调整，`enabled` **默认关闭**（没部署工作机时开启会让每次调用都失败）。
 
+### 4.6 工作机网络加固（生产必做）
+
+工作区容器与 daemon **同机**：如果 daemon 监听 `0.0.0.0`，用户容器就能访问 daemon 端口
+（拿不到 token 也足以探测/DoS）。生产必须同时做三件事：
+
+| 层 | 做法 | 验证方式 |
+|---|---|---|
+| 云安全组 | 入站只放主项目内网网段访问 8790；出站按需（pip/npm/github/CDN） | 从主项目 `curl` 通、从其他机器不通 |
+| daemon 绑定 | `AGENT_HOST_BIND=<内网管理网卡 IP>`（**不要 0.0.0.0**），systemd unit 已按此参数化 | `ss -lntp \| grep 8790` 只显示管理 IP |
+| 工作机防火墙 | 拒绝**工作区网桥**访问 daemon 端口与主项目网段 | 容器内 `curl <管理IP>:8790` 超时 |
+
+```bash
+# 工作机（Ubuntu）示例：workspace 网桥为 agent-ws（daemon 的 AGENT_HOST_NETWORK）
+iptables -I INPUT -i agent-ws -p tcp --dport 8790 -j DROP
+iptables -I FORWARD -i agent-ws -d <主项目内网网段> -j DROP
+# 持久化：netfilter-persistent save
+```
+
+**本地 Docker 模拟的能力边界（2026-12-10 实测）**：
+
+| 能模拟 | 不能模拟 |
+|---|---|
+| 多机调度（粘性/容量/draining/故障 offline）、跨机工作区互不可达（Docker 自带 bridge 隔离） | 安全组级别的「工作区 → 主项目网段」隔离：Docker Desktop 跨 bridge 经宿主转发可路由，且 `docker-desktop` WSL 无 iptables 控制权 |
+| daemon 六接口与容器红线（只读根/cap-drop/pids/内存） | 「工作区容器 → 同机 daemon 端口」：本地容器/宿主网络模型与生产不同，既不能证明安全也不能证明不安全 |
+
+> 结论：**隔离的最终验收必须在真实工作机上做**；本地模拟只覆盖调度与容器内安全。
+
 ## 5. P2 文件互通
 
 `browser_action` 检测到账号有 `running`/`stopped` 工作区且 `browser_in_workspace` 开启时，经 daemon 的 `exec` 通道调容器内桥（`curl http://127.0.0.1:9222/act`，不新开端口映射）：
@@ -124,7 +151,8 @@ P0 的 `browser_profile` 表：`z9b0c1d2e3f4_browser_profile.py`。
 | shell 写文件 → 浏览器上传（文件互通正向） | 通过（`input.files` 回读 upload.txt 16 字节） |
 | 浏览器下载 → shell 读回（反向） | 通过 |
 | 设置登录态 → 休眠 → 唤醒 → 仍登录 | 通过 |
-| 单测 | daemon 29 + 服务/调度 28 + P2 23 + P0 14 |
+| 单测 | daemon 30 + 服务/调度 31 + P2 23 + P0 14 |
+| **分机模拟（3 台 daemon + 3 张隔离网络，共享本机 Docker）** | 探活/首次分配/**粘性回原机**/容量满换机/draining 不分配/全满可读错误/单机挂掉标 offline/**已绑故障机报错而非静默换机**/跨机容器互不可达 全部通过；安全组级隔离与「容器→同机 daemon」本地无法证明（见 §4.6） |
 
 **未在真实生产环境验证**：gVisor `runsc`（本机只有 runc）、多工作机负载均衡（单机实测粘性）、卷快照到 COS、自动跨机迁移（**未实现**，计划为 P2 之后）。
 
