@@ -1599,16 +1599,26 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
   `builtin_tool_provider.credentials`，路由策略进独立策略表（§10.7），配额/熔断状态机复用共享
   `ProviderQuotaGuard`。
 
-### 10.7 网页搜索供应商（模型池 · 按次计价 · KEY 池凭证）
+### 10.7 网页搜索供应商（**API 工具域** · 按次计价 · API 工具 KEY 池）
+
+> **2026-12-10 迁移**：搜索是**工具面**能力，配置/凭证/计费已从「模型池 + 公共 AI 配置
+> `web_search`」迁入 **API 工具域**——每新增一个搜索端点（首个案例：DeepSeek 官方搜索）
+> 都走工具域的配置池/凭证池/计费池，不再往「AI 功能绑模型」的公共 AI 配置板块塞。
+> 计费特性行 `public_ai_feature_config.web_search` 已由迁移 `zc3d4e5f6a7b` 删除，
+> `web_search` 也不再出现在「公共 AI 配置」与「模型池」的资源类型里。
 
 `web_search` 工具（`api/internal/core/tools/builtin_tools/providers/web_tools/web_search.py`）
-2026-10-10 起采用**三层结构**：
+迁移后的四层结构：
 
 | 层 | 承载物 | 内容 |
 | --- | --- | --- |
-| 配置层 | `model_pool_config`（`model_type='web_search'`） | 供应商开关/优先级（质量映射）/按次价格；7 家 seed（`search_provider_service.ensure_provider_rows`，启动幂等补齐） |
-| 凭证层 | `model_key_config`（KEY 池） | API key（Fernet）、免费额度（`tenant_quota`）、熔断（`failure_count`）、轮换（`used_credits` 升序）；**按 `resource_kind` 隔离**（见下） |
+| 配置池 | `api_tool_provider` + `api_tool`（`engine='search'`） | 供应商与端点；`adapter_key` 指向适配器、`priority` 是降级顺序、`enabled` 是端点开关（唯一权威）；7 家 seed 由 `search_provider_service.ensure_search_tools()` 启动幂等补齐 |
+| 凭证池 | `model_key_config`（`provider='api_tool:<tool_id>'`） | API key（Fernet）、`tenant_quota`、熔断、轮换；`resource_kind='web_search'` 区分用途；admin 入口 = 「API 工具」页凭证面板 |
+| 计价资源 | `model_pool_config`（`model_type='web_search'`，被 `api_tool_provider.resource_id` 指向） | 仅承载 `price_per_call` / `pricing_mode='per_call'`，与模型/其它工具共用 `PricingEngine`（不再作为可选的模型类型暴露） |
 | 执行层 | `SEARCH_PROVIDER_ADAPTERS`（代码） | HTTP 请求与字段归一化（`{title,url,snippet}`）；只登记已实装家 |
+
+**计费**：`charge_api_tool`（统一内核 `charge_resource`，`feature_key='api_tool'`），
+账单描述仍语义化为「网页搜索（provider）」；零结果/失败不计费。
 
 已 seed 供应商：**DeepSeek(45)** / 博查(50) / Tavily、SerpAPI(35) / Exa、Brave(30) / DuckDuckGo(20)，
 括号内为 `priority`（= 质量等级 ×10），降级按 priority 降序；统一售价 **0.02 元/次**，成本差异化（仅对账/毛利）。
@@ -3172,3 +3182,28 @@ qwen/siliconflow 在**生产**有 12 次调用记录，但全部集中在 `2026-
 
 **已知未做（P1/P2）**：工作台逐镜展示脚本、脚本→clips 的单向转换、渲染前「还有 N 镜
 缺素材」校验。详见 `docs/superpowers/plans/2026-12-09-video-script-first-pipeline.md`。
+
+## 终端任务失联收口（2026-12-10）
+
+**症状**（用户实测）：任务坞显示「终端 robocopy … 运行中」，但 AI 已给出最终回答；
+点「终止」报 `connect ECONNREFUSED 127.0.0.1:8765`，条目永远清不掉。另一些会话提示
+「任务已结束，请重试」，终端卡仍停在运行中。
+
+**根因（两个，均已修）**：
+1. **同秒多行选中不确定**：同一 task_id 的 `running` 与终态 `error` 进度常写在同一秒，
+   `_terminals` 只按 `created_at desc` 排序，选中哪条由数据库决定——实测会选中 `running`。
+   修复：排序加 `position desc` 作为 tiebreaker（终态行按 position 自增在后）。
+2. **设备不可达时回退旧状态**：`/exec_status` 查询失败（worker 崩溃/换端口）时，代码回退到
+   消息里最后已知状态 `running`，而此后没有任何执行方再回投终态。
+
+**修复口径（`RunningTaskService`）**：
+- **读侧**：设备不可达时判定「陈旧」并收口——会话**无活跃 run**（watcher 已退出，不可能再回投），
+  或任务运行超过 `TERMINAL_STALE_SECONDS`（15 分钟）。收口 = 补写一条终态 `agent_progress`
+  （status=error，reason=cancelled，summary 说明原因），带 Redis 短锁幂等。
+- **终止侧**：`/exec_kill` 失败（设备失联）时**本地收口**并返回
+  `{ok: true, status: cancelled, note: "设备未响应，已在本地结束该任务"}`——
+  用户必须能清掉这个条目，而不是反复看到 ECONNREFUSED。
+- 前端把 `note` 直接展示给用户（区分「真的终止了」与「设备没响应、本地收口」）。
+
+**边界**：收口写库发生在读接口（任务坞轮询）上，属于状态对账；已用 Redis 短锁 +
+「最新一条已是终态」双重判重，轮询不会制造重复行。

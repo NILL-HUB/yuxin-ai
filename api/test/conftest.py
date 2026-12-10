@@ -214,11 +214,82 @@ CREATE TABLE model_key_config (
 )
 """
 
+_API_TOOL_PROVIDER_DDL = """
+CREATE TABLE api_tool_provider (
+    id VARCHAR(36) NOT NULL PRIMARY KEY,
+    account_id VARCHAR(36),
+    created_by_admin VARCHAR(36),
+    name VARCHAR(255) NOT NULL DEFAULT '',
+    icon VARCHAR(255) NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    openapi_schema TEXT NOT NULL DEFAULT '',
+    headers TEXT NOT NULL DEFAULT '[]',
+    resource_id VARCHAR(36),
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+)
+"""
+
+# 2026-12-10：搜索端点迁入 API 工具域（api_tool.engine='search'），
+# 搜索相关测试需要这两张表（内存 SQLite）。
+_API_TOOL_DDL = """
+CREATE TABLE api_tool (
+    id VARCHAR(36) NOT NULL PRIMARY KEY,
+    account_id VARCHAR(36),
+    provider_id VARCHAR(36) NOT NULL,
+    name VARCHAR(255) NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    url VARCHAR(255) NOT NULL DEFAULT '',
+    method VARCHAR(255) NOT NULL DEFAULT '',
+    parameters TEXT NOT NULL DEFAULT '[]',
+    output_schema TEXT NOT NULL DEFAULT '{}',
+    task_keywords TEXT NOT NULL DEFAULT '[]',
+    engine VARCHAR(32) NOT NULL DEFAULT 'http',
+    adapter_key VARCHAR(64) NOT NULL DEFAULT '',
+    priority INTEGER NOT NULL DEFAULT 0,
+    enabled BOOLEAN NOT NULL DEFAULT 1,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+)
+"""
+
+# api_tool_provider.account 是 lazy="joined"：任何 provider 查询都会 JOIN account 表，
+# 内存 SQLite 下必须建这张最小表，否则报 "no such table: account"。
+_ACCOUNT_MINIMAL_DDL = """
+CREATE TABLE account (
+    id VARCHAR(36) NOT NULL PRIMARY KEY,
+    name VARCHAR(255) NOT NULL DEFAULT '',
+    user_no VARCHAR(255) NOT NULL DEFAULT '',
+    username VARCHAR(255) NOT NULL DEFAULT '',
+    email VARCHAR(255) NOT NULL DEFAULT '',
+    email_verified_at DATETIME,
+    phone VARCHAR(255) NOT NULL DEFAULT '',
+    phone_verified_at DATETIME,
+    sms_notify_enabled BOOLEAN NOT NULL DEFAULT 0,
+    avatar VARCHAR(255) NOT NULL DEFAULT '',
+    password VARCHAR(255) NOT NULL DEFAULT '',
+    password_salt VARCHAR(255) NOT NULL DEFAULT '',
+    password_version INTEGER NOT NULL DEFAULT 1,
+    password_changed_at DATETIME,
+    status VARCHAR(64) NOT NULL DEFAULT 'active',
+    disabled_at DATETIME,
+    disabled_by VARCHAR(36),
+    disabled_reason VARCHAR(1024) NOT NULL DEFAULT '',
+    deleted_at DATETIME,
+    deleted_by VARCHAR(36),
+    deleted_reason VARCHAR(1024) NOT NULL DEFAULT '',
+    assistant_agent_conversation_id VARCHAR(36),
+    last_login_at DATETIME,
+    last_login_ip VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+)
+"""
+
 _MODEL_PROVIDER_CONFIG_DDL = """
 CREATE TABLE model_provider_config (
     id VARCHAR(36) NOT NULL PRIMARY KEY,
-    name VARCHAR(128) NOT NULL,
-    label VARCHAR(255) NOT NULL DEFAULT '',
+    name VARCHAR(128) NOT NULL,    label VARCHAR(255) NOT NULL DEFAULT '',
     description TEXT,
     icon VARCHAR(512),
     background VARCHAR(32) NOT NULL DEFAULT '#FFFFFF',
@@ -299,6 +370,9 @@ def model_pool_db(monkeypatch):
     with engine.connect() as conn:
         conn.exec_driver_sql(_MODEL_POOL_CONFIG_DDL)
         conn.exec_driver_sql(_MODEL_KEY_CONFIG_DDL)
+        conn.exec_driver_sql(_ACCOUNT_MINIMAL_DDL)
+        conn.exec_driver_sql(_API_TOOL_PROVIDER_DDL)
+        conn.exec_driver_sql(_API_TOOL_DDL)
         conn.exec_driver_sql(_MODEL_PROVIDER_CONFIG_DDL)
         conn.exec_driver_sql(_MODEL_TIER_POLICY_DDL)
         conn.exec_driver_sql(_BILLING_USAGE_EVENT_DDL)

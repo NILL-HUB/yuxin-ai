@@ -26,8 +26,13 @@ def charge_api_tool(
     provider: str,
     tool_name: str,
     params_digest: str = "",
+    description: str = "",
 ) -> dict:
-    """按量计费：成功调用后触发；无定价/无账号时由内核跳过并记成本。"""
+    """按量计费：成功调用后触发；无定价/无账号时由内核跳过并记成本。
+
+    `description` 供调用方覆写流水描述（如搜索传「网页搜索」），便于用户账单可读；
+    缺省统一为「API 工具调用（provider）」。
+    """
     from internal.service.resource_billing_service import charge_resource
 
     digest = params_digest or hashlib.sha1(
@@ -45,7 +50,7 @@ def charge_api_tool(
         resource_kind=API_TOOL_USAGE_SOURCE,
         task_id=task_id,
         idempotency_key=idempotency_key,
-        description=f"{API_TOOL_CONSUME_DESCRIPTION}（{provider}）",
+        description=str(description or "").strip() or f"{API_TOOL_CONSUME_DESCRIPTION}（{provider}）",
         tool_name=tool_name,
         provider=provider,
     )

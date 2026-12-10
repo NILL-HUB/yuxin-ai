@@ -201,18 +201,6 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "billable": True,       # 用户主动发起（对话内识图/视频解析），按用量计费
     },
     {
-        # 网页搜索（按次计费）：本行只承载 billable 开关与 admin 展示——
-        # 供应商行/价格在模型池（model_type='web_search'），凭证在 KEY 池（model_key_config）；
-        # 计费走 PricingEngine 按次分支 + CreditService.consume_units（不绑定模型）。
-        "feature_key": "web_search",
-        "feature_name": "网页搜索",
-        "feature_category": "tool",
-        "feature_description": "联网搜索供应商调用（按次计价；开关=用户承担/系统承担，供应商与 KEY 配置在模型池）",
-        "model_type": "web_search",
-        "fallback_tier": "1",
-        "billable": True,       # 用户承担（2026-10-10 决策：搜索费用转嫁用户）
-    },
-    {
         # 图片生成（按张 × 像素分档）：价格与档位在模型池
         # （model_type='image_generation'，resource_config.quantity_tiers）；
         # 本行只承载 billable 开关。

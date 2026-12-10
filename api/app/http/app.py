@@ -223,9 +223,11 @@ def run_startup_sync_initialization() -> None:
         try:
             from internal.service import search_provider_service
 
-            search_provider_service.ensure_provider_rows()
+            # 2026-12-10：搜索端点迁入 API 工具域（api_tool.engine='search'），
+            # 同时把 KEY 池归属迁到 `api_tool:<tool_id>`（幂等）。
+            search_provider_service.ensure_search_tools()
         except Exception:
-            logging.exception("启动时初始化搜索供应商失败")
+            logging.exception("启动时初始化搜索端点失败")
 
         try:
             from internal.service.api_tool_resource_service import ensure_api_tool_resources

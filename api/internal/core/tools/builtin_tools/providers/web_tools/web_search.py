@@ -327,7 +327,7 @@ class WebSearchInput(BaseModel):
 class WebSearchTool(BaseTool):
     name: str = "web_search"
     description: str = (
-        "统一网页搜索工具：按供应商优先级（模型池配置）自动选择可用提供商，"
+        "统一网页搜索工具：按端点优先级（API 工具配置）自动选择可用提供商，"
         "返回标题、链接、摘要列表。用于时事、资料、事实核实等搜索需求。"
     )
     args_schema: type[BaseModel] = WebSearchInput
@@ -345,24 +345,19 @@ class WebSearchTool(BaseTool):
 
         attempted: list[dict[str, str]] = []
         for item in search_provider_service.list_candidates():
-            row = item["row"]
             adapter = item["adapter"]
-            # 限定 web_search 类型的 KEY：同 provider 可能还有 chat 的模型 KEY
-            # （如 deepseek），不区分会取错并污染失败计数/额度统计。
-            key_id, api_key = search_provider_service.resolve_key(
-                row.provider, resource_kind="web_search"
-            )
+            provider_name = item["provider_name"]
+            # 凭证池（2026-12-10 迁移）：搜索 KEY 挂 API 工具的 provider 键
+            # （`api_tool:<tool_id>`），与其它 API 工具同一套 KEY 池；
+            # `resource_kind='web_search'` 区分同 provider 下的多用途 KEY。
+            key_id, api_key = search_provider_service.resolve_key(item["tool_id"])
             if adapter.requires_key and not api_key:
-                # 兼容：部分 provider（如 deepseek）历史上把 KEY 登记成 chat 类型，
-                # 但同一把 key 确实可用于搜索（已实测）。仅在严格类型查不到时回退。
-                key_id, api_key = search_provider_service.resolve_key(row.provider)
-            if adapter.requires_key and not api_key:
-                attempted.append({"provider": row.provider, "reason": "no_key"})
+                attempted.append({"provider": provider_name, "reason": "no_key"})
                 continue
             results = adapter.search(normalized, limit, api_key)
             if results is None:
                 search_provider_service.record_key_failure(key_id)
-                attempted.append({"provider": row.provider, "reason": "failed"})
+                attempted.append({"provider": provider_name, "reason": "failed"})
                 continue
 
             # 供应商调用已发生（消耗免费额度）：无论零结果还是命中都记 KEY 用量
@@ -388,9 +383,10 @@ class WebSearchTool(BaseTool):
 
             billing = search_provider_service.charge_search(
                 self.account_id or None,
-                model_id=str(row.id),
+                # 计价资源行：api_tool.resource_id → model_pool_config（按次价格）
+                model_id=item["resource_id"],
                 task_id=self.task_id,
-                provider=row.provider,
+                provider=provider_name,
                 query=normalized,
             )
             return json.dumps(

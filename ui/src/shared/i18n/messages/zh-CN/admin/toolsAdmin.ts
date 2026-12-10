@@ -41,6 +41,7 @@ export default  {
       credentialSourceNone: '未配置',
       dependencyNotConfigured: '依赖未配置',
       toolCountLabel: '{count} 个工具',
+      searchEndpointTag: '搜索端点',
       builtinTotal: '共 {count} 个内置工具',
       creator: '创建者',
       searchPlaceholder: '搜索工具名称',

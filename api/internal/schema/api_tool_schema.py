@@ -131,6 +131,11 @@ class GetApiToolResp(Schema):
     description = fields.String()
     inputs = fields.List(fields.Dict, dump_default=[])
     task_keywords = fields.List(fields.String(), dump_default=[])
+    # 执行引擎与端点状态（2026-12-10）：搜索端点 engine='search'
+    engine = fields.String(dump_default="http")
+    adapter_key = fields.String(dump_default="")
+    priority = fields.Integer(dump_default=0)
+    enabled = fields.Boolean(dump_default=True)
     provider = fields.Dict()
 
     @pre_dump
@@ -142,6 +147,10 @@ class GetApiToolResp(Schema):
             "description":data.description,
             "inputs":[{k: v for k, v in parameter.items() if k != "in"} for parameter in data.parameters],
             "task_keywords": data.task_keywords or [],
+            "engine": getattr(data, "engine", "http") or "http",
+            "adapter_key": getattr(data, "adapter_key", "") or "",
+            "priority": int(getattr(data, "priority", 0) or 0),
+            "enabled": bool(getattr(data, "enabled", True)),
             "provider": {
                 "id": provider.id,
                 "name": provider.name,
@@ -177,7 +186,13 @@ class GetApiToolProvidersWithPageResp(Schema):
                 "id": tool.id,
                 "description": tool.description,
                 "name": tool.name,
-                "inputs": [{k: v for k,  v in parameter.items() if k != "in"} for parameter in tool.parameters]
+                "inputs": [{k: v for k,  v in parameter.items() if k != "in"} for parameter in tool.parameters],
+                # 执行引擎与端点状态（2026-12-10）：搜索端点 engine='search'，
+                # admin 工具页据此打「搜索端点」标签；缺字段会让前端看不到端点类型。
+                "engine": getattr(tool, "engine", "http") or "http",
+                "adapter_key": getattr(tool, "adapter_key", "") or "",
+                "priority": int(getattr(tool, "priority", 0) or 0),
+                "enabled": bool(getattr(tool, "enabled", True)),
             } for tool in tools],
             "creator_name": getattr(data, "_creator_name", "") or (data.account.name if data.account else ""),
             "creator_avatar": data.account.avatar if data.account else "",

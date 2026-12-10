@@ -19,6 +19,7 @@ import {
 import type { CreateApiToolProviderRequest, UpdateApiToolProviderRequest } from '@/shared/models/api-tool'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
+import AppTag from '@/shared/components/AppTag.vue'
 import IconUploadGenerator from '@/shared/components/IconUploadGenerator.vue'
 import RecycleBinDeleteModal from '@/admin/components/RecycleBinDeleteModal.vue'
 import ResourceCardDescription from '@/shared/components/ResourceCardDescription.vue'
@@ -67,6 +68,13 @@ type ToolItem = {
   label: string
   description: string
   inputs: ToolInput[]
+  /** 执行引擎：http=通用 HTTP 工具；search=搜索端点（2026-12-10 迁入工具域） */
+  engine?: string
+  /** engine='search' 时的适配器名（bocha / deepseek …） */
+  adapter_key?: string
+  /** 降级链顺序（数值越大越优先） */
+  priority?: number
+  enabled?: boolean
 }
 
 type BuiltinToolItem = {
@@ -198,6 +206,12 @@ const extractAvatarText = (source: string) => {
 
 const getApiToolAvatarText = (provider: ApiToolProviderListItem) => {
   return extractAvatarText(provider.name || 'T')
+}
+
+/** 是否是搜索端点（engine='search'）：这类 provider 来自搜索迁移，配置/凭证/计费都在本页 */
+const isSearchProvider = (provider: ApiToolProviderListItem) => {
+  const tools = (provider.tools || []) as ToolItem[]
+  return tools.some((tool) => (tool.engine || '').toLowerCase() === 'search')
 }
 
 const getApiToolAvatarStyle = (provider: ApiToolProviderListItem) => {
@@ -549,7 +563,15 @@ onMounted(() => {
                     </span>
                   </a-avatar>
                   <div class="flex-1 min-w-0">
-                    <div class="text-sm font-bold text-gray-900 truncate">{{ record.name }}</div>
+                    <div class="text-sm font-bold text-gray-900 truncate flex items-center gap-1.5">
+                      {{ record.name }}
+                      <!-- 搜索端点（2026-12-10 迁入 API 工具域）：配置/凭证/计费都在本页 -->
+                      <AppTag
+                        v-if="isSearchProvider(record)"
+                        variant="brand"
+                        size="small"
+                      >{{ t('admin.toolsAdmin.searchEndpointTag') }}</AppTag>
+                    </div>
                     <div class="text-[11px] text-gray-500 line-clamp-1">
                       {{ t('admin.toolsAdmin.toolCountLabel', { count: (record.tools && record.tools.length) || 0 }) }}
                     </div>

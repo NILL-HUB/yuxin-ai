@@ -41,6 +41,7 @@ export default  {
       credentialSourceNone: 'Not configured',
       dependencyNotConfigured: 'Dependency missing',
       toolCountLabel: '{count} tools',
+      searchEndpointTag: 'Search endpoint',
       builtinTotal: '{count} built-in tools in total',
       creator: 'Creator',
       searchPlaceholder: 'Search tool name',
