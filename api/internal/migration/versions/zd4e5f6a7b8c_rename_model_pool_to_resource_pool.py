@@ -18,8 +18,8 @@
 - 索引/约束名保持原样（PG 的 rename table 不会重命名它们；功能无影响，避免大范围 DDL）
 
 历史迁移文件中的 `model_pool_config` 保持不动（历史即历史）；新代码统一使用
-`ResourcePoolConfig`（`ModelPoolConfig` 保留为兼容别名，收编计划见
-docs/superpowers/plans/2026-12-10-search-tool-domain.md）。
+`ResourcePoolConfig`（过渡别名 `ModelPoolConfig` 已于收编提交 b788bd84 删除，
+全仓只剩一个名字）。
 
 Revision ID: zd4e5f6a7b8c
 Revises: zd1e2f3a4b5c

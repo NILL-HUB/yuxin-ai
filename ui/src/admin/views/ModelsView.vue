@@ -109,21 +109,21 @@ type TierPolicy = {
 
 const { t } = useI18n()
 
+// 注意：不含 web_search——搜索端点已迁入 API 工具域（2026-12-10），
+// 它不再是可选模型类型，其计价资源行只在「API 工具」页改价。
 const ALL_MODEL_TYPES = [
   'chat', 'embedding', 'multimodal',
   'image_generation', 'video_generation', 'ocr', 'tts', 'asr', 'rerank',
-  'visual_embedding', 'web_search', 'api_tool',
+  'visual_embedding', 'api_tool',
 ]
 // 模型配置页只展示模型类资源；api_tool 在独立 Tab 管理。
 // web_search 自 2026-12-10 起也不再作为「模型类型」出现在本页：搜索端点已迁入
 // API 工具域（端点/凭证/计费都在「API 工具」页），本页仅保留其计价资源行。
-const MODEL_ONLY_TYPES = ALL_MODEL_TYPES.filter(
-  (type) => type !== 'api_tool' && type !== 'web_search',
-)
+const MODEL_ONLY_TYPES = ALL_MODEL_TYPES.filter((type) => type !== 'api_tool')
 const COMPATIBLE_APIS = ['openai', 'claude']
 // 无上下文概念的模型类型：不展示也不校验 token 上限
 const CONTEXT_LESS_MODEL_TYPES = [
-  'image_generation', 'video_generation', 'tts', 'asr', 'ocr', 'visual_embedding', 'web_search',
+  'image_generation', 'video_generation', 'tts', 'asr', 'ocr', 'visual_embedding',
   'api_tool',
 ]
 // 上下文长度预设值，点击即填入；同时支持手动输入自定义值
