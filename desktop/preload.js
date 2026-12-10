@@ -46,6 +46,17 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
    */
   getPathForFile: (file) => ipcRenderer.invoke('desktop:get-path-for-file', file),
   /**
+   * 保存网络文件到本机（下载附件）：主进程弹系统「另存为」，流式写盘。
+   * 返回 { ok, path?, cancelled?, error? }；进度经 onSaveProgress 推送。
+   */
+  saveFile: (payload) => ipcRenderer.invoke('desktop:save-file', payload),
+  onSaveProgress: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('desktop:save-progress', listener)
+    return () => ipcRenderer.removeListener('desktop:save-progress', listener)
+  },
+  /**
    * 电脑接管（按需降级 + 幽灵光标，2026-12-10）。
    *
    * 开关只决定「允不允许 Agent 在后台控制做不到时自动降级到前台 GUI」；
@@ -154,7 +165,6 @@ contextBridge.exposeInMainWorld('windowControls', {
   toggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
   close: () => ipcRenderer.send('window:close'),
   isMaximized: () => ipcRenderer.invoke('window:is-maximized'),
-  getOverlayState: () => ipcRenderer.invoke('window:get-overlay-state'),
   onMaximizedChanged: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, isMaximized) => callback(isMaximized)

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch, type PropType } from 'vue'
 import { Message } from '@arco-design/web-vue'
+import { saveArtifact } from '@/shared/utils/download-artifact'
 import { useI18n } from 'vue-i18n'
 import { formatDuration } from '@/shared/utils/duration'
 import { useLiveElapsedSeconds } from '@/shared/hooks/use-live-elapsed-seconds'
@@ -53,6 +54,40 @@ import AiStreamingText from './ai-chat-ui/AiStreamingText.vue'
 import { QueueEvent } from '@/shared/config'
 import { getActivePinia } from 'pinia'
 import 'highlight.js/styles/github.css'
+
+
+/** 下载产物：桌面端弹「另存为」直接存本机；Web 端保证使用可读文件名。 */
+const downloadingKey = ref('')
+const downloadArtifactPart = async (part: { key?: string; name?: string; url?: string }) => {
+  const key = String(part.key || part.url || '')
+  if (!part.url || downloadingKey.value === key) return
+  downloadingKey.value = key
+  const loading = Message.loading({
+    content: t('chat.deepTimeline.downloadingAttachment'),
+    duration: 0,
+  })
+  try {
+    const result = await saveArtifact(part.url, part.name)
+    loading.close()
+    if (!result.ok) {
+      Message.error(
+        t('chat.deepTimeline.downloadAttachmentFailed', {
+          reason: result.error || 'unknown',
+        }),
+      )
+      return
+    }
+    if (result.cancelled) return
+    if (result.path) {
+      Message.success(t('chat.deepTimeline.downloadSavedTo', { path: result.path }))
+    } else {
+      Message.success(t('chat.deepTimeline.downloadStarted'))
+    }
+  } finally {
+    loading.close()
+    downloadingKey.value = ''
+  }
+}
 
 const {
   messageAudioLoading,
@@ -586,15 +621,15 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
                 >
                   {{ t('chat.deepTimeline.previewAttachment') }}
                 </button>
-                <a
+                <button
                   v-if="safeArtifactHref(part.url)"
+                  type="button"
                   class="message-artifact-card__link"
-                  :href="safeArtifactHref(part.url)"
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  :disabled="downloadingKey === String(part.key || part.url || '')"
+                  @click="downloadArtifactPart(part)"
                 >
                   {{ t('chat.deepTimeline.downloadAttachment') }}
-                </a>
+                </button>
               </div>
             </div>
           </template>

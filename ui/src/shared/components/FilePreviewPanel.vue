@@ -21,6 +21,7 @@
  * 复用面：admin 存储页、用户端右侧「工作台」文件面板（产物预览/编辑）共用本组件。
  */
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { saveArtifact } from '@/shared/utils/download-artifact'
 import { useI18n } from 'vue-i18n'
 import '@vue-office/docx/lib/index.css'
 import '@vue-office/excel/lib/index.css'
@@ -80,7 +81,13 @@ type PreviewKind =
   | 'markdown' | 'delimited' | 'json' | 'text'
   | 'unsupported'
 
+const handleDownload = async () => {
+  if (!props.url) return
+  await saveArtifact(props.url, props.name)
+}
+
 const ext = computed(() => {
+
   const explicit = String(props.extension || '').trim().toLowerCase().replace(/^\./, '')
   if (explicit) return explicit
   const name = String(props.name || '').trim().toLowerCase()
@@ -314,7 +321,7 @@ const onOfficeError = async (event: unknown) => {
         </template>
         <div v-else class="file-preview__unsupported" data-test="file-preview-office-error">
           <div>{{ t('filePreview.officeFailed', { reason: officeError || 'unknown' }) }}</div>
-          <a :href="url" target="_blank" rel="noreferrer">{{ t('filePreview.download') }}</a>
+          <button type="button" class="link-button" @click="handleDownload">{{ t('filePreview.download') }}</button>
         </div>
       </div>
 
@@ -323,7 +330,7 @@ const onOfficeError = async (event: unknown) => {
         <div v-if="textLoading" class="file-preview__notice">{{ t('filePreview.loading') }}</div>
         <div v-else-if="textError" class="file-preview__unsupported" data-test="file-preview-text-error">
           <div>{{ t('filePreview.loadFailed', { reason: textError }) }}</div>
-          <a :href="url" target="_blank" rel="noreferrer">{{ t('filePreview.download') }}</a>
+          <button type="button" class="link-button" @click="handleDownload">{{ t('filePreview.download') }}</button>
         </div>
         <template v-else>
           <MarkdownContent
@@ -342,7 +349,7 @@ const onOfficeError = async (event: unknown) => {
         <div v-if="textLoading" class="file-preview__notice">{{ t('filePreview.loading') }}</div>
         <div v-else-if="textError" class="file-preview__unsupported" data-test="file-preview-text-error">
           <div>{{ t('filePreview.loadFailed', { reason: textError }) }}</div>
-          <a :href="url" target="_blank" rel="noreferrer">{{ t('filePreview.download') }}</a>
+          <button type="button" class="link-button" @click="handleDownload">{{ t('filePreview.download') }}</button>
         </div>
         <template v-else>
           <table class="file-preview__table" data-test="file-preview-table">
@@ -386,12 +393,12 @@ const onOfficeError = async (event: unknown) => {
         data-test="file-preview-unsupported"
       >
         <div>{{ t('filePreview.unsupportedLegacy', { ext: ext || '?', target: legacyTarget }) }}</div>
-        <a :href="url" target="_blank" rel="noreferrer">{{ t('filePreview.download') }}</a>
+        <button type="button" class="link-button" @click="handleDownload">{{ t('filePreview.download') }}</button>
       </div>
 
       <div v-else class="file-preview__unsupported" data-test="file-preview-unsupported">
         <div>{{ t('filePreview.unsupported', { ext: ext || '?' }) }}</div>
-        <a :href="url" target="_blank" rel="noreferrer">{{ t('filePreview.download') }}</a>
+        <button type="button" class="link-button" @click="handleDownload">{{ t('filePreview.download') }}</button>
       </div>
     </template>
     <div v-else class="file-preview__unsupported">{{ t('filePreview.noUrl') }}</div>
@@ -407,6 +414,18 @@ const onOfficeError = async (event: unknown) => {
   min-height: 120px;
   /* 工作台 fill 模式：撑满容器高度，内容区内部滚动 */
   height: v-bind("fill ? '100%' : 'auto'");
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--aicss-accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+.link-button:hover {
+  text-decoration: underline;
 }
 
 .file-preview__image,

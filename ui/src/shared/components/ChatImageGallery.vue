@@ -2,6 +2,7 @@
 import { computed, ref, watch, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ChatArtifact } from '@/shared/views/chat-output'
+import { saveArtifact } from '@/shared/utils/download-artifact'
 
 type GalleryImage = Pick<ChatArtifact, 'name' | 'url' | 'mime_type' | 'extension'>
 
@@ -92,43 +93,11 @@ const downloadFilename = computed(() => {
   return `${baseName}.${extension}`
 })
 
-const triggerDownloadLink = (href: string, filename: string) => {
-  const link = document.createElement('a')
-  link.href = href
-  link.download = filename
-  link.rel = 'noreferrer'
-  link.style.display = 'none'
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-}
-
 const handleDownload = async () => {
   const image = activeImage.value
-  if (!image)
-    return
-
-  const filename = downloadFilename.value
-  const fetcher = globalThis.fetch
-  if (typeof fetcher === 'function') {
-    try {
-      const response = await fetcher(image.url, { mode: 'cors' })
-      if (!response.ok)
-        throw new Error(`HTTP ${response.status}`)
-
-      const blob = await response.blob()
-      if (typeof URL.createObjectURL === 'function') {
-        const objectUrl = URL.createObjectURL(blob)
-        triggerDownloadLink(objectUrl, filename)
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0)
-        return
-      }
-    } catch {
-      // 回退到直链下载
-    }
-  }
-
-  triggerDownloadLink(image.url, filename)
+  if (!image) return
+  // 桌面端弹「另存为」直接存本机；Web 端用可读文件名下载（单一实现见 download-artifact）
+  await saveArtifact(image.url, downloadFilename.value)
 }
 
 const selectImage = (index: number) => {

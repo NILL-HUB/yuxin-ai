@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { saveArtifact } from '@/shared/utils/download-artifact'
 
 type ChatVideo = {
   name?: string
@@ -64,40 +65,11 @@ const downloadFilename = (video: ChatVideo) => {
   return /\.[a-z0-9]{2,5}$/iu.test(sanitized) ? sanitized : `${sanitized}.mp4`
 }
 
-const triggerDownloadLink = (href: string, filename: string) => {
-  const link = document.createElement('a')
-  link.href = href
-  link.download = filename
-  link.rel = 'noreferrer'
-  link.style.display = 'none'
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-}
-
 const handleDownload = async (video: ChatVideo) => {
-  const filename = downloadFilename(video)
-  const fetcher = globalThis.fetch
-  if (typeof fetcher === 'function') {
-    try {
-      const response = await fetcher(video.url, { mode: 'cors' })
-      if (!response.ok)
-        throw new Error(`HTTP ${response.status}`)
-
-      const blob = await response.blob()
-      if (typeof URL.createObjectURL === 'function') {
-        const objectUrl = URL.createObjectURL(blob)
-        triggerDownloadLink(objectUrl, filename)
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0)
-        return
-      }
-    } catch {
-      // 回退到直链下载
-    }
-  }
-
-  triggerDownloadLink(video.url, filename)
+  // 桌面端弹「另存为」直接存本机；Web 端用可读文件名下载（单一实现见 download-artifact）
+  await saveArtifact(video.url, downloadFilename(video))
 }
+
 </script>
 
 <template>

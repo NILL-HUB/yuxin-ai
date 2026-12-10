@@ -202,6 +202,12 @@ Electron 主进程（desktop/main.js，唯一入口）
   - 平台账号：**只读登录态 + 退出登录**；登录入口只在对话中按需出现（`platform_login` 工具 → `user_action` → 对话内动作卡片弹出扫码窗口），设置页不再提供「打开登录」
   - 诊断（默认折叠）：worker 进程/版本/pid
   - 历史：2026-12-10 前这些内容以「本地设备」调试卡片内嵌在首页输入框上方（含 worker pid 与「打开登录」按钮），按生产标准迁入设置页。
+- **产物下载（2026-12-10）**：对话产物/附件的「下载」统一走
+  `ui/src/shared/utils/download-artifact.ts`——桌面端经 `desktop:save-file` 弹系统
+  「另存为」（默认「下载」目录 + 从产物名/URL 推导的可读文件名），主进程流式写盘
+  （先 `.part` 再改名，失败不留半截文件，进度经 `desktop:save-progress` 回传）；
+  Web 端先取 blob 再以 `<a download=文件名>` 保存（跨域直链的 download 属性会被浏览器
+  忽略，直接点会得到一串哈希文件名）。产物卡片不再用 `target=_blank` 直链打开。
 - `desktopApi` 桥经 contextBridge 暴露；`platformSessions / wakeStatus / wakeEnable / wakeDisable / wakeConfigure / wakeProbe / onWake` 见 `desktop/preload.js`。
 
 ### 4.1 平台扫码登录窗口（判据与收敛）

@@ -128,7 +128,8 @@ describe('FilePreviewPanel', () => {
 
     const box = wrapper.find('[data-test="file-preview-office-error"]')
     expect(box.exists()).toBe(true)
-    expect(box.find('a').attributes('href')).toBe('https://cdn.example.com/f')
+    // 下载改为按钮：桌面端弹「另存为」、Web 端用可读文件名（不再直链新窗口）
+    expect(box.find('button').exists()).toBe(true)
   })
 
   it('tells the user when the type cannot be rendered (with download)', async () => {
@@ -138,7 +139,8 @@ describe('FilePreviewPanel', () => {
     expect(box.text()).toContain('.doc')
     // 旧版 Office 给出「另存为 docx」指引
     expect(box.text()).toContain('docx')
-    expect(box.find('a').attributes('href')).toBe('https://cdn.example.com/f')
+    // 下载改为按钮：桌面端弹「另存为」、Web 端用可读文件名（不再直链新窗口）
+    expect(box.find('button').exists()).toBe(true)
   })
 
   it('shows a readable hint when no url is available', async () => {

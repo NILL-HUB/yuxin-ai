@@ -310,3 +310,30 @@ test('声纹接线：模型随包 + 本机提取 + 云端同步入口 + 唤醒�
   assert.ok(workerSrc.includes('SpeakerEmbeddingExtractor'), 'worker 必须用 sherpa 声纹提取器')
   assert.ok(workerSrc.includes('voiceprint.verify('), '唤醒命中时必须做声纹校验')
 })
+
+test('产物下载：桌面端走「另存为」保存到本机（不弹浏览器下载）', () => {
+  assert.ok(
+    mainSrc.includes("ipcMain.handle('desktop:save-file'"),
+    'main.js 必须注册 desktop:save-file',
+  )
+  assert.ok(mainSrc.includes('dialog.showSaveDialog'), '保存文件必须弹系统另存为对话框')
+  assert.ok(mainSrc.includes("desktop:save-progress"), '保存进度必须回传渲染层')
+  assert.ok(mainSrc.includes("'http:'") && mainSrc.includes("'https:'"), '只允许 http(s) 下载')
+  assert.ok(preloadSrc.includes('saveFile:'), 'preload 必须暴露 saveFile')
+  assert.ok(preloadSrc.includes('onSaveProgress:'), 'preload 必须暴露下载进度订阅')
+  const downloadUtil = fs.readFileSync(
+    path.join(repoRoot, 'ui', 'src', 'shared', 'utils', 'download-artifact.ts'),
+    'utf-8',
+  )
+  assert.ok(downloadUtil.includes('bridge.saveFile'), '下载工具必须优先走桌面保存桥')
+  assert.ok(downloadUtil.includes('resolveArtifactFilename'), '必须用可读文件名')
+  const aiMessage = fs.readFileSync(
+    path.join(repoRoot, 'ui', 'src', 'shared', 'components', 'AiMessage.vue'),
+    'utf-8',
+  )
+  assert.ok(aiMessage.includes('downloadArtifactPart'), '产物卡片必须接入统一下载实现')
+  assert.ok(
+    !aiMessage.includes('target="_blank"\n                  rel="noopener noreferrer"'),
+    '产物下载不应再以新窗口直链打开',
+  )
+})

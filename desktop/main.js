@@ -2208,12 +2208,9 @@ function createWindow() {
     // dev 模式（electron.exe）任务栏图标取自这里；打包后由 exe 内嵌图标接管。
     icon: resolveAppIconPath(__dirname),
     show: false,
-    // 原生窗口外观：去掉系统标题栏改用自绘标题栏（拖拽区在 renderer），
-    // Windows 保留系统 min/max/close 按钮作为 titleBarOverlay（Hermes 同款方案）。
+    // 原生窗口外观：去掉系统标题栏改用自绘标题栏（拖拽区与胶囊窗口按钮均在 renderer）。
+    // 不启用 titleBarOverlay：系统原生按钮无法做成主题胶囊样式（2026-12-10 用户要求）。
     titleBarStyle: 'hidden',
-    ...(process.platform === 'win32'
-      ? { titleBarOverlay: { color: '#00000000', symbolColor: '#4b5563', height: 44 } }
-      : {}),
     backgroundColor: '#f7f7f7',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -2591,6 +2588,86 @@ app.whenReady().then(async () => {
       return { ok: false, cancelled: true }
     }
     return { ok: true, paths: result.filePaths }
+  })
+
+  // 「下载附件」保存到本机（2026-12-10）：桌面端不再走浏览器下载。
+  // 由用户选择保存位置（默认「下载」目录 + 正确文件名），主进程流式写盘；
+  // 写临时文件再改名，失败/取消不留半截文件。
+  ipcMain.handle('desktop:save-file', async (event, payload = {}) => {
+    const rawUrl = String(payload.url || '').trim()
+    let parsed = null
+    try {
+      parsed = new URL(rawUrl)
+    } catch {
+      return { ok: false, error: 'invalid_url' }
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      return { ok: false, error: 'unsupported_protocol' }
+    }
+    const sanitizeFileName = (value) => {
+      const raw = String(value || '').trim().split('\\').join('_').replace(/[\/:*?"<>|]/g, '_')
+      const trimmed = raw.replace(/^\.+/, '').slice(0, 180)
+      return trimmed || ''
+    }
+    let suggested = sanitizeFileName(payload.name)
+    if (!suggested) {
+      try {
+        suggested = sanitizeFileName(decodeURIComponent(path.basename(parsed.pathname)))
+      } catch {
+        suggested = ''
+      }
+    }
+    if (!suggested) suggested = 'download'
+    const target = await dialog.showSaveDialog(mainWindow || undefined, {
+      title: '保存文件',
+      defaultPath: path.join(app.getPath('downloads'), suggested),
+    })
+    if (target.canceled || !target.filePath) {
+      return { ok: true, cancelled: true }
+    }
+    const filePath = target.filePath
+    const tempPath = `${filePath}.part`
+    const taskId = crypto.randomUUID()
+    try {
+      const response = await fetch(rawUrl)
+      if (!response.ok || !response.body) {
+        return { ok: false, error: `HTTP ${response.status}` }
+      }
+      const total = Number(response.headers.get('content-length') || 0)
+      const fileStream = fs.createWriteStream(tempPath)
+      const { Readable } = require('stream')
+      const body = Readable.fromWeb(response.body)
+      let saved = 0
+      let lastEmit = 0
+      body.on('data', (chunk) => {
+        saved += chunk.length
+        const now = Date.now()
+        if (now - lastEmit > 200) {
+          lastEmit = now
+          if (!event.sender.isDestroyed()) {
+            event.sender.send('desktop:save-progress', { taskId, saved, total })
+          }
+        }
+      })
+      await new Promise((resolve, reject) => {
+        body.pipe(fileStream)
+        fileStream.on('finish', resolve)
+        fileStream.on('error', reject)
+        body.on('error', reject)
+      })
+      await fs.promises.rename(tempPath, filePath)
+      if (!event.sender.isDestroyed()) {
+        event.sender.send('desktop:save-progress', { taskId, saved, total: total || saved })
+      }
+      return { ok: true, path: filePath, size: saved }
+    } catch (error) {
+      try {
+        await fs.promises.rm(tempPath, { force: true })
+      } catch {
+        /* ignore */
+      }
+      return { ok: false, error: error && error.message ? error.message : 'download_failed' }
+    }
   })
 
   ipcMain.handle('desktop:list-local-files', async (_event, payload = {}) => {
@@ -2985,10 +3062,6 @@ app.whenReady().then(async () => {
   ipcMain.handle('window:is-maximized', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     return Boolean(win && win.isMaximized())
-  })
-  ipcMain.handle('window:get-overlay-state', () => {
-    // 暴露给 renderer：是否启用了 windowControlsOverlay（决定标题栏右侧预留宽度）
-    return { overlay: process.platform === 'win32' }
   })
 
   createWindow()
