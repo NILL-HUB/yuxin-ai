@@ -167,6 +167,11 @@ class GetApiToolProvidersWithPageResp(Schema):
     icon = fields.String()
     description = fields.String()
     headers = fields.List(fields.Dict,dump_default=[])
+    # 计价资源行 id（resource_pool_config.id）：搜索等按次计费的能力，价格来自该资源行，
+    # admin 工具页据此直接编辑按次单价（不必再回模型池页）。
+    resource_id = fields.String(dump_default="")
+    # 按次单价（元/次，字符串，来自资源行）：工具页直接展示，避免二次请求
+    price_per_call = fields.String(dump_default="")
     tools = fields.List(fields.Dict,dump_default=[])
     creator_name = fields.String(dump_default="")
     creator_avatar = fields.String(dump_default="")
@@ -176,12 +181,30 @@ class GetApiToolProvidersWithPageResp(Schema):
     @pre_dump
     def process_data(self,data:ApiToolProvider,**kwargs):
         tools = data.tools
+        # 计价资源行价格（搜索等按次能力）：工具页直接展示/编辑，单一事实源仍是资源池表
+        price_per_call = ""
+        resource_id = str(getattr(data, "resource_id", "") or "")
+        if resource_id:
+            try:
+                from uuid import UUID
+
+                from internal.extension.database_extension import db
+                from internal.model.model_pool_entity import ResourcePoolConfig
+
+                resource = db.session.get(ResourcePoolConfig, UUID(resource_id))
+                if resource is not None:
+                    price_per_call = str(resource.price_per_call or "")
+            except Exception:  # noqa: BLE001 - 展示用价格读失败不应让列表 500
+                price_per_call = ""
         return {
             "id": data.id,
             "name": data.name,
             "icon": refresh_asset_url(data.icon),
             "description": data.description,
             "headers": data.headers,
+            # 计价资源行（搜索等按次能力的价格来源）
+            "resource_id": resource_id,
+            "price_per_call": price_per_call,
             "tools": [{
                 "id": tool.id,
                 "description": tool.description,

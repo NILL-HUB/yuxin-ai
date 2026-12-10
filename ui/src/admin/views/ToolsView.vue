@@ -17,6 +17,7 @@ import {
   updateAdminApiTool,
 } from '@/shared/services/admin-tools'
 import type { CreateApiToolProviderRequest, UpdateApiToolProviderRequest } from '@/shared/models/api-tool'
+import { updateModel } from '@/admin/services/admin-model-pool'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
 import AppTag from '@/shared/components/AppTag.vue'
@@ -34,7 +35,11 @@ type ApiToolProviderListItem = {
   icon: string
   description: string
   headers: Array<{ key: string; value: string; secret?: boolean }>
-  tools: Array<{ name: string; description: string }>
+  tools: Array<{ name: string; description: string; engine?: string; adapter_key?: string }>
+  /** 计价资源行 id（搜索等按次能力的价格来源） */
+  resource_id?: string
+  /** 按次单价（元/次，来自资源行） */
+  price_per_call?: string
   creator_name: string
   creator_avatar: string
   updated_at: number
@@ -212,6 +217,50 @@ const getApiToolAvatarText = (provider: ApiToolProviderListItem) => {
 const isSearchProvider = (provider: ApiToolProviderListItem) => {
   const tools = (provider.tools || []) as ToolItem[]
   return tools.some((tool) => (tool.engine || '').toLowerCase() === 'search')
+}
+
+/**
+ * 搜索端点按次单价编辑器：价格写入**资源池行**（provider.resource_id），
+ * 但入口放在工具页——管理员不必再回「模型池」页找 web_search 资源。
+ */
+const priceEditor = ref({
+  visible: false,
+  saving: false,
+  providerId: '',
+  providerName: '',
+  resourceId: '',
+  value: 0,
+})
+
+const openPriceEditor = (provider: ApiToolProviderListItem) => {
+  priceEditor.value = {
+    visible: true,
+    saving: false,
+    providerId: provider.id,
+    providerName: provider.name,
+    resourceId: String(provider.resource_id || ''),
+    value: Number(provider.price_per_call || 0),
+  }
+}
+
+const saveSearchPrice = async () => {
+  const target = priceEditor.value
+  if (!target.resourceId) {
+    Message.warning(t('admin.toolsAdmin.searchPriceMissingResource'))
+    return
+  }
+  target.saving = true
+  try {
+    // 后端 PATCH /admin/models/<id> 支持 price_per_call（按次计价字段，元/次）
+    await updateModel(target.resourceId, { price_per_call: String(target.value ?? 0) })
+    Message.success(t('admin.toolsAdmin.searchPriceSaved'))
+    target.visible = false
+    await loadProviders()
+  } catch (err) {
+    Message.error(getErrorMessage(err, t('admin.toolsAdmin.searchPriceFailed')))
+  } finally {
+    target.saving = false
+  }
 }
 
 const getApiToolAvatarStyle = (provider: ApiToolProviderListItem) => {
@@ -579,6 +628,18 @@ onMounted(() => {
                 </div>
 
                 <resource-card-description :text="record.description" />
+
+                <!-- 搜索端点的按次单价：价格源仍是资源池行，入口放在工具页（2026-12-10） -->
+                <div
+                  v-if="isSearchProvider(record)"
+                  class="mt-2 flex items-center gap-2 text-[11px] text-gray-600"
+                >
+                  <span>{{ t('admin.toolsAdmin.searchPriceLabel') }}</span>
+                  <span class="font-semibold">¥{{ record.price_per_call || '0' }}/{{ t('admin.toolsAdmin.searchPriceUnit') }}</span>
+                  <a-button type="text" size="mini" @click.stop="openPriceEditor(record)">
+                    {{ t('admin.toolsAdmin.searchPriceEdit') }}
+                  </a-button>
+                </div>
 
                 <div class="flex items-center justify-between mt-2.5">
                   <div class="text-[11px] text-gray-400 flex items-center gap-2">
@@ -1006,6 +1067,30 @@ onMounted(() => {
           <a-checkbox v-model="importForm.overwrite">{{ t('admin.toolsAdmin.importOverwrite') }}</a-checkbox>
         </a-form-item>
       </a-form>
+    </a-modal>
+
+    <!-- 搜索端点按次单价编辑（价格写入资源池行，入口在工具页） -->
+    <a-modal
+      :visible="priceEditor.visible"
+      :title="t('admin.toolsAdmin.searchPriceTitle')"
+      :ok-text="t('admin.toolsAdmin.searchPriceSave')"
+      :cancel-text="t('common.cancel')"
+      :ok-loading="priceEditor.saving"
+      @ok="saveSearchPrice"
+      @cancel="priceEditor.visible = false"
+    >
+      <div class="text-[12px] text-gray-500 mb-2">
+        {{ t('admin.toolsAdmin.searchPriceHint', { name: priceEditor.providerName }) }}
+      </div>
+      <a-input-number
+        v-model="priceEditor.value"
+        :min="0"
+        :precision="4"
+        :step="0.01"
+        class="w-full"
+      >
+        <template #suffix>{{ t('admin.toolsAdmin.searchPriceSuffix') }}</template>
+      </a-input-number>
     </a-modal>
 
     <!-- 删除 API 工具 Provider 确认弹窗（进入回收站 + 选择留存天数） -->

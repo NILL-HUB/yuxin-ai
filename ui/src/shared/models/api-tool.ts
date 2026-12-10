@@ -7,6 +7,10 @@ export type GetApiToolProvidersWithPageResponse = BasePaginatorResponse<{
   icon: string
   description: string
   headers: Array<Record<string, unknown>>
+  /** 计价资源行 id（搜索等按次能力的价格来源） */
+  resource_id?: string
+  /** 按次单价（元/次，来自资源行） */
+  price_per_call?: string
   tools: Array<Record<string, unknown>>
   creator_name: string
   creator_avatar: string
