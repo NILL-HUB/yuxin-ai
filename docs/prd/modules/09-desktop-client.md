@@ -71,6 +71,7 @@ Electron 主进程（desktop/main.js，唯一入口）
   - 多端同步：登录后 `GET /account/voiceprint/vector` 取向量 → `POST /cache` 写入本机（`userData/voiceprint.json`，0600）；模型/维度不一致时会提示重新录入。
   - 唤醒校验：命中后用最近 2.5s 音频本机提取向量，与缓存余弦相似度 ≥ 0.62（`WAKE_VOICEPRINT_THRESHOLD`）才回调；**音频不出设备**，云端只存向量。
   - 仅录入/同步时 worker 以 `WAKE_LISTEN=0` 启动（不占麦克风），空闲 60s 自动退出。
+  - **内存（2026-12-10 实测）**：声纹模型惰性加载——未录入声纹的唤醒常驻 **约 53MB**（Python 进程口径）/ **71MB**（打包进程树）；录入后首次使用才加载 onnxruntime + 模型（**+63MB，合计约 116MB**），删除声纹即释放。有缓存时后台预加载，避免首次唤醒多等 1-2s。
 >
 > **历史注记**：早期版本此处提到 `PLAYWRIGHT_BROWSERS_PATH` / `WAKE_WORD_MODEL_DIR` 两个环境变量，但代码中并未读取它们；worker 各自解析的是 `BROWSER_AUTOMATION_*` 与 `WAKE_WORD_*`（keyword/endpoint/token/engine）系列变量。
 

@@ -82,3 +82,12 @@ def test_decode_wav_rejects_wrong_format():
     with pytest.raises(ValueError) as exc:
         worker._decode_wav(_wav_bytes(framerate=44100))
     assert "16kHz" in str(exc.value)
+
+def test_voiceprint_engine_is_lazy(tmp_path):
+    """构造声纹引擎不得加载 onnxruntime/模型（默认用户省 ~185MB）。
+
+    容器里没有 sherpa-onnx：若构造时 import，本用例会直接失败。
+    """
+    engine = worker.VoiceprintEngine(str(tmp_path / "missing.onnx"), "", 0.62)
+    assert engine.cached is False
+    assert engine._extractor is None

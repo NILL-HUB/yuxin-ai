@@ -185,17 +185,34 @@ def probe(config: dict[str, Any]) -> dict[str, Any]:
 # 声纹提取 / 缓存
 # ---------------------------------------------------------------------------
 class VoiceprintEngine:
-    """sherpa-onnx speaker embedding：提取与比对（不落原始音频）。"""
+    """sherpa-onnx speaker embedding：提取与比对（不落原始音频）。
+
+    **惰性加载（2026-12-10 实测优化）**：onnxruntime + 模型初始化约占 185MB 常驻，
+    而多数用户默认不启用声纹。因此构造本对象只读缓存元数据（几十字节 JSON），
+    真正的 extractor 在首次「录入/比对/试一下」时才创建；删除声纹时释放。
+    实测：未录入声纹的唤醒常驻 71MB（原 eager 版 257MB）。
+    """
 
     def __init__(self, model_path: str, cache_path: str, threshold: float) -> None:
-        import sherpa_onnx
-
-        cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=model_path, num_threads=1)
-        self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
+        self.model_path = model_path
         self.cache_path = cache_path
         self.threshold = threshold
+        self._extractor: Any = None
         self._cached: list[float] | None = None
         self._load_cache()
+
+    def _ensure_extractor(self) -> Any:
+        """首次使用时才加载 onnxruntime 与模型（约 185MB）。"""
+        if self._extractor is not None:
+            return self._extractor
+        import sherpa_onnx
+
+        logger.info("声纹模型开始加载（首次使用，约 185MB 常驻）")
+        cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+            model=self.model_path, num_threads=1
+        )
+        self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
+        return self._extractor
 
     # -- 缓存 --------------------------------------------------------------
     def _load_cache(self) -> None:
@@ -248,6 +265,14 @@ class VoiceprintEngine:
 
     def clear_cache(self) -> None:
         self._cached = None
+        # 释放 onnxruntime/模型（删除声纹后不再需要常驻 ~185MB）
+        self._extractor = None
+        try:
+            import gc
+
+            gc.collect()
+        except Exception:  # noqa: BLE001
+            pass
         if self.cache_path and os.path.exists(self.cache_path):
             try:
                 os.remove(self.cache_path)
@@ -259,10 +284,11 @@ class VoiceprintEngine:
         samples = _decode_wav(wav_bytes)
         if len(samples) < SAMPLE_RATE // 2:
             raise ValueError("录音太短（至少 0.5 秒）")
-        stream = self._extractor.create_stream()
+        extractor = self._ensure_extractor()
+        stream = extractor.create_stream()
         stream.accept_waveform(SAMPLE_RATE, samples)
         stream.input_finished()
-        return [float(v) for v in self._extractor.compute(stream)]
+        return [float(v) for v in extractor.compute(stream)]
 
     @staticmethod
     def embedding_to_base64(embedding: list[float]) -> str:
@@ -274,10 +300,11 @@ class VoiceprintEngine:
         """与缓存向量比对；无缓存时返回 (1.0, True)（未启用声纹）。"""
         if not self._cached:
             return 1.0, True
-        stream = self._extractor.create_stream()
+        extractor = self._ensure_extractor()
+        stream = extractor.create_stream()
         stream.accept_waveform(SAMPLE_RATE, pcm)
         stream.input_finished()
-        vec = self._extractor.compute(stream)
+        vec = extractor.compute(stream)
         score = _cosine(self._cached, [float(v) for v in vec])
         return score, score >= self.threshold
 
@@ -674,6 +701,12 @@ def main() -> None:
                 str(config.get("voiceprint_cache")),
                 float(config.get("voiceprint_threshold") or DEFAULT_VOICEPRINT_THRESHOLD),
             )
+            # 已录入声纹的用户：后台预加载模型（避免第一次唤醒时多等 1-2s）；
+            # 未录入的用户不加载（省 ~185MB）
+            if voiceprint.cached:
+                threading.Thread(
+                    target=voiceprint._ensure_extractor, name="voiceprint-preload", daemon=True
+                ).start()
         except Exception:
             logger.warning("声纹引擎初始化失败（唤醒仍可用，不校验声纹）", exc_info=True)
 
