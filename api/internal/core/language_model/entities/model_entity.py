@@ -230,24 +230,16 @@ class BaseLanguageModel(LCBaseLanguageModel, ABC):
 
 
 def _compress_image_for_llm(content: bytes, mime_type: str) -> tuple[bytes, str]:
-    """大图先缩到 1280px JPEG 再内联；失败时原样返回（不阻塞对话）。"""
-    try:
-        from io import BytesIO
+    """大图先缩到 1280px JPEG 再内联；失败时原样返回（不阻塞对话）。
 
-        from PIL import Image
+    实现已收归 `internal/lib/image_compress.py`（附件 digest 层共用同一套参数）；
+    这里保留薄包装，避免改动既有调用点与单测注入路径。
+    """
+    if len(content) <= _INLINE_COMPRESS_THRESHOLD:
+        return content, mime_type
+    from internal.lib.image_compress import compress_image_bytes
 
-        image = Image.open(BytesIO(content))
-        if image.mode not in ("RGB", "L"):
-            image = image.convert("RGB")
-        image.thumbnail((_INLINE_MAX_EDGE, _INLINE_MAX_EDGE))
-        buffer = BytesIO()
-        image.save(buffer, format="JPEG", quality=85, optimize=True)
-        compressed = buffer.getvalue()
-        if compressed and len(compressed) < len(content):
-            return compressed, "image/jpeg"
-    except Exception:  # noqa: BLE001 - 压缩失败用原图
-        logger.debug("图片压缩失败，使用原图内联", exc_info=True)
-    return content, mime_type
+    return compress_image_bytes(content, mime_type)
 
 
 def _inline_image_url(image_url: str) -> str:

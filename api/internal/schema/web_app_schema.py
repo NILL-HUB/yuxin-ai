@@ -46,6 +46,8 @@ class WebAppChatReq(Form):
     image_urls = ListField("image_urls", default=[])
     audio_urls = ListField("audio_urls", default=[])
     video_urls = ListField("video_urls", default=[])
+    # 文档附件（upload_file key）：与首页助手共用同一 digest 链路（2026-12-04）
+    file_urls = ListField("file_urls", default=[])
 
     def validate_image_urls(self, field: ListField) -> None:
         """校验传递的图片URL链接列表"""

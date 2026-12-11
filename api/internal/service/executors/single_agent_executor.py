@@ -142,6 +142,10 @@ class SingleAgentExecutor:
     query: str = ""
     # 本轮用户图片输入，透传给 AgentTaskExecutor 拼进首条 HumanMessage
     image_urls: list = field(default_factory=list)
+    # 非图片附件（音频/视频/文档）转成的文字块：拼在用户 query 之前一并交给 Agent。
+    # 与 DirectAnswerExecutor.attachment_text 同源（都由 attachment_digest 产出），
+    # 保证「直答能读到的附件，Agent 模式也读得到」。
+    attachment_text: str = ""
     long_term_memory: str = ""
     user_memory: str = ""
     # 收集流式期间的 AgentThought 对象，供外层持久化（修复 reload 丢失根因）
@@ -245,7 +249,11 @@ class SingleAgentExecutor:
                         tools=self.tools or [],
                         llm=self.llm,
                         history=self.history or [],
-                        query=query,
+                        query=(
+                            f"{self.attachment_text}\n\n{query}"
+                            if self.attachment_text
+                            else query
+                        ),
                         image_urls=self.image_urls or [],
                         long_term_memory=self.long_term_memory,
                         user_memory=self.user_memory,

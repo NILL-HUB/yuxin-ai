@@ -69,6 +69,9 @@ class MultiAgentExecutor:
     # 本轮用户图片输入：随每个子任务的 HumanMessage 一起带给模型
     # （图片与文字同为任务输入，子代理同样需要看到）
     image_urls: list = field(default_factory=list)
+    # 非图片附件（音频/视频/文档）转成的文字块：与 SingleAgentExecutor 同源，
+    # 让「拆成多子任务」时每个子任务都能看到附件内容（否则子代理答不出附件相关问题）。
+    attachment_text: str = ""
     long_term_memory: str = ""
     user_memory: str = ""
     subtask_registry: object = None
@@ -893,7 +896,12 @@ class _SubtaskTaskExecutor:
                 tools=resolved_tools,
                 llm=sub_llm,
                 history=self.host.history or [],
-                query=item.description or self.host.query,
+                query=(
+                    f"{getattr(self.host, 'attachment_text', '')}\n\n"
+                    f"{item.description or self.host.query}"
+                    if getattr(self.host, "attachment_text", "")
+                    else (item.description or self.host.query)
+                ),
                 image_urls=getattr(self.host, "image_urls", None) or [],
                 long_term_memory=self.host.long_term_memory,
                 user_memory=self.host.user_memory,

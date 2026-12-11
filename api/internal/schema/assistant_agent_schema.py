@@ -21,9 +21,12 @@ class AssistantAgentChat(Form):
     """辅助Agent会话请求结构体"""
     reasoning_effort = StringField("reasoning_effort", default="", validators=[Optional()])
     image_urls = ListField("image_urls", default=[])
-    # 音频/语音附件：只做 ASR 转写进记忆正文，不建多模态向量库（2026-11-28）
+    # 音频/语音附件：ASR 转写后**同时**进本轮上下文（模型据此直接回答）与记忆（2026-12-04）
     audio_urls = ListField("audio_urls", default=[])
     video_urls = ListField("video_urls", default=[])
+    # 文档附件（pdf/doc/ppt/xls/...）：存 upload_file.key —— `/upload-files/file` 返回的是
+    # 对象存储 key 而非可访问 URL。服务端解析/视觉描述后注入本轮上下文（2026-12-04）。
+    file_urls = ListField("file_urls", default=[])
     conversation_id = StringField("conversation_id", default="", validators=[Optional()])
     # 会话级设备绑定（桌面设备 device_id）：
     # - 缺省/None：不改动现有绑定；- 空串：解绑回自动解析；- 非空：绑定该校验通过的设备
@@ -73,6 +76,48 @@ class AssistantAgentChat(Form):
             result = urlparse(str(audio_url or ""))
             if not all([result.scheme, result.netloc]):
                 raise ValidationError("上传的音频URL地址格式错误，请核实后重试")
+
+    def validate_video_urls(self, field: ListField) -> None:
+        """校验视频附件 URL：最多 2 条（与 MediaCaptionService.MAX_VIDEO_ITEMS 对齐）。
+
+        此前只有音频/图片有校验器、视频没有——而聊天主路径**根本不会调用 validate()**，
+        所以数量上限一直形同虚设。补上校验器只是第一步，真正生效见
+        `internal/lib/attachment_limits.py::enforce_attachment_limits`。
+        """
+        if not isinstance(field.data, list):
+            return []
+
+        if len(field.data) > 2:
+            raise ValidationError("上传的视频数量不能超过2，请核实后重试")
+
+        for video_url in field.data:
+            result = urlparse(str(video_url or ""))
+            if not all([result.scheme, result.netloc]):
+                raise ValidationError("上传的视频URL地址格式错误，请核实后重试")
+
+    def validate_file_urls(self, field: ListField) -> None:
+        """校验文档附件 key：最多 5 条。
+
+        允许两种形态（解析器自行判定）：
+        - 本系统 upload_file 的存储 key（如 `2026/12/04/uuid.pdf`）；
+        - 带 scheme+host 的 URL（兼容未来接外部存储）。
+        key 的**归属校验**在解析阶段做（必须属于当前账号），此处只做形态与数量。
+        """
+        if not isinstance(field.data, list):
+            return []
+
+        if len(field.data) > 5:
+            raise ValidationError("上传的文档数量不能超过5，请核实后重试")
+
+        for item in field.data:
+            value = str(item or "").strip()
+            if not value:
+                raise ValidationError("文档附件标识不能为空")
+            # 既不是 URL、也不像对象存储 key（含扩展名或以 / 开头）→ 拒绝
+            parsed = urlparse(value)
+            looks_like_key = "/" in value or "." in value
+            if not (all([parsed.scheme, parsed.netloc]) or looks_like_key):
+                raise ValidationError("文档附件标识格式错误")
 
 
 

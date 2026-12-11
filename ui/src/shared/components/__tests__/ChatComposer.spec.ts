@@ -195,4 +195,34 @@ describe('ChatComposer.vue', () => {
     await items[1]!.trigger('click')
     expect(wrapper.emitted('start-record')).toEqual([[]])
   })
+  /**
+   * 附件入口只有一个（2026-12-04 用户反馈：三个按钮冗余、`+` 只能传图片）。
+   * 这条断言防回退——再长出第二/第三个上传按钮就失败。
+   */
+  it('renders exactly one attachment entry that accepts any file type', () => {
+    const wrapper = mount(ChatComposer, { props: { modelValue: '' } })
+
+    const fileInputs = wrapper.findAll('input[type="file"]')
+    expect(fileInputs).toHaveLength(1)
+    // 刻意不设 accept：用户要传什么就传什么
+    expect(fileInputs[0]!.attributes('accept')).toBeUndefined()
+    expect(fileInputs[0]!.attributes('multiple')).toBeDefined()
+
+    // 旧的三按钮 title 不应再出现在工具行
+    const toolbar = wrapper.get('.chat-composer__toolbar')
+    expect(toolbar.html()).not.toContain('上传语音')
+    expect(toolbar.html()).not.toContain('上传视频')
+  })
+
+  it('emits file-change with the selected files', async () => {
+    const wrapper = mount(ChatComposer, { props: { modelValue: '' } })
+    const input = wrapper.get('input[type="file"]')
+    const file = new File(['x'], 'report.pdf', { type: 'application/pdf' })
+
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+    await input.trigger('change')
+
+    const events = wrapper.emitted('file-change')
+    expect(events).toHaveLength(1)
+  })
 })

@@ -45,7 +45,7 @@ class DirectAnswerExecutor:
     # 工具调用最大轮数（首轮可能出工具，随后带工具结果再请求，最多再请求 2 次）
     MAX_TOOL_ROUNDS = 2
 
-    def __init__(self, language_model_service=None, credit_service=None, account_id=None, llm=None, tools=None, system_prompt_override=None, user_memory_text="", image_urls=None, history=None, distant_summary=""):
+    def __init__(self, language_model_service=None, credit_service=None, account_id=None, llm=None, tools=None, system_prompt_override=None, user_memory_text="", image_urls=None, history=None, distant_summary="", attachment_text=""):
         self.language_model_service = language_model_service
         self.credit_service = credit_service
         self.account_id = account_id
@@ -65,6 +65,10 @@ class DirectAnswerExecutor:
         self.distant_summary = str(distant_summary or "").strip()
         # 本轮用户图片输入：直答路径同样要把图片带给模型（否则带图提问只剩文字）
         self.image_urls = list(image_urls or [])
+        # 非图片附件（音频/视频/文档）经视觉模型"看完"后写成的文字块（2026-12-04）。
+        # 为什么传文本而不是原文件：几百页文档/GB 级视频直接塞给主 LLM 会撑爆上下文，
+        # 图表与版式信息纯文本也抽不出来；由附件层先转成结构化描述再注入本轮消息。
+        self.attachment_text = str(attachment_text or "").strip()
         # 流式调用后填充，供外层做计费和持久化
         self.last_answer = ""
         self.last_token_usage = None
@@ -155,17 +159,23 @@ class DirectAnswerExecutor:
 
         复用模型实例的 convert_to_human_message（内建 ModelFeature.IMAGE_INPUT 判定与
         URL 规范化），模型不支持视觉时该函数自然回退为纯文本，不做二次能力判断。
+
+        附件（音频/视频/文档）已由附件层转成文字，这里**拼在用户原话之前**：
+        先给「资料」，再给「问题」，模型更容易把两者对上；同时用户原话保持在末尾，
+        不破坏既有「用户最后一个问题」的语义。
         """
+        # 附件文本放在问题前面；没有附件时行为与改造前完全一致
+        composed = f"{self.attachment_text}\n\n{query}" if self.attachment_text else query
         image_urls = [url for url in (self.image_urls or []) if url]
         if not image_urls:
-            return query
+            return composed
         convert = getattr(llm, "convert_to_human_message", None)
         if callable(convert):
             try:
-                return convert(query, image_urls).content
+                return convert(composed, image_urls).content
             except Exception:
                 logger.warning("图片消息构造失败，回退纯文本", exc_info=True)
-        return query
+        return composed
 
     def _build_user_message_content(self, query: str, llm):
         """构造本轮用户消息：动态上下文（记忆/时间）在前，用户原始内容在后。"""
