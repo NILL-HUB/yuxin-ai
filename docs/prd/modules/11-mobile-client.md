@@ -133,6 +133,32 @@ App 里永远收不到提示。能力代码和单测都正确，唯独版本值�
 - **仓库不内置 APK**：`mobile/` 只是 Capacitor 工程，不产出安装包。发版后将 APK 上传到可公网读取的位置，在「全局控制配置 → 桌面客户端 → 客户端下载入口」填直链/版本即可，无需改代码发版。
 - 数据接口与桌面下载同源：`GET /client-downloads`（公开），详见 `modules/09-desktop-client.md` 的「Web 端客户端下载入口」。
 
+## 2.4 权限清单与申请策略（2026-12-11）
+
+Android 6+ 的**危险权限必须运行时授权**，平台**不允许「安装即授权」**（这是系统规则，
+不是实现取舍）。本项目分三层：
+
+| 权限 | 用途 | 类型 | 授予方式 |
+| --- | --- | --- | --- |
+| `INTERNET` / `ACCESS_NETWORK_STATE` / `WAKE_LOCK` / `VIBRATE` | 网络、离线提示、推送唤醒、震动反馈 | Normal | Manifest 声明，**安装即生效、不弹窗** |
+| `RECORD_AUDIO` | 按住说话、声纹录入（`js-audio-recorder` → `getUserMedia`） | Dangerous | **首次进入 App 集中申请**（`ensureInitialAppPermissions`） |
+| `CAMERA` | 扫一扫（`@capacitor-mlkit/barcode-scanning`） | Dangerous | 按需：扫码时由 WebView 触发 Capacitor 的权限回调 |
+| `POST_NOTIFICATIONS` | 推送（Android 13+ 才有该权限） | Dangerous | 首次进入 App 集中申请 |
+
+**唯一入口**：`ui/src/shared/utils/app-permissions.ts`（语义别名 `microphone` / `camera` /
+`notifications`）；原生实现 `mobile/android/app/src/main/java/ai/yujianwo/mobile/AppPermissionsPlugin.java`
+（`check` / `request` / `openSettings`）。Capacitor 的 `BridgeWebChromeClient` 负责把 WebView 的
+`AUDIO_CAPTURE` / `VIDEO_CAPTURE` 转成系统请求，但**前提是 Manifest 已声明**。
+
+**被拒后的自救（关键）**：系统对「已拒绝」的权限**不再弹窗**。因此语音失败且判定为
+`NotAllowedError` / `PermissionDeniedError` / `SecurityError` 时，弹窗提供「去设置开启」
+（`openSettings` 跳应用详情页）——没有这个入口，用户点错一次就永远用不了。
+
+**防漏守卫**：`mobile/scripts/check-android-permissions.mjs`（`release.sh` 构建前执行）。
+新增需要危险权限的能力时**三处同改**：Manifest 声明 + 该脚本的 REQUIRED 清单 +
+`app-permissions.ts` 的 alias。历史事故：语音功能上线后 Manifest 长期缺 `RECORD_AUDIO`
+（未声明即拒绝且不弹窗），表现为「点语音提示无权限、也不弹授权框」。
+
 ## 3. 服务端支撑（本模块新增/扩展）
 
 | 能力 | 入口 | 说明 |

@@ -232,7 +232,12 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Message } from '@arco-design/web-vue'
+import { Message, Modal } from '@arco-design/web-vue'
+import {
+  ensureInitialAppPermissions,
+  openAppPermissionSettings,
+  isNativeApp,
+} from '@/shared/utils/app-permissions'
 import AudioRecorder from 'js-audio-recorder'
 
 import { useAccountStore } from '@/shared/stores/account'
@@ -393,6 +398,24 @@ const isMicPermissionDenied = (err: unknown): boolean => {
   )
 }
 
+/**
+ * 「麦克风权限未开启」引导：弹窗确认后直接跳系统设置页。
+ *
+ * 为什么不是一行 error 文案：Android 上权限被拒（尤其勾了「不再询问」）后，
+ * 应用内再申请也不会弹窗，只有系统设置能改——文字提示用户不知道去哪点。
+ */
+const promptMicPermissionSettings = () => {
+  Modal.confirm({
+    title: t('mobile.home.micPermissionTitle'),
+    content: t('mobile.home.micPermissionContent'),
+    okText: t('mobile.home.micPermissionGo'),
+    cancelText: t('common.cancel'),
+    onOk: () => {
+      void openAppPermissionSettings()
+    },
+  })
+}
+
 const onPressStart = async (event: PointerEvent) => {
   if (routing.value || voiceMode.value !== 'idle') return
   pressStartX = event.clientX
@@ -410,9 +433,14 @@ const onPressStart = async (event: PointerEvent) => {
     // 权限被拒（App 里 = 系统麦克风权限未开）要给可操作指引：Android 拒绝后
     // getUserMedia 会一直失败且不再弹窗，只提示「检查权限」用户无从下手。
     const denied = isMicPermissionDenied(err)
-    Message.error(
-      t(denied ? 'mobile.home.recordPermissionDenied' : 'mobile.home.recordFailed'),
-    )
+    if (denied && isNativeApp()) {
+      // 被拒后系统不再弹窗：必须给出可点的「去设置」，否则用户真的永远用不了
+      promptMicPermissionSettings()
+    } else {
+      Message.error(
+        t(denied ? 'mobile.home.recordPermissionDenied' : 'mobile.home.recordFailed'),
+      )
+    }
   }
 }
 
@@ -520,6 +548,17 @@ const handleLiveError = () => {
 
 onMounted(async () => {
   startApprovalsLive()
+  // 首次进入 App 集中申请常用权限（麦克风用于按住说话/声纹，通知用于提醒）。
+  // 放在首页挂载时而不是「用到才弹」：用户上下文清楚，且只弹一次（已拒绝的跳过，
+  // 由下面的「去设置」引导兜底）。Android 不允许安装即授权，这是能做到的最省事形态。
+  if (isNativeApp()) {
+    void (async () => {
+      const denied = await ensureInitialAppPermissions(['microphone', 'notifications'])
+      if (denied.includes('microphone')) {
+        promptMicPermissionSettings()
+      }
+    })()
+  }
   try {
     const response = await getConversationPlacements()
     conversationCount.value = (response.data || []).reduce(

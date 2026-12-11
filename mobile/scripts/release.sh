@@ -103,6 +103,8 @@ echo "    校验通过: version=$ACTUAL_VERSION"
 # 1) 同步 Web 产物 + 构建
 if [[ "$SKIP_BUILD" != "--skip-build" ]]; then
   echo "==> [1/4] 同步 Web 产物到 Android 工程"
+  # 权限守卫：Manifest 少声明危险权限 = 运行时静默无权限（2026-12-11 RECORD_AUDIO 事故）
+  node "$MOBILE_DIR/scripts/check-android-permissions.mjs"
   ( cd "$MOBILE_DIR" && npx cap sync android )
 
   echo "==> [2/4] 构建签名 release APK"

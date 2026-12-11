@@ -38,6 +38,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 网络状态（离线提示；此前仅由依赖的 merged manifest 携带，显式声明防依赖变动丢失） -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 扫码（App 内「扫一扫」面对面注册）：MLKit 需要相机 -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -49,6 +51,8 @@
     <!-- 推送：Android 13+ 需要运行时通知权限；FCM 需要唤醒锁 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 轻震动反馈（Normal 权限，安装即生效、不弹授权框） -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 保存二维码到设备（Android 10 以下写外部存储需要该权限） -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
