@@ -578,11 +578,11 @@ checkpoint 有 TTL（默认 3 天）+ 单线程保留最近 50 个，会话彻�
 |---|---|---|
 | 服务端发布 | `api/internal/service/realtime_signal_service.publish_realtime_signal(account_id, signal, payload)` | 唯一发布出口；**一个事件名** `realtime_signal` + payload `{signal, payload}`；**一个房间** `realtime:<account_id>`；走 `RedisManager.emit` → Redis pub/sub → uvicorn 内 AsyncServer 转发，Celery/API 任意进程可用；失败只记 debug，不影响业务主流程 |
 | 订阅 | `websocket_handlers.handle_subscribe_realtime` | 前端 `emit("subscribe_realtime", ack)` 加入账号房间；与文档/Agent/成品通知同一鉴权与房间语义 |
-| 信号清单 | `SIGNAL_*` 常量 | `running_tasks`（任务出现/开始/会话绑定/结束/取消）、`conversations`（会话列表变化，预留）、`approvals`、`tool_confirmation`、`chat_queue`（入队/出队/认领/重排）、`background_tasks`（预留）；**新增业务域只加常量**，不新建事件名/房间 |
-| 发送点 | `ChatRunService.create / mark_running / update_progress(conversation_id 首次回填) / finish / force_finish / request_cancel`；`ChatQueueService.enqueue / pop_next / push_front / claim_next` | 状态真正变化处推送；`update_progress` 只在会话首绑时推，避免逐帧风暴 |
+| 信号清单 | `SIGNAL_*` 常量 | `running_tasks`（任务出现/开始/会话绑定/结束/取消）、`conversations`（会话列表变化，预留）、`approvals`（审批待办创建/确认/取消/超时，驱动侧栏角标与审批页刷新）、`chat_queue`（入队/出队/认领/重排）、`background_tasks`（预留）；**新增业务域只加常量**，不新建事件名/房间 |
+| 发送点 | `ChatRunService.create / mark_running / update_progress(conversation_id 首次回填) / finish / force_finish / request_cancel`；`ChatQueueService.enqueue / pop_next / push_front / claim_next`；`ToolConfirmationService.create_confirmation / notify_confirmation_resolved` | 状态真正变化处推送；`update_progress` 只在会话首绑时推，避免逐帧风暴 |
 | 前端连接 | `ui/src/shared/services/realtime-signal.ts` | 全局单例、每窗口一条 Socket.IO 连接；只在 `App.vue` 建立/断开（凭证或 realm 变化时重连）；组件用 `subscribeRealtimeSignal(handler)` 订阅，不各自建连 |
 | 前端轮询基座 | `ui/src/shared/hooks/use-adaptive-polling.ts`（`createAdaptivePolling` / `useAdaptivePolling`） | 所有状态类轮询统一用它：页面隐藏自动暂停、`run` 返回 `false` 表示无变化则连续 `idleAfter` 次后从 `activeMs` 退避到 `idleMs`、`wake()` 立即刷新、`setTimeout` 递归防请求堆叠、`inFlight` 期间的 `wake` 记为 `pendingWake` 并在本轮结束后补拉 |
-| 前端接入 | WidgetShell / TaskDock / MobileChat / HomeView / web-apps IndexView / MyAppChatPanel / approvals ListView / MobileAdminShell / use-chat-queue / ChatProgressCards / 两个通知轮询兜底 | 收到对应信号调用 `wake()`；未收到时按 30–60s 兜底。状态可见性由推送保证，兜底只为断线/丢失收敛 |
+| 前端接入 | WidgetShell / TaskDock / MobileChat / HomeView / web-apps IndexView / MyAppChatPanel / approvals ListView / MobileAdminShell / use-chat-queue / ChatProgressCards / `useApprovalsLive`（桌面侧栏 + 移动端审批角标） / 两个通知轮询兜底 | 收到对应信号调用 `wake()`；未收到时按 30–60s 兜底。状态可见性由推送保证，兜底只为断线/丢失收敛 |
 
 实测（2026-11-22，测试账号，75s 窗口，注入桌面 bridge 的 /widget）：
 - 空转 `running-tasks` 请求从 5s/次（≈15 次）降到 1 次（无任务时）；
