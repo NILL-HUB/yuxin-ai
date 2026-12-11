@@ -159,7 +159,7 @@ contextBridge.exposeInMainWorld('yujianwoClipboard', {
   readText: () => ipcRenderer.invoke('clipboard:read'),
 })
 
-// 自绘标题栏窗口控制（titleBarStyle:hidden，无系统 overlay；按钮由 renderer 画成胶囊）
+// 自绘标题栏窗口控制（主窗口 frame:false，无系统 caption；按钮由 renderer 画成胶囊）
 contextBridge.exposeInMainWorld('windowControls', {
   minimize: () => ipcRenderer.send('window:minimize'),
   toggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),

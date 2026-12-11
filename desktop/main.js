@@ -2208,14 +2208,12 @@ function createWindow() {
     // dev 模式（electron.exe）任务栏图标取自这里；打包后由 exe 内嵌图标接管。
     icon: resolveAppIconPath(__dirname),
     show: false,
-    // 自绘标题栏 + 胶囊窗口按钮。Windows 上必须保留 1px 透明 titleBarOverlay：
-    // 完全不启用 overlay 时 Electron 会保留一条 caption 高度不绘制，页面顶部被吞约 24px
-    // （2026-12-10 实测：非最大化时顶部露出下层窗口；最大化才恢复）。
-    // 系统按钮设为全透明 1px 高，视觉与点击都交给 renderer 的胶囊按钮。
-    titleBarStyle: 'hidden',
-    ...(process.platform === 'win32'
-      ? { titleBarOverlay: { color: '#00000000', symbolColor: '#00000000', height: 1 } }
-      : {}),
+    // 自绘标题栏 + 胶囊窗口按钮：直接使用无边框窗口（frame:false）。
+    // 历史实现用 titleBarStyle:'hidden' + 1px 透明 titleBarOverlay 隐藏系统按钮，
+    // 但 Windows 上透明配色未生效：原生 min/max/close 仍以「裸按钮」叠在自绘胶囊
+    // 按钮右侧（2026-12-11 登录页实测）。frame:false 不创建系统 caption，最小化/
+    // 最大化/关闭/拖动全部由 DesktopTitleBar + windowControls bridge 接管。
+    frame: false,
     backgroundColor: '#f7f7f7',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
