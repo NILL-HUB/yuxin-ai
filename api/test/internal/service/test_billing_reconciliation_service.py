@@ -156,13 +156,10 @@ def test_settle_recomputes_applies_diff_and_ratio_deviation_alert():
     assert result["cost_credits"] == 0
     assert result["diff_credits"] == 15
     assert "ratio_deviation" in result["alert_flags"]
-    assert calls == [{
-        "account_id": ACCOUNT_ID,
-        "diff_credits": 15,
-        "source": "reconciliation",
-        "source_id": "task-1",
-        "description": "对账多退少补 task=task-1",
-    }]
+    # **不得调整用户余额**（2026-12-12 修复）：扣费已由 final() 按实际用量完成，
+    # 这里再按 diff「多退少补」等于每笔任务白送 estimated - actual。
+    # 历史上生产因此净白送 1332 算力（365 笔，8 个账号）。
+    assert calls == [], f"settle 不得再调 adjust_credits（实调 {calls}）"
     assert len(session.added) == 1
     row = session.added[0]
     assert isinstance(row, BillingReconciliation)
@@ -203,13 +200,8 @@ def test_settle_negative_margin_alert_and_cost_amount():
     assert result["actual_credits"] == 2
     assert result["cost_credits"] == 5
     assert result["diff_credits"] == -3
-    assert calls == [{
-        "account_id": ACCOUNT_ID,
-        "diff_credits": -3,
-        "source": "reconciliation",
-        "source_id": "task-2",
-        "description": "对账多退少补 task=task-2",
-    }]
+    # 余额不得调整（2026-12-12 修复，见 test_settle_never_adjusts_balance_for_any_diff_sign）
+    assert calls == []
     row = session.added[0]
     assert isinstance(row, BillingReconciliation)
     assert float(row.cost_amount) == 3.0
@@ -344,12 +336,12 @@ def test_settle_merges_same_model_events_before_ceil():
              "estimated_credits": 1, "billing_basis": "provider_usage"},
         ],
     )
-    # 合并后 800 token → ceil(0.8)=1；逐条 estimated 合计=2 → diff=-1 退还
+    # 合并后 800 token → ceil(0.8)=1；逐条 estimated 合计=2 → diff=-1
+    # （diff 只做观测：扣费已按 actual 完成，不得再退 1，2026-12-12 修复）
     assert result["estimated_credits"] == 2
     assert result["actual_credits"] == 1
     assert result["diff_credits"] == -1
-    assert len(adjust_calls) == 1
-    assert adjust_calls[0]["diff_credits"] == -1
+    assert adjust_calls == [], f"不得再按 diff 退款（实调 {adjust_calls}）"
 
 
 def test_settle_logs_structured_warning_when_alert_raised(caplog):
@@ -510,3 +502,47 @@ def test_settle_backfills_event_actual_credits_by_token_share():
     # 按 token 3:1 分摊 40 → 30 / 10（末行吸收余数，合计守恒）
     assert [r.actual_credits for r in rows] == [30, 10]
     assert sum(r.actual_credits for r in rows) == 40
+
+
+def test_settle_never_adjusts_balance_for_any_diff_sign():
+    """diff 为负（应退）或为正（应补）时都不得调整余额（2026-12-12 修复的回归守卫）。
+
+    历史 bug：settle 按 estimated-actual 退补，但 estimated 从未预扣 →
+    每笔任务白送 estimated（生产累计 365 笔、净 1332 算力、8 个账号）。
+    """
+    # 负 diff：actual(10) < estimated(50) —— 旧实现退 40
+    credit_neg, calls_neg = _credit_stub()
+    svc_neg = BillingReconciliationService(
+        session=_SessionStub(),
+        pricing_engine=_engine(_plan(sell_credits=10)),
+        credit_service=credit_neg,
+        alert_ratio=1.0,
+        alert_min_abs=1000,
+        cost_cover_ratio=10.0,
+    )
+    svc_neg.settle(
+        task_id="task-neg",
+        account_id=ACCOUNT_ID,
+        events=[{"model_id": "m1", "input_tokens": 1000, "output_tokens": 0,
+                 "estimated_credits": 50, "billing_basis": "provider_usage"}],
+    )
+
+    # 正 diff：actual(99) > estimated(1) —— 旧实现补扣 98
+    credit_pos, calls_pos = _credit_stub()
+    svc_pos = BillingReconciliationService(
+        session=_SessionStub(),
+        pricing_engine=_engine(_plan(sell_credits=99)),
+        credit_service=credit_pos,
+        alert_ratio=1.0,
+        alert_min_abs=1000,
+        cost_cover_ratio=10.0,
+    )
+    svc_pos.settle(
+        task_id="task-pos",
+        account_id=ACCOUNT_ID,
+        events=[{"model_id": "m1", "input_tokens": 1000, "output_tokens": 0,
+                 "estimated_credits": 1, "billing_basis": "provider_usage"}],
+    )
+
+    assert calls_neg == [], f"负 diff 不得退款（实调 {calls_neg}）"
+    assert calls_pos == [], f"正 diff 不得补扣（实调 {calls_pos}）"

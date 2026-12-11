@@ -316,12 +316,19 @@ class BillingReconciliationService:
             total_cost_amount += Decimal(str(round(cost_rmb, 6)))
 
         diff = total_actual - total_estimated
-        if diff != 0:
-            self.credit_service.adjust_credits(
-                account_id, diff_credits=diff,
-                source="reconciliation", source_id=task_id,
-                description=f"对账多退少补 task={task_id}",
-            )
+        # **不再按 diff 调整用户余额**（2026-12-12 修复，历史 bug）：
+        #
+        # 本方法旧实现在 diff != 0 时调用 `adjust_credits(diff_credits=diff)`
+        # 「多退少补」，前提是「estimated 已在任务开始预扣」。但扣费唯一入口是
+        # `BillingUsageAggregator.final()` 前半段——它按**实际用量**
+        # （`consume_for_feature` 传真实 token）一次扣清，**从未按 estimated 预扣**。
+        # 于是每笔任务都额外退还 `estimated - actual`：实测 2026-08-31 上线至
+        # 2026-12-12，生产累计 365 笔退款、净白送 1332 算力（8 个账号），
+        # 典型表现为「充 20 万算力，发一条消息后余额变成 200002」。
+        #
+        # 现在 diff 只保留为**对账观测值**（写入 BillingReconciliation.diff_credits
+        # 与告警判定），不再影响用户余额。若将来引入真正的预扣，必须在预扣入口
+        # 与本处同时落地，禁止单边恢复 adjust。
 
         alert_flags = []
         if total_estimated > 0:
