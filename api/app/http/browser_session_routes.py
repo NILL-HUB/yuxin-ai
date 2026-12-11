@@ -43,12 +43,14 @@ def register_routes(quart_app):
         if err is not None:
             return err
         device_id = str(request.args.get("device_id") or "").strip()
+        tab = str(request.args.get("tab") or "").strip()
         try:
             result = await a._to_thread(
                 service.read_snapshot,
                 account_id=account.id,
                 session_id=session_id,
                 device_id=device_id,
+                tab=tab,
             )
         except NotFoundException as exc:
             return a._json_resp(
@@ -83,6 +85,7 @@ def register_routes(quart_app):
                 x=body.get("x"),
                 y=body.get("y"),
                 key=str(body.get("key") or ""),
+                tab=str(body.get("tab") or ""),
             )
         except NotFoundException as exc:
             return a._json_resp(

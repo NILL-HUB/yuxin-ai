@@ -62,7 +62,11 @@ describe('BrowserSessionPanel', () => {
     const wrapper = mountPanel()
     await flushPromises()
 
-    expect(mocks.getBrowserSessionSnapshot).toHaveBeenCalledWith('conv-1', 'device-1')
+    expect(mocks.getBrowserSessionSnapshot).toHaveBeenCalledWith(
+      'conv-1',
+      'device-1',
+      '',
+    )
     expect(wrapper.get('.wb-browser__title').text()).toBe('Example 登录')
     expect(wrapper.get('.wb-browser__image').attributes('src')).toBe(
       'data:image/png;base64,AAAA',
@@ -79,7 +83,7 @@ describe('BrowserSessionPanel', () => {
 
     expect(mocks.executeBrowserSessionAction).toHaveBeenCalledWith(
       'conv-1',
-      { action: 'back', url: '' },
+      { action: 'back', url: '', tab: '' },
       'device-1',
     )
     wrapper.unmount()
@@ -119,7 +123,7 @@ describe('BrowserSessionPanel', () => {
 
     expect(mocks.executeBrowserSessionAction).toHaveBeenCalledWith(
       'conv-1',
-      { action: 'click_xy', x: 640, y: 400 },
+      { action: 'click_xy', x: 640, y: 400, tab: '' },
       'device-1',
     )
     wrapper.unmount()
@@ -134,7 +138,7 @@ describe('BrowserSessionPanel', () => {
 
     expect(mocks.executeBrowserSessionAction).toHaveBeenCalledWith(
       'conv-1',
-      { action: 'press_key', key: 'Enter' },
+      { action: 'press_key', key: 'Enter', tab: '' },
       'device-1',
     )
     wrapper.unmount()
@@ -187,5 +191,34 @@ describe('BrowserSessionPanel', () => {
     await flushPromises()
     expect(originWrapper.text()).toContain('仅限指定站点')
     originWrapper.unmount()
+  })
+
+  it('switches tabs through the snapshot query', async () => {
+    mocks.getBrowserSessionSnapshot.mockImplementation(
+      (_sessionId: string, _deviceId: string, tab: string) =>
+        Promise.resolve({
+          ok: true,
+          session_id: 'conv-1',
+          tab: tab || 'default',
+          image_data_url: 'data:image/png;base64,AAAA',
+          tabs: [
+            { id: 'default', title: 'A' },
+            { id: 'tab-2', title: 'B' },
+          ],
+        }),
+    )
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    expect(wrapper.findAll('.wb-browser__tab')).toHaveLength(2)
+    await wrapper.findAll('.wb-browser__tab')[1].trigger('click')
+    await flushPromises()
+
+    expect(mocks.getBrowserSessionSnapshot).toHaveBeenLastCalledWith(
+      'conv-1',
+      'device-1',
+      'tab-2',
+    )
+    wrapper.unmount()
   })
 })

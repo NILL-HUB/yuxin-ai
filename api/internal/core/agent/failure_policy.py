@@ -437,7 +437,17 @@ _IDEMPOTENT_TOOLS = frozenset(
 )
 
 _BROWSER_IDEMPOTENT_ACTIONS = frozenset(
-    {"navigate", "snapshot", "screenshot", "get_images", "console", "scroll", "wait", "back"}
+    {
+        "navigate",
+        "snapshot",
+        "screenshot",
+        "get_images",
+        "console",
+        "scroll",
+        "wait",
+        "back",
+        "tabs",
+    }
 )
 
 

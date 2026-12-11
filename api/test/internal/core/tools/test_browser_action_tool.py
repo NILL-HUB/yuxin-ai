@@ -466,3 +466,19 @@ def test_download_saves_artifact_and_strips_base64(monkeypatch):
     assert result["artifact"]["name"] == "报告.pdf"
     assert result["download_available"] is True
     assert "download_b64" not in result
+
+
+def test_browser_action_passes_tab(monkeypatch):
+    """多标签：tab 参数随每次动作透传，worker 按 tab 切换页面。"""
+    captured = {}
+    monkeypatch.setattr(
+        browser_action_module,
+        "_call_worker",
+        lambda payload, timeout=None: captured.update(payload) or {"ok": True},
+    )
+
+    BrowserActionTool(session_id="conv-tab")._run(
+        action="snapshot", tab="tab-2"
+    )
+
+    assert captured["tab"] == "tab-2"

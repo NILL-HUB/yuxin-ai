@@ -73,12 +73,18 @@ class BrowserSessionService(BaseService):
             reset_execution_target(token)
 
     def read_snapshot(
-        self, *, account_id, session_id: str, device_id: str = ""
+        self,
+        *,
+        account_id,
+        session_id: str,
+        device_id: str = "",
+        tab: str = "",
     ) -> dict[str, Any]:
         conversation = self._assert_owned(account_id, session_id)
         payload = {
             "action": "screenshot",
             "session_id": str(session_id),
+            "tab": str(tab or ""),
             "requester": str(account_id),
             "device_id": str(device_id or conversation.desktop_device_id or ""),
             "timeout": 15000,
@@ -108,6 +114,8 @@ class BrowserSessionService(BaseService):
             "height": int(result.get("height") or 800),
             "channel": "host",
             "policy": result.get("policy") or {},
+            "tab": str(result.get("tab") or tab or "default"),
+            "tabs": result.get("tabs") or [],
         }
 
     @staticmethod
@@ -145,6 +153,8 @@ class BrowserSessionService(BaseService):
             "height": int(result.get("height") or 800),
             "channel": "workspace",
             "policy": result.get("policy") or {},
+            "tab": str(result.get("tab") or "default"),
+            "tabs": result.get("tabs") or [],
         }
 
     def execute_action(
@@ -161,6 +171,7 @@ class BrowserSessionService(BaseService):
         x: float | None = None,
         y: float | None = None,
         key: str = "",
+        tab: str = "",
     ) -> dict[str, Any]:
         """工作台手动操作（导航/后退/刷新/点击/输入/按键/滚动/坐标点击）。
 
@@ -184,12 +195,15 @@ class BrowserSessionService(BaseService):
             "click_xy",
             "type_text",
             "press_key",
+            "tabs",
+            "close_tab",
         }
         if normalized_action == "reload":
             snapshot = self.read_snapshot(
                 account_id=account_id,
                 session_id=session_id,
                 device_id=device_id,
+                tab=tab,
             )
             url = str(snapshot.get("url") or "").strip()
             normalized_action = "navigate"
@@ -246,10 +260,17 @@ class BrowserSessionService(BaseService):
                 "session_id": str(session_id),
                 "error": "按键操作需要按键名",
             }
+        if normalized_action == "close_tab" and not tab:
+            return {
+                "ok": False,
+                "session_id": str(session_id),
+                "error": "关闭标签需要 tab",
+            }
 
         payload = {
             "action": normalized_action,
             "session_id": str(session_id),
+            "tab": str(tab or ""),
             "requester": str(account_id),
             "device_id": str(device_id or conversation.desktop_device_id or ""),
             "url": str(url or ""),

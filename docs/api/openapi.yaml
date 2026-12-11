@@ -36636,6 +36636,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: tab
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
       responses:
         '200':
           description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
@@ -36689,6 +36694,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: tab
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: text
         in: body
         schema:
@@ -36737,6 +36747,8 @@ paths:
                 wait_ms:
                   x-type: unknown
                 key:
+                  x-type: unknown
+                tab:
                   x-type: unknown
       responses:
         '200':

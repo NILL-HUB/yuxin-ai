@@ -113,6 +113,11 @@ worker 必须持有持久页面：
   → `ToolConfirmationService.confirm` → agent 收到「先 snapshot 再继续」的结果，
   同一轮继续。工作台经 `GET /space/browser-sessions/<id>/handoff` 轮询 pending 状态；
   不新建第二套等待/恢复状态机。超时/取消时确认记录收口，agent 返回可读终态。
+- **多标签（2026-12-12）**：`browser_action` 支持 `tab`（navigate 无 tab 用 `default`，
+  传新 id 新建标签）、`tabs`（列出标签与当前 tab）、`close_tab`（关闭指定标签，
+  `default` 不可关）。同一会话最多 4 个标签；动作/截图结果带 `tab`，工作台显示
+  标签条并按 tab 查询截图。工作区桥以「一个会话一个页面」呈现为单标签，
+  暂不支持同会话多 tab。
 - **会话策略（2026-12-12）**：`browser_action` 支持 `read_only`（拒绝点击/输入/按键/
   滚动/上传/下载，仍允许导航/读取/截图）与 `allowed_origins`（按 origin 精确匹配，
   拒绝越界导航与非白名单页面上的动作）。策略随会话保存：首次动作设置、后续继承，

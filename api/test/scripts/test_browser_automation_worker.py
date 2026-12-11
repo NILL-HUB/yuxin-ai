@@ -202,3 +202,12 @@ def test_policy_origin_normalization_and_blocking():
         )
         == ""
     )
+
+
+# ── 多标签（2026-12-12） ──
+
+
+def test_tabs_and_close_tab_payload_validation():
+    assert _validate_payload({"action": "tabs"}) is None
+    assert "tab" in _validate_payload({"action": "close_tab"})["error"]
+    assert _validate_payload({"action": "close_tab", "tab": "tab-2"}) is None

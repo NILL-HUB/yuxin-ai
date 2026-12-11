@@ -7,6 +7,12 @@ export type BrowserSessionPolicy = {
   allowed_origins?: string[]
 }
 
+export type BrowserSessionTab = {
+  id: string
+  url?: string
+  title?: string
+}
+
 export type BrowserSessionSnapshot = {
   ok: boolean
   session_id: string
@@ -19,6 +25,8 @@ export type BrowserSessionSnapshot = {
   error_code?: string
   channel?: string
   policy?: BrowserSessionPolicy
+  tab?: string
+  tabs?: BrowserSessionTab[]
 }
 
 const sessionPath = (sessionId: string) =>
@@ -27,9 +35,13 @@ const sessionPath = (sessionId: string) =>
 export const getBrowserSessionSnapshot = async (
   sessionId: string,
   deviceId = '',
+  tab = '',
 ): Promise<BrowserSessionSnapshot> => {
+  const params: Record<string, string> = {}
+  if (deviceId) params.device_id = deviceId
+  if (tab) params.tab = tab
   const resp = await get<BaseResponse<BrowserSessionSnapshot>>(sessionPath(sessionId), {
-    params: deviceId ? { device_id: deviceId } : {},
+    params,
   })
   return (
     resp.data || {
@@ -56,6 +68,8 @@ export const executeBrowserSessionAction = async (
       | 'click_xy'
       | 'type_text'
       | 'press_key'
+      | 'tabs'
+      | 'close_tab'
     url?: string
     selector?: string
     text?: string
@@ -65,6 +79,8 @@ export const executeBrowserSessionAction = async (
     y?: number
     /** press_key：按键名 */
     key?: string
+    /** 目标标签页 id（缺省 default） */
+    tab?: string
   },
   deviceId = '',
 ): Promise<{ ok: boolean; session_id: string; error?: string; url?: string; title?: string; channel?: string }> => {

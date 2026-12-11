@@ -44,6 +44,7 @@ const errorText = ref('')
 const urlDraft = ref('')
 const urlFocused = ref(false)
 const keyboardDraft = ref('')
+const activeTab = ref('')
 const fitMode = ref<'fit' | 'actual'>('fit')
 const expanded = ref(false)
 const lastUpdated = ref(0)
@@ -99,12 +100,14 @@ const refresh = async () => {
   loading.value = true
   try {
     const [data, handoffData] = await Promise.all([
-      getBrowserSessionSnapshot(sessionId.value, deviceId.value),
+      getBrowserSessionSnapshot(sessionId.value, deviceId.value, activeTab.value),
       getBrowserSessionHandoff(sessionId.value).catch(() => null),
     ])
     handoff.value = handoffData?.active ? handoffData : null
     snapshot.value = data
     if (data.ok) {
+      const nextTab = String(data.tab || '').trim()
+      if (nextTab) activeTab.value = nextTab
       errorText.value = ''
       sessionGone.value = false
       lastUpdated.value = Date.now()
@@ -143,7 +146,7 @@ const runAction = async (
   try {
     const result = await executeBrowserSessionAction(
       sessionId.value,
-      { action, url },
+      { action, url, tab: activeTab.value },
       deviceId.value,
     )
     if (!result.ok) {
@@ -169,7 +172,7 @@ const runManualAction = async (payload: {
   try {
     const result = await executeBrowserSessionAction(
       sessionId.value,
-      payload,
+      { ...payload, tab: activeTab.value },
       deviceId.value,
     )
     if (!result.ok) {
@@ -225,6 +228,12 @@ const handleContinueHandoff = async () => {
   } finally {
     handoffBusy.value = false
   }
+}
+
+const handleSelectTab = (tabId: string) => {
+  if (!tabId || tabId === activeTab.value) return
+  activeTab.value = tabId
+  void refresh()
 }
 
 const handleBack = () => void runAction('back')
@@ -393,6 +402,20 @@ onBeforeUnmount(() => {
       </AppButton>
     </div>
 
+    <div v-if="(snapshot?.tabs?.length || 0) > 1" class="wb-browser__tabs">
+      <button
+        v-for="tab in snapshot?.tabs || []"
+        :key="tab.id"
+        type="button"
+        class="wb-browser__tab"
+        :class="{ 'wb-browser__tab--active': tab.id === activeTab }"
+        :title="tab.url || tab.id"
+        @click="handleSelectTab(tab.id)"
+      >
+        {{ tab.title || tab.id }}
+      </button>
+    </div>
+
     <div v-if="handoff?.active" class="wb-browser__handoff">
       <div class="wb-browser__handoff-copy">
         <span class="wb-browser__handoff-title">
@@ -536,6 +559,35 @@ onBeforeUnmount(() => {
 .wb-browser__url-input {
   flex: 1;
   min-width: 0;
+}
+
+.wb-browser__tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--aicss-border);
+  overflow-x: auto;
+  flex: none;
+}
+
+.wb-browser__tab {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--aicss-border);
+  background: transparent;
+  color: var(--aicss-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.wb-browser__tab--active {
+  color: var(--aicss-text);
+  border-color: var(--aicss-accent);
+  background: var(--aicss-surface-2);
 }
 
 .wb-browser__handoff {

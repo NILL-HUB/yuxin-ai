@@ -325,3 +325,31 @@ def test_continue_handoff_without_pending_is_readable(monkeypatch):
     assert result["ok"] is False
     assert result["error_code"] == "no_handoff"
     assert "等待继续" in result["error"]
+
+
+def test_read_snapshot_passes_tab_and_returns_tabs(monkeypatch):
+    """多标签：截图查询按 tab，返回标签列表供工作台切换。"""
+    service = _service(SimpleNamespace(desktop_device_id=""))
+    session_id = str(uuid4())
+    captured = {}
+
+    def fake_call_worker(payload, *, timeout=20):
+        captured.update(payload)
+        return {
+            "ok": True,
+            "url": "https://example.com",
+            "title": "Example",
+            "image_data_url": "data:image/png;base64,AAAA",
+            "tab": "tab-2",
+            "tabs": [{"id": "default"}, {"id": "tab-2"}],
+        }
+
+    monkeypatch.setattr(service, "_call_worker", fake_call_worker)
+
+    result = service.read_snapshot(
+        account_id="acct-1", session_id=session_id, tab="tab-2"
+    )
+
+    assert captured["tab"] == "tab-2"
+    assert result["tab"] == "tab-2"
+    assert len(result["tabs"]) == 2

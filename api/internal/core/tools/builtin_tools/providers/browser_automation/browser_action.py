@@ -61,6 +61,9 @@ class BrowserActionInput(BaseModel):
         # P2（2026-12-10）：工作区模式下的文件互通（shell 下载 → 浏览器上传）
         "upload_file",
         "download_file",
+        # 多标签（2026-12-12）
+        "tabs",
+        "close_tab",
     ] = Field(
         "navigate",
         description=(
@@ -71,7 +74,8 @@ class BrowserActionInput(BaseModel):
             "save_login=把当前页面的登录态保存下来（之后长期复用），"
             "clear_login=清除已保存的登录态（退出登录），"
             "upload_file=上传文件到页面文件框（工作区用 selector+path，云端用 selector+file_url），"
-            "download_file=点击下载并保存（工作区存 /work，云端落文件中心产物）"
+            "download_file=点击下载并保存（工作区存 /work，云端落文件中心产物），"
+            "tabs=列出当前会话的标签页与当前 tab，close_tab=关闭指定标签（需 tab）"
         ),
     )
     url: str = Field(
@@ -101,6 +105,13 @@ class BrowserActionInput(BaseModel):
         ge=1000,
         le=120000,
         description="浏览器操作超时毫秒数，默认 30000（locator 等待内部上限 10s）",
+    )
+    tab: str = Field(
+        "",
+        description=(
+            "标签页 id：navigate 传新 id 会新建标签，传已有 id 则在该标签导航；"
+            "其它动作缺省使用 default 标签。可用 tabs 动作查看标签列表。"
+        ),
     )
     path: str = Field(
         "",
@@ -733,6 +744,7 @@ class BrowserActionTool(BaseTool):
             "url": _normalize_text(kwargs.get("url")),
             "selector": _normalize_text(kwargs.get("selector")),
             "text": str(kwargs.get("text") or ""),
+            "tab": _normalize_text(kwargs.get("tab")),
             "wait_ms": int(kwargs.get("wait_ms") or 0),
             "timeout": int(kwargs.get("timeout") or 30000),
             "path": _normalize_text(kwargs.get("path")),
@@ -944,6 +956,7 @@ class BrowserActionTool(BaseTool):
                     "id": session_key,
                     "title": str(result.get("title") or "浏览器"),
                     "url": str(result.get("url") or payload.get("url") or ""),
+                    "tab": str(result.get("tab") or payload.get("tab") or ""),
                     "device_id": _normalize_text(self.device_id),
                     # 通道：前端据此提示「画面来自工作区/P0」，避免执行面不一致时误解
                     "channel": "workspace" if result.get("workspace") else "host",

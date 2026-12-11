@@ -138,6 +138,8 @@ iptables -I FORWARD -i agent-ws -d <主项目内网网段> -j DROP
   空闲回收（2026-12-11 修复）
 - **会话策略**：只读/域名白名单与 P0 共用 `scripts/browser_policy.py`，桥按会话页面
   保存并逐动作校验（`policy_blocked`）；工作台快照返回 `policy` 并显示标签。
+- **多标签**：P0 worker 支持同会话多 tab（`tab` / `tabs` / `close_tab`）；工作区桥
+  以「一个会话一个页面」呈现为单标签，暂不支持同会话多 tab（`tabs` 返回单条）。
 
 **线程模型**：Playwright sync API 绑定线程，桥必须单线程（`HTTPServer`，非 `ThreadingHTTPServer`）；同一会员的浏览器操作天然串行。启动前清理 `SingletonLock/Cookie/Socket`（docker stop 是 SIGKILL）。
 

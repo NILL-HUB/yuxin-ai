@@ -102,6 +102,9 @@ _ALLOWED_ACTIONS = frozenset(
         "click_xy",
         "type_text",
         "press_key",
+        # 多标签（工作区暂以「一个会话一个页面」呈现为单标签）
+        "tabs",
+        "close_tab",
     }
 )
 
@@ -312,6 +315,44 @@ class BrowserSession:
                 else:
                     self.close()
                 return {"ok": True, "cancelled": True, "session_id": key}
+            if action == "tabs":
+                page = self._pages.get(key)
+                tabs: list[dict] = []
+                if page is not None:
+                    try:
+                        tabs.append(
+                            {
+                                "id": "default",
+                                "url": page.url or "",
+                                "title": page.title(),
+                            }
+                        )
+                    except Exception:
+                        tabs.append({"id": "default", "url": "", "title": ""})
+                return {
+                    "ok": True,
+                    "action": "tabs",
+                    "session_id": key,
+                    "tab": "default",
+                    "tabs": tabs,
+                }
+            if action == "close_tab":
+                if key not in self._pages:
+                    return {
+                        "ok": False,
+                        "action": "close_tab",
+                        "session_id": key,
+                        "error": "标签不存在或会话已结束",
+                        "error_code": "no_session",
+                    }
+                self._close_page(key)
+                return {
+                    "ok": True,
+                    "action": "close_tab",
+                    "session_id": key,
+                    "tab": "default",
+                    "tabs": [],
+                }
             # 截图/手动接管只能作用于已有会话，不能凭空新建页面。
             if action in {
                 "screenshot",
@@ -465,6 +506,14 @@ class BrowserSession:
             return {
                 "ok": True,
                 "screenshot_b64": base64.b64encode(raw).decode("ascii"),
+                "tab": "default",
+                "tabs": [
+                    {
+                        "id": "default",
+                        "url": page.url or "",
+                        "title": page.title(),
+                    }
+                ],
                 "policy": self._policy_payload(key),
             }
 

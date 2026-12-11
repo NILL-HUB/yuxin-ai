@@ -88,8 +88,14 @@ _ALLOWED_ACTIONS = frozenset(
         # worker 不依赖共享文件系统；下载以 base64 返回，由主项目落文件中心。
         "upload_file",
         "download_file",
+        # 多标签（2026-12-12）：tabs 列出标签，close_tab 关闭指定标签。
+        "tabs",
+        "close_tab",
     }
 )
+
+#: 同一会话最多保留的标签页数（控制内存；超出拒绝新建）。
+MAX_TABS_PER_SESSION = 4
 
 #: 云端文件互传单次上限（base64 后约 27MB，HTTP 可接受；超过拒绝，避免撑爆内存）。
 MAX_TRANSFER_BYTES = 20 * 1024 * 1024
@@ -252,6 +258,8 @@ def _validate_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
             }
     if action == "download_file" and not selector:
         return {"ok": False, "error": "download_file 操作需要 selector"}
+    if action == "close_tab" and not str(payload.get("tab") or "").strip():
+        return {"ok": False, "error": "close_tab 操作需要 tab"}
     return None
 
 
@@ -276,6 +284,8 @@ class _Session:
         "key",
         "context",
         "page",
+        "tabs",
+        "current_tab",
         "lock",
         "last_used",
         "last_action",
@@ -289,6 +299,10 @@ class _Session:
         self.key = key
         self.context = context
         self.page = page
+        # 多标签（2026-12-12）：同一个会话 context 下的多个 page，
+        # tab_id -> page；默认标签永远叫 default。
+        self.tabs: dict[str, Any] = {"default": page}
+        self.current_tab = "default"
         self.lock = asyncio.Lock()
         now = time.monotonic()
         # last_used：最后一次被任何请求触碰（含工作台截图轮询），只用于观测；
@@ -455,6 +469,32 @@ class BrowserRuntime:
                 "error_code": "busy",
             }
         async with session.lock:
+            tab_id = str(payload.get("tab") or "default").strip()[:80] or "default"
+            if action == "tabs":
+                return await self._tabs_result(session, key)
+            if action == "close_tab":
+                if tab_id == "default":
+                    return {
+                        "ok": False,
+                        "action": action,
+                        "session_id": key,
+                        "error": "默认标签不能关闭",
+                        "error_code": "invalid_tab",
+                    }
+                closed = await self._close_tab(session, tab_id)
+                result = await self._tabs_result(session, key)
+                result["closed"] = closed
+                return result
+            try:
+                await self._page_for_tab(session, tab_id)
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "ok": False,
+                    "action": action,
+                    "session_id": key,
+                    "error": str(exc),
+                    "error_code": "tab_limit",
+                }
             # 工作台每 2s 轮询截图：它只是「看」，不是「用」。不续 last_action，
             # 否则空闲回收永远不触发（2026-12-11 缺陷）。
             _mark_touch(session, action)
@@ -701,6 +741,71 @@ class BrowserRuntime:
         logger.info("浏览器会话创建 session=%s 当前会话数=%s", key, len(self._sessions))
         return session
 
+    async def _page_for_tab(self, session: _Session, tab_id: str) -> Any:
+        """取/建会话内的标签页；切换 session.page/current_tab。"""
+        tab_id = str(tab_id or "default").strip()[:80] or "default"
+        page = session.tabs.get(tab_id)
+        if page is not None and page.is_closed():
+            session.tabs.pop(tab_id, None)
+            page = None
+        if page is None:
+            if len(session.tabs) >= MAX_TABS_PER_SESSION:
+                raise RuntimeError(
+                    f"标签页数量已达上限（{MAX_TABS_PER_SESSION}）"
+                )
+            page = await session.context.new_page()
+            page.set_default_timeout(LOCATOR_TIMEOUT_CAP_MS)
+            page.set_default_navigation_timeout(30000)
+            page.on(
+                "dialog",
+                lambda dialog: asyncio.ensure_future(dialog.dismiss()),
+            )
+            session.tabs[tab_id] = page
+        session.page = page
+        session.current_tab = tab_id
+        return page
+
+    async def _tabs_result(self, session: _Session, key: str) -> dict[str, Any]:
+        tabs: list[dict[str, Any]] = []
+        for tab_id, page in session.tabs.items():
+            try:
+                tabs.append(
+                    {
+                        "id": tab_id,
+                        "url": page.url or "",
+                        "title": await page.title(),
+                    }
+                )
+            except Exception:
+                tabs.append({"id": tab_id, "url": "", "title": ""})
+        return {
+            "ok": True,
+            "action": "tabs",
+            "session_id": key,
+            "tab": session.current_tab,
+            "tabs": tabs,
+        }
+
+    async def _close_tab(self, session: _Session, tab_id: str) -> bool:
+        page = session.tabs.pop(tab_id, None)
+        if page is None:
+            return False
+        try:
+            if not page.is_closed():
+                await page.close()
+        except Exception:
+            logger.debug("关闭标签页失败 tab=%s", tab_id, exc_info=True)
+        if session.current_tab == tab_id:
+            fallback = (
+                "default"
+                if "default" in session.tabs
+                else next(iter(session.tabs), "")
+            )
+            if fallback:
+                session.page = session.tabs[fallback]
+                session.current_tab = fallback
+        return True
+
     async def _ensure_browser(self) -> None:
         try:
             if self._browser is not None and self._browser.is_connected():
@@ -735,11 +840,18 @@ class BrowserRuntime:
         if session.closed:
             return
         session.closed = True
-        try:
-            if session.page is not None:
-                await session.page.close()
-        except Exception:
-            logger.debug("关闭浏览器页面失败 session=%s", session.key, exc_info=True)
+        for tab_id, page in list(session.tabs.items()):
+            try:
+                if page is not None and not page.is_closed():
+                    await page.close()
+            except Exception:
+                logger.debug(
+                    "关闭浏览器标签失败 session=%s tab=%s",
+                    session.key,
+                    tab_id,
+                    exc_info=True,
+                )
+        session.tabs = {}
         try:
             if session.context is not None:
                 await session.context.close()
@@ -810,6 +922,7 @@ class BrowserRuntime:
             "ok": True,
             "action": action,
             "session_id": session.key,
+            "tab": session.current_tab,
             "title": title or "",
             "url": url or "",
             "text": (text or "")[:MAX_TEXT_CHARS],
@@ -956,6 +1069,7 @@ class BrowserRuntime:
             "ok": True,
             "action": action,
             "session_id": session.key,
+            "tab": session.current_tab,
             "url": page.url or "",
             "title": await page.title(),
             "policy": {
@@ -981,6 +1095,8 @@ class BrowserRuntime:
             "image_data_url": f"data:image/jpeg;base64,{encoded}",
             "width": viewport.get("width", 1280),
             "height": viewport.get("height", 800),
+            "tab": session.current_tab,
+            "tabs": (await self._tabs_result(session, session.key))["tabs"],
             "policy": {
                 "read_only": session.read_only,
                 "allowed_origins": list(session.allowed_origins),
@@ -993,6 +1109,7 @@ class BrowserRuntime:
         result: dict[str, Any] = {
             "ok": False,
             "session_id": session.key,
+            "tab": session.current_tab,
             "error": message,
             "error_code": error_code,
             "policy": {

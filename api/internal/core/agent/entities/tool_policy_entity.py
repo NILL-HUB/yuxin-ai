@@ -62,7 +62,17 @@ _DEFAULT_MEDIUM_RISK_TOOL_NAMES = (
 
 # browser_action 的只读动作：与 action_consequence 的 read 档保持一致。
 BROWSER_ACTION_READ_ACTIONS: frozenset[str] = frozenset(
-    {"navigate", "snapshot", "scroll", "back", "get_images", "console", "screenshot", "wait"}
+    {
+        "navigate",
+        "snapshot",
+        "scroll",
+        "back",
+        "get_images",
+        "console",
+        "screenshot",
+        "wait",
+        "tabs",
+    }
 )
 
 # host_workspace 的只读动作：看状态/读文件/列目录零写入，与文件读取同档免确认；
