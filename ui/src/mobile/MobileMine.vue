@@ -70,7 +70,7 @@
             data-test="mobile-check-update"
             @click="handleCheckUpdate"
           >
-            <icon-download class="m2-row__icon" />
+            <icon-refresh class="m2-row__icon" />
             <span class="m2-row__label">{{ t('mobile.mine.checkUpdate') }}</span>
             <span v-if="appVersion" class="m2-row__value">v{{ appVersion }}</span>
             <icon-right class="m2-row__chev" />
@@ -99,29 +99,6 @@
             <span class="m2-row__label">{{ t('mobile.mine.referral') }}</span>
             <icon-right class="m2-row__chev" />
           </button>
-        </div>
-      </section>
-
-      <!-- App 下载入口：手机上没法装 exe，**只展示 App**，不展示桌面客户端 -->
-      <section v-if="downloads && downloads.android.available">
-        <div class="m2-section__head">
-          <span class="m2-section__title">{{ t('downloads.title') }}</span>
-        </div>
-        <div class="m2-card">
-          <a
-            v-if="downloads.android.available"
-            class="m2-row m2-row--button"
-            :href="downloads.android.url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <icon-phone class="m2-row__icon" />
-            <span class="m2-row__label">{{ t('downloads.androidTitle') }}</span>
-            <span v-if="downloads.android.version" class="m2-row__value">
-              {{ downloads.android.version }}
-            </span>
-            <icon-right class="m2-row__chev" />
-          </a>
         </div>
       </section>
 
@@ -154,7 +131,6 @@ import { useAccountStore } from '@/shared/stores/account'
 import { getConversationPlacements } from '@/shared/services/conversation'
 import { getCurrentUser } from '@/shared/services/account'
 import { getMembershipSummary } from '@/shared/services/billing'
-import { getClientDownloads, type ClientDownloads } from '@/shared/services/client-downloads'
 import {
   checkAppUpdate,
   formatBytes,
@@ -180,17 +156,6 @@ const { themeId, isDark } = useTheme()
 const placements = ref<ConversationPlacement[]>([])
 const membershipLabel = ref('')
 const creditsLabel = ref('')
-/** 客户端下载信息：总开关关闭或未配置安装包时整块隐藏（与桌面端共用同一公开接口） */
-const downloads = ref<ClientDownloads | null>(null)
-
-const loadDownloads = async () => {
-  try {
-    const response = await getClientDownloads()
-    downloads.value = response.data?.enabled ? response.data : null
-  } catch {
-    downloads.value = null
-  }
-}
 // App 内手动检查更新（Web/桌面不显示该行）
 const isApp = isNativeApp()
 const appVersion = ref('')
@@ -339,7 +304,6 @@ onMounted(() => {
   void ensureAccount()
   void loadPlacements()
   void loadAccountSummary()
-  void loadDownloads()
   void loadAppVersion()
 })
 </script>
