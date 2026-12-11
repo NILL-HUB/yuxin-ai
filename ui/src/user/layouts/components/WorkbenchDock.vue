@@ -159,7 +159,12 @@ const onFabResize = () => {
   if (fabPos.value) fabPos.value = clampFabPos(fabPos.value)
 }
 
-const isNarrow = () => (typeof window !== 'undefined' ? window.innerWidth < 1280 : false)
+const isNarrow = () => {
+  if (typeof window === 'undefined') return false
+  // 桌面客户端窗口最小 940：始终使用卡片态与拖拽，不套用移动端 1279 断点
+  if ((window as unknown as { __DESKTOP_CONFIG__?: unknown }).__DESKTOP_CONFIG__) return false
+  return window.innerWidth < 1280
+}
 
 const onResizeStart = (event: PointerEvent) => {
   if (isNarrow()) return
@@ -351,9 +356,9 @@ onBeforeUnmount(() => {
   outline-offset: 2px;
 }
 
-/* 窄屏：覆盖式抽屉（不让位、不可拖拽），沿用既有交互 */
+/* 窄屏：覆盖式抽屉（移动端/平板；桌面客户端 html.is-desktop 豁免） */
 @media (max-width: 1279px) {
-  .workbench-dock {
+  html:not(.is-desktop) .workbench-dock {
     position: fixed;
     top: 0;
     right: 0;
@@ -367,7 +372,7 @@ onBeforeUnmount(() => {
     z-index: 40;
   }
 
-  .workbench-resize-handle {
+  html:not(.is-desktop) .workbench-resize-handle {
     display: none;
   }
 }

@@ -21,6 +21,13 @@ import '@/mobile/ui.css'
 import { applyThemeToDom } from '@/shared/theme'
 applyThemeToDom(isAdminPath(window.location.pathname) ? 'admin' : 'user')
 
+// 桌面客户端标记：用于让桌面端豁免「移动端窄屏」样式。
+// 桌面窗口最小 940，若套用 1279 断点，小窗口会把内容卡片与右侧工作台降级成
+// 移动端覆盖抽屉（无圆角/无让位/不可拖拽），表现为「样式丢失」（2026-12-12 实测）。
+if ((window as unknown as { __DESKTOP_CONFIG__?: unknown }).__DESKTOP_CONFIG__) {
+  document.documentElement.classList.add('is-desktop')
+}
+
 const app = createApp(App)
 
 app.use(createPinia())

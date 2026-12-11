@@ -739,11 +739,13 @@ watch(settingModalVisible, async (visible) => {
 }
 
 @media (max-width: 1279px) {
-  .layout-workspace {
+  /* 移动端/平板满屏态；桌面客户端（html.is-desktop，窗口最小 940）豁免，
+     否则小窗口会掉卡片样式（2026-12-12 实测） */
+  html:not(.is-desktop) .layout-workspace {
     gap: 0;
     padding: 0;
   }
-  .workspace-main-card {
+  html:not(.is-desktop) .workspace-main-card {
     border: none;
     border-radius: 0;
     box-shadow: none;
