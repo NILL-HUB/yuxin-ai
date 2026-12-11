@@ -24,9 +24,27 @@
  *   node scripts/check-sfc-syntax.mjs              # 检查 src 全部
  *   node scripts/check-sfc-syntax.mjs src/mobile   # 只查某目录
  */
-import { readFileSync, globSync } from 'node:fs'
+import { readFileSync, existsSync, globSync } from 'node:fs'
 import { resolve, relative } from 'node:path'
 import { parse, compileScript, compileTemplate } from '@vue/compiler-sfc'
+
+/**
+ * `compileScript` 在解析 `defineProps<NodeProps>()` 这类**导入类型**时需要读文件，
+ * 而它「是否自带 fs」取决于运行环境：本地 Node 能自动拿到，Docker 的
+ * `node:24-bookworm-slim` 里则报 "No fs option provided to `compileScript` in
+ * non-Node environment" → 整次 `npm run build` 失败（2026-12-11 生产构建实测）。
+ * 显式传入 fs 适配器，消除环境差异。
+ */
+const sfcFs = {
+  fileExists: (file) => existsSync(file),
+  readFile: (file) => {
+    try {
+      return readFileSync(file, 'utf-8')
+    } catch {
+      return undefined
+    }
+  },
+}
 
 const root = resolve(import.meta.dirname, '..')
 const target = process.argv[2]
@@ -70,7 +88,7 @@ for (const file of files) {
   //    （`parse()` 不编译脚本，漏检「孤立的 return」这类错误）
   if (descriptor.script || descriptor.scriptSetup) {
     try {
-      compileScript(descriptor, { id: `check-${rel}` })
+      compileScript(descriptor, { id: `check-${rel}`, fs: sfcFs })
     } catch (err) {
       failures.push({ rel, message: `脚本编译失败：${err.message}` })
       continue
