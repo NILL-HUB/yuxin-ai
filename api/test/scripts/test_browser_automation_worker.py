@@ -103,3 +103,45 @@ def test_probably_css_distinguishes_text_from_selectors():
     assert _is_probably_css('input[type="email"]') is True
     assert _is_probably_css("登录") is False
     assert _is_probably_css("Sign in") is False
+
+
+# ── 空闲回收语义（2026-12-11：工作台截图轮询不能续命） ──
+
+
+def test_screenshot_polling_does_not_extend_last_action():
+    from scripts.browser_automation_worker import _Session, _mark_touch
+
+    session = _Session("conv-1", object(), object())
+    session.last_action = 100.0
+    session.last_used = 100.0
+
+    _mark_touch(session, "screenshot", now=200.0)
+    assert session.last_used == 200.0
+    assert session.last_action == 100.0, "截图轮询只算查看，不能续空闲回收的计时"
+
+    _mark_touch(session, "click_xy", now=300.0)
+    assert session.last_action == 300.0, "真实动作必须续命"
+
+
+# ── 工作台手动接管动作（2026-12-11） ──
+
+
+def test_manual_actions_payload_validation():
+    assert _validate_payload({"action": "click_xy", "x": 10, "y": 20}) is None
+    assert "x/y" in _validate_payload({"action": "click_xy"})["error"]
+
+    assert _validate_payload({"action": "type_text", "text": "验证码"}) is None
+    assert "text" in _validate_payload({"action": "type_text"})["error"]
+
+    assert _validate_payload({"action": "press_key", "text": "Enter"}) is None
+    assert _validate_payload({"action": "press_key", "key": "Escape"}) is None
+    assert "按键" in _validate_payload({"action": "press_key"})["error"]
+
+
+def test_upload_download_rejected_with_actionable_channel_error():
+    """P0/桌面 worker 没有 /work：必须明确「仅工作区支持」，不能裸说 unsupported。"""
+    for action in ("upload_file", "download_file"):
+        result = _validate_payload({"action": action})
+        assert result["ok"] is False
+        assert result["error_code"] == "unsupported_in_channel"
+        assert "工作区" in result["error"]

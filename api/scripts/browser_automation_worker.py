@@ -77,8 +77,24 @@ _ALLOWED_ACTIONS = frozenset(
         "save_profile",
         # 清除会话内的 profile 应用（下次新建 context 不注入）
         "clear_profile",
+        # 工作台手动接管（2026-12-11）：验证码/登录页由用户直接点画面、
+        # 输入文字、按键，不经过 Agent 的 selector 定位。只在
+        # BrowserSessionService 的手动动作白名单里开放，不进 browser_action schema。
+        "click_xy",
+        "type_text",
+        "press_key",
     }
 )
+
+#: 手动接管动作：没有会话时必须返回 no_session，**不能**凭空新建空白页。
+_MANUAL_ACTIONS = frozenset({"click_xy", "type_text", "press_key"})
+
+#: 必须已有会话才能执行的动作（截图轮询与手动接管）。
+_SESSION_REQUIRED_ACTIONS = frozenset({"screenshot"}) | _MANUAL_ACTIONS
+
+#: 文件互传动作只在工作区桥实现；P0/桌面 worker 明确拒绝，避免「schema 有、
+#: 执行时说 unsupported」的裸错误。
+_WORKSPACE_ONLY_ACTIONS = frozenset({"upload_file", "download_file"})
 
 # 代理软件的 **fake-IP** 段（Clash/Surge 默认 198.18.0.0/15，RFC 2544 基准测试段）。
 # 实测（2026-10-14）：开着 fake-IP 代理的机器上，**任何域名**都解析到 198.18.x.x，
@@ -164,6 +180,19 @@ def _validate_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
     url = str(payload.get("url") or "").strip()
     selector = str(payload.get("selector") or "").strip()
     text = str(payload.get("text") or "")
+    if action in _WORKSPACE_ONLY_ACTIONS:
+        # 云端/桌面 P0 worker 没有共享文件系统：直接给出可操作提示，
+        # 不要让模型看到「不支持的浏览器操作」这种无信息量的裸错误。
+        return {
+            "ok": False,
+            "error": (
+                "upload_file/download_file 仅在工作区模式（会员常驻容器）支持；"
+                "当前浏览器没有与文件系统共享的 /work 目录。"
+                "请改用带工作区的账号，或让用户手动上传文件。"
+            ),
+            "error_code": "unsupported_in_channel",
+            "retryable": False,
+        }
     if action not in _ALLOWED_ACTIONS:
         return {"ok": False, "error": f"不支持的浏览器操作: {action}"}
     if action in {"navigate", "console"} and not url:
@@ -174,6 +203,13 @@ def _validate_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
         return {"ok": False, "error": "type 操作需要 text"}
     if action == "press" and not text:
         return {"ok": False, "error": "press 操作需要按键（如 Enter/Escape，可按需带 selector 定位）"}
+    if action == "click_xy":
+        if payload.get("x") is None or payload.get("y") is None:
+            return {"ok": False, "error": "click_xy 操作需要 x/y 坐标（viewport 像素）"}
+    if action == "type_text" and not text:
+        return {"ok": False, "error": "type_text 操作需要 text"}
+    if action == "press_key" and not (text or str(payload.get("key") or "").strip()):
+        return {"ok": False, "error": "press_key 操作需要按键名（如 Enter/Escape/Tab）"}
     return None
 
 
@@ -194,16 +230,42 @@ def _is_probably_css(selector: str) -> bool:
 class _Session:
     """一个浏览器会话（conversation）的持久页面。"""
 
-    __slots__ = ("key", "context", "page", "lock", "last_used", "closed", "cancelled")
+    __slots__ = (
+        "key",
+        "context",
+        "page",
+        "lock",
+        "last_used",
+        "last_action",
+        "closed",
+        "cancelled",
+    )
 
     def __init__(self, key: str, context: Any, page: Any) -> None:
         self.key = key
         self.context = context
         self.page = page
         self.lock = asyncio.Lock()
-        self.last_used = time.monotonic()
+        now = time.monotonic()
+        # last_used：最后一次被任何请求触碰（含工作台截图轮询），只用于观测；
+        # last_action：最后一次真实页面动作。空闲回收只看它——否则工作台每 2s
+        # 截图会不断续命，Chromium 永不回收（2026-12-11 实测缺陷）。
+        self.last_used = now
+        self.last_action = now
         self.closed = False
         self.cancelled = False
+
+
+def _mark_touch(session: "_Session", action: str, now: float | None = None) -> None:
+    """记录一次请求触碰；截图轮询只更新 last_used，不续 last_action。
+
+    抽成纯函数便于单测：空闲回收依赖「截图不算使用」这一语义，回归时
+    不能只靠集成测试发现。
+    """
+    current = time.monotonic() if now is None else now
+    session.last_used = current
+    if str(action or "").strip().lower() != "screenshot":
+        session.last_action = current
 
 
 class BrowserRuntime:
@@ -316,7 +378,8 @@ class BrowserRuntime:
         url = str(payload.get("url") or "").strip()
 
         # 纯截图用于工作台实时画面：没有会话时返回明确 no_session，不偷偷新建空白页。
-        if action == "screenshot" and key not in self._sessions:
+        # 工作台手动接管动作（click_xy/type_text/press_key）同样只能作用于已有会话。
+        if action in _SESSION_REQUIRED_ACTIONS and key not in self._sessions:
             return {
                 "ok": False,
                 "action": action,
@@ -337,7 +400,9 @@ class BrowserRuntime:
                 "error_code": "busy",
             }
         async with session.lock:
-            session.last_used = time.monotonic()
+            # 工作台每 2s 轮询截图：它只是「看」，不是「用」。不续 last_action，
+            # 否则空闲回收永远不触发（2026-12-11 缺陷）。
+            _mark_touch(session, action)
             try:
                 if action == "navigate":
                     await self._navigate(session, url, timeout_ms, wait_ms)
@@ -433,6 +498,8 @@ class BrowserRuntime:
                     if wait_ms:
                         await session.page.wait_for_timeout(wait_ms)
                     return await self._page_result(session, action)
+                if action in _MANUAL_ACTIONS:
+                    return await self._manual_action(session, action, payload)
                 if action == "get_images":
                     images = await session.page.evaluate(
                         "() => Array.from(document.images).map(img => ({"
@@ -514,9 +581,10 @@ class BrowserRuntime:
         if existing is not None:
             self._sessions.pop(key, None)
 
-        # 超过上限时关闭最久未用的会话，避免无界增长。
+        # 超过上限时关闭最久未**动作**的会话。用 last_action 而不是 last_used：
+        # 工作台截图轮询不算使用，否则一个被盯着看的会话会把其它会话挤掉。
         if len(self._sessions) >= MAX_SESSIONS:
-            oldest = min(self._sessions.values(), key=lambda item: item.last_used)
+            oldest = min(self._sessions.values(), key=lambda item: item.last_action)
             await self._close_session(oldest)
             self._sessions.pop(oldest.key, None)
 
@@ -610,7 +678,8 @@ class BrowserRuntime:
                 for session in list(self._sessions.values()):
                     if session.lock.locked():
                         continue
-                    if now - session.last_used > SESSION_IDLE_SECONDS:
+                    # 只看真实动作：工作台截图轮询不该让浏览器永久驻留。
+                    if now - session.last_action > SESSION_IDLE_SECONDS:
                         logger.info("回收空闲浏览器会话 session=%s", session.key)
                         await self._close_session(session)
                         self._sessions.pop(session.key, None)
@@ -670,6 +739,46 @@ class BrowserRuntime:
             "text": (text or "")[:MAX_TEXT_CHARS],
             "elements": elements,
             "element_count": len(elements),
+        }
+
+    async def _manual_action(
+        self, session: _Session, action: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """工作台手动接管：用户直接点画面/输入/按键，不做 selector 定位。
+
+        只返回轻量结果（url/title）：画面由工作台下一轮截图刷新，不需要把
+        整页 text/elements 再回传一次。
+        """
+        page = session.page
+        wait_ms = max(int(payload.get("wait_ms") or 0), 0)
+        if action == "click_xy":
+            try:
+                x = float(payload.get("x"))
+                y = float(payload.get("y"))
+            except (TypeError, ValueError):
+                return {
+                    "ok": False,
+                    "action": action,
+                    "session_id": session.key,
+                    "error": "click_xy 需要合法的 x/y 坐标",
+                    "error_code": "invalid_coordinates",
+                }
+            await page.mouse.click(x, y)
+        elif action == "type_text":
+            await page.keyboard.type(str(payload.get("text") or ""), delay=10)
+        elif action == "press_key":
+            key_name = str(payload.get("key") or payload.get("text") or "").strip()
+            await page.keyboard.press(key_name)
+        else:  # pragma: no cover - 调用点已限定 _MANUAL_ACTIONS
+            return {"ok": False, "error": f"不支持的手动动作: {action}"}
+        if wait_ms:
+            await page.wait_for_timeout(wait_ms)
+        return {
+            "ok": True,
+            "action": action,
+            "session_id": session.key,
+            "url": page.url or "",
+            "title": await page.title(),
         }
 
     async def _screenshot_result(self, session: _Session) -> dict[str, Any]:

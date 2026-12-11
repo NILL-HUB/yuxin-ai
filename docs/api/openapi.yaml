@@ -36617,6 +36617,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: key
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: selector
         in: body
         schema:
@@ -36637,6 +36642,16 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: x
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: y
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       requestBody:
         content:
           application/json:
@@ -36644,6 +36659,10 @@ paths:
               type: object
               properties:
                 device_id:
+                  x-type: unknown
+                x:
+                  x-type: unknown
+                y:
                   x-type: unknown
                 action:
                   x-type: unknown
@@ -36654,6 +36673,8 @@ paths:
                 text:
                   x-type: unknown
                 wait_ms:
+                  x-type: unknown
+                key:
                   x-type: unknown
       responses:
         '200':
