@@ -1247,10 +1247,10 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 **修复**：
 - `BillingUsageAggregator.final()`（`billing_metering_service.py`）：同任务扣费前先按 `model_id` 合并 usage_event 的 input/output/cached token，每组一次 `consume_for_feature`（一次 ceil）；幂等键改为 `{task_id}:{model_id}:merged`。
-- `BillingReconciliationService.settle()`：结算重算同样先按 `model_id` 合并 token 再 `plan_usage`（一次 ceil），`diff = 合并后实际 - 逐条预扣` 为负时经 `adjust_credits` 自动退还多收（历史已 settle 行不自动重算）。
+- `BillingReconciliationService.settle()`：结算重算同样先按 `model_id` 合并 token 再 `plan_usage`（一次 ceil）。**`diff`（合并后实际 − 逐条预扣）仅作对账观测值**：写入 `BillingReconciliation.diff_credits` 与告警判定，**不调用 `adjust_credits`、不影响用户余额**——扣费唯一入口 `BillingUsageAggregator.final()` 按**实际用量**一次扣清，从未按 estimated 预扣，「多退少补」的前提不存在。历史实现曾按 diff 退款，实测 2026-08-31 至 2026-12-12 生产累计 365 笔退款、净白送 1332 算力；现已删除该逻辑并对历史退款做反向冲正（`source='reconciliation_rollback'`）。若将来引入真正的预扣，必须在预扣入口与本处同时落地，禁止单边恢复 adjust。
 - 不变量：单任务内**不同模型**仍分开计价（各自合并）；`save_agent_thoughts` 的 `consume_for_message`（按整条消息汇总 token 单次扣费）本已是任务级合并，不受影响。
 
-**回归测试**：`test_final_should_pass_feature_key_and_token_count_to_consume`（同任务两笔 750+750 token 合并为一次 1500 扣费）、`test_settle_merges_same_model_events_before_ceil`（两笔 400 token 合并 800 → ceil 1，diff=-1 退还）。
+**回归测试**：`test_final_should_pass_feature_key_and_token_count_to_consume`（同任务两笔 750+750 token 合并为一次 1500 扣费）、`test_settle_merges_same_model_events_before_ceil`（两笔 400 token 合并 800 → ceil 1，diff 仅记录不退款）、`test_settle_never_adjusts_balance_for_any_diff_sign`（正负 diff 均不调用 `adjust_credits`）。
 
 #### 15.4.4 路由日志：列表裁剪、分页上限与详情接口（2026-10-27）
 
