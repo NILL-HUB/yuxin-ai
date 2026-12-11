@@ -7,7 +7,8 @@
  *
  * 变体（variant）：
  * - `inline`：单行紧凑（首页/侧边栏底部），字号最小；
- * - `block`：居中两行（登录页卡片下方），移动端友好。
+ * - `block`：居中（登录页卡片下方）——**同样单行**（ICP 在前、公安在后），
+ *   不再上下叠两行（2026-12-10 用户口径）；容器过窄时整体换行，不拆散单个备案项。
  */
 import FilingIcon from '@/shared/assets/images/FilingIcon.png'
 import { useSiteFiling } from '@/shared/hooks/use-site-filing'
@@ -64,9 +65,10 @@ const { filing, icpText, publicSecurityText } = useSiteFiling()
   line-height: 1.4;
   min-width: 0;
 }
+/* block 与 inline 同为单行（ICP 在前、公安在后）；仅在父容器过窄时才整体换行 */
 .site-filing.is-block {
-  flex-direction: column;
-  gap: 6px;
+  gap: 10px;
+  row-gap: 6px;
 }
 .filing-link {
   display: inline-flex;

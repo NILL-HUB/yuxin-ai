@@ -279,7 +279,10 @@ const resumeItem = async (item: RunningTaskItem) => {
     if (resp.data?.ok === false) {
       Message.error(resp.data?.error || t('taskDock.actionFailed'))
     } else {
-      Message.success(t('taskDock.actionDone'))
+      // 后端可能返回 note（如设备失联时「已在本地结束该任务」）：直接展示，
+      // 用户需要知道这次终止并没有真正送达设备，只是本地收口。
+      const note = String(resp.data?.note || '').trim()
+      Message.success(note || t('taskDock.actionDone'))
       await load()
     }
   } catch (error) {

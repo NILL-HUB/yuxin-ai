@@ -2,6 +2,17 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+/**
+ * 桌面端窗口标题栏（仅 Electron 渲染）。
+ *
+ * 2026-12-10 用户口径：顶部不要单独的分块——删掉品牌文字与背景/分隔线，
+ * 整条标题栏透明融入页面；右上角窗口按钮改为自绘的独立胶囊按钮
+ * （系统原生按钮设为 1px 全透明不可见，形状由这里定制）。
+ *
+ * 标题栏只作 36px 高的悬浮拖拽层（`--desktop-titlebar-h` 让内容栏从留白下方开始），
+ * 承担两件事：拖拽窗口（含双击最大化）与右上角窗口控制。其余区域完全透明，
+ * 露出页面自身背景，因此视觉上与下方内容连成一片。
+ */
 const { t } = useI18n()
 
 type WindowControlsBridge = {
@@ -9,156 +20,87 @@ type WindowControlsBridge = {
   toggleMaximize: () => void
   close: () => void
   isMaximized: () => Promise<boolean>
-  getOverlayState: () => Promise<{ overlay: boolean }>
   onMaximizedChanged: (cb: (isMaximized: boolean) => void) => () => void
 }
 
 const bridge = (window as unknown as { windowControls?: WindowControlsBridge }).windowControls
 const isDesktop = computed(() => Boolean(bridge))
 const isMaximized = ref(false)
-const overlayEnabled = ref(false)
-const overlayWidth = ref(0)
-const appName = ref('钰见我')
-
-const resolveAppName = () => {
-  if (typeof window === 'undefined') return
-  const cfg = (window as unknown as { __DESKTOP_CONFIG__?: { appName?: string } }).__DESKTOP_CONFIG__
-  if (cfg?.appName) {
-    appName.value = cfg.appName
-    return
-  }
-  const title = document.title
-  if (title && title !== '%APP_TITLE%') {
-    appName.value = title
-  }
-}
-
-// Windows titleBarOverlay：系统原生 min/max/close 按钮区域（右上角）。
-// 精确宽度经 WCO API 读取，避免标题栏内容被按钮遮挡。
-const updateOverlayWidth = () => {
-  try {
-    const nav = navigator as Navigator & {
-      windowControlsOverlay?: { getTitlebarAreaRect: () => DOMRect; visible: boolean }
-    }
-    if (nav.windowControlsOverlay) {
-      const rect = nav.windowControlsOverlay.getTitlebarAreaRect()
-      const rectWidth = rect.width || 0
-      const winWidth = window.innerWidth || 0
-      // Windows WCO：`getTitlebarAreaRect()` 返回**可用标题栏区**（窗口宽 - 系统按钮区），
-      // 不是按钮区本身。历史实现直接拿 rect.width 当占位宽 → placeholder 占满整条
-      // 标题栏，`flex-1` 的拖拽区被挤到只剩品牌文字那 138px，用户点标题栏其它位置
-      // 拖不动窗口（2026-11-18 实测）。这里按「是否大于窗口一半」判别语义：
-      // 大于 → 可用区，按钮区 = 窗口宽 - 可用区；小于 → 直接视为按钮区。
-      const looksLikeAvailableArea = winWidth > 0 && rectWidth > winWidth * 0.5
-      overlayWidth.value = looksLikeAvailableArea
-        ? Math.max(0, winWidth - rectWidth)
-        : rectWidth
-      overlayEnabled.value = nav.windowControlsOverlay.visible !== false
-    }
-  } catch {
-    overlayEnabled.value = false
-  }
-}
 
 let unsubscribeMaximized: (() => void) | null = null
-let unsubscribeOverlayChange: (() => void) | null = null
 
 onMounted(async () => {
   if (!bridge) return
-  resolveAppName()
   try {
     isMaximized.value = await bridge.isMaximized()
-    updateOverlayWidth()
   } catch {
     // bridge 未就绪时保持默认
   }
   unsubscribeMaximized = bridge.onMaximizedChanged((value) => {
     isMaximized.value = value
   })
-  try {
-    const nav = navigator as Navigator & {
-      windowControlsOverlay?: {
-        addEventListener: (type: string, cb: () => void) => void
-        removeEventListener: (type: string, cb: () => void) => void
-      }
-    }
-    if (nav.windowControlsOverlay?.addEventListener) {
-      const onChange = () => updateOverlayWidth()
-      nav.windowControlsOverlay.addEventListener('geometrychange', onChange)
-      unsubscribeOverlayChange = () => nav.windowControlsOverlay?.removeEventListener('geometrychange', onChange)
-    }
-  } catch {
-    // WCO 不可用时忽略
-  }
 })
 
 onUnmounted(() => {
   unsubscribeMaximized?.()
-  unsubscribeOverlayChange?.()
 })
 
 const maximizeIcon = computed(() => (isMaximized.value ? 'restore' : 'maximize'))
-const controlsAreaStyle = computed(() => ({
-  width: overlayEnabled.value && overlayWidth.value > 0 ? `${overlayWidth.value}px` : '138px',
-}))
 </script>
 
 <template>
+  <!--
+    两层结构（必须拆开）：拖拽层与按钮层不能是父子关系。
+    `position: fixed` 容器会自建 stacking context，子元素的 z-[100] 出不去，
+    会被页面内容（如首页空状态）盖住导致按钮点不到（2026-12-10 实测 hitTest 命中内容层）。
+  -->
   <div
     v-if="isDesktop"
-    class="desktop-titlebar fixed left-0 right-0 top-0 z-[100] flex h-11 items-center border-b border-border-c select-none"
-    :style="{
-      background: 'var(--aicss-bg, rgba(255,255,255,0.85))',
-      backdropFilter: 'saturate(180%) blur(20px)',
-      WebkitBackdropFilter: 'saturate(180%) blur(20px)',
-    }"
+    class="desktop-titlebar fixed left-0 right-0 top-0 h-9 select-none app-region-drag"
+    :title="t('desktopTitleBar.doubleClickHint')"
     data-desktop-titlebar
+    @dblclick="bridge?.toggleMaximize()"
+  />
+  <!-- 右上角窗口控制：独立 fixed 层，永远浮在页面内容之上。
+       右侧留 24px，避开系统窗口圆角（DWM 约 8px），也不至于过度内缩。 -->
+  <div
+    v-if="isDesktop"
+    class="window-controls fixed right-0 top-0 z-[100] flex h-9 items-center gap-1.5 pr-6 app-region-no-drag"
   >
-    <!-- 拖拽区（品牌区）：-webkit-app-region drag；双击切换最大化 -->
-    <div
-      class="flex h-full flex-1 items-center gap-2 pl-3 app-region-drag"
-      :title="t('desktopTitleBar.doubleClickHint')"
-      @dblclick="bridge?.toggleMaximize()"
+    <button
+      type="button"
+      class="titlebar-pill"
+      :aria-label="t('desktopTitleBar.minimize')"
+      @click="bridge?.minimize()"
     >
-      <span class="text-[13px] font-medium text-text">{{ appName }}</span>
-    </div>
-    <!-- 窗口控制：Windows titleBarOverlay 开启时系统原生渲染 min/max/close 于右上角，
-         此处仅预留同宽空间避免标题栏内容被系统按钮遮挡；overlay 关闭时回退到自绘按钮 -->
-    <div v-if="overlayEnabled" class="overlay-placeholder h-full shrink-0" :style="controlsAreaStyle" />
-    <div v-else class="window-controls flex h-full shrink-0 app-region-no-drag">
-      <button
-        type="button"
-        class="flex h-full w-11 items-center justify-center text-muted transition-colors hover:bg-surface-2 hover:text-text"
-        :aria-label="t('desktopTitleBar.minimize')"
-        @click="bridge?.minimize()"
-      >
-        <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M0 5h10" stroke="currentColor" stroke-width="1.2" /></svg>
-      </button>
-      <button
-        type="button"
-        class="flex h-full w-11 items-center justify-center text-muted transition-colors hover:bg-surface-2 hover:text-text"
-        :aria-label="isMaximized ? t('desktopTitleBar.restore') : t('desktopTitleBar.maximize')"
-        @click="bridge?.toggleMaximize()"
-      >
-        <svg v-if="maximizeIcon === 'maximize'" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
-          <rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.2" />
-        </svg>
-        <svg v-else viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
-          <path d="M2.5 2.5h7v7h-7z" fill="none" stroke="currentColor" stroke-width="1.2" />
-          <path d="M0.5 7.5v-7h7" fill="none" stroke="currentColor" stroke-width="1.2" />
-        </svg>
-      </button>
-      <button
-        type="button"
-        class="flex h-full w-11 items-center justify-center text-muted transition-colors hover:bg-red-500 hover:text-white"
-        :aria-label="t('desktopTitleBar.close')"
-        @click="bridge?.close()"
-      >
-        <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
-          <path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" stroke-width="1.2" />
-        </svg>
-      </button>
-    </div>
+      <svg viewBox="0 0 10 10" width="11" height="11" aria-hidden="true">
+        <path d="M1.5 5h7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+      </svg>
+    </button>
+    <button
+      type="button"
+      class="titlebar-pill"
+      :aria-label="isMaximized ? t('desktopTitleBar.restore') : t('desktopTitleBar.maximize')"
+      @click="bridge?.toggleMaximize()"
+    >
+      <svg v-if="maximizeIcon === 'maximize'" viewBox="0 0 10 10" width="11" height="11" aria-hidden="true">
+        <rect x="1.8" y="1.8" width="6.4" height="6.4" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3" />
+      </svg>
+      <svg v-else viewBox="0 0 10 10" width="11" height="11" aria-hidden="true">
+        <rect x="3.2" y="3.2" width="5.4" height="5.4" rx="1" fill="none" stroke="currentColor" stroke-width="1.2" />
+        <path d="M1.6 6.6V2.6a1 1 0 0 1 1-1h4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+      </svg>
+    </button>
+    <button
+      type="button"
+      class="titlebar-pill titlebar-pill--close"
+      :aria-label="t('desktopTitleBar.close')"
+      @click="bridge?.close()"
+    >
+      <svg viewBox="0 0 10 10" width="11" height="11" aria-hidden="true">
+        <path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+      </svg>
+    </button>
   </div>
 </template>
 
@@ -171,8 +113,43 @@ const controlsAreaStyle = computed(() => ({
 .app-region-no-drag * {
   -webkit-app-region: no-drag;
 }
-/* Windows titleBarOverlay：右侧预留原生窗口按钮宽度，由 windowControlsOverlay API 动态提供 */
-.overlay-placeholder {
-  -webkit-app-region: no-drag;
+
+/* 独立胶囊窗口按钮：常态浅玻璃底（对比度足够在浅粉/深色背景上显形），
+   hover 提亮；关闭按钮 hover 走品牌色 */
+.titlebar-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--aicss-border-strong) 60%, transparent);
+  background: color-mix(in srgb, var(--aicss-surface-2) 92%, transparent);
+  color: var(--aicss-text-2);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--aicss-text) 10%, transparent);
+  /* 不能用 backdrop-filter：透明窗口（transparent: true）上该层不参与 GPU 合成，
+     屏幕上看不到按钮（CDP 渲染树却存在，2026-12-10 实测）。 */
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    border-color 0.16s ease,
+    transform 0.1s ease;
+}
+.titlebar-pill:hover {
+  background: var(--aicss-surface);
+  border-color: var(--aicss-border-strong);
+  color: var(--aicss-text);
+}
+.titlebar-pill:active {
+  transform: scale(0.94);
+}
+.titlebar-pill:focus-visible {
+  outline: 2px solid var(--aicss-accent);
+  outline-offset: 1px;
+}
+.titlebar-pill--close:hover {
+  background: var(--aicss-accent-soft);
+  border-color: var(--aicss-accent);
+  color: var(--aicss-accent-text);
 }
 </style>

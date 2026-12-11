@@ -143,7 +143,9 @@ const barStyleOf = (index: number) => {
 .chat-turn-nav {
   position: absolute;
   inset-block: 0;
-  left: 0;
+  /* 距内容卡左缘 12px：避开侧栏折叠把手（伸入内容卡约 13px），
+     同时落在宿主预留的左侧槽位里，不压正文。 */
+  left: 0.75rem;
   z-index: 20;
   width: 1.5rem;
   pointer-events: none;

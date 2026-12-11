@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   loadRecentConversations: vi.fn(),
   handleDeleteConversation: vi.fn(),
   batchDeleteConversations: vi.fn(),
+  approvalsAttention: undefined as { value: number } | undefined,
 }))
 
 // 用 importOriginal 保留 vue-router 的真实导出：定时任务聚合卡经
@@ -78,12 +79,29 @@ vi.mock('@/shared/hooks/use-conversation', async () => {
   }
 })
 
+// 审批角标数据源：真实 hook 会起轮询/订阅，单测里只注入计数。
+vi.mock('@/shared/hooks/use-approvals-live', async () => {
+  const { ref } = await import('vue')
+  mocks.approvalsAttention = ref(0)
+  return {
+    APPROVALS_REFRESH_EVENT: 'approvals:refresh',
+    useApprovalsLive: () => ({
+      attentionTotal: mocks.approvalsAttention,
+      start: vi.fn(),
+      stop: vi.fn(),
+      refreshAll: vi.fn(),
+      reset: vi.fn(),
+    }),
+  }
+})
+
 const slotStub = {
   template: '<div><slot /><slot name="icon" /><slot name="content" /></div>',
 }
 
-const mountSidebar = () => {
+const mountSidebar = (props: Record<string, unknown> = {}) => {
   return mount(LayoutSidebar, {
+    props,
     global: {
       stubs: {
         RouterLink: {
@@ -138,6 +156,9 @@ describe('LayoutSidebar home navigation', () => {
       mocks.recentConversationsRef.value = []
     }
     mocks.allRecentConversations.splice(0, mocks.allRecentConversations.length)
+    if (mocks.approvalsAttention) {
+      mocks.approvalsAttention.value = 0
+    }
   })
 
   it('uses the new conversation entry as the only primary home entry', async () => {
@@ -248,6 +269,33 @@ describe('LayoutSidebar home navigation', () => {
     expect(wrapper.findAll('a[data-to="/space/apps"]')).toHaveLength(0)
     expect(wrapper.findAll('a[data-to="/admin"]')).toHaveLength(0)
     expect(wrapper.findAll('a[data-to="/admin/apps"]')).toHaveLength(0)
+  })
+
+  it('only marks the new conversation entry as selected on the new-conversation page', async () => {
+    mocks.route.path = '/search'
+    const wrapper = mountSidebar()
+    await flushPromises()
+
+    const button = wrapper.get('[data-testid="sidebar-new-conversation"]')
+    expect(button.classes()).toContain('bg-brand-soft')
+    expect(button.classes()).not.toContain('ring-2')
+
+    mocks.route.path = '/home'
+    const homeWrapper = mountSidebar()
+    await flushPromises()
+    const homeButton = homeWrapper.get('[data-testid="sidebar-new-conversation"]')
+    expect(homeButton.classes()).toContain('bg-brand')
+    expect(homeButton.classes()).toContain('ring-2')
+  })
+
+  it('renders the approvals pending count as a numeric badge when collapsed', async () => {
+    mocks.approvalsAttention!.value = 5
+    const wrapper = mountSidebar({ collapsed: true })
+    await flushPromises()
+
+    const badge = wrapper.get('[data-testid="sidebar-approvals-badge"]')
+    expect(badge.text()).toBe('5')
+    expect(badge.text()).not.toBe('NaN')
   })
 
   it('loads more recent conversations when the sidebar list reaches the bottom', async () => {

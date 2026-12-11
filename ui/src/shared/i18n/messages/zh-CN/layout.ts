@@ -63,6 +63,7 @@ export default  {
       },
       collapse: '折叠',
       expand: '展开',
+      resizeWidth: '拖动调整侧边栏宽度，双击恢复默认',
     },
     account: {
       settings: '账号设置',

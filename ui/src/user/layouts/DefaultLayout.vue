@@ -20,6 +20,13 @@ import {
 } from '@/shared/views/workbench'
 import { isCredentialLoggedIn } from '@/shared/utils/auth'
 import { redirectToLogin } from '@/shared/utils/login-redirect'
+import {
+  SIDEBAR_COLLAPSED_WIDTH,
+  SIDEBAR_DEFAULT_WIDTH,
+  clampSidebarWidth,
+  persistSidebarWidth,
+  readStoredSidebarWidth,
+} from './sidebar-width'
 
 import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
 import ThemeSwitch from '@/shared/components/ThemeSwitch.vue'
@@ -127,7 +134,19 @@ const loadMembershipBadge = async () => {
     membershipSummary.value = null
   }
 }
-const sidebarWidth = computed(() => (sidebarCollapsed.value ? 80 : 272))
+const getSidebarStorage = (): Storage | null => {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.localStorage
+  } catch {
+    return null
+  }
+}
+const sidebarExpandedWidth = ref(readStoredSidebarWidth(getSidebarStorage()))
+const isSidebarResizing = ref(false)
+const sidebarWidth = computed(() =>
+  sidebarCollapsed.value ? SIDEBAR_COLLAPSED_WIDTH : sidebarExpandedWidth.value,
+)
 const MOBILE_BREAKPOINT = 768
 const isMobileViewport = ref(false)
 
@@ -138,6 +157,106 @@ const applyViewportMode = () => {
   if (mobile && !sidebarCollapsed.value) {
     sidebarCollapsed.value = true
   }
+}
+
+// ---- 内容切换衔接（淡出 → 换布局 → 淡入） ---------------------------------
+// 宽度动画期间直接切换 v-if，文字/列表会瞬间跳变。这里先淡出内容，到中点
+// 再替换 collapsed 渲染态，最后淡入；总时长与 260ms 宽度动画对齐。
+const SIDEBAR_CONTENT_FADE_MS = 120
+const collapsedForContent = ref(sidebarCollapsed.value)
+const isSidebarContentHidden = ref(false)
+let sidebarContentTimer: ReturnType<typeof setTimeout> | null = null
+
+const clearSidebarContentTimer = () => {
+  if (sidebarContentTimer === null) return
+  clearTimeout(sidebarContentTimer)
+  sidebarContentTimer = null
+}
+
+const switchSidebarContentImmediately = (collapsed: boolean) => {
+  clearSidebarContentTimer()
+  isSidebarContentHidden.value = false
+  collapsedForContent.value = collapsed
+}
+
+watch(sidebarCollapsed, (collapsed) => {
+  // 移动端是抽屉位移（无宽度动画），不做内容淡入淡出
+  if (isMobileViewport.value) {
+    switchSidebarContentImmediately(collapsed)
+    return
+  }
+  const reduceMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  if (reduceMotion) {
+    switchSidebarContentImmediately(collapsed)
+    return
+  }
+  clearSidebarContentTimer()
+  isSidebarContentHidden.value = true
+  sidebarContentTimer = setTimeout(() => {
+    sidebarContentTimer = null
+    collapsedForContent.value = collapsed
+    // 等一帧让新布局先以透明状态完成绘制，再触发淡入，避免直接显现造成跳变
+    window.requestAnimationFrame(() => {
+      isSidebarContentHidden.value = false
+    })
+  }, SIDEBAR_CONTENT_FADE_MS)
+})
+
+// ---- 侧栏宽度拖动（仅展开态、桌面端） -------------------------------------
+// 拖动只改展开态宽度；收起态固定 80px。宽度持久化，刷新/重启后保持。
+let sidebarResizeState: { startX: number; startWidth: number } | null = null
+
+const onSidebarResizeMove = (event: PointerEvent) => {
+  if (!sidebarResizeState) return
+  const delta = event.clientX - sidebarResizeState.startX
+  sidebarExpandedWidth.value = clampSidebarWidth(sidebarResizeState.startWidth + delta)
+}
+
+const stopSidebarResize = () => {
+  if (!sidebarResizeState) return
+  sidebarResizeState = null
+  isSidebarResizing.value = false
+  window.removeEventListener('pointermove', onSidebarResizeMove)
+  window.removeEventListener('pointerup', stopSidebarResize)
+  window.removeEventListener('pointercancel', stopSidebarResize)
+  document.body.classList.remove('sidebar-resizing')
+  persistSidebarWidth(sidebarExpandedWidth.value, getSidebarStorage())
+}
+
+const startSidebarResize = (event: PointerEvent) => {
+  if (sidebarCollapsed.value || isMobileViewport.value) return
+  if (event.button !== 0) return
+  // 不调用 preventDefault：它会让浏览器不再派发后续 click/dblclick，
+  // 「双击恢复默认宽度」会失效；拖拽期的文本选中已由 body 的 user-select 关闭。
+  sidebarResizeState = {
+    startX: event.clientX,
+    startWidth: sidebarExpandedWidth.value,
+  }
+  isSidebarResizing.value = true
+  // 捕获指针：拖到窗口外再松手也能收到 pointerup，不会卡在「一直调宽」状态
+  try {
+    ;(event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId)
+  } catch {
+    // 指针已失效（极少数浏览器时序）时忽略，窗口级监听仍可兜底
+  }
+  window.addEventListener('pointermove', onSidebarResizeMove)
+  window.addEventListener('pointerup', stopSidebarResize)
+  window.addEventListener('pointercancel', stopSidebarResize)
+  document.body.classList.add('sidebar-resizing')
+}
+
+const nudgeSidebarWidth = (delta: number) => {
+  if (sidebarCollapsed.value) return
+  sidebarExpandedWidth.value = clampSidebarWidth(sidebarExpandedWidth.value + delta)
+  persistSidebarWidth(sidebarExpandedWidth.value, getSidebarStorage())
+}
+
+const resetSidebarWidth = () => {
+  if (sidebarCollapsed.value) return
+  sidebarExpandedWidth.value = SIDEBAR_DEFAULT_WIDTH
+  persistSidebarWidth(SIDEBAR_DEFAULT_WIDTH, getSidebarStorage())
 }
 
 const goHomeAndOpenLogin = () => {
@@ -302,6 +421,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (typeof window === 'undefined') return
+  clearSidebarContentTimer()
+  stopSidebarResize()
   window.removeEventListener('recent-conversations:show', handleRecentConversationsShow)
   window.removeEventListener('recent-conversations:hide', handleRecentConversationsHide)
   window.removeEventListener('resize', handleViewportResize)
@@ -323,9 +444,11 @@ watch(settingModalVisible, async (visible) => {
 <template>
   <div
     class="h-full w-full overflow-hidden flex"
+    :class="{ 'is-sidebar-resizing': isSidebarResizing }"
     :style="{
       paddingTop: 'var(--desktop-titlebar-h, 0px)',
       boxSizing: 'border-box',
+      '--sidebar-edge': `${sidebarWidth - 8}px`,
     }"
   >
     <!-- 侧边栏 - 固定定位，不随右侧滚动 -->
@@ -334,11 +457,10 @@ watch(settingModalVisible, async (visible) => {
       :class="{ 'sidebar-sider--mobile': isMobileViewport }"
       :style="{
         width: `${sidebarWidth - 16}px`,
-        minWidth: `${sidebarWidth - 16}px`,
-        maxWidth: `${sidebarWidth - 16}px`,
         position: 'fixed',
         left: '8px',
-        top: 'calc(var(--desktop-titlebar-h, 0px) + 8px)',
+        // 菜单栏顶格（只留卡片自身 8px 边距），不随内容区的顶部留白下移
+        top: '8px',
         bottom: '8px',
         height: 'auto',
         transform: isMobileViewport && sidebarCollapsed ? 'translateX(calc(-100% - 16px))' : 'translateX(0)',
@@ -346,14 +468,15 @@ watch(settingModalVisible, async (visible) => {
       }"
     >
       <div
-        class="flex flex-col min-h-0 overflow-hidden px-3 py-2"
+        class="sidebar-content-fade flex flex-col min-h-0 overflow-hidden px-3 py-2"
+        :class="{ 'is-content-hidden': isSidebarContentHidden }"
         style="height: 100%"
       >
         <!-- 顶部 Logo 区 -->
         <div class="shrink-0 flex items-center justify-center">
           <!-- 展开态：Logo + 主题切换（横向） -->
           <div
-            v-if="!sidebarCollapsed"
+            v-if="!collapsedForContent"
             class="h-10 flex items-center justify-between w-full gap-1.5 pb-0"
           >
             <div class="flex items-center justify-start flex-1 min-w-0 overflow-hidden pl-1">
@@ -373,10 +496,10 @@ watch(settingModalVisible, async (visible) => {
         <!-- 顶部间距 -->
         <div class="mb-3 shrink-0"></div>
         <!-- 侧边栏导航 - 中间可滚动区域 -->
-        <layout-sidebar class="flex-1 min-h-0 overflow-hidden" :collapsed="sidebarCollapsed" />
+        <layout-sidebar class="flex-1 min-h-0 overflow-hidden" :collapsed="collapsedForContent" />
         <!-- 客户端下载入口（后台未配置安装包时组件自身不渲染） -->
         <div class="shrink-0 px-3 pb-1">
-          <client-download-button :collapsed="sidebarCollapsed" />
+          <client-download-button :collapsed="collapsedForContent" />
         </div>
         <!-- 账号设置 - 固定在底部，不随滚动 -->
         <div class="shrink-0 border-t border-border-c px-3 py-3">
@@ -384,7 +507,7 @@ watch(settingModalVisible, async (visible) => {
             <!-- 账号区：对齐原型（头像方块 + 用户名/会员·算力 单列 + 菜单箭头） -->
             <div
               class="flex w-full cursor-pointer items-center gap-2.5 rounded-[var(--aicss-radius)] transition-colors hover:bg-surface-2"
-              :class="sidebarCollapsed ? 'justify-center px-1 py-1' : 'px-2 py-2'"
+              :class="collapsedForContent ? 'justify-center px-1 py-1' : 'px-2 py-2'"
             >
               <!-- 头像：粉底圆角方块 -->
               <span
@@ -400,7 +523,7 @@ watch(settingModalVisible, async (visible) => {
               </span>
 
               <!-- 文本（折叠态隐藏） -->
-              <div v-show="!sidebarCollapsed" class="min-w-0 flex-1">
+              <div v-show="!collapsedForContent" class="min-w-0 flex-1">
                 <p class="truncate text-sm font-medium text-text">{{ accountStore.account.name }}</p>
                 <!-- 会员等级（独立一行）：试用/普通会员用「√ 徽章盾」，付费/高级会员用「宝石」 -->
                 <p
@@ -460,7 +583,7 @@ watch(settingModalVisible, async (visible) => {
 
               <!-- 菜单箭头（折叠态隐藏） -->
               <span
-                v-show="!sidebarCollapsed"
+                v-show="!collapsedForContent"
                 class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-2 hover:text-text"
               >
                 <icon-right class="h-4 w-4" />
@@ -495,13 +618,27 @@ watch(settingModalVisible, async (visible) => {
         </div>
       </div>
     </a-layout-sider>
+    <!-- 侧栏宽度拖动手柄：贴侧栏右缘的细条，悬停/聚焦时显示高亮线 -->
+    <div
+      v-if="!isMobileViewport && !sidebarCollapsed"
+      class="sidebar-resize-handle"
+      role="separator"
+      aria-orientation="vertical"
+      :aria-label="t('layout.sidebar.resizeWidth')"
+      :title="t('layout.sidebar.resizeWidth')"
+      tabindex="0"
+      data-testid="sidebar-resize-handle"
+      @pointerdown="startSidebarResize"
+      @keydown.left.prevent="nudgeSidebarWidth(-16)"
+      @keydown.right.prevent="nudgeSidebarWidth(16)"
+      @dblclick="resetSidebarWidth"
+    />
     <!-- 侧栏折叠/展开把手：贴侧栏右缘、垂直居中（桌面端） -->
     <button
       v-if="!isMobileViewport"
       type="button"
       class="sidebar-collapse-handle"
       :class="{ 'is-collapsed': sidebarCollapsed }"
-      :style="{ '--sidebar-edge': `${sidebarWidth - 8}px` }"
       :title="sidebarCollapsed ? t('layout.sidebar.expand') : t('layout.sidebar.collapse')"
       :aria-label="sidebarCollapsed ? t('layout.sidebar.expand') : t('layout.sidebar.collapse')"
       @click="sidebarCollapsed = !sidebarCollapsed"
@@ -528,7 +665,6 @@ watch(settingModalVisible, async (visible) => {
       class="layout-workspace"
       :style="{
         marginLeft: isMobileViewport ? '0px' : `${sidebarWidth - 8}px`,
-        width: isMobileViewport ? '100vw' : `calc(100vw - ${sidebarWidth - 8}px)`,
         height: 'auto',
         flex: '1 1 0',
         minHeight: '0',
@@ -576,6 +712,8 @@ watch(settingModalVisible, async (visible) => {
   overflow: hidden;
   background: var(--aicss-bg, #f7f8fa);
   box-sizing: border-box;
+  /* 收起/展开与拖动时，内容区同步让位，避免侧栏已动画而正文瞬移 */
+  transition: margin-left 260ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 /* 中间内容卡片：圆角 + 边框 + 卡片阴影，内部滚动由页面自己负责 */
@@ -617,8 +755,54 @@ watch(settingModalVisible, async (visible) => {
      不再是一条从顶到底的直边 */
   border-radius: var(--aicss-radius);
   transition:
-    width 1000ms cubic-bezier(0.4, 0, 0.2, 1),
+    width 260ms cubic-bezier(0.4, 0, 0.2, 1),
     transform 240ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* 侧栏内容与宽度动画同步淡出/淡入：先淡出 → 中点换布局 → 再淡入 */
+.sidebar-content-fade {
+  transition: opacity 120ms ease;
+  will-change: opacity;
+}
+.sidebar-content-fade.is-content-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-content-fade {
+    transition: none;
+  }
+}
+
+/* 侧栏宽度拖动手柄：只是一条透明的命中带，视觉反馈是一条高亮细线 */
+.sidebar-resize-handle {
+  position: fixed;
+  top: 16px;
+  bottom: 16px;
+  left: calc(var(--sidebar-edge, 272px) - 4px);
+  width: 8px;
+  z-index: 19;
+  cursor: col-resize;
+  touch-action: none;
+  transition: left 260ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.sidebar-resize-handle::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 9999px;
+  background: transparent;
+  transition: background-color 0.15s var(--aicss-ease);
+}
+.sidebar-resize-handle:hover::after,
+.sidebar-resize-handle:focus-visible::after {
+  background: color-mix(in srgb, var(--aicss-accent) 45%, transparent);
+}
+.sidebar-resize-handle:focus-visible {
+  outline: none;
 }
 
 /* 侧栏折叠/展开把手：左端骑住侧栏右缘边线，与侧栏融为一体 */
@@ -642,6 +826,7 @@ watch(settingModalVisible, async (visible) => {
   cursor: pointer;
   box-shadow: 2px 0 8px rgba(233, 30, 99, 0.08);
   transition:
+    left 260ms cubic-bezier(0.4, 0, 0.2, 1),
     color 0.18s var(--aicss-ease),
     border-color 0.18s var(--aicss-ease),
     box-shadow 0.18s var(--aicss-ease);
@@ -675,6 +860,21 @@ watch(settingModalVisible, async (visible) => {
 .sidebar-collapse-handle:focus-visible {
   outline: 2px solid var(--aicss-accent-soft);
   outline-offset: 2px;
+}
+
+/* 拖动过程中关闭过渡：宽度跟手，不产生「拖完再追一帧」的滞后 */
+.is-sidebar-resizing .sidebar-sider,
+.is-sidebar-resizing .layout-workspace,
+.is-sidebar-resizing .sidebar-collapse-handle,
+.is-sidebar-resizing .sidebar-resize-handle {
+  transition: none;
+}
+:global(body.sidebar-resizing) {
+  user-select: none;
+  cursor: col-resize;
+}
+:global(body.sidebar-resizing *) {
+  cursor: col-resize !important;
 }
 
 /* 移动端浮动菜单按钮 */

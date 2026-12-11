@@ -19,8 +19,7 @@ import { Message } from '@arco-design/web-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { buildHomeNewConversationQuery } from '@/user/views/pages/home-new-conversation'
-import { useProactiveFeedWebSocket } from '@/shared/hooks/use-proactive-feed-websocket'
-import { useProactiveUnread } from '@/shared/hooks/use-proactive-unread'
+import { useApprovalsLive } from '@/shared/hooks/use-approvals-live'
 import { displayConversationName } from '@/shared/utils/conversation-display'
 import {
   groupConversationsByDate,
@@ -39,13 +38,15 @@ const router = useRouter()
 const { t } = useI18n()
 const credentialStore = useCredentialStore()
 const isLoggedIn = computed(() => isCredentialLoggedIn(credentialStore.credential))
+// 审批中心角标：待确认审批 + 小钰未读动态（与移动端同一口径，见共享 hook）。
+// 侧栏不再自己建 WebSocket / 轮询，统一由 useApprovalsLive 驱动。
 const {
-  unreadCount: proactiveUnreadCount,
-  refresh: refreshProactiveUnread,
-  increment: incrementProactiveUnread,
-  reset: resetProactiveUnread,
-} = useProactiveUnread()
-const proactiveFeedSocket = useProactiveFeedWebSocket()
+  attentionTotal,
+  start: startApprovalsLive,
+  stop: stopApprovalsLive,
+  refreshAll: refreshApprovalsLive,
+  reset: resetApprovalsLive,
+} = useApprovalsLive()
 const selectedConversationId = computed(() => String(route.query.conversation_id || '').trim())
 const isNewConversationRoute = computed(() => route.path === '/home' && !selectedConversationId.value)
 const currentAppId = computed(() => {
@@ -157,6 +158,18 @@ const navItemClass = (item: SidebarNavItem) => {
     : 'text-muted hover:bg-surface-2 hover:text-text'
   return `${base} ${size} ${state}`
 }
+
+// 新建会话是「入口」不是「选中项」：只有真正停在新会话页时才用实心高亮，
+// 其余页面保持浅色 CTA（此前始终实心，看起来像一直处于选中态）。
+const newConversationButtonClass = computed(() => {
+  const base =
+    'group relative flex h-10 items-center rounded-[var(--aicss-radius)] transition-all duration-200 shrink-0'
+  const size = props.collapsed ? 'justify-center w-9' : 'gap-2.5 px-2.5'
+  const state = isNewConversationRoute.value
+    ? 'bg-brand text-white ring-2 ring-brand-soft shadow-[var(--aicss-shadow-card)]'
+    : 'bg-brand-soft text-brand-text hover:bg-brand/10'
+  return `${base} ${size} ${state}`
+})
 
 const {
   loading: getRecentConversationsLoading,
@@ -589,13 +602,13 @@ watch(
       batchManageMode.value = false
       selectedConversationIds.value = new Set()
       batchDeleteStep.value = 0
-      resetProactiveUnread()
+      resetApprovalsLive()
       return
     }
+    // 审批中心实时态（待确认数 + 小钰未读，内部幂等）先启动：
+    // 它独立于「最近会话列表」，列表请求失败也不能把角标一起拖死。
+    startApprovalsLive()
     await loadRecentConversations(true)
-    // 登录后拉一次未读角标，并订阅实时提醒：新动态到达时角标立即 +1。
-    void refreshProactiveUnread()
-    proactiveFeedSocket.subscribeToNotifications(() => incrementProactiveUnread())
   },
   { immediate: true },
 )
@@ -605,7 +618,7 @@ watch(
   () => route.path,
   (path) => {
     if (path.startsWith('/approvals') && isLoggedIn.value) {
-      void refreshProactiveUnread()
+      void refreshApprovalsLive()
     }
   },
 )
@@ -619,7 +632,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (typeof window === 'undefined') return
-  proactiveFeedSocket.disconnect()
+  stopApprovalsLive()
   window.removeEventListener('recent-conversations:refresh', handleRecentConversationsRefresh)
 })
 </script>
@@ -639,11 +652,14 @@ onUnmounted(() => {
       <button
         type="button"
         data-testid="sidebar-new-conversation"
-        :class="`group relative flex h-10 items-center rounded-[var(--aicss-radius)] transition-all duration-200 shrink-0 shadow-[var(--aicss-shadow-card)] ${props.collapsed ? 'justify-center w-9' : 'gap-2.5 px-2.5'} ${isNewConversationRoute ? 'bg-brand text-white ring-2 ring-brand-soft' : 'bg-brand text-white hover:bg-brand-hover'}`"
+        :class="newConversationButtonClass"
         :title="t('layout.sidebar.newConversation')"
         @click="handleNewConversationNavigation"
       >
-        <span class="grid h-6 w-6 place-items-center rounded-[var(--aicss-radius)] bg-white/15">
+        <span
+          class="grid h-6 w-6 place-items-center rounded-[var(--aicss-radius)]"
+          :class="isNewConversationRoute ? 'bg-white/15' : 'bg-brand/10'"
+        >
           <icon-plus class="shrink-0 w-4 h-4" />
         </span>
         <span v-if="!props.collapsed" class="truncate text-sm font-medium">
@@ -666,23 +682,31 @@ onUnmounted(() => {
             :class="navItemClass(item)"
             :title="item.label"
           >
-            <a-badge
-              v-if="item.key === 'approvals' && props.collapsed && proactiveUnreadCount > 0"
-              dot
-              class="shrink-0"
+            <!-- 收起态：图标 + 数字角标（自绘，不使用 Arco Badge 的 dot：
+                 它在窄栏里会渲染成异常角标；数量口径与展开态一致） -->
+            <span
+              v-if="item.key === 'approvals' && props.collapsed"
+              class="relative flex shrink-0 items-center justify-center"
             >
               <component :is="item.icon" class="shrink-0 w-4 h-4" />
-            </a-badge>
+              <span
+                v-if="attentionTotal > 0"
+                data-testid="sidebar-approvals-badge"
+                class="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand px-1 text-[10px] font-semibold leading-none text-white"
+              >
+                {{ attentionTotal > 99 ? '99+' : attentionTotal }}
+              </span>
+            </span>
             <component v-else :is="item.icon" class="shrink-0 w-4 h-4" />
             <span v-if="!props.collapsed" class="truncate text-sm">
               {{ item.label }}
             </span>
             <span
-              v-if="!props.collapsed && item.key === 'approvals' && proactiveUnreadCount > 0"
+              v-if="!props.collapsed && item.key === 'approvals' && attentionTotal > 0"
               class="ml-auto shrink-0"
             >
               <AppTag variant="danger" size="small">
-                {{ proactiveUnreadCount > 99 ? '99+' : proactiveUnreadCount }}
+                {{ attentionTotal > 99 ? '99+' : attentionTotal }}
               </AppTag>
             </span>
           </router-link>

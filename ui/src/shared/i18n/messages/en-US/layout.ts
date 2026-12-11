@@ -65,6 +65,7 @@ export default  {
       },
       collapse: 'Collapse',
       expand: 'Expand',
+      resizeWidth: 'Drag to resize the sidebar; double-click to reset',
     },
     account: {
       settings: 'Account Settings',

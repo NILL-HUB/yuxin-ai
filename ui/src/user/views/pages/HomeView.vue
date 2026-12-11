@@ -2647,10 +2647,12 @@ onUnmounted(() => {
       >
         <chat-conversation-skeleton :pair-count="6" />
       </div>
-      <!-- 历史对话列表 -->
+      <!-- 历史对话列表。左侧多留 32/40px 作为「轮次导航轴线」的专用槽位：
+           轴线贴内容卡左缘会被侧栏折叠把手压住，无法点击；右移后既不挡正文，
+           也总在把手右侧（把手伸入内容卡约 13px）。 -->
       <div
         v-else-if="messages.length > 0"
-        class="home-chat-thread flex-1 min-h-0 flex flex-col w-full max-w-[1530px] mx-auto px-4 sm:px-6"
+        class="home-chat-thread relative flex-1 min-h-0 flex flex-col w-full max-w-[1530px] mx-auto pl-8 pr-4 sm:pl-10 sm:pr-6"
       >
         <div
           class="mb-4 flex min-h-[64px] items-center justify-between gap-3 rounded-2xl border border-border-c/60 bg-surface/60 px-4 py-3 backdrop-blur-md shadow-[var(--aicss-shadow-card)]"
@@ -2987,13 +2989,14 @@ onUnmounted(() => {
         </div>
 
         <!-- 底部提示 -->
-        <div class="w-full max-w-[600px] mx-auto px-2 sm:px-4">
+        <div class="w-full max-w-[860px] mx-auto px-2 sm:px-4">
           <div
-            class="flex items-center justify-center gap-2 text-xs text-subtle pb-2 px-2 min-w-0"
+            class="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-subtle pb-2 px-2 min-w-0"
           >
             <span class="whitespace-nowrap">{{ t('home.messages.disclaimer') }}</span>
             <span class="whitespace-nowrap">© 2026 钰见我</span>
-            <site-filing-footer variant="inline" />
+            <!-- 备案号：ICP 在前、公安在后同一行；空间不足时整体换行，不拆成上下两行 -->
+            <site-filing-footer variant="inline" class="shrink-0" />
           </div>
         </div>
       </div>

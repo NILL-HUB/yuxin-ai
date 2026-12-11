@@ -351,8 +351,9 @@ const handleLogout = async () => {
   --admin-muted: #6b7a90;
   --admin-avatar-bg: #172033;
   --admin-sidebar-bg: #0b1220;
-  height: calc(100vh - var(--desktop-titlebar-h, 0px));
-  margin-top: var(--desktop-titlebar-h, 0px);
+  /* 管理端菜单栏同样顶格；顶部留白只作用于右侧内容区（2026-12-10 用户口径） */
+  height: 100vh;
+  margin-top: 0;
   display: grid;
   grid-template-columns: 252px 1fr;
   background: var(--admin-bg);
@@ -592,7 +593,9 @@ const handleLogout = async () => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--desktop-titlebar-h, 0px));
+  height: 100vh;
+  /* 右侧内容区从桌面细留白下方开始（菜单栏不动） */
+  padding-top: var(--desktop-titlebar-h, 0px);
   overflow: hidden;
 }
 

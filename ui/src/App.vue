@@ -30,14 +30,16 @@ import { useRealm } from '@/shared/hooks/use-realm'
 import { isDesktopClient } from '@/shared/config'
 
 
-// 桌面环境（Electron）：窗口采用 titleBarStyle:hidden，自绘标题栏占 44px。
+// 桌面环境（Electron）：窗口采用 titleBarStyle:hidden，自绘标题栏只作悬浮拖拽层。
+// 顶部保留一条 36px 细留白，内容栏从留白下方开始，胶囊按钮在留白里垂直居中
+// （2026-12-10 用户口径：菜单栏不动、按钮不压内容、留白内居中）。
 // Web 部署无标题栏，CSS 变量归零，布局不受影响。
 const isDesktop = isDesktopClient()
 const route = useRoute()
 const router = useRouter()
 // 组件窗口（/widget）不渲染标题栏，也不占标题栏高度（无边框透明窗口）
 const isWidgetRoute = computed(() => route.path === '/widget')
-const titlebarHeight = computed(() => (isDesktop && !isWidgetRoute.value ? '44px' : '0px'))
+const titlebarHeight = computed(() => (isDesktop && !isWidgetRoute.value ? '36px' : '0px'))
 
 // 获取通知组件的引用
 const documentNotificationRef = ref<InstanceType<typeof DocumentIndexNotification>>()
@@ -230,6 +232,33 @@ onMounted(() => {
       return
     artifactBackfillStore.addArtifact(String(payload.message_id), artifact)
   })
+
+  // 连接健康探针（2026-12-10）：只在前台探测；断网恢复后按队列 + 抖动
+  // 统一重连实时通道、唤醒轮询、重接管进行中的对话流。
+  void (async () => {
+    try {
+      const { startConnectionWatchdog } = await import('@/shared/services/connection-watchdog')
+      startConnectionWatchdog()
+    } catch {
+      /* 探针不可用不影响主流程 */
+    }
+  })()
+
+  // 手机 App 设备注册 + 网关连接（2026-12-05）：把本机登记成「网关型设备」
+  // （bridge_origin 传占位值 `gateway://device`），再主动外连 `/device` 命名空间，
+  // 服务端才能经网关下发「读本机文件」请求。非 App 环境为空操作；
+  // 失败静默——只影响服务端主动读本机文件，不影响普通对话。
+  void (async () => {
+    try {
+      const { registerMobileDevice } = await import('@/shared/utils/mobile-device-registry')
+      const { ok } = await registerMobileDevice()
+      if (!ok) return
+      const { startDeviceGateway } = await import('@/shared/services/mobile-device-gateway')
+      startDeviceGateway()
+    } catch {
+      /* 静默 */
+    }
+  })()
 })
 
 onUnmounted(() => {
