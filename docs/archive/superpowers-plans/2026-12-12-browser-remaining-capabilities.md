@@ -111,7 +111,8 @@
 | P2 云端上传/下载 | **已完成** | `75768f56`；单测 53；真机 the-internet 上传/下载通过 |
 | P3 只读/域名白名单 | **已完成** | `96e24ed7`；单测 66 + 前端 14；真机只读/白名单拦截通过 |
 | P4 多标签 | **已完成** | `8f4f91d0`；单测 83 + 前端 15；真机 tab-a/tab-b 隔离与 close_tab 通过 |
-| P5 桌面 CDP | **未开始（独立实施窗口）** | 需重写桌面浏览器驱动层（hidden BrowserWindow + webContents.debugger，等价 15 个动作、多 tab、上传下载、取消/回收），并跑 `npm run dist` + 安装包真机验收；当前未以未验证代码替换桌面主链路，避免回归 |
+| P5 桌面 CDP | **已废弃（不采用）** | Electron Chromium 只适合当前「受控浏览器」形态；实测安装包减重仅约 35–45 MiB（0.1.56 666 MiB、worker 337 MiB、Playwright 103.6 MiB），却失去真实 Chrome 登录态/扩展、Firefox/WebKit、Playwright trace/video 等能力。**保留 Playwright**；未来减安装包优先拆 `render-runtime`（699 MiB） |
 
-> P5 不是「接线」级改动，而是替换桌面端核心执行面；在未完成 Electron dev 真机 + 安装包验收前，不宣称完成。
+> P5 结论：**收益太低，废弃**。不做 Electron CDP 迁移，桌面端继续 Playwright + Chromium；避免为 5–7% 安装包减重承担驱动重写与未来能力缺口。
+
 
