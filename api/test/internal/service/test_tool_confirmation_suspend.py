@@ -102,6 +102,27 @@ def test_notify_resolved_emits_ws_only(monkeypatch):
     assert fake_gateway.calls == []
 
 
+def test_notify_resolved_publishes_approvals_signal(monkeypatch):
+    """确认/取消/超时后推送 approvals 信号：角标立即收敛，不依赖 30s 轮询。"""
+    _patch_notify_env(monkeypatch)
+    signals = []
+    monkeypatch.setattr(
+        "internal.service.realtime_signal_service.publish_realtime_signal",
+        lambda account_id, signal, payload=None: signals.append(
+            (account_id, signal, payload or {})
+        ),
+    )
+    confirmation = _confirmation()
+
+    tcs.notify_confirmation_resolved(confirmation, status="cancelled")
+
+    assert len(signals) == 1
+    _, signal, payload = signals[0]
+    assert signal == "approvals"
+    assert payload["status"] == "cancelled"
+    assert payload["change"] == "resolved"
+
+
 class _QueryStub:
     def __init__(self, rows):
         self._rows = rows

@@ -221,6 +221,17 @@ def notify_confirmation_resolved(confirmation: "ToolConfirmation", *, status: st
             CONFIRMATION_RESOLVED_EVENT,
             {"confirmation_id": confirmation_id, "status": status},
         )
+        # 统一实时通道：审批中心角标（待确认数）随决议/超时立即收敛
+        from internal.service.realtime_signal_service import (
+            SIGNAL_APPROVALS,
+            publish_realtime_signal,
+        )
+
+        publish_realtime_signal(
+            owner_id,
+            SIGNAL_APPROVALS,
+            {"confirmation_id": confirmation_id, "status": status, "change": "resolved"},
+        )
     except Exception:
         logger.debug("审批决议通知失败", exc_info=True)
 
@@ -291,6 +302,21 @@ class ToolConfirmationService(BaseService):
             reason=reason,
             tool_input=tool_input,
         )
+        # 审批中心角标实时刷新：新待办落库即推送（前端收到后立即拉取数量）。
+        # 与 EffectService 的提醒投递解耦——即使 notify=False 也要让计数收敛。
+        try:
+            from internal.service.realtime_signal_service import (
+                SIGNAL_APPROVALS,
+                publish_realtime_signal,
+            )
+
+            publish_realtime_signal(
+                confirmation.owner_account_id,
+                SIGNAL_APPROVALS,
+                {"confirmation_id": str(confirmation.id), "change": "created"},
+            )
+        except Exception:
+            logger.debug("审批待办信号发布失败", exc_info=True)
         if notify:
             try:
                 EffectService(db=self.db).enqueue(

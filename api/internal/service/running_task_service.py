@@ -45,6 +45,14 @@ KIND_SUBTASK = "subtask"
 KIND_TERMINAL = "terminal"
 KIND_CONFIRMATION = "confirmation"
 
+# 终端任务「陈旧」判定：设备不可达且满足任一条件即自动收口，避免任务坞永久
+# 显示「运行中」却既查不到也停不掉（2026-12-10 用户实测：worker 挂掉后
+# robocopy 终端卡一直挂在任务坞，点终止报 ECONNREFUSED，没有任何办法清掉）。
+TERMINAL_STALE_SECONDS = 15 * 60
+# 本地收口的去重锁（同一 task_id 60s 内只补写一次终态，避免轮询反复写库）
+TERMINAL_CLOSE_LOCK_PREFIX = "assistant:terminal:closed:"
+TERMINAL_CLOSE_LOCK_TTL = 120
+
 
 def _text(value: Any) -> str:
     if isinstance(value, bytes):
@@ -530,7 +538,11 @@ class RunningTaskService(BaseService):
                     MessageAgentThought.conversation_id == UUID(conversation_id),
                     MessageAgentThought.event == "agent_progress",
                 )
-                .order_by(desc(MessageAgentThought.created_at))
+                # position 作为 tiebreaker 是必须的：同一任务的多条进度常常
+                # 落在同一秒（running 与终态 error 同秒写入），只按 created_at
+                # 排序时选哪条**不确定**——实测会选中 running，导致任务坞永久
+                # 显示「运行中」而其实早已失败（2026-12-10 用户实测）。
+                .order_by(desc(MessageAgentThought.created_at), desc(MessageAgentThought.position))
                 .limit(200)
                 .all()
             )
@@ -539,6 +551,7 @@ class RunningTaskService(BaseService):
             return []
 
         latest: dict[str, dict] = {}
+        message_by_task: dict[str, str] = {}
         for row in rows:
             payload = getattr(row, "tool_input", None) or {}
             progress = payload.get("progress") if isinstance(payload, dict) else None
@@ -548,20 +561,43 @@ class RunningTaskService(BaseService):
             if not progress.get("background") or not task_id or task_id in latest:
                 continue
             latest[task_id] = progress
+            message_by_task[task_id] = str(getattr(row, "message_id", "") or "")
 
         items: list[dict] = []
         for task_id, progress in latest.items():
             status = str(progress.get("status") or "")
             if status not in ("running", "suspended", "killing"):
                 continue
+            live_unreachable = False
+            live_missing = False
             try:
                 live = AssistantAgentService.get_background_task_status(account, task_id)
+                if isinstance(live, dict) and not live.get("ok"):
+                    # worker 可达但明确说没有这个任务（已完成/已过期/被清理）：
+                    # 终态已经无从取得，按结束处理，不留运行中残影。
+                    live_missing = True
             except Exception:
                 live = {}
+                live_unreachable = True
             live_progress = (live or {}).get("progress") or {}
             effective = {**progress, **live_progress} if isinstance(live_progress, dict) else progress
             live_status = str(effective.get("status") or status)
             if live_status not in ("running", "suspended"):
+                continue
+            if live_missing or (live_unreachable and self._terminal_is_stale(conversation_id, progress)):
+                # 设备不可达 + 无活跃 run（或任务本身远超陈旧阈值）：
+                # 这个终端任务实际上已经无从查询/停止了。**不能继续显示运行中**，
+                # 否则用户既看不到结果也点不动终止（2026-12-10 实测症状）。
+                self._close_terminal_progress(
+                    conversation_id,
+                    task_id,
+                    message_id=message_by_task.get(task_id, ""),
+                    summary=(
+                        "本机终端任务已不存在（可能已完成或被清理），已标记结束"
+                        if live_missing
+                        else "设备已断开，本机终端任务状态无法确认，已自动标记结束"
+                    ),
+                )
                 continue
             paused = live_status == "suspended"
             items.append(
@@ -572,7 +608,7 @@ class RunningTaskService(BaseService):
                     "status": live_status,
                     "started_at": _timestamp(effective.get("started_at")),
                     "conversation_id": conversation_id,
-                    "message_id": "",
+                    "message_id": message_by_task.get(task_id, ""),
                     "parent_id": "",
                     "suspendable": not paused,
                     "resumable": paused,
@@ -734,7 +770,23 @@ class RunningTaskService(BaseService):
             )
             return {"ok": True, "status": "cancelled"}
         if kind == KIND_TERMINAL:
-            return self._worker_action(account, "/exec_kill", task_id)
+            result = self._worker_action(account, "/exec_kill", task_id)
+            if result.get("ok"):
+                return result
+            # 设备不可达（worker 崩溃/离线）：这个任务已经没法真正 kill 了，
+            # 但**必须让用户能把它清掉**——否则任务坞永久卡一条「运行中」，
+            # 点终止只会反复报 ECONNREFUSED（2026-12-10 实测）。
+            self._close_terminal_progress(
+                conversation_id,
+                task_id,
+                message_id="",
+                summary="设备未响应，无法确认终端任务状态；已在本地标记为已结束",
+            )
+            return {
+                "ok": True,
+                "status": "cancelled",
+                "note": "设备未响应，已在本地结束该任务",
+            }
         return {"ok": False, "error": f"不支持终止类型: {kind}"}
 
     def _cancel_control_subagent(self, task_id: str) -> dict:
@@ -816,6 +868,131 @@ class RunningTaskService(BaseService):
                 task.get("id"),
                 exc_info=True,
             )
+
+    def _terminal_is_stale(self, conversation_id: str, progress: dict) -> bool:
+        """设备不可达时，是否该把这条终端任务判定为「已失联」并收口。
+
+        判据（任一成立）：
+        - 该会话**已经没有活跃 run**：watcher 随本轮结束而退出，不可能再回投终态；
+        - 任务已运行超过 `TERMINAL_STALE_SECONDS`：即便有活跃 run，也远超正常状态
+          回投间隔（watcher 最长 15s 一轮），继续显示运行中只会误导。
+        """
+        try:
+            active = self.chat_run_service.get_active_for_conversation(conversation_id)
+        except Exception:
+            logger.warning("查询活跃 run 失败（按无活跃处理） conv=%s", conversation_id, exc_info=True)
+            active = None
+        if active is None:
+            return True
+        started_at = _timestamp(progress.get("started_at"))
+        if started_at:
+            age = int(datetime.now(UTC).timestamp()) - started_at
+            if age > TERMINAL_STALE_SECONDS:
+                return True
+        return False
+
+    def _close_terminal_progress(
+        self,
+        conversation_id: str,
+        task_id: str,
+        *,
+        message_id: str,
+        summary: str,
+    ) -> None:
+        """给终端任务补写一条终态进度（幂等）。
+
+        为什么必须补写：任务坞/消息里的终端卡都以「最后一条 agent_progress」为准。
+        设备失联后没有执行方再发终态，只能由服务端收口；否则卡永久显示运行中。
+
+        幂等：Redis 短锁 + 「最新一条已是终态」双重判定，轮询反复调用也只写一次。
+        """
+        task_id = str(task_id or "").strip()
+        if not task_id:
+            return
+        lock_key = f"{TERMINAL_CLOSE_LOCK_PREFIX}{task_id}"
+        try:
+            if not self.redis_client.set(lock_key, "1", nx=True, ex=TERMINAL_CLOSE_LOCK_TTL):
+                return
+        except Exception:
+            # Redis 不可用时不去重，靠下面的「已是终态」判定兜底
+            logger.warning("终端收口锁写入失败 task=%s", task_id, exc_info=True)
+
+        from sqlalchemy import desc
+
+        from internal.model import MessageAgentThought
+
+        try:
+            rows = (
+                self.db.session.query(MessageAgentThought)
+                .filter(
+                    MessageAgentThought.conversation_id == UUID(conversation_id),
+                    MessageAgentThought.event == "agent_progress",
+                )
+                # 与 _terminals 同口径：同秒多行时用 position 取最后写入的那条
+                .order_by(desc(MessageAgentThought.created_at), desc(MessageAgentThought.position))
+                .limit(200)
+                .all()
+            )
+        except Exception:
+            logger.warning("终端收口扫描失败 task=%s", task_id, exc_info=True)
+            return
+
+        target = None
+        for row in rows:
+            payload = getattr(row, "tool_input", None) or {}
+            progress = payload.get("progress") if isinstance(payload, dict) else None
+            if not isinstance(progress, dict):
+                continue
+            if str(progress.get("task_id") or "").strip() != task_id:
+                continue
+            target = (row, progress)
+            break
+        if target is None:
+            return
+
+        row, progress = target
+        if str(progress.get("status") or "") not in ("running", "suspended", "killing"):
+            # 已经是终态：无需重复写
+            return
+
+        from sqlalchemy import func
+
+        now_iso = datetime.now(UTC).isoformat()
+        closed_progress = {
+            **progress,
+            "status": "error",
+            "reason": "cancelled",
+            "summary": summary,
+            "finished_at": now_iso,
+        }
+        try:
+            max_position = (
+                self.db.session.query(func.max(MessageAgentThought.position))
+                .filter(MessageAgentThought.message_id == row.message_id)
+                .scalar()
+            )
+            self.db.session.add(
+                MessageAgentThought(
+                    app_id=row.app_id,
+                    conversation_id=row.conversation_id,
+                    message_id=row.message_id,
+                    invoke_from=row.invoke_from,
+                    created_by=row.created_by,
+                    position=int(max_position or 0) + 1,
+                    event="agent_progress",
+                    thought="",
+                    observation="",
+                    tool=str(row.tool or ""),
+                    tool_input={"progress": closed_progress},
+                    message=[],
+                    latency=0,
+                )
+            )
+            self.db.session.commit()
+            logger.info("终端任务已本地收口 task=%s conv=%s", task_id, conversation_id)
+        except Exception:
+            self.db.session.rollback()
+            logger.warning("终端任务收口写入失败 task=%s", task_id, exc_info=True)
 
     @staticmethod
     def _worker_action(account, purpose: str, task_id: str) -> dict:

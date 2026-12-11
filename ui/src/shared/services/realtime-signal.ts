@@ -17,6 +17,10 @@
 import { readonly, ref } from 'vue'
 import io, { Socket } from 'socket.io-client'
 import { socketConnectionUrl, socketPath } from '@/shared/config'
+import {
+  onConnectionRestored,
+  reportConnectionFailure,
+} from '@/shared/services/connection-watchdog'
 
 export type RealtimeSignal = {
   signal: string
@@ -107,10 +111,41 @@ export const connectRealtimeSignal = (token: string) => {
     reconnectionAttempts: 5,
   })
   socket.on('connect', () => subscribeRoom())
-  socket.on('disconnect', resetState)
-  socket.on('connect_error', resetState)
+  socket.on('disconnect', (reason) => {
+    resetState()
+    // 主动 disconnect（登出/换账号/页面卸载）不算故障
+    if (reason === 'io client disconnect') return
+    reportConnectionFailure('realtime-signal:disconnect')
+  })
+  socket.on('connect_error', () => {
+    resetState()
+    reportConnectionFailure('realtime-signal:connect_error')
+  })
+  // 关键：socket.io 默认重试 5 次后**彻底放弃**（实测断网 30s 不再重连）。
+  // 交给连接探针：服务端恢复时由它触发本函数重建连接。
+  socket.on('reconnect_failed', () => {
+    resetState()
+    reportConnectionFailure('realtime-signal:reconnect_failed')
+  })
   socket.on(SIGNAL_EVENT, dispatch)
 }
+
+/**
+ * 连接探针恢复后重建实时信号连接。
+ *
+ * 为什么要「销毁重建」而不是 `socket.connect()`：socket.io 在
+ * `reconnect_failed` 之后内部的重连管理器已停摆，直接 connect 只尝试一次；
+ * 重建实例才会重置那 5 次配额，避免「恢复了但只撑一下又死」。
+ */
+const recoverRealtimeSignal = () => {
+  if (!currentToken) return
+  const token = currentToken
+  disconnectRealtimeSignal()
+  connectRealtimeSignal(token)
+}
+
+// 注册到连接探针：恢复后立即重建（探针内部已做串行 + 抖动）
+onConnectionRestored(recoverRealtimeSignal)
 
 export const disconnectRealtimeSignal = () => {
   resetState()

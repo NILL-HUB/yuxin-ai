@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from internal.service.running_task_service import (
     _timestamp,
     is_scope_paused,
@@ -302,3 +304,132 @@ def test_active_runs_should_keep_running_run_without_finished_message():
     assert len(items) == 1
     assert items[0]["id"] == "run-stale"
     assert runs.finished == []
+
+
+class _FakeRedisWithSet(_FakeRedis):
+    """带 set(nx) 的 Redis 桩，用于收口去重锁。"""
+
+    def __init__(self, run_ids=None):
+        super().__init__(run_ids)
+        self.keys = set()
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.keys:
+            return False
+        self.keys.add(key)
+        return True
+
+
+class _FakeRunsWithActive(_FakeRuns):
+    """可按会话返回活跃 run，用于陈旧判定。"""
+
+    def __init__(self, active_conversation=None):
+        super().__init__({})
+        self.active_conversation = active_conversation
+
+    def get_active_for_conversation(self, conversation_id):
+        if str(conversation_id) == str(self.active_conversation):
+            return {"run_id": "r1", "status": "running"}
+        return None
+
+
+class TestTerminalReconciliation:
+    """终端任务失联收口（2026-12-10 用户实测：worker 挂掉后终端卡永久「运行中」）。
+
+    症状：任务坞显示「终端 robocopy … 运行中」，AI 已给出最终回答；
+    点终止报 `connect ECONNREFUSED 127.0.0.1:8765`，且条目永不清除。
+    根因：设备不可达时 `_terminals` 回退到最后已知状态 running，没有终态来源。
+    """
+
+    def test_cancel_terminal_succeeds_locally_when_worker_unreachable(self):
+        """终止：设备不可达时必须本地收口并返回成功（否则用户永远清不掉）。"""
+        from internal.service.running_task_service import RunningTaskService
+
+        service = RunningTaskService(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            redis_client=_FakeRedisWithSet(),
+            chat_run_service=_FakeRunsWithActive(),
+            task_session_service=_FakeTaskSessions(),
+            tool_confirmation_service=object(),
+        )
+        closed = []
+        service._close_terminal_progress = lambda *a, **kw: closed.append(kw)
+        service._worker_action = staticmethod(
+            lambda account, purpose, task_id: {"ok": False, "error": "connect ECONNREFUSED 127.0.0.1:8765"}
+        )
+
+        result = service.cancel(SimpleNamespace(id="acc"), "11111111-1111-1111-1111-111111111111", "terminal", "task-1")
+
+        assert result["ok"] is True
+        assert result["status"] == "cancelled"
+        assert "本地" in result["note"]
+        assert closed, "必须补写终态进度，否则卡片仍显示运行中"
+
+    def test_cancel_terminal_keeps_worker_error_when_kill_ok(self):
+        """终止正常：worker 返回成功时如实返回，不多写收口记录。"""
+        from internal.service.running_task_service import RunningTaskService
+
+        service = RunningTaskService(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            redis_client=_FakeRedisWithSet(),
+            chat_run_service=_FakeRunsWithActive(),
+            task_session_service=_FakeTaskSessions(),
+            tool_confirmation_service=object(),
+        )
+        closed = []
+        service._close_terminal_progress = lambda *a, **kw: closed.append(kw)
+        service._worker_action = staticmethod(
+            lambda account, purpose, task_id: {"ok": True, "status": "killed"}
+        )
+
+        result = service.cancel(SimpleNamespace(id="acc"), "11111111-1111-1111-1111-111111111111", "terminal", "task-1")
+
+        assert result == {"ok": True, "status": "killed"}
+        assert closed == []
+
+    def test_terminal_is_stale_when_no_active_run(self):
+        """无活跃 run → watcher 已退出，不可能再回投终态 → 判定陈旧。"""
+        from internal.service.running_task_service import RunningTaskService
+
+        service = RunningTaskService(
+            db=object(),
+            redis_client=_FakeRedis(),
+            chat_run_service=_FakeRunsWithActive(active_conversation=None),
+            task_session_service=_FakeTaskSessions(),
+            tool_confirmation_service=object(),
+        )
+        progress = {"task_id": "t1", "status": "running", "started_at": "2026-12-10T03:29:00+00:00"}
+        assert service._terminal_is_stale("11111111-1111-1111-1111-111111111111", progress) is True
+
+    def test_terminal_not_stale_when_run_active_and_fresh(self):
+        """有活跃 run 且任务不老 → 设备可能只是短暂抖动，保持运行中。"""
+        from datetime import UTC, datetime
+
+        from internal.service.running_task_service import RunningTaskService
+
+        conversation = "11111111-1111-1111-1111-111111111111"
+        service = RunningTaskService(
+            db=object(),
+            redis_client=_FakeRedis(),
+            chat_run_service=_FakeRunsWithActive(active_conversation=conversation),
+            task_session_service=_FakeTaskSessions(),
+            tool_confirmation_service=object(),
+        )
+        now_iso = datetime.now(UTC).isoformat()
+        progress = {"task_id": "t1", "status": "running", "started_at": now_iso}
+        assert service._terminal_is_stale(conversation, progress) is False
+
+    def test_terminal_stale_when_run_active_but_too_old(self):
+        """有活跃 run 但任务已远超陈旧阈值 → 仍视为失联（避免无限挂着）。"""
+        from internal.service.running_task_service import RunningTaskService
+
+        conversation = "11111111-1111-1111-1111-111111111111"
+        service = RunningTaskService(
+            db=object(),
+            redis_client=_FakeRedis(),
+            chat_run_service=_FakeRunsWithActive(active_conversation=conversation),
+            task_session_service=_FakeTaskSessions(),
+            tool_confirmation_service=object(),
+        )
+        progress = {"task_id": "t1", "status": "running", "started_at": "2020-01-01T00:00:00+00:00"}
+        assert service._terminal_is_stale(conversation, progress) is True

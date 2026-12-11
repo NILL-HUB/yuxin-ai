@@ -16,8 +16,9 @@
  * 主动查询「该会话是否有进行中的 run」并纳入接管源——刷新/换入口（组件 → 会话页）/
  * 换端后本端没有内存流引用，只靠队列快照（activeRunId）发现不了。
  */
-import { ref, watch, type Ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
 import { connectRunStream } from '@/shared/utils/run-stream'
+import { onConnectionRestored } from '@/shared/services/connection-watchdog'
 import type { StreamState } from '@/shared/views/chat-stream'
 
 export interface ExternalRunMessage {
@@ -223,6 +224,31 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
     },
     { immediate: true },
   )
+
+  /**
+   * 连接恢复后重新接管进行中的 run（拉流刷新）。
+   *
+   * 为什么必须做：`connectRunStream` 只重试 3 次（约 7 秒），断网稍久就放弃并
+   * 提示「连接中断」。探针探测到恢复且仍在同一会话时：清掉「已收口」记忆
+   * 并重新探测，把断网期间产生的事件按游标回放补齐。
+   */
+  let offRestored: (() => void) | null = null
+  onMounted(() => {
+    offRestored = onConnectionRestored(async () => {
+      // 探针已按串行队列 + 抖动调度，这里只做「重新接管」这一件事
+      const conversationId = String(options.getConversationId() || '').trim()
+      if (!conversationId) return
+      if (options.isOwnStreaming()) return
+      // 允许重新接管：此前放弃过的 run 可能仍在后台跑
+      const previouslyAttached = attachedRunId.value
+      if (previouslyAttached) finishedRunIds.delete(previouslyAttached)
+      await refreshProbe()
+    })
+  })
+  onUnmounted(() => {
+    offRestored?.()
+    offRestored = null
+  })
 
   return { attachedRunId, attachedMessageId, detach, refreshProbe }
 }

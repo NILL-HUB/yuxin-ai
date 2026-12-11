@@ -35,8 +35,7 @@ REALTIME_ROOM_PREFIX = "realtime:"
 # ---- 业务域信号（新增域在此登记，前端按 signal 分发） --------------------
 SIGNAL_RUNNING_TASKS = "running_tasks"  # 对话任务出现/开始/结束（胶囊、任务坞、移动端）
 SIGNAL_CONVERSATIONS = "conversations"  # 会话列表发生变化（新建/重命名/首轮回答入库）
-SIGNAL_APPROVALS = "approvals"  # 审批待办数量变化
-SIGNAL_TOOL_CONFIRMATION = "tool_confirmation"  # 工具待确认出现/被处理
+SIGNAL_APPROVALS = "approvals"  # 审批待办数量变化（创建 / 确认 / 取消 / 超时）
 SIGNAL_CHAT_QUEUE = "chat_queue"  # 对话消息队列变化
 SIGNAL_BACKGROUND_TASKS = "background_tasks"  # 后台任务进度/终态
 SIGNAL_SUBAGENTS = "subagents"  # 主代理派发的子代理状态变化（名册/卡片）

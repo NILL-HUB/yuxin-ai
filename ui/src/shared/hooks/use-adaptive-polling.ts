@@ -18,6 +18,11 @@
 
 import { onUnmounted } from 'vue'
 
+import {
+  onConnectionRestored,
+  reportIfConnectionError,
+} from '@/shared/services/connection-watchdog'
+
 /** 返回 `false` 表示「本轮无变化」；其它返回值（含 void）按有活动处理。 */
 export type AdaptivePollingTask = () => Promise<boolean | void> | boolean | void
 
@@ -104,6 +109,9 @@ export const createAdaptivePolling = (options: AdaptivePollingOptions): Adaptive
     } catch (error) {
       // 拉取失败按「有活动」处理，保持原节奏重试；调用方自己决定是否提示
       console.warn('[adaptive-polling] run failed', error)
+      // 连接层失败（服务端不可达）交给健康探针：它会等恢复后统一唤醒各轮询器。
+      // 业务错误不上报（否则参数错误也会触发探针）。
+      reportIfConnectionError(error, 'adaptive-polling')
       changed = true
     } finally {
       inFlight = false
@@ -136,10 +144,19 @@ export const createAdaptivePolling = (options: AdaptivePollingOptions): Adaptive
     void tick('visible')
   }
 
+  /** 连接恢复后的唤醒订阅：探针已按队列串行执行 + 抖动，这里只需 wake 自己 */
+  let offRestored: (() => void) | null = null
+
   const start = () => {
     if (running) return
     running = true
     stoppedGeneration += 1
+    if (!offRestored) {
+      offRestored = onConnectionRestored(() => {
+        // 恢复后立刻补一次（等效于收到服务端信号）：把断网期间的状态差一次性追上
+        if (running) wake()
+      })
+    }
     idleCount = 0
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibility)
@@ -152,6 +169,8 @@ export const createAdaptivePolling = (options: AdaptivePollingOptions): Adaptive
   }
 
   const stop = () => {
+    offRestored?.()
+    offRestored = null
     if (!running) return
     running = false
     stoppedGeneration += 1

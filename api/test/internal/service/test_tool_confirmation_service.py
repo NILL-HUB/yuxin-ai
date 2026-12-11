@@ -67,6 +67,36 @@ def test_create_confirmation_should_start_pending(monkeypatch):
     assert result.spent_credits == 12
 
 
+def test_create_confirmation_publishes_approvals_signal(monkeypatch):
+    """新待办落库即推送 approvals 信号（即使 notify=False），侧栏角标不等轮询。"""
+    account_id = uuid4()
+    service = ToolConfirmationService(db=_fake_db(_SessionStub()))
+    monkeypatch.setattr(service, "create", lambda _model, **kwargs: SimpleNamespace(id=uuid4(), **kwargs))
+    monkeypatch.setattr(service, "_attach_work_item", lambda *args, **kwargs: None)
+    signals = []
+    monkeypatch.setattr(
+        "internal.service.realtime_signal_service.publish_realtime_signal",
+        lambda owner_id, signal, payload=None: signals.append(
+            (owner_id, signal, payload or {})
+        ),
+    )
+
+    result = service.create_confirmation(
+        account=SimpleNamespace(id=account_id),
+        tool_name="delete_user",
+        risk_level="high",
+        tool_input={"user_id": "u1"},
+        notify=False,
+    )
+
+    assert len(signals) == 1
+    owner_id, signal, payload = signals[0]
+    assert owner_id == account_id
+    assert signal == "approvals"
+    assert payload["confirmation_id"] == str(result.id)
+    assert payload["change"] == "created"
+
+
 def test_confirm_and_cancel_should_only_allow_owner():
     account_id = uuid4()
     confirmation = SimpleNamespace(
