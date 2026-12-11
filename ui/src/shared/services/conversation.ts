@@ -119,6 +119,14 @@ export interface ConversationPlacement {
   device_id: string | null
   /** 设备名；设备已移除时为空串（前端以「未知设备」兜底） */
   name: string | null
+  /**
+   * 该位置当前是否可执行。**服务端唯一权威**（按物理机器身份归并）：
+   * 换安装形态/重装后旧 device_id 会被解绑，但同一台机器以新身份在线时仍为 true。
+   * 前端禁止再用「该 device_id 是否在设备列表里 online」自行判定。
+   */
+  online: boolean
+  /** 物理机器身份（同机多安装形态相同）；空串 = 旧数据无此信息 */
+  machine_key?: string
   count: number
   last_active_at: number | null
 }

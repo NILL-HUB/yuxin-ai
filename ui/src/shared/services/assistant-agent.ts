@@ -11,6 +11,18 @@ import type {
 // 与辅助Agent进行对话
 // device_id：会话级设备绑定（可选）——传字符串则随请求下传（空串=解绑），
 // 不传（undefined）表示不改动现有绑定；仅显式传入时才出现在请求体里。
+//
+// 附件（2026-12-04 修断链）：此前只发 image_urls，音频/视频 URL 明明已经上传、
+// 也塞进了本地消息对象，却**从未进入 HTTP 请求体**——后端 schema 与消费逻辑
+// 都齐备，白白断在服务层。现在四类附件全部下发；文档用 key（`/upload-files/file`
+// 返回的是对象存储 key，不是 URL）。
+export type AssistantChatAttachments = {
+  audio_urls?: string[]
+  video_urls?: string[]
+  /** 文档附件的 upload_file key 列表 */
+  file_urls?: string[]
+}
+
 export const assistantAgentChat = (
   query: string,
   image_urls: string[] = [],
@@ -19,7 +31,11 @@ export const assistantAgentChat = (
   device_id?: string,
   signal?: AbortSignal,
   new_conversation: boolean = false,
+  attachments: AssistantChatAttachments = {},
 ) => {
+  const audioUrls = attachments.audio_urls || []
+  const videoUrls = attachments.video_urls || []
+  const fileUrls = attachments.file_urls || []
   return ssePost(
     `/assistant-agent/chat`,
     {
@@ -27,6 +43,9 @@ export const assistantAgentChat = (
         query,
         image_urls,
         conversation_id,
+        ...(audioUrls.length > 0 ? { audio_urls: audioUrls } : {}),
+        ...(videoUrls.length > 0 ? { video_urls: videoUrls } : {}),
+        ...(fileUrls.length > 0 ? { file_urls: fileUrls } : {}),
         ...(new_conversation ? { new_conversation: true } : {}),
         ...(typeof device_id === 'string' ? { device_id } : {}),
       },

@@ -1,5 +1,5 @@
 import { upload } from '@/shared/utils/request'
-import { type UploadImageResponse } from '@/shared/models/upload-file'
+import { type UploadFileResponse, type UploadImageResponse } from '@/shared/models/upload-file'
 
 // 上传图片服务
 export const uploadImage = (image: File) => {
@@ -40,6 +40,20 @@ export const uploadVideo = (video: File) => {
   const formData = new FormData()
   formData.append('file', video)
   return upload<UploadVideoResponse>(`/upload-files/video`, {
+    data: formData,
+  })
+}
+
+/**
+ * 上传文档附件（PDF/Word/PPT/Excel/文本）。
+ *
+ * 返回的是**对象存储 key**（不是可访问 URL）——后端 `/upload-files/file` 的契约如此。
+ * 提交时把 `key` 放进 `file_urls`，服务端据此查 `upload_file` 记录、校验归属并解析。
+ */
+export const uploadDocument = (file: File) => {
+  const formData = new FormData()
+  formData.append('file', file)
+  return upload<UploadFileResponse>(`/upload-files/file`, {
     data: formData,
   })
 }

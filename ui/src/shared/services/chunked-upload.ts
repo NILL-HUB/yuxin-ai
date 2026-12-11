@@ -217,3 +217,101 @@ export const uploadFileChunked = async (
   clearCachedSessionId(fingerprint)
   return toResult(completed.data)
 }
+
+/**
+ * 对话附件的分片上传（不建知识库文档，只拿 upload_file key）。
+ *
+ * ## 为什么手机 App 需要它（2026-12-05）
+ *
+ * 手机端的 `content://` 文件大多**没有稳定路径**（Android 10+ Scoped Storage），
+ * 因此服务端「按路径读字节」的 `local://` 通道对它们不成立，只能由 App 读字节上传。
+ * 而手机视频/PPT 动辄几百 MB 到几 GB，`/upload-files/file` 的单次 multipart
+ * （200MB 上限、整文件进内存）既传不了也太重——必须走分片。
+ *
+ * ## 与 uploadFileChunked 的区别
+ *
+ * | | uploadFileChunked | 本函数 |
+ * |---|---|---|
+ * | 用途 | 知识库建档 | 对话附件临时文件 |
+ * | `knowledge_base_id` | 必填 | 不传（后端可选） |
+ * | 返回 | document_id 等 | `upload_file` 的 key |
+ * | 断点续传 | 有（localStorage 会话缓存） | 无（附件是一次性的） |
+ *
+ * 不复用同一个函数是为了不让「附件上传」被知识库语义绑住——两者后续演化方向不同。
+ */
+export interface AttachmentUploadResult {
+  key: string
+  name: string
+  size: number
+  uploadFileId: string
+}
+
+export const uploadAttachmentChunked = async (
+  file: Blob,
+  filename: string,
+  onProgress?: (percent: number) => void,
+): Promise<AttachmentUploadResult> => {
+  const totalSize = file.size
+  const totalChunks = Math.max(1, Math.ceil(totalSize / CHUNK_SIZE))
+
+  const init = await post<BaseResponse<Record<string, unknown>>>(
+    '/space/chunked-uploads/init',
+    {
+      body: {
+        filename,
+        total_size: totalSize,
+        chunk_size: CHUNK_SIZE,
+        total_chunks: totalChunks,
+      },
+    },
+  )
+  const sessionId = String((init.data as Record<string, unknown>)?.session_id || '')
+  if (!sessionId) throw new Error('初始化上传会话失败')
+
+  // 秒传命中：后端已按指纹复制出成品，直接取 key
+  const instantKey = String((init.data as Record<string, unknown>)?.key || '')
+  if (instantKey) {
+    return {
+      key: instantKey,
+      name: String((init.data as Record<string, unknown>)?.name || filename),
+      size: totalSize,
+      uploadFileId: String((init.data as Record<string, unknown>)?.upload_file_id || ''),
+    }
+  }
+
+  let uploaded = 0
+  const uploadOne = async (index: number) => {
+    const start = index * CHUNK_SIZE
+    const blob = file.slice(start, Math.min(start + CHUNK_SIZE, totalSize))
+    const formData = new FormData()
+    formData.append('session_id', sessionId)
+    formData.append('index', String(index))
+    formData.append('chunk', blob, `${filename}.part${index}`)
+    await upload<BaseResponse<Record<string, unknown>>>('/space/chunked-uploads/chunk', {
+      data: formData,
+    })
+    uploaded += 1
+    onProgress?.(Math.round((uploaded / totalChunks) * 100))
+  }
+
+  for (let cursor = 0; cursor < totalChunks; cursor += CONCURRENCY) {
+    const batch: number[] = []
+    for (let i = cursor; i < Math.min(cursor + CONCURRENCY, totalChunks); i += 1) batch.push(i)
+    await Promise.all(batch.map((index) => uploadOne(index)))
+  }
+
+  // 不传 knowledge_base_id：只要 upload_file 记录与 key，不进知识库
+  const completed = await post<BaseResponse<Record<string, unknown>>>(
+    '/space/chunked-uploads/complete',
+    { body: { session_id: sessionId } },
+  )
+  const data = (completed.data || {}) as Record<string, unknown>
+  const key = String(data.key || '')
+  if (!key) throw new Error('合并上传文件失败')
+  return {
+    key,
+    name: String(data.name || filename),
+    size: Number(data.size || totalSize),
+    uploadFileId: String(data.upload_file_id || ''),
+  }
+}

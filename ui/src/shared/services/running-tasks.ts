@@ -55,7 +55,7 @@ export const operateRunningTask = (
   taskId: string,
   action: RunningTaskAction,
 ) => {
-  return post<BaseResponse<{ ok: boolean; status?: string; error?: string }>>(
+  return post<BaseResponse<{ ok: boolean; status?: string; error?: string; note?: string }>>(
     `/assistant-agent/conversations/${conversationId}/running-tasks/${kind}/${encodeURIComponent(taskId)}/${action}`,
   )
 }

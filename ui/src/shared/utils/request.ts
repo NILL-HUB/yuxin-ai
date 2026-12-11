@@ -200,6 +200,26 @@ const buildRequestOptions = (
   return options
 }
 
+/**
+ * 统一 fetch 出口：连接层失败上报给健康探针（单一入口）。
+ *
+ * 为什么在这里而不是各调用点：HTTP 与 SSE 的失败形态完全一致（`TypeError`），
+ * 分散上报会漏掉某条链路；探针本身幂等，重复上报只启动一轮探测。
+ */
+const fetchWithConnectionReport = async (
+  url: string,
+  init: RequestInit,
+): Promise<Response> => {
+  try {
+    return await globalThis.fetch(url, init)
+  } catch (error) {
+    // 动态导入避免 request ↔ watchdog 的循环依赖（watchdog 只依赖 config）
+    const { reportIfConnectionError } = await import('@/shared/services/connection-watchdog')
+    reportIfConnectionError(error, 'http')
+    throw error
+  }
+}
+
 const resolveApiUrl = (url: string) => {
   return `${apiPrefix}${url.startsWith('/') ? url : `/${url}`}`
 }
@@ -304,7 +324,7 @@ const baseFetch = async <T>(url: string, fetchOptions: FetchOptionType): Promise
   }
 
   try {
-    const response = await globalThis.fetch(requestUrl, requestInit)
+    const response = await fetchWithConnectionReport(requestUrl, requestInit)
 
     // 优先按文本读取，避免后端返回 HTML（如未注册路由/网关 502 页面）时
     // response.json() 抛出 "Unexpected token '<'" 之类难以排查的底层错误。
@@ -641,7 +661,7 @@ const doSseFetch = async <TData, TResponse>(
     }
   }
 
-  const response = await globalThis.fetch(requestUrl, requestInit)
+  const response = await fetchWithConnectionReport(requestUrl, requestInit)
 
   if (response.status === 401) {
     handleUnauthorized(clearCredential, Boolean(accessToken), realm)
