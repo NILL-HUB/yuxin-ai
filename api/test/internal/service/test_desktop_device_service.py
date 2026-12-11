@@ -113,8 +113,10 @@ def test_register_new_device_clears_other_defaults():
     同账号出现多条「默认设备」（2026-11-19 实测两条 is_default=true）。
     """
     lookup = _QueryStub(one_or_none_result=None)
+    # machine_key 非空时先查同机旧身份（本用例无同机旧行），再重置默认
+    siblings = _QueryStub(all_result=[])
     reset_query = _QueryStub()
-    session = _SessionStub([lookup, reset_query])
+    session = _SessionStub([lookup, siblings, reset_query])
 
     _service(session).register(
         account_id=uuid4(),
@@ -802,3 +804,154 @@ def test_verify_bridge_token_rejects_wrong_revoked_or_missing():
     assert _service(_SessionStub([_QueryStub(first_result=revoked)])).verify_bridge_token("dev-1", "secret-token") is False
     assert _service(_SessionStub([_QueryStub(first_result=None)])).verify_bridge_token("missing", "t") is False
     assert _service(_SessionStub()).verify_bridge_token("", "t") is False
+
+
+# ------------------------------------------------- 同机身份归并（machine_key）
+
+def test_normalize_machine_key_ignores_install_and_version_variance():
+    """归并键只取主机名+平台+架构：换安装形态/升级版本/系统升级都不能拆成两台。"""
+    from internal.service.desktop_device_service import normalize_machine_key
+
+    base = normalize_machine_key(name="WIN-SKJR7V57HO7", platform="win32", arch="x64")
+    assert base == normalize_machine_key(name="win-skjr7v57ho7", platform="WIN32", arch="X64")
+    assert base != normalize_machine_key(name="OTHER-PC", platform="win32", arch="x64")
+    # 全空上报不造键（否则所有空上报会被并成同一台机器）
+    assert normalize_machine_key(name="", platform="", arch="") == ""
+
+
+def test_register_new_identity_revokes_same_machine_old_identity():
+    """同一台机器换安装形态（生产版 ↔ Dev 版 userData 不同）注册新 device_id 时，
+    旧行必须收敛为 revoked：否则设备列表出现「同名两台、版本一旧一新」，
+    解绑旧的以后历史会话还会被判离线（2026-12-03 实测）。"""
+    account_id = uuid4()
+    old = DesktopDevice(
+        device_id="old-device",
+        account_id=account_id,
+        machine_key="win-skjr7v57ho7|win32|x64",
+        name="WIN-SKJR7V57HO7",
+        platform="win32",
+        arch="x64",
+        client_version="0.1.51",
+        bridge_origin="http://h:1",
+        bridge_token_encrypted=encrypt_value("old"),
+        is_default=True,
+        status="online",
+    )
+    lookup = _QueryStub(one_or_none_result=None)
+    siblings = _QueryStub(all_result=[old])
+    reset_defaults = _QueryStub()
+    session = _SessionStub([lookup, siblings, reset_defaults])
+
+    _service(session).register(
+        account_id=account_id,
+        device_id="new-device",
+        bridge_origin="http://h:2",
+        bridge_token="new",
+        name="WIN-SKJR7V57HO7",
+        platform="win32",
+        arch="x64",
+        client_version="0.1.54",
+    )
+
+    assert old.status == "revoked"
+    assert old.is_default is False
+    created = session.added[0]
+    assert created.device_id == "new-device"
+    assert created.machine_key == "win-skjr7v57ho7|win32|x64"
+    assert created.is_default is True
+
+
+def test_resolve_bridge_for_falls_back_to_same_machine_online_identity():
+    """历史会话绑旧 device_id：同机新身份在线时必须回退，否则「设备在线却报离线」。"""
+    account_id = uuid4()
+    old = DesktopDevice(
+        device_id="old-device",
+        account_id=account_id,
+        machine_key="win|win32|x64",
+        bridge_origin="http://h:1",
+        bridge_token_encrypted=encrypt_value("old"),
+        status="revoked",
+    )
+    sibling = DesktopDevice(
+        device_id="new-device",
+        account_id=account_id,
+        machine_key="win|win32|x64",
+        bridge_origin="http://h:2",
+        bridge_token_encrypted=encrypt_value("new"),
+        status="online",
+        last_seen_at=_utcnow_naive(),
+    )
+    # 1) 指定 device_id 查在线行 → 未命中；2) 取锚点行 → old；3) 找同机在线行 → sibling
+    session = _SessionStub(
+        [
+            _QueryStub(one_or_none_result=None),
+            _QueryStub(one_or_none_result=old),
+            _QueryStub(first_result=sibling),
+        ]
+    )
+
+    assert _service(session).resolve_bridge_for(account_id, "old-device") == ("http://h:2", "new")
+
+
+def test_resolve_bridge_for_does_not_fall_back_without_machine_key():
+    """旧数据无 machine_key 时不得回退：否则可能落到另一台电脑执行。"""
+    account_id = uuid4()
+    old = DesktopDevice(
+        device_id="old-device",
+        account_id=account_id,
+        machine_key="",
+        bridge_origin="http://h:1",
+        bridge_token_encrypted=encrypt_value("old"),
+        status="revoked",
+    )
+    session = _SessionStub(
+        [_QueryStub(one_or_none_result=None), _QueryStub(one_or_none_result=old)]
+    )
+
+    assert _service(session).resolve_bridge_for(account_id, "old-device") is None
+
+
+def test_list_devices_hides_revoked_by_default():
+    """解绑即从设备列表消失（用户删除动作）；排障可显式 include_revoked。"""
+    account_id = uuid4()
+    active = DesktopDevice(
+        device_id="dev-1", account_id=account_id, bridge_origin="http://h:1",
+        bridge_token_encrypted=encrypt_value("a"), status="online",
+    )
+    session = _SessionStub([_QueryStub(all_result=[active])])
+
+    rows = _service(session).list_devices(account_id)
+
+    assert [row["device_id"] for row in rows] == ["dev-1"]
+    assert session._queries == []
+
+
+def test_device_bindable_allows_revoked_identity_when_same_machine_online():
+    """旧 device_id 已解绑、同机新身份在线：绑定不应失败（用户看到设备在线）。"""
+    account_id = uuid4()
+    old = DesktopDevice(
+        device_id="old-device",
+        account_id=account_id,
+        machine_key="win|win32|x64",
+        bridge_origin="http://h:1",
+        bridge_token_encrypted=encrypt_value("old"),
+        status="revoked",
+    )
+    sibling = DesktopDevice(
+        device_id="new-device",
+        account_id=account_id,
+        machine_key="win|win32|x64",
+        bridge_origin="http://h:2",
+        bridge_token_encrypted=encrypt_value("new"),
+        status="online",
+        last_seen_at=_utcnow_naive(),
+    )
+    session = _SessionStub(
+        [
+            _QueryStub(one_or_none_result=old),
+            _QueryStub(one_or_none_result=old),
+            _QueryStub(first_result=sibling),
+        ]
+    )
+
+    assert _service(session).device_bindable(account_id, "old-device") is True

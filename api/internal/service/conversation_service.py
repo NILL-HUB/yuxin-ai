@@ -1311,16 +1311,47 @@ class ConversationService(BaseService):
 
         device_ids = [row.desktop_device_id for row in rows if row.desktop_device_id]
         name_map: dict = {}
+        online_map: dict[str, bool] = {}
+        machine_map: dict[str, str] = {}
         if device_ids:
-            name_map = {
-                device.device_id: device.name
-                for device in self.db.session.query(DesktopDevice)
+            from internal.service.desktop_device_service import DesktopDeviceService
+
+            device_rows = (
+                self.db.session.query(DesktopDevice)
                 .filter(
                     DesktopDevice.account_id == account.id,
                     DesktopDevice.device_id.in_(device_ids),
                 )
                 .all()
+            )
+            # 同机归并：换安装形态/重装后旧 device_id 会被解绑，但同一台机器
+            # 以新身份在线。会话仍归属旧 device_id，在线态必须按机器身份归并，
+            # 否则「设备列表显示在线、会话分组说离线」（2026-12-03 实测）。
+            machine_keys = {
+                str(getattr(device, "machine_key", "") or "")
+                for device in device_rows
+                if str(getattr(device, "machine_key", "") or "")
             }
+            online_machine_keys: set[str] = set()
+            if machine_keys:
+                online_machine_keys = {
+                    str(getattr(sibling, "machine_key", "") or "")
+                    for sibling in self.db.session.query(DesktopDevice)
+                    .filter(
+                        DesktopDevice.account_id == account.id,
+                        DesktopDevice.machine_key.in_(machine_keys),
+                    )
+                    .all()
+                    if DesktopDeviceService._effective_status(sibling) == "online"
+                }
+            for device in device_rows:
+                name_map[device.device_id] = device.name
+                machine_key = str(getattr(device, "machine_key", "") or "")
+                machine_map[device.device_id] = machine_key
+                online_map[device.device_id] = (
+                    DesktopDeviceService._effective_status(device) == "online"
+                    or bool(machine_key) and machine_key in online_machine_keys
+                )
 
         items: list[dict] = []
         for row in rows:
@@ -1331,6 +1362,9 @@ class ConversationService(BaseService):
                         "device_id": row.desktop_device_id,
                         # 设备已被移除时原名不可得，前端以「未知设备」兜底
                         "name": name_map.get(row.desktop_device_id) or "",
+                        # 在线态以本接口为**唯一权威**：前端不得再用设备列表自行判定
+                        "online": bool(online_map.get(row.desktop_device_id)),
+                        "machine_key": machine_map.get(row.desktop_device_id, ""),
                         "count": int(row.conv_count or 0),
                         "last_active_at": datetime_to_timestamp(row.last_active_at),
                     }
@@ -1341,6 +1375,8 @@ class ConversationService(BaseService):
                         "type": "cloud",
                         "device_id": None,
                         "name": None,
+                        "online": True,
+                        "machine_key": "",
                         "count": int(row.conv_count or 0),
                         "last_active_at": datetime_to_timestamp(row.last_active_at),
                     }

@@ -29,9 +29,40 @@ logger = logging.getLogger(__name__)
 # 判定为**读时计算**（见 _effective_status），不写库、不依赖后台任务。
 DEVICE_ONLINE_TTL_SECONDS = 300
 
+# 占位 bridge origin：手机 App（Capacitor）没有本地 HTTP 服务，云端无法直连，
+# 只能经 Socket.IO 设备网关下发。这类设备仍需要一行 device 记录（在线判定、
+# 默认设备、会话绑定都依赖它），但 `bridge_origin` 必须是形如 URL 的占位值。
+#
+# 单一权威：`is_gateway_origin()` 判定，`resolve_bridge` / `resolve_bridge_for`
+# 遇到占位即返回 None → 调用方自动走网关通道（见 local_kb_storage_service）。
+GATEWAY_BRIDGE_ORIGIN = "gateway://device"
+
+
+def is_gateway_origin(origin: str | None) -> bool:
+    """该 bridge origin 是否为「只走设备网关」的占位值（手机 App）。"""
+    return str(origin or "").strip().lower().startswith("gateway://")
+
 
 def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def normalize_machine_key(*, name: str, platform: str, arch: str) -> str:
+    """把上报的机器信息归一成物理机器身份（同机多安装形态归并键）。
+
+    只取「换安装包不会变」的字段：主机名 + 平台 + 架构。
+    **不含** device_id（随 userData 变）、client_version（随升级变）、
+    os_version（系统升级会变）——这些一变就会把同一台机器拆成两台。
+    三者全空时返回空串：宁可退化按 device_id 判，也不要造一个会误并所有空上报的键。
+    """
+    parts = [
+        str(name or "").strip().lower(),
+        str(platform or "").strip().lower(),
+        str(arch or "").strip().lower(),
+    ]
+    if not any(parts):
+        return ""
+    return "|".join(parts)[:255]
 
 
 @inject
@@ -63,12 +94,18 @@ class DesktopDeviceService(BaseService):
             raise ValidateErrorException("device_id 不能为空")
         if not bridge_origin:
             raise ValidateErrorException("bridge_origin 不能为空")
-        if not bridge_origin.startswith(("http://", "https://")):
+        # 手机 App（Capacitor）没有本地 HTTP 服务，注册时传占位 origin
+        # `gateway://device`：这类设备只能经 Socket.IO 设备网关下发，
+        # 云端不直连。除占位值外，其余仍必须是合法 http(s) 地址。
+        if not is_gateway_origin(bridge_origin) and not bridge_origin.startswith(
+            ("http://", "https://")
+        ):
             raise ValidateErrorException("bridge_origin 必须以 http:// 或 https:// 开头")
         if not bridge_token:
             raise ValidateErrorException("bridge_token 不能为空")
 
         token_encrypted = encrypt_value(bridge_token)
+        machine_key = normalize_machine_key(name=name, platform=platform, arch=arch)
         existing = (
             self.db.session.query(DesktopDevice)
             .filter(
@@ -81,6 +118,33 @@ class DesktopDeviceService(BaseService):
             # 新设备接管默认：同账号旧设备一并取消默认。否则重装/换机后会出现
             # 多台「默认设备」（2026-11-19 实测同账号两条 is_default=true），
             # resolve_bridge 的优先级语义与「使用此设备」都会含糊。
+            #
+            # 同机换安装形态（生产版 ↔ Dev 版 userData 不同 → 新 device_id）是
+            # **同一台机器**：它的旧行必须随新行一起收敛，否则设备列表出现
+            # 「同名两台、版本一旧一新」，解绑旧的以后历史会话还会被判离线。
+            # 旧行不删除（历史会话/schedule_task 仍按 device_id 归属），但标记
+            # revoked 并让新行接管默认与在线心跳。
+            if machine_key:
+                siblings = (
+                    self.db.session.query(DesktopDevice)
+                    .filter(
+                        DesktopDevice.account_id == account_id,
+                        DesktopDevice.machine_key == machine_key,
+                        DesktopDevice.device_id != device_id,
+                    )
+                    .all()
+                )
+                for sibling in siblings:
+                    if sibling.status != "revoked":
+                        sibling.status = "revoked"
+                        sibling.is_default = False
+                        logger.info(
+                            "同机旧设备身份已收敛为解绑 account=%s old=%s new=%s machine=%s",
+                            account_id,
+                            sibling.device_id,
+                            device_id,
+                            machine_key,
+                        )
             self.db.session.query(DesktopDevice).filter(
                 DesktopDevice.account_id == account_id,
                 DesktopDevice.is_default.is_(True),
@@ -88,6 +152,7 @@ class DesktopDeviceService(BaseService):
             device = DesktopDevice(
                 account_id=account_id,
                 device_id=device_id,
+                machine_key=machine_key,
                 name=name or "",
                 platform=platform or "",
                 os_name=os_name or "",
@@ -125,6 +190,7 @@ class DesktopDeviceService(BaseService):
                     existing,
                     name=name or existing.name,
                     platform=platform or existing.platform,
+                    machine_key=machine_key or existing.machine_key,
                     os_name=os_name or existing.os_name,
                     os_version=os_version or existing.os_version,
                     arch=arch or existing.arch,
@@ -150,6 +216,7 @@ class DesktopDeviceService(BaseService):
                 existing,
                 name=name or existing.name,
                 platform=platform or existing.platform,
+                machine_key=machine_key or existing.machine_key,
                 os_name=os_name or existing.os_name,
                 os_version=os_version or existing.os_version,
                 arch=arch or existing.arch,
@@ -189,6 +256,9 @@ class DesktopDeviceService(BaseService):
             return None
         if not device.bridge_origin or not device.bridge_token_encrypted:
             return None
+        # 手机 App：有设备记录但没有可直连的 HTTP 服务，交给设备网关通道
+        if is_gateway_origin(device.bridge_origin):
+            return None
         try:
             token = decrypt_value(device.bridge_token_encrypted)
         except ValueError:
@@ -220,18 +290,30 @@ class DesktopDeviceService(BaseService):
             if target.is_cloud:
                 return None
             query = query.filter(DesktopDevice.device_id == target.device_id)
-        return (
+        device = (
             query.order_by(
                 DesktopDevice.is_default.desc(), DesktopDevice.last_seen_at.desc()
             )
             .first()
         )
+        if device is None and target is not None:
+            # 设备目标绑定的是旧 device_id：同机新身份在线时回退，避免
+            # 「会话在设备上、设备其实在线」却被判不可用。
+            device = self._resolve_machine_sibling(
+                account_id, target.device_id, lease_threshold
+            )
+        return device
 
     def resolve_bridge_for(self, account_id: UUID, device_id: str) -> tuple[str, str] | None:
         """解析**指定设备**的 bridge (origin, token)；不存在/非本人/离线返回 None。
 
         与 resolve_bridge 使用同一可用性判据（status=online 且心跳在租约内），
         保证「设备列表显示在线」与「指定设备能否执行」两处口径一致。
+
+        **同机身份回退**：历史会话/定时任务绑定的是旧 device_id（换安装形态或重装
+        前登记的）。那台物理机器现在以新 device_id 在线时，必须回退到同 machine_key
+        的在线行——否则「设备列表显示在线、历史会话点进去说离线」自相矛盾
+        （2026-12-03 实测 81 条会话误判）。回退**只允许同机**：绝不能落到另一台电脑。
         """
         device_id = str(device_id or "").strip()
         if not device_id:
@@ -248,8 +330,13 @@ class DesktopDeviceService(BaseService):
             .one_or_none()
         )
         if device is None:
+            device = self._resolve_machine_sibling(account_id, device_id, lease_threshold)
+        if device is None:
             return None
         if not device.bridge_origin or not device.bridge_token_encrypted:
+            return None
+        # 手机 App：有设备记录但没有可直连的 HTTP 服务，交给设备网关通道
+        if is_gateway_origin(device.bridge_origin):
             return None
         try:
             token = decrypt_value(device.bridge_token_encrypted)
@@ -263,6 +350,10 @@ class DesktopDeviceService(BaseService):
 
         离线设备允许绑定：执行时由 resolver 返回「指定设备离线」的明确错误，
         用户无需因设备临时离线而重新选择。
+
+        同机归并：旧 device_id 已解绑、但同一台机器以新身份在线时允许继续绑定
+        （执行经 `_resolve_machine_sibling` 落到在线行），否则用户会看到
+        「设备明明在线，却提示已解绑」。
         """
         device_id = str(device_id or "").strip()
         if not device_id:
@@ -275,17 +366,71 @@ class DesktopDeviceService(BaseService):
             )
             .one_or_none()
         )
-        return bool(device is not None and device.status != "revoked")
+        if device is None:
+            return False
+        if device.status != "revoked":
+            return True
+        lease_threshold = _utcnow_naive() - timedelta(seconds=DEVICE_ONLINE_TTL_SECONDS)
+        return self._resolve_machine_sibling(account_id, device_id, lease_threshold) is not None
 
-    def list_devices(self, account_id: UUID) -> list[dict]:
-        """列出该账号的设备（token 脱敏，不返回明文）。"""
-        rows = (
-            self.db.session.query(DesktopDevice)
-            .filter(DesktopDevice.account_id == account_id)
-            .order_by(DesktopDevice.created_at.desc())
-            .all()
+    def list_devices(
+        self, account_id: UUID, *, include_revoked: bool = False
+    ) -> list[dict]:
+        """列出该账号的设备（token 脱敏，不返回明文）。
+
+        默认**不返回已解绑设备**：解绑是用户的删除动作，列表里再留着一条「已解绑 +
+        解绑按钮」既无操作价值，也让「解绑了还在」看起来像 bug（2026-12-03 实测）。
+        历史会话/定时任务仍按 device_id 归属，不受列表隐藏影响。
+        `include_revoked=True` 仅供管理/排障显式查看。
+        """
+        query = self.db.session.query(DesktopDevice).filter(
+            DesktopDevice.account_id == account_id
         )
+        if not include_revoked:
+            query = query.filter(DesktopDevice.status != "revoked")
+        rows = query.order_by(DesktopDevice.created_at.desc()).all()
         return [self._to_dict(row) for row in rows]
+
+    def _resolve_machine_sibling(
+        self, account_id: UUID, device_id: str, lease_threshold: datetime
+    ) -> DesktopDevice | None:
+        """按物理机器身份找同机的在线行（旧 device_id → 当前有效身份）。
+
+        判据必须严格：只在「这个 device_id 属于该账号」且「它的 machine_key 非空」时
+        才回退，且回退目标必须是同账号、同 machine_key、在线且心跳在租约内。
+        machine_key 为空的历史行**不回退**——那会把不同机器并到一起。
+        """
+        anchor = (
+            self.db.session.query(DesktopDevice)
+            .filter(
+                DesktopDevice.account_id == account_id,
+                DesktopDevice.device_id == device_id,
+            )
+            .one_or_none()
+        )
+        machine_key = str(getattr(anchor, "machine_key", "") or "").strip()
+        if not machine_key:
+            return None
+        sibling = (
+            self.db.session.query(DesktopDevice)
+            .filter(
+                DesktopDevice.account_id == account_id,
+                DesktopDevice.machine_key == machine_key,
+                DesktopDevice.device_id != device_id,
+                DesktopDevice.status == "online",
+                DesktopDevice.last_seen_at >= lease_threshold,
+            )
+            .order_by(DesktopDevice.is_default.desc(), DesktopDevice.last_seen_at.desc())
+            .first()
+        )
+        if sibling is not None:
+            logger.info(
+                "设备解析回退到同机在线身份 account=%s requested=%s resolved=%s",
+                account_id,
+                device_id,
+                sibling.device_id,
+            )
+        return sibling
 
     def revoke(self, account_id: UUID, device_id: str) -> bool:
         """吊销设备（置为 revoked，resolver 随即不再返回）。"""
@@ -427,6 +572,7 @@ class DesktopDeviceService(BaseService):
             "device_id": device.device_id,
             "name": device.name,
             "platform": device.platform,
+            "machine_key": getattr(device, "machine_key", "") or "",
             "os_name": device.os_name,
             "os_version": device.os_version,
             "arch": device.arch,

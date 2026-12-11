@@ -160,7 +160,11 @@ def register_routes(quart_app):
 
     @quart_app.get("/desktop/devices")
     async def async_desktop_device_list() -> Response:
-        """列出当前账号已注册的桌面设备（token 脱敏）。"""
+        """列出当前账号已注册的桌面设备（token 脱敏）。
+
+        默认不返回已解绑设备（解绑即从列表消失，避免「解绑了还在」）；
+        `include_revoked=1` 仅供管理/排障显式查看。
+        """
         from app.http import asgi_app as a
         from internal.service.desktop_device_service import DesktopDeviceService
 
@@ -168,8 +172,15 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
+        include_revoked = str(request.args.get("include_revoked") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
         devices = await a._to_thread(
-            a._get_service(DesktopDeviceService).list_devices, account.id
+            a._get_service(DesktopDeviceService).list_devices,
+            account.id,
+            include_revoked=include_revoked,
         )
         return a._ok(devices)
 

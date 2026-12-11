@@ -30,7 +30,20 @@ class _FakeDeviceService:
         self.calls = []
         self._register_error = register_error
 
-    def register(self, *, account_id, device_id, bridge_origin, bridge_token, name, platform):
+    def register(
+        self,
+        *,
+        account_id,
+        device_id,
+        bridge_origin,
+        bridge_token,
+        name,
+        platform,
+        os_name="",
+        os_version="",
+        arch="",
+        client_version="",
+    ):
         self.calls.append(
             ("register", str(account_id), device_id, bridge_origin, bridge_token, name, platform)
         )
@@ -46,8 +59,8 @@ class _FakeDeviceService:
             "last_seen_at": None,
         }
 
-    def list_devices(self, account_id):
-        self.calls.append(("list", str(account_id)))
+    def list_devices(self, account_id, *, include_revoked: bool = False):
+        self.calls.append(("list", str(account_id), include_revoked))
         return [{"device_id": "dev-1", "bridge_origin": "http://host.docker.internal:9876"}]
 
     def revoke(self, account_id, device_id):
@@ -130,7 +143,7 @@ def test_list_devices(monkeypatch):
     assert resp.status_code == 200
     assert payload["code"] == "success"
     assert payload["data"][0]["device_id"] == "dev-1"
-    assert service.calls[0] == ("list", str(account.id))
+    assert service.calls[0] == ("list", str(account.id), False)
 
 
 def test_revoke_device(monkeypatch):

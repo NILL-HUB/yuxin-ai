@@ -130,3 +130,234 @@ def test_no_device_scope_keeps_mixed_query_unchanged():
     # 混排（未传位置）不追加位置条件，桌面端行为不变
     assert not any("desktop_device_id" in str(condition) for condition in message_query.filters)
     assert len(results) == 1
+
+
+# ------------------------------------------------- 位置聚合的 online（同机归并）
+
+class _PlacementQuery:
+    """支持 placements 所需的 group_by / join / exists 查询桩。"""
+
+    def __init__(self, *, rows=None, devices=None):
+        self._rows = rows or []
+        self._devices = devices or []
+
+    def filter(self, *_args, **_kwargs):
+        return self
+
+    def group_by(self, *_args, **_kwargs):
+        return self
+
+    def order_by(self, *_args, **_kwargs):
+        return self
+
+    def exists(self):
+        return True
+
+    def all(self):
+        return self._rows
+
+    def in_(self, *_args, **_kwargs):  # pragma: no cover - 桩不参与真实查询
+        return self
+
+
+class _PlacementSession:
+    def __init__(self, *, rows, first_query_devices, same_machine_devices):
+        self._rows = rows
+        self._first_query_devices = first_query_devices
+        self._same_machine_devices = same_machine_devices
+        self._device_queries = 0
+
+    def query(self, model, *_args, **_kwargs):
+        from internal.model import DesktopDevice
+
+        if model is DesktopDevice:
+            self._device_queries += 1
+            devices = (
+                self._first_query_devices
+                if self._device_queries == 1
+                else self._same_machine_devices
+            )
+            query = _PlacementQuery(devices=devices)
+            query.all = lambda: devices  # type: ignore[method-assign]
+            return query
+        # 会话聚合是多列查询（Conversation.desktop_device_id, count, max），
+        # 不能按 Conversation 类判定，直接返回聚合行。
+        return _PlacementQuery(rows=self._rows)
+
+
+def test_placements_marks_old_device_online_when_same_machine_is_online():
+    """换安装形态/重装后旧 device_id 被解绑、机器以新身份在线：
+    位置聚合必须判在线，否则会话分组显示「离线 · 历史可观」（2026-12-03 实测）。"""
+    from datetime import datetime
+
+    from internal.model import DesktopDevice
+    from internal.service.desktop_device_service import _utcnow_naive
+
+    account = SimpleNamespace(id=uuid4())
+    rows = [
+        SimpleNamespace(desktop_device_id="old-device", conv_count=81, last_active_at=datetime(2026, 12, 2)),
+    ]
+    old = DesktopDevice(
+        device_id="old-device",
+        account_id=account.id,
+        machine_key="win|win32|x64",
+        name="WIN-SKJR7V57HO7",
+        bridge_origin="http://h:1",
+        bridge_token_encrypted="x",
+        status="revoked",
+        last_seen_at=datetime(2026, 11, 27),
+    )
+    new = DesktopDevice(
+        device_id="new-device",
+        account_id=account.id,
+        machine_key="win|win32|x64",
+        name="WIN-SKJR7V57HO7",
+        bridge_origin="http://h:2",
+        bridge_token_encrypted="x",
+        status="online",
+        last_seen_at=_utcnow_naive(),
+    )
+    session = _PlacementSession(
+        rows=rows, first_query_devices=[old], same_machine_devices=[new, old]
+    )
+    service = ConversationService(db=SimpleNamespace(session=session))
+
+    placements = service.get_conversation_placements(account)
+
+    assert len(placements) == 1
+    assert placements[0]["type"] == "device"
+    assert placements[0]["online"] is True
+    assert placements[0]["machine_key"] == "win|win32|x64"
+
+
+def test_placements_marks_device_offline_when_no_online_machine():
+    from datetime import datetime
+
+    from internal.model import DesktopDevice
+
+    account = SimpleNamespace(id=uuid4())
+    rows = [
+        SimpleNamespace(desktop_device_id="old-device", conv_count=3, last_active_at=datetime(2026, 12, 2)),
+    ]
+    old = DesktopDevice(
+        device_id="old-device",
+        account_id=account.id,
+        machine_key="win|win32|x64",
+        name="WIN-SKJR7V57HO7",
+        bridge_origin="http://h:1",
+        bridge_token_encrypted="x",
+        status="revoked",
+        last_seen_at=datetime(2026, 11, 27),
+    )
+    session = _PlacementSession(rows=rows, first_query_devices=[old], same_machine_devices=[old])
+    service = ConversationService(db=SimpleNamespace(session=session))
+
+    placements = service.get_conversation_placements(account)
+
+    assert placements[0]["online"] is False
+
+
+def test_placements_end_to_end_with_real_session(app):
+    """真实 DB 端到端：旧 device_id 已解绑、同机新身份在线 → 位置聚合判在线。
+
+    这是「解绑了还说离线」的完整回归：不 mock 查询，直接写 desktop_device 与
+    conversation，再走 get_conversation_placements。
+    """
+    from uuid import uuid4 as _uuid4
+
+    from internal.model import Account, App, Conversation, DesktopDevice
+    from internal.service.desktop_device_service import _utcnow_naive
+    from pkg.sqlalchemy import SQLAlchemy
+    from sqlalchemy import text
+
+    with app.app_context():
+        from app.http.module import injector
+
+        db = injector.get(SQLAlchemy)
+        account = Account(
+            id=_uuid4(),
+            name="placement-e2e",
+            username=f"placement-{_uuid4().hex[:8]}",
+            email=f"placement-{_uuid4().hex[:8]}@example.invalid",
+            status="active",
+        )
+        db.session.add(account)
+        db.session.flush()
+        machine = "e2e-machine|win32|x64"
+        # 旧身份：已解绑，承载历史会话
+        db.session.add(
+            DesktopDevice(
+                account_id=account.id,
+                device_id="e2e-old-device",
+                machine_key=machine,
+                name="E2E-PC",
+                platform="win32",
+                arch="x64",
+                bridge_origin="http://h:1",
+                bridge_token_encrypted="x",
+                is_default=False,
+                status="revoked",
+                last_seen_at=_utcnow_naive(),
+            )
+        )
+        # 新身份：同机在线
+        db.session.add(
+            DesktopDevice(
+                account_id=account.id,
+                device_id="e2e-new-device",
+                machine_key=machine,
+                name="E2E-PC",
+                platform="win32",
+                arch="x64",
+                bridge_origin="http://h:2",
+                bridge_token_encrypted="x",
+                is_default=True,
+                status="online",
+                last_seen_at=_utcnow_naive(),
+            )
+        )
+        app_row = App(account_id=account.id, name="e2e-app", description="", status="published")
+        db.session.add(app_row)
+        db.session.flush()
+        conversation = Conversation(
+            app_id=app_row.id,
+            name="旧设备会话",
+            created_by=account.id,
+            invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
+            desktop_device_id="e2e-old-device",
+        )
+        db.session.add(conversation)
+        db.session.flush()
+        db.session.add(
+            Message(
+                conversation_id=conversation.id,
+                app_id=app_row.id,
+                created_by=account.id,
+                invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
+                query="你好",
+                answer="你好",
+                status="normal",
+            )
+        )
+        db.session.commit()
+        try:
+            service = ConversationService(db=db)
+            placements = service.get_conversation_placements(account)
+            device_items = [item for item in placements if item["type"] == "device"]
+            assert len(device_items) == 1
+            # 关键断言：旧 device_id 被解绑，但同机新身份在线 → 判在线
+            assert device_items[0]["online"] is True
+            assert device_items[0]["machine_key"] == machine
+
+            # 设备列表默认不返回已解绑的旧身份
+            from internal.service.desktop_device_service import DesktopDeviceService
+
+            listed = DesktopDeviceService(db=db).list_devices(account.id)
+            assert [row["device_id"] for row in listed] == ["e2e-new-device"]
+        finally:
+            db.session.execute(text("DELETE FROM message WHERE conversation_id = :id"), {"id": conversation.id})
+            db.session.execute(text("DELETE FROM conversation WHERE id = :id"), {"id": conversation.id})
+            db.session.execute(text("DELETE FROM app WHERE id = :id"), {"id": app_row.id})
+            db.session.execute(text("DELETE FROM desktop_device WHERE account_id = :id"), {"id": account.id})
+            db.session.execute(text("DELETE FROM account WHERE id = :id"), {"id": account.id})
+            db.session.commit()

@@ -29,13 +29,22 @@ class DesktopDevice(Base):
     """桌面客户端设备注册记录。
 
     一个账号可注册多台设备；同一 device_id 重复注册为幂等更新（UPSERT）。
+
+    `machine_key` 是**物理机器身份**（主机名 + 平台 + 架构的归一值），与 `device_id`
+    是两件事：`device_id` 存在客户端 userData 里，换安装形态（生产版 ↔ Dev 版）或
+    重装后 userData 不同就会生成新的 device_id，同一台机器因此出现多条「设备」；
+    机器身份不变。会话归属仍按 `device_id`（历史数据无需迁移），但**判定「这台机器
+    现在是否在线」必须按 machine_key 归并**，否则旧 device_id 被解绑后，机器明明
+    以新身份在线，历史会话却被判离线（2026-12-03 实测：81 条会话误判离线）。
     """
     __tablename__ = "desktop_device"
 
     id = Column(UUID, primary_key=True, server_default=text("uuid_generate_v4()"))
-    # 桌面端持久化的稳定设备标识（客户端生成，跨重启不变）
+    # 桌面端持久化的稳定设备标识（客户端生成，跨重启不变；换 userData 会变）
     device_id = Column(String(128), nullable=False)
     account_id = Column(UUID, nullable=False)
+    # 物理机器身份（同机多安装形态归并键）；空串 = 旧客户端未上报，退化为按 device_id 判
+    machine_key = Column(String(255), nullable=False, server_default=text("''::character varying"))
     # 设备展示名 / 平台（win32 / darwin / linux）
     name = Column(String(128), nullable=False, server_default=text("''::character varying"))
     platform = Column(String(32), nullable=False, server_default=text("''::character varying"))
@@ -66,4 +75,5 @@ class DesktopDevice(Base):
     __table_args__ = (
         Index("desktop_device_account_idx", "account_id"),
         Index("desktop_device_device_id_idx", "device_id"),
+        Index("desktop_device_machine_key_idx", "account_id", "machine_key"),
     )
