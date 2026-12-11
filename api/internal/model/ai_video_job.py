@@ -13,7 +13,18 @@
 """
 from datetime import UTC, datetime
 
-from sqlalchemy import Column, DateTime, Index, Integer, PrimaryKeyConstraint, String, Text, UUID, text
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Index,
+    Integer,
+    PrimaryKeyConstraint,
+    String,
+    Text,
+    UUID,
+    text,
+)
 
 from internal.extension.database_extension import db
 from pkg.sqlalchemy import Base
@@ -61,6 +72,10 @@ class AiVideoJob(Base):
     # 回填目标（对话内成片预览）
     message_id = Column(String(64), nullable=False, server_default=text("''::character varying"))
     conversation_id = Column(String(64), nullable=False, server_default=text("''::character varying"))
+    # 出片实际时长（秒）：按秒计费的档位判据；0=未知时回退请求 duration
+    duration_seconds = Column(Integer, nullable=False, server_default=text("0"))
+    # 是否已按用量落账：轮询重试/多 worker 下保证只扣一次
+    billing_charged = Column(Boolean, nullable=False, server_default=text("false"))
     created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))
     updated_at = Column(
         DateTime,

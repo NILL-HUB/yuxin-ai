@@ -23,6 +23,12 @@ logger = logging.getLogger(__name__)
 
 _DATE_FMT = "%Y-%m-%d"
 
+#: 可作为「按次计费」资源行管理的**工具类**类型（非模型）。
+#: 与 `tool_billing_wrapper.resolve_tool_resource()` 查询的 kind 一一对应；
+#: 缺一类就会出现「工具在用、却永远查不到价格」的静默漏计费（2026-12-03 实测：
+#: 这四类在线上库一行都没有，导致所有内置/MCP/CLI/Skill 调用从未扣费）。
+TOOL_PRICING_RESOURCE_TYPES = frozenset({"builtin", "mcp", "skill"})
+
 
 def _session():
     from internal.extension.database_extension import db
@@ -51,7 +57,7 @@ def _resolve_resource_name(
     """资源展示名解析（单一权威，资源列表与流水列表共用）。
 
     为什么需要单独一层：模型事件的 `model_id` 有两种形态——
-    - 资源行 UUID（能查到 `ModelPoolConfig.display_name`）；
+    - 资源行 UUID（能查到 `ResourcePoolConfig.display_name`）；
     - 模型名原文（如 `deepseek/deepseek-v4.1-flash`，历史数据与部分走查路径）。
     原实现只在「查不到」时回退 `resource_kind`，导致列表上显示裸类型名 `model`
     （用户反馈「资源和工具列是空的」的根因之一，2026-11-30）。
@@ -86,7 +92,6 @@ _KIND_LABELS = {
     "api_tool": "API 工具",
     "web_search": "联网搜索",
     "mcp": "MCP 工具",
-    "cli": "CLI 工具",
     "skill": "技能",
     "digital_human": "数字人",
     "image": "图像生成",
@@ -183,18 +188,18 @@ class AdminBillingCenterService:
         )
         stats = {str(row.rid): row for row in stats_rows if row.rid}
 
-        query = self.session.query(ModelPoolConfig)
+        query = self.session.query(ResourcePoolConfig)
         if kind:
-            query = query.filter(ModelPoolConfig.model_type == kind)
+            query = query.filter(ResourcePoolConfig.model_type == kind)
         term = str(search or "").strip()
         if term:
             like = f"%{term}%"
             query = query.filter(
-                (ModelPoolConfig.model_name.ilike(like))
-                | (ModelPoolConfig.display_name.ilike(like))
-                | (ModelPoolConfig.provider.ilike(like))
+                (ResourcePoolConfig.model_name.ilike(like))
+                | (ResourcePoolConfig.display_name.ilike(like))
+                | (ResourcePoolConfig.provider.ilike(like))
             )
-        resources = query.order_by(ModelPoolConfig.model_type.asc(), ModelPoolConfig.created_at.asc()).all()
+        resources = query.order_by(ResourcePoolConfig.model_type.asc(), ResourcePoolConfig.created_at.asc()).all()
 
         billable_cache: dict[str, bool] = {}
         items = []
@@ -252,7 +257,6 @@ class AdminBillingCenterService:
             "api_tool": "api_tool",
             "digital_human": "digital_human",
             "mcp": "mcp_tool",
-            "cli": "cli_tool",
             "skill": "skill_run",
             "builtin": "builtin_tool",
         }
@@ -312,11 +316,21 @@ class AdminBillingCenterService:
                 message="provider 与 model_type 必填",
                 data={"provider": "必填", "model_type": "必填"},
             )
+        if model_type not in TOOL_PRICING_RESOURCE_TYPES | {"api_tool"}:
+            from internal.exception import ValidateErrorException
+
+            raise ValidateErrorException(
+                message=(
+                    f"不支持的计费资源类型：{model_type}。可用："
+                    f"{', '.join(sorted(TOOL_PRICING_RESOURCE_TYPES | {'api_tool'}))}"
+                    "（模型类资源请在模型池创建，图片/视频/语音等按用量计价）"
+                )
+            )
         existing = (
-            self.session.query(ModelPoolConfig)
+            self.session.query(ResourcePoolConfig)
             .filter(
-                ModelPoolConfig.provider == provider,
-                ModelPoolConfig.model_type == model_type,
+                ResourcePoolConfig.provider == provider,
+                ResourcePoolConfig.model_type == model_type,
             )
             .one_or_none()
         )
@@ -324,7 +338,7 @@ class AdminBillingCenterService:
             from internal.exception import ConflictException
 
             raise ConflictException("该类型下已存在同名资源")
-        row = ModelPoolConfig(
+        row = ResourcePoolConfig(
             id=uuid4(),
             provider=provider,
             model_name=str((payload or {}).get("model_name") or provider),
@@ -423,8 +437,8 @@ class AdminBillingCenterService:
         ids = _uuid_strings([r.rid for r in rows if r.rid])
         if ids:
             for resource in (
-                self.session.query(ModelPoolConfig)
-                .filter(ModelPoolConfig.id.in_(ids))
+                self.session.query(ResourcePoolConfig)
+                .filter(ResourcePoolConfig.id.in_(ids))
                 .all()
             ):
                 names[str(resource.id)] = resource.display_name or resource.model_name
@@ -497,8 +511,8 @@ class AdminBillingCenterService:
         uuid_resource_ids = _uuid_strings(resource_ids)
         if uuid_resource_ids:
             for resource in (
-                self.session.query(ModelPoolConfig)
-                .filter(ModelPoolConfig.id.in_(uuid_resource_ids))
+                self.session.query(ResourcePoolConfig)
+                .filter(ResourcePoolConfig.id.in_(uuid_resource_ids))
                 .all()
             ):
                 resources[str(resource.id)] = resource

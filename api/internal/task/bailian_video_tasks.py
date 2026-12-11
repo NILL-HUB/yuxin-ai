@@ -550,6 +550,8 @@ def _advance_job(*, job_id, service, db, now) -> int:
     # 下载失败按**次数预算**收敛：网络抖动可自愈，参数/权限类硬错误不会无限重试
     # （实测教训：下载参数写错时旧实现每 60s 重试一次、用户要等 3 小时超期才收到失败）
     task_id, job_name, account_id = job.task_id, job.name, str(job.account_id)
+    # 供应商返回的实际时长（按秒计费的判据）；拿不到时保留 0 → 计费回退默认 5 秒
+    reported_seconds = int(result.get("duration") or result.get("duration_seconds") or 0)
     try:
         with tempfile.TemporaryDirectory(prefix="ai-video-download-") as work:
             output = Path(work) / "output.mp4"
@@ -584,9 +586,15 @@ def _advance_job(*, job_id, service, db, now) -> int:
     job.status = AiVideoJob.STATUS_SUCCEEDED
     job.document_id = stored.get("document_id")
     job.error = ""
+    job.duration_seconds = reported_seconds or int(getattr(job, "duration_seconds", 0) or 0)
     job.finished_at = now
     job.updated_at = now
     db.session.commit()
+
+    # **出片成功才计费**（2026-12-03 补）：视频模型在模型池里按秒计价
+    # （Seedance 3.02 元/秒），但此前整条异步链路没有任何计费调用——
+    # 提交时不扣是对的（失败不能收费），成功时必须按实际秒数落账。
+    _charge_video_job(job_id=job_id, db=db)
 
     from internal.task.video_edit_tasks import _notify_artifact
 

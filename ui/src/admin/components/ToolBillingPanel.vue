@@ -34,8 +34,19 @@ const editForm = ref({ id: '', display_name: '', billing_unit: 'call', price_per
 const load = async () => {
   loading.value = true
   try {
-    const result = (await listPricingResources({ kind: 'api_tool' })) as { data?: { list?: ToolResource[] } }
-    rows.value = result.data?.list || []
+    // 工具计费覆盖四类资源（builtin/mcp/cli/skill）+ API 工具：
+    // 此前只拉 api_tool，管理员看不到另外四类，也就无法给它们定价；
+    // 而后端 `resolve_tool_resource()` 只按这四类查行 → 工具计费全部静默跳过
+    // （2026-12-03 全量核查实测：一次都没扣过）。这里按类型逐个拉取再合并。
+    const kinds = ['builtin', 'mcp', 'cli', 'skill', 'api_tool']
+    const results = await Promise.all(
+      kinds.map((kind) =>
+        listPricingResources({ kind }).catch(() => ({ data: { list: [] } })),
+      ),
+    )
+    rows.value = results.flatMap(
+      (result) => ((result as { data?: { list?: ToolResource[] } }).data?.list || []),
+    )
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.models.messages.loadFailed')))
   } finally {

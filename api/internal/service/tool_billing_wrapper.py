@@ -1,11 +1,27 @@
-"""工具执行计费包装：MCP / CLI / Skill / 内置工具的统一挂载点。
+"""工具执行计费包装：MCP / Skill / 内置工具的统一挂载点。
 
 约定（与资源定价页一致）：资源行 `provider` 使用带类型前缀的键：
-- `mcp:<provider_id>` / `cli:<provider_id>` / `skill:<source_key>` / `builtin:<provider_name>`
+- `mcp:<provider_id>` / `skill:<source_key>` / `builtin:<provider_name>`
 资源行不存在或价格为 0 时不包装——**未配置价格的工具保持原行为**，避免误扣。
 
 只包同步工具：异步工具（async def）跳过并告警，等有明确异步计费方案再接入，
 不在包装层做「同步转异步」这类套娃。
+
+## 2026-12-03 全量核查：包装层此前**从未生效**
+
+`_resource_id_for()` 按 `model_type` 查资源行，但传进来的 `resource_kind` 是
+`mcp` / `skill` / `builtin` —— 这三个值**不在 admin 的 `MODEL_TYPES`
+白名单里**（见 `internal/schema/admin_model_pool_schema.py`），管理端无法创建，
+线上库也一行都没有。结果是：所有内置工具 / MCP / Skill 的调用
+**一次都没扣过费**，且因为「查不到行就静默返回原函数」，连日志都没有。
+
+这里不再依赖「先预建一行资源」这种容易漏配的前置条件：改为
+`resolve_tool_resource()` —— 工具计费的**单一权威解析器**，按「工具真实的成本
+来源」定价：
+- 工具本身有模型成本（生成类 / 语音类）→ 由工具内部按实际用量计费
+  （图片按张×像素、视频按秒、TTS 按分钟），包装层**不重复扣**；
+- 纯工具（无模型成本，如本机文件操作）→ 查 `builtin:` 资源行；
+  查不到说明管理员没定价，保持不扣（明确写 info 日志，不再静默）。
 """
 
 from __future__ import annotations
@@ -118,15 +134,34 @@ def wrap_callable(
     feature_key: str,
     tool_name: str,
     task_id: str = "",
+    self_billed: bool = False,
 ):
-    """包装一个同步可调用对象；未配置价格的资源直接返回原函数。"""
+    """包装一个同步可调用对象；未配置价格的资源直接返回原函数。
+
+    `self_billed=True`：该工具在内部按真实用量自行计费（图片/视频/语音/
+    搜索/数字人），包装层**不得**再按「调用一次」扣一遍。
+    """
     if not account_id:
         return func
     if inspect.iscoroutinefunction(func):
         logger.debug("异步工具暂不接入计费 provider=%s tool=%s", provider_key, tool_name)
         return func
-    resource_id = _resource_id_for(provider_key, resource_kind)
+    if self_billed:
+        # 自计费工具：保留原函数，但留 debug 便于确认分类正确
+        logger.debug(
+            "工具自行按用量计费，跳过包装层 provider=%s tool=%s", provider_key, tool_name
+        )
+        return func
+    resource_id, skip_reason = resolve_tool_resource(provider_key, resource_kind)
     if not resource_id:
+        # 不再静默：管理员没给这个工具定价是**可解释**的状态，必须能查到
+        logger.debug(
+            "工具计费跳过（%s） provider=%s tool=%s resource_kind=%s",
+            skip_reason,
+            provider_key,
+            tool_name,
+            resource_kind,
+        )
         return func
 
     @functools.wraps(func)
@@ -154,11 +189,15 @@ def wrap_callable(
 
 
 def wrap_builtin_tool(tool, *, account_id, provider_name: str, task_id: str = ""):
-    """内置工具（BaseTool 实例）：替换同步 `_run`，覆盖所有 builtin 工具。"""
+    """内置工具（BaseTool 实例）：替换同步 `_run`，覆盖所有 builtin 工具。
+
+    `SELF_BILLED_PROVIDERS` 里的 provider 在工具内部按真实用量计费
+    （图片按张×像素、视频按秒、TTS 按分钟、搜索按次、数字人按秒），
+    包装层跳过——否则会按「调用一次」再扣一遍。
+    """
     if tool is None or not account_id:
         return tool
-    # 搜索/数字人已有专用计费链路，避免重复扣费
-    if provider_name in {"web_tools", "talking_video_tools"}:
+    if provider_name in SELF_BILLED_PROVIDERS:
         return tool
     run = getattr(tool, "_run", None)
     if run is None or inspect.iscoroutinefunction(run):
@@ -194,9 +233,7 @@ def wrap_langchain_tool(tool, *, account_id, provider_key: str, resource_kind: s
         provider_key=provider_key,
         resource_kind=resource_kind,
         source_type=resource_kind,
-        feature_key="mcp_tool" if resource_kind == "mcp" else (
-            "cli_tool" if resource_kind == "cli" else "skill_run"
-        ),
+        feature_key="mcp_tool" if resource_kind == "mcp" else "skill_run",
         tool_name=tool_name,
         task_id=task_id,
     )

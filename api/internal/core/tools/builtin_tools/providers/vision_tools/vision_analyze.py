@@ -91,11 +91,17 @@ class VisionAnalyzeTool(BaseTool):
     )
     args_schema: type[BaseModel] = VisionAnalyzeInput
 
+    # 计费上下文（由工厂注入）：vision_analyze 在公共 AI 配置里标了 billable，
+    # 但此前这条链没有 account_id、也就没有计费（2026-12-03 核查补上）
+    account_id: str = ""
+
     def _run(self, image: str, prompt: str = "", **kwargs: Any) -> str:
         try:
             data_uri = _resolve_image_data_uri(image)
             normalized_prompt = str(prompt or "").strip() or "请详细描述这张图片的内容。"
-            text = invoke_vision_model(data_uri, normalized_prompt)
+            text = invoke_vision_model(
+                data_uri, normalized_prompt, account_id=self.account_id or None
+            )
             return json.dumps({"ok": True, "analysis": text}, ensure_ascii=False)
         except Exception as exc:
             logger.warning("视觉分析失败", exc_info=True)
@@ -106,4 +112,6 @@ class VisionAnalyzeTool(BaseTool):
 
 
 def vision_analyze(**kwargs: Any) -> BaseTool:
-    return VisionAnalyzeTool()
+    return VisionAnalyzeTool(
+        account_id=str(kwargs.get("account_id") or kwargs.get("requester") or "").strip()
+    )

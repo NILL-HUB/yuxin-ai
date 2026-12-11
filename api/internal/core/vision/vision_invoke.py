@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from typing import Any
 
 from internal.core.vision.frame_sampling import (
     L2_INTERVAL_SEC,
@@ -53,7 +54,30 @@ def path_to_data_uri(path: str) -> str:
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
-def _invoke_vision_content(content: list) -> str:
+def _charge_vision_usage(response: Any, *, account_id: Any) -> None:
+    """视觉模型 token 计费（失败不阻断分析结果）。
+
+    2026-12-03 补：`vision_analyze` 在公共 AI 配置里标了 billable=True，
+    但这条调用链此前**没有任何计费** —— 用户识图/视频帧分析一直免费。
+    按实际 token 用量走 `charge_for_feature`（与 rerank/tag 同一口径）；
+    没有 account_id 的系统内部调用（建档解析）不计费。
+    """
+    if not account_id:
+        return
+    try:
+        from internal.core.agent.usage_utils import charge_for_feature, extract_token_usage
+        from internal.service.credit_service import CreditService
+
+        usage = extract_token_usage(response)
+        tokens = int((usage or {}).get("total_tokens") or 0)
+        if tokens <= 0:
+            return
+        charge_for_feature(CreditService(), account_id, "vision_analyze", tokens)
+    except Exception:  # noqa: BLE001 - 视觉结果已产出，计费异常不得吞掉
+        logger.warning("视觉分析计费失败 account=%s", account_id, exc_info=True)
+
+
+def _invoke_vision_content(content: list, *, account_id: Any = None) -> str:
     """把构造好的消息内容交给视觉模型，统一解析返回文本（无模型时抛错）。"""
     from langchain_core.messages import HumanMessage
 
@@ -63,6 +87,7 @@ def _invoke_vision_content(content: list) -> str:
     if llm is None:
         raise RuntimeError("未配置视觉分析模型")
     response = llm.invoke([HumanMessage(content=content)])
+    _charge_vision_usage(response, account_id=account_id)
     text = getattr(response, "content", "")
     if isinstance(text, list):
         text = "\n".join(
@@ -73,22 +98,24 @@ def _invoke_vision_content(content: list) -> str:
     return str(text or "").strip()
 
 
-def invoke_vision_model(data_uri: str, prompt: str) -> str:
+def invoke_vision_model(data_uri: str, prompt: str, *, account_id: Any = None) -> str:
     """调用平台视觉模型分析单张图片（入参为 data URI）。"""
     content = [
         {"type": "text", "text": prompt},
         {"type": "image_url", "image_url": {"url": data_uri}},
     ]
-    return _invoke_vision_content(content)
+    return _invoke_vision_content(content, account_id=account_id)
 
 
-def invoke_vision_model_multi(image_data_uris: list[str], prompt: str) -> str:
+def invoke_vision_model_multi(
+    image_data_uris: list[str], prompt: str, *, account_id: Any = None
+) -> str:
     """一次调用分析多张图片（时间线批喂）：文本 + 多张 image_url 同消息。"""
     content: list = [{"type": "text", "text": prompt}]
     content.extend(
         {"type": "image_url", "image_url": {"url": uri}} for uri in image_data_uris
     )
-    return _invoke_vision_content(content)
+    return _invoke_vision_content(content, account_id=account_id)
 
 
 def _ffmpeg_available() -> bool:
