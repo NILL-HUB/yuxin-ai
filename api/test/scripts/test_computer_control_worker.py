@@ -326,10 +326,11 @@ class TestComputerTakeoverGate:
         """bridge 不在线/未配置 → 视为不允许降级（绝不默认放行）。"""
         from scripts import computer_control_worker as ccw
 
-        monkeypatch.delenv("COMPUTER_TAKEOVER_URL", raising=False)
+        monkeypatch.delenv("COMPUTER_FOREGROUND_URL", raising=False)
         assert ccw.computer_foreground_allowed() is False
 
-        monkeypatch.setenv("COMPUTER_TAKEOVER_URL", "http://127.0.0.1:1/computer-takeover")
+        # 变量名与 desktop/main.js 注入的一致：COMPUTER_FOREGROUND_URL
+        monkeypatch.setenv("COMPUTER_FOREGROUND_URL", "http://127.0.0.1:1/computer-foreground")
         monkeypatch.setenv("COMPUTER_BRIDGE_TOKEN", "t")
         # 端口不可达：_post_bridge 返回 None → False
         assert ccw.computer_foreground_allowed() is False
@@ -337,7 +338,7 @@ class TestComputerTakeoverGate:
     def test_foreground_query_reads_mode_flag(self, monkeypatch):
         from scripts import computer_control_worker as ccw
 
-        monkeypatch.setenv("COMPUTER_TAKEOVER_URL", "http://bridge/computer-takeover")
+        monkeypatch.setenv("COMPUTER_FOREGROUND_URL", "http://bridge/computer-foreground")
         monkeypatch.setattr(ccw, "_post_bridge", lambda *a, **kw: {"ok": True, "active": True})
         assert ccw.computer_foreground_allowed() is True
         monkeypatch.setattr(ccw, "_post_bridge", lambda *a, **kw: {"ok": True, "active": False})
