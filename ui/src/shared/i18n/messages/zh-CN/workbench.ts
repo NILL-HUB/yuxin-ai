@@ -270,5 +270,9 @@ export default {
     collapse: '退出全屏',
     actionFailed: '浏览器操作失败',
     lastUpdated: '更新于 {time}',
+    clickHint: '点击画面可直接操作（验证码 / 登录页）',
+    typePlaceholder: '输入文字后回车发送到页面',
+    send: '输入',
+    pressKey: '按键 {key}',
   },
 }

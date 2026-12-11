@@ -274,5 +274,9 @@ export default {
     collapse: 'Exit fullscreen',
     actionFailed: 'Browser action failed',
     lastUpdated: 'Updated at {time}',
+    clickHint: 'Click the page to interact (captcha / sign-in)',
+    typePlaceholder: 'Type text and press Enter to send it to the page',
+    send: 'Type',
+    pressKey: 'Press {key}',
   },
 }

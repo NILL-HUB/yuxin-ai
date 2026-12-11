@@ -94,4 +94,41 @@ describe('BrowserSessionPanel', () => {
     expect(wrapper.text()).toContain('浏览器会话已结束')
     wrapper.unmount()
   })
+
+  it('maps a screenshot click back to viewport coordinates', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const image = wrapper.get('.wb-browser__image').element as HTMLImageElement
+    // 截图被缩到 640x400 显示；默认 viewport 1280x800，点击 (320,200) 应换算成 (640,400)
+    Object.defineProperty(image, 'clientWidth', { configurable: true, value: 640 })
+    Object.defineProperty(image, 'clientHeight', { configurable: true, value: 400 })
+    const click = new MouseEvent('click', { bubbles: true })
+    Object.defineProperty(click, 'offsetX', { configurable: true, value: 320 })
+    Object.defineProperty(click, 'offsetY', { configurable: true, value: 200 })
+    image.dispatchEvent(click)
+    await flushPromises()
+
+    expect(mocks.executeBrowserSessionAction).toHaveBeenCalledWith(
+      'conv-1',
+      { action: 'click_xy', x: 640, y: 400 },
+      'device-1',
+    )
+    wrapper.unmount()
+  })
+
+  it('sends key presses through the same session action api', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    await wrapper.get('a-button[title="按键 Enter"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.executeBrowserSessionAction).toHaveBeenCalledWith(
+      'conv-1',
+      { action: 'press_key', key: 'Enter' },
+      'device-1',
+    )
+    wrapper.unmount()
+  })
 })

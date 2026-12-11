@@ -37,16 +37,32 @@ export const getBrowserSessionSnapshot = async (
 export const executeBrowserSessionAction = async (
   sessionId: string,
   payload: {
-    action: 'navigate' | 'back' | 'reload' | 'click' | 'type' | 'press' | 'scroll' | 'wait'
+    action:
+      | 'navigate'
+      | 'back'
+      | 'reload'
+      | 'click'
+      | 'type'
+      | 'press'
+      | 'scroll'
+      | 'wait'
+      | 'click_xy'
+      | 'type_text'
+      | 'press_key'
     url?: string
     selector?: string
     text?: string
     wait_ms?: number
+    /** click_xy：viewport 像素坐标（由截图显示尺寸换算） */
+    x?: number
+    y?: number
+    /** press_key：按键名 */
+    key?: string
   },
   deviceId = '',
-): Promise<{ ok: boolean; session_id: string; error?: string; url?: string; title?: string }> => {
+): Promise<{ ok: boolean; session_id: string; error?: string; url?: string; title?: string; channel?: string }> => {
   const resp = await post<
-    BaseResponse<{ ok: boolean; session_id: string; error?: string; url?: string; title?: string }>
+    BaseResponse<{ ok: boolean; session_id: string; error?: string; url?: string; title?: string; channel?: string }>
   >(`${sessionPath(sessionId)}/action`, {
     body: {
       ...payload,

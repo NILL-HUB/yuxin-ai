@@ -37,6 +37,7 @@ const closing = ref(false)
 const errorText = ref('')
 const urlDraft = ref('')
 const urlFocused = ref(false)
+const keyboardDraft = ref('')
 const fitMode = ref<'fit' | 'actual'>('fit')
 const expanded = ref(false)
 const lastUpdated = ref(0)
@@ -140,6 +141,60 @@ const runAction = async (
   } finally {
     actionBusy.value = false
   }
+}
+
+const runManualAction = async (payload: {
+  action: 'click_xy' | 'type_text' | 'press_key'
+  x?: number
+  y?: number
+  text?: string
+  key?: string
+}) => {
+  if (!sessionId.value || actionBusy.value || sessionGone.value) return
+  actionBusy.value = true
+  try {
+    const result = await executeBrowserSessionAction(
+      sessionId.value,
+      payload,
+      deviceId.value,
+    )
+    if (!result.ok) {
+      Message.warning(result.error || t('workbench.browserSession.actionFailed'))
+    }
+    await refresh()
+  } catch {
+    Message.warning(t('workbench.browserSession.actionFailed'))
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+const handleStageClick = (event: MouseEvent) => {
+  const image = event.currentTarget as HTMLImageElement | null
+  if (!image || !imageUrl.value) return
+  const viewportWidth = snapshot.value?.width || 1280
+  const viewportHeight = snapshot.value?.height || 800
+  const displayedWidth = image.clientWidth || viewportWidth
+  const displayedHeight = image.clientHeight || viewportHeight
+  // 截图按比例缩放显示：把点击位置换回 viewport 像素，worker 才能点中。
+  const x = Math.round((event.offsetX / displayedWidth) * viewportWidth)
+  const y = Math.round((event.offsetY / displayedHeight) * viewportHeight)
+  void runManualAction({
+    action: 'click_xy',
+    x: Math.max(0, Math.min(viewportWidth - 1, x)),
+    y: Math.max(0, Math.min(viewportHeight - 1, y)),
+  })
+}
+
+const handleTypeText = () => {
+  const text = keyboardDraft.value
+  if (!text) return
+  void runManualAction({ action: 'type_text', text })
+  keyboardDraft.value = ''
+}
+
+const handlePressKey = (keyName: string) => {
+  void runManualAction({ action: 'press_key', key: keyName })
 }
 
 const handleBack = () => void runAction('back')
@@ -298,6 +353,37 @@ onBeforeUnmount(() => {
       </AppButton>
     </div>
 
+    <div v-if="imageUrl && !ended" class="wb-browser__interact">
+      <a-input
+        v-model="keyboardDraft"
+        size="small"
+        allow-clear
+        :placeholder="t('workbench.browserSession.typePlaceholder')"
+        class="wb-browser__interact-input"
+        @press-enter="handleTypeText"
+      />
+      <AppButton
+        variant="outline"
+        size="small"
+        :loading="actionBusy"
+        :disabled="!keyboardDraft.trim()"
+        @click="handleTypeText"
+      >
+        {{ t('workbench.browserSession.send') }}
+      </AppButton>
+      <AppButton
+        v-for="keyName in ['Enter', 'Escape', 'Tab']"
+        :key="keyName"
+        variant="ghost"
+        size="small"
+        :title="t('workbench.browserSession.pressKey', { key: keyName })"
+        :disabled="actionBusy"
+        @click="handlePressKey(keyName)"
+      >
+        {{ keyName }}
+      </AppButton>
+    </div>
+
     <div class="wb-browser__stage">
       <img
         v-if="imageUrl"
@@ -305,6 +391,8 @@ onBeforeUnmount(() => {
         class="wb-browser__image"
         :class="{ 'wb-browser__image--actual': fitMode === 'actual' }"
         :alt="t('workbench.browserSession.screenshotAlt')"
+        :title="t('workbench.browserSession.clickHint')"
+        @click="handleStageClick"
       />
       <div v-else class="wb-browser__empty">
         <p class="wb-browser__empty-title">
@@ -388,6 +476,24 @@ onBeforeUnmount(() => {
 .wb-browser__url-input {
   flex: 1;
   min-width: 0;
+}
+
+.wb-browser__interact {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--aicss-border);
+  flex: none;
+}
+
+.wb-browser__interact-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-browser__image {
+  cursor: crosshair;
 }
 
 .wb-browser__stage {
