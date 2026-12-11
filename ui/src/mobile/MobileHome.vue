@@ -127,12 +127,16 @@
         class="mh__composer"
         @submit.prevent="submitText"
       >
-        <input
+        <textarea
+          ref="composerEl"
           v-model="draft"
+          rows="1"
           :placeholder="t('mobile.home.placeholder')"
           :disabled="routing"
           enterkeyhint="send"
-        />
+          @input="autoResizeComposer"
+          @keydown.enter.exact.prevent="submitText"
+        ></textarea>
         <button
           type="submit"
           class="mh__send"
@@ -276,6 +280,9 @@ type VoiceMode = 'idle' | 'recording' | 'locked' | 'live'
 
 const draft = ref('')
 const typing = ref(false)
+const composerEl = ref<HTMLTextAreaElement | null>(null)
+/** 输入框最大高度（px）：约 5~6 行，超出内部滚动（不撑破首屏布局） */
+const COMPOSER_MAX_HEIGHT = 120
 const routing = ref(false)
 const voiceMode = ref<VoiceMode>('idle')
 const gesture = ref<'none' | 'lock' | 'live' | 'cancel'>('none')
@@ -302,11 +309,26 @@ const go = (path: string) => {
   void router.push(path)
 }
 
+/**
+ * 输入框自适应高度：随内容增长，封顶 COMPOSER_MAX_HEIGHT 后内部滚动。
+ *
+ * 此前是单行 `<input>` + 胶囊固定高度：文字一多只能横向滚/看不见前文、删字只能
+ * 慢慢退格（2026-12-11 用户实测）。textarea + 动态高度把「写长句」变成可读的
+ * 多行编辑，同时保持首屏布局不被撑破。
+ */
+const autoResizeComposer = () => {
+  const el = composerEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, COMPOSER_MAX_HEIGHT)}px`
+  el.style.overflowY = el.scrollHeight > COMPOSER_MAX_HEIGHT ? 'auto' : 'hidden'
+}
+
 const focusTyping = async () => {
   typing.value = true
   await nextTick()
-  const input = document.querySelector<HTMLInputElement>('.mh__composer input')
-  input?.focus()
+  autoResizeComposer()
+  composerEl.value?.focus()
 }
 
 const submitText = () => {
@@ -314,6 +336,7 @@ const submitText = () => {
   if (!text || routing.value) return
   draft.value = ''
   typing.value = false
+  void nextTick(autoResizeComposer)
   void routeAndSend(text)
 }
 
@@ -1021,22 +1044,35 @@ onUnmounted(() => {
   width: 100%;
   max-width: 320px;
   display: flex;
-  align-items: center;
+  /* 多行时发送按钮贴底（单行时与文字基线视觉一致） */
+  align-items: flex-end;
   gap: 8px;
-  padding: 6px 6px 6px 14px;
+  padding: 8px 8px 8px 14px;
   background: var(--aicss-surface);
   border: 1px solid var(--aicss-border);
-  border-radius: 999px;
+  /* 单行呈胶囊；多行随高度收成圆角矩形（999px 在高度 120 时会变成怪形） */
+  border-radius: 22px;
   box-shadow: var(--aicss-shadow-card);
 }
-.mh__composer input {
+.mh__composer textarea {
   flex: 1;
   min-width: 0;
+  min-height: 20px;
+  /* 上限由 autoResizeComposer 控制（120px 后内部滚动） */
+  max-height: 120px;
   border: 0;
   outline: none;
   background: transparent;
   font-size: 13px;
+  line-height: 1.6;
   color: var(--aicss-text);
+  font-family: inherit;
+  /* 禁用手动拖拽；高度由内容驱动 */
+  resize: none;
+  overflow-y: hidden;
+  padding: 4px 0;
+  /* Chromium 123+ 原生自适应；JS（autoResizeComposer）为旧 WebView 兜底 */
+  field-sizing: content;
 }
 .mh__send {
   appearance: none;

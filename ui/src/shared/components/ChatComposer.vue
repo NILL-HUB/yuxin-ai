@@ -6,7 +6,7 @@
  * （左：上传 / 语音 / 清空；右：发送，流式中变停止）。
  * 视觉一律走主题 token（--aicss-*），无玻璃/渐变/硬编码色值。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch, type PropType } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   clearDraft,
@@ -177,6 +177,35 @@ const assignTextareaRef = (element: unknown) => {
   props.textareaRefSetter?.(localTextareaRef.value)
 }
 
+/**
+ * 文本域高度随内容自适应（CSS `field-sizing: content` 的 JS 兜底）。
+ *
+ * 为什么要兜底：`field-sizing` 需要 Chromium 123+；旧 Android WebView / 旧
+ * Electron 上不生效，输入框会停在 1 行——长文本只能横向滚、看不见前文、删字也要
+ * 慢慢退格（2026-12-11 移动端实测）。这里在每次输入与内容回填时按 scrollHeight
+ * 设高，封顶与 CSS `max-height` 一致（compact 120px / 常规 180px），超出后内部滚动。
+ */
+const resizeTextarea = () => {
+  const el = localTextareaRef.value
+  if (!el) return
+  const maxHeight = isCompact.value ? 120 : 180
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`
+  el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden'
+}
+
+watch(localTextareaRef, () => {
+  void nextTick(resizeTextarea)
+})
+
+// 外部改值（发送后清空、草稿恢复、语音回填）后重算高度
+watch(
+  () => props.modelValue,
+  () => {
+    void nextTick(resizeTextarea)
+  },
+)
+
 const focusTextarea = () => {
   localTextareaRef.value?.focus()
 }
@@ -266,6 +295,7 @@ const handleInput = (event: Event) => {
   emit('update:modelValue', value)
   emit('input', event)
   activeWriter?.schedule(value)
+  resizeTextarea()
 }
 
 /**
