@@ -162,7 +162,6 @@ import {
   getScheduleGroups,
 } from '@/shared/services/conversation'
 import type { ConversationPlacement } from '@/shared/services/conversation'
-import { listDesktopDevices } from '@/shared/services/desktop-device'
 import type { RecentConversation, ScheduleGroup } from '@/shared/models/conversation'
 import MobileTopBar from './components/MobileTopBar.vue'
 import MobilePlacePicker from './MobilePlacePicker.vue'
@@ -182,12 +181,15 @@ const scheduleSheetVisible = ref(false)
 const activeScheduleGroup = ref<ScheduleGroup | null>(null)
 const loading = ref(false)
 const deviceNames = ref<Record<string, string>>({})
+/** device_id -> 该位置当前是否可执行（服务端按机器身份归并后的唯一权威） */
+const deviceOnline = ref<Record<string, boolean>>({})
 /**
  * 设备位置提示：offline=设备离线（历史会话仍可看，但不能在它上面继续干活）；
  * removed=设备已解绑（历史会话仍在）。空串=无提示。
  *
- * 在线态由后端 `/desktop/devices` 读时计算（`DEVICE_ONLINE_TTL_SECONDS`），前端只消费，
- * 不按 status/时间自行二次判定。
+ * 在线态只读 `/conversations/placements` 的 `online`（后端按物理机器身份归并，
+ * 换安装形态/重装后旧 device_id 仍能正确判在线）；前端不再拿设备列表按
+ * device_id 自行比对——那会把「机器以新身份在线、会话绑旧 id」误判成离线。
  */
 const scopedDeviceNotice = ref<'' | 'offline' | 'removed'>('')
 /** 排序字段：默认按更新时间（与 ZCode 手机端默认一致） */
@@ -271,6 +273,11 @@ const load = async () => {
           .filter((p) => p.type === 'device' && p.device_id)
           .map((p) => [String(p.device_id), p.name || '']),
       )
+      deviceOnline.value = Object.fromEntries(
+        placements.value
+          .filter((p) => p.type === 'device' && p.device_id)
+          .map((p) => [String(p.device_id), Boolean(p.online)]),
+      )
     } catch {
       placements.value = []
       deviceNames.value = {}
@@ -297,21 +304,18 @@ const load = async () => {
   }
 }
 
-/** 探测当前设备位置的在线/解绑状态（失败静默，不误报）。 */
+/** 探测当前设备位置的可执行状态（只读位置聚合的 online，不再拉设备列表自行比对）。 */
 const loadScopedDeviceNotice = async () => {
   scopedDeviceNotice.value = ''
   if (!scopedDeviceId.value) return
-  try {
-    const resp = await listDesktopDevices()
-    const device = (resp.data || []).find((item) => item.device_id === scopedDeviceId.value)
-    if (!device) {
-      scopedDeviceNotice.value = 'removed'
-      return
-    }
-    scopedDeviceNotice.value = device.status === 'online' ? '' : 'offline'
-  } catch {
-    scopedDeviceNotice.value = ''
+  const placement = placements.value.find(
+    (p) => p.type === 'device' && p.device_id === scopedDeviceId.value,
+  )
+  if (!placement) {
+    scopedDeviceNotice.value = 'removed'
+    return
   }
+  scopedDeviceNotice.value = placement.online ? '' : 'offline'
 }
 
 const openConversation = (item: SessionItem) => {

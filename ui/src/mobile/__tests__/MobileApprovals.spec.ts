@@ -21,6 +21,11 @@ vi.mock('@/shared/services/tool-confirmation', () => ({
   getToolConfirmations: mocks.getToolConfirmations,
   postToolConfirmationConfirm: mocks.postToolConfirmationConfirm,
   postToolConfirmationCancel: mocks.postToolConfirmationCancel,
+  // 组件走统一入口 `confirmToolConfirmation`（内含成功提示），断言仍落在底层 POST 上
+  confirmToolConfirmation: async (id: string, remember = false) => {
+    await mocks.postToolConfirmationConfirm(id, remember)
+    return {}
+  },
 }))
 
 vi.mock('@/shared/services/proactive-feed', () => ({
@@ -35,13 +40,14 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: mocks.push }),
 }))
 
-vi.mock('../use-mobile-approvals-live', async () => {
+vi.mock('@/shared/hooks/use-approvals-live', async () => {
   const { ref } = await import('vue')
   return {
-    MOBILE_APPROVALS_REFRESH_EVENT: 'mobile-approvals:refresh',
-    useMobileApprovalsLive: () => ({
+    APPROVALS_REFRESH_EVENT: 'approvals:refresh',
+    useApprovalsLive: () => ({
       pendingTotal: ref(1),
       proactiveUnread: ref(1),
+      attentionTotal: ref(2),
       start: vi.fn(),
       refreshAll: vi.fn().mockResolvedValue(undefined),
       refreshProactiveUnread: vi.fn().mockResolvedValue(undefined),

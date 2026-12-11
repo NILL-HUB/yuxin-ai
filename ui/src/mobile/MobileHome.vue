@@ -242,7 +242,7 @@ import { useAudioToText } from '@/shared/hooks/use-audio'
 
 import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
 import { resolveVoiceGesture } from './voice-gesture'
-import { useMobileApprovalsLive } from './use-mobile-approvals-live'
+import { useApprovalsLive } from '@/shared/hooks/use-approvals-live'
 import MobilePlacePicker from './MobilePlacePicker.vue'
 
 type RecorderLike = {
@@ -261,8 +261,11 @@ const router = useRouter()
 const { t } = useI18n()
 const accountStore = useAccountStore()
 const { text: audioText, handleAudioToText } = useAudioToText()
-const { badgeCount, start: startApprovalsLive, stop: stopApprovalsLive } =
-  useMobileApprovalsLive()
+const {
+  attentionTotal: badgeCount,
+  start: startApprovalsLive,
+  stop: stopApprovalsLive,
+} = useApprovalsLive()
 
 type VoiceMode = 'idle' | 'recording' | 'locked' | 'live'
 

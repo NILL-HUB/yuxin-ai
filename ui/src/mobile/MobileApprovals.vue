@@ -329,7 +329,7 @@ import {
 import type { ToolConfirmation } from '@/shared/models/tool-confirmation'
 import type { ProactiveFeedItem } from '@/shared/services/proactive-feed'
 import { proactiveKindI18nKey } from '@/shared/views/proactive-feed-display'
-import { MOBILE_APPROVALS_REFRESH_EVENT, useMobileApprovalsLive } from './use-mobile-approvals-live'
+import { APPROVALS_REFRESH_EVENT, useApprovalsLive } from '@/shared/hooks/use-approvals-live'
 
 type ApprovalsTab = 'pending' | 'feed'
 
@@ -342,7 +342,7 @@ const {
   refreshAll,
   refreshProactiveUnread,
   decrementProactiveUnread,
-} = useMobileApprovalsLive()
+} = useApprovalsLive()
 
 const activeTab = ref<ApprovalsTab>('pending')
 const tabTouched = ref(false)
@@ -607,12 +607,12 @@ const formatTime = (raw?: string | null) => (raw ? formatNaiveUtcIso(raw) || '-'
 
 onMounted(() => {
   start()
-  window.addEventListener(MOBILE_APPROVALS_REFRESH_EVENT, onRefreshEvent)
+  window.addEventListener(APPROVALS_REFRESH_EVENT, onRefreshEvent)
   void load()
 })
 
 onUnmounted(() => {
-  window.removeEventListener(MOBILE_APPROVALS_REFRESH_EVENT, onRefreshEvent)
+  window.removeEventListener(APPROVALS_REFRESH_EVENT, onRefreshEvent)
 })
 </script>
 
