@@ -1,6 +1,6 @@
 {
   "name": "yujianwo-desktop",
-  "version": "0.1.54",
+  "version": "0.1.55",
   "private": true,
   "description": "钰见我 Windows 桌面端：Web UI + 本地 Worker（OS/回收站/浏览器/计算机/唤醒词）",
   "author": "钰见我",
