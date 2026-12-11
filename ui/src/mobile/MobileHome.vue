@@ -377,6 +377,22 @@ const detachPressListeners = () => {
   window.removeEventListener('pointercancel', onPressCancel)
 }
 
+/**
+ * 录音失败是否因「麦克风权限被拒」。
+ *
+ * js-audio-recorder 最终走 getUserMedia：权限被系统拒绝时抛 NotAllowedError /
+ * PermissionDeniedError（部分厂商 WebView 抛 SecurityError）。这类失败**不会**
+ * 再次弹系统授权框，必须引导用户去设置里手动开启。
+ */
+const isMicPermissionDenied = (err: unknown): boolean => {
+  const name = String((err as { name?: string } | null)?.name || '')
+  return (
+    name === 'NotAllowedError' ||
+    name === 'PermissionDeniedError' ||
+    name === 'SecurityError'
+  )
+}
+
 const onPressStart = async (event: PointerEvent) => {
   if (routing.value || voiceMode.value !== 'idle') return
   pressStartX = event.clientX
@@ -387,11 +403,16 @@ const onPressStart = async (event: PointerEvent) => {
     voiceMode.value = 'recording'
     attachPressListeners()
     await recorder.start()
-  } catch {
+  } catch (err) {
     detachPressListeners()
     voiceMode.value = 'idle'
     recorder = null
-    Message.error(t('mobile.home.recordFailed'))
+    // 权限被拒（App 里 = 系统麦克风权限未开）要给可操作指引：Android 拒绝后
+    // getUserMedia 会一直失败且不再弹窗，只提示「检查权限」用户无从下手。
+    const denied = isMicPermissionDenied(err)
+    Message.error(
+      t(denied ? 'mobile.home.recordPermissionDenied' : 'mobile.home.recordFailed'),
+    )
   }
 }
 

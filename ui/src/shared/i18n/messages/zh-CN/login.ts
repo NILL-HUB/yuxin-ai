@@ -75,6 +75,7 @@ export default  {
     resetPasswordFailed: '密码重置失败，请稍后重试',
     newLoginEnvironmentWarning: '检测到新的登录环境，请完成登录验证',
     genericLoginError: '账号不存在或者密码错误',
+    connectionTarget: '当前连接：{target}（云端与本地账号不互通）',
     accountExists: '账号已存在，请直接登录',
     networkError: '网络连接异常，请稍后重试',
     completeEmailToRegister: '请补充邮箱地址后完成注册',

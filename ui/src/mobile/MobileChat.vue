@@ -1016,15 +1016,28 @@ const startRecord = async () => {
     await stop()
     await waitForRef(busy)
   }
+/** 录音失败是否因「麦克风权限被拒」（与 MobileHome 同一判据：不再弹窗，需去设置开）。 */
+const isMicPermissionDenied = (err: unknown): boolean => {
+  const name = String((err as { name?: string } | null)?.name || '')
+  return (
+    name === 'NotAllowedError' ||
+    name === 'PermissionDeniedError' ||
+    name === 'SecurityError'
+  )
+}
+
   recorder = new AudioRecorder() as unknown as RecorderLike
   try {
     isRecording.value = true
     await recorder.start()
     Message.success(t('mobile.chat.recordingStarted'))
-  } catch {
+  } catch (err) {
     isRecording.value = false
     recorder = null
-    Message.error(t('mobile.chat.recordingFailed'))
+    const denied = isMicPermissionDenied(err)
+    Message.error(
+      t(denied ? 'mobile.chat.recordingPermissionDenied' : 'mobile.chat.recordingFailed'),
+    )
   }
 }
 

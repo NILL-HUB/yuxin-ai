@@ -79,6 +79,7 @@ export default  {
     newLoginEnvironmentWarning:
       'New login environment detected. Please complete sign-in verification.',
     genericLoginError: 'Account not found or incorrect password',
+    connectionTarget: 'Connected to: {target} (cloud and local accounts are separate)',
     accountExists: 'Account already exists. Please sign in directly.',
     networkError: 'Network connection error. Please try again later.',
     completeEmailToRegister: 'Please provide an email address to complete registration.',

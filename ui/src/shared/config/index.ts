@@ -98,6 +98,19 @@ export const isDesktopClient = (): boolean => {
   )
 }
 
+/** 桌面端当前连接的 API 源（如 `https://yjwai.cn` / `http://127.0.0.1`）。
+ *
+ * 登录页与设置页据此明确展示「连的是云端还是本机」——同机装生产版与 Dev 版时，
+ * 用户看到的账号「不存在」往往是登错了客户端（生产版连云端，账号却注册在本机）。
+ * 非桌面端返回空串。
+ */
+export const getDesktopApiOrigin = (): string => {
+  if (typeof window === 'undefined') return ''
+  const cfg = (window as unknown as { __DESKTOP_CONFIG__?: DesktopRuntimeConfig })
+    .__DESKTOP_CONFIG__
+  return String(cfg?.apiOrigin || '').trim()
+}
+
 export const getDesktopDeviceId = (): string => {
   if (typeof window === 'undefined') return ''
   const cfg = (window as unknown as { __DESKTOP_CONFIG__?: DesktopRuntimeConfig })

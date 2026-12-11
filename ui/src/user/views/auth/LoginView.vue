@@ -1,8 +1,16 @@
 <script setup lang="ts">
+import { useI18n } from 'vue-i18n'
+
 import LoginBanner from './components/LoginBanner.vue'
 import LoginForm from './components/LoginForm.vue'
 import ClientDownloadButton from '@/shared/components/ClientDownloadButton.vue'
 import SiteFilingFooter from '@/shared/components/SiteFilingFooter.vue'
+import { getDesktopApiOrigin } from '@/shared/config'
+
+const { t } = useI18n()
+
+/** 桌面端当前连接的 API 源；Web/移动端为空（不渲染该行） */
+const desktopApiOrigin = getDesktopApiOrigin()
 </script>
 
 <template>
@@ -20,6 +28,11 @@ import SiteFilingFooter from '@/shared/components/SiteFilingFooter.vue'
     </div>
     <!-- 底部区（下载入口 + 备案）：移动端跟随文档流，桌面端绝对定位到右下/底部 -->
     <footer class="login-foot">
+      <!-- 桌面端：明确显示连的是云端还是本机（同机双客户端时，登错版本会表现为
+           「账号不存在」——账号在另一套后端注册） -->
+      <div v-if="desktopApiOrigin" class="login-connection">
+        {{ t('login.connectionTarget', { target: desktopApiOrigin }) }}
+      </div>
       <!-- 客户端下载入口（后台未配置安装包时组件自身不渲染） -->
       <div class="login-download">
         <client-download-button variant="block" />
@@ -70,6 +83,14 @@ import SiteFilingFooter from '@/shared/components/SiteFilingFooter.vue'
 }
 
 /* 底部区：桌面端固定在右侧底部；移动端作为文档流最后一段 */
+.login-connection {
+  margin-bottom: 8px;
+  font-size: 11px;
+  text-align: center;
+  color: var(--aicss-muted);
+  word-break: break-all;
+}
+
 .login-foot {
   position: absolute;
   right: 0;

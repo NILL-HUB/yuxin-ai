@@ -41,6 +41,11 @@
     <!-- 扫码（App 内「扫一扫」面对面注册）：MLKit 需要相机 -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- 语音输入（按住说话）与声纹录入：WebView 的 getUserMedia 由 Capacitor 的
+         BridgeWebChromeClient 转成 RECORD_AUDIO 运行时请求；**Manifest 未声明时
+         系统直接拒绝且不弹窗**（2026-12-11 实测：点语音按钮提示无权限、无弹窗） -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- 推送：Android 13+ 需要运行时通知权限；FCM 需要唤醒锁 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
