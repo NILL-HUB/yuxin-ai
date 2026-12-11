@@ -46,6 +46,17 @@ export const getRegisterInviteInfo = (code: string) => {
 
 // 退出登录请求（后端按 Bearer token 的 jti 吊销当前会话）
 export const logout = () => {
+  // 先断开手机设备网关：否则退出后手机仍以旧凭证挂在 /device 通道上，
+  // 服务端仍会向它下发「读本机文件」请求（换账号时尤其危险）。
+  // 放在请求之前、且不 await：登出请求失败也不该留下活跃连接。
+  void (async () => {
+    try {
+      const { stopDeviceGateway } = await import('@/shared/services/mobile-device-gateway')
+      stopDeviceGateway()
+    } catch {
+      /* 非 App 环境无此模块行为，忽略 */
+    }
+  })()
   return post<BaseResponse<Record<string, unknown>>>(`/auth/logout`)
 }
 
