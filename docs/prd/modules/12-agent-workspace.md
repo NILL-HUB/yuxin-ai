@@ -120,13 +120,19 @@ iptables -I FORWARD -i agent-ws -d <主项目内网网段> -j DROP
 
 ## 5. P2 文件互通
 
-`browser_action` 检测到账号有 `running`/`stopped` 工作区且 `browser_in_workspace` 开启时，经 daemon 的 `exec` 通道调容器内桥（`curl http://127.0.0.1:9222/act`，不新开端口映射）：
+`browser_action` 与工作台（`BrowserSessionService`）检测到账号有 `running`/`stopped` 工作区且 `browser_in_workspace` 开启时，经 daemon 的 `exec` 通道调容器内桥（`curl http://127.0.0.1:9222/act`，不新开端口映射）：
 
+- **通道单一入口**：`internal/service/workspace_browser_client.py` 负责会员/开关/冷却判定、exec 调用与取消；工具与工作台共用，禁止复制第二份命令。
+- **按会话分页**：桥共享一个 persistent context，每个 `session_id` 一个 page（最多 4 页）；两个会话各自导航互不影响。此前所有会话共用同一页面（2026-12-11 修复）。
 - `upload_file`：把 `/work` 下的文件设置到页面文件框（返回 `input.files` 作为证据；headless 不派发 change 事件，页面预览文案不可靠）
 - `download_file`：点击下载并保存到 `/work`，随后可被 shell 处理或上传别处
 - profile 在 `/work/.browser-profile`（持久卷），容器 stop/start 后登录态仍在
 - 桥不可用（旧镜像/内存不足）→ **静默降级** P0 云端浏览器，并冷却 5 分钟
-- 验证码护栏在工作区模式同样生效（不因换环境绕过）
+- 验证码护栏在工作区模式同样生效（不因换环境绕过）；用户在**工作台**上可直接点击画面、
+  输入文字、按 Enter/Escape/Tab（`click_xy` / `type_text` / `press_key`），不再只能换桌面端
+- **工作区结果走统一后处理**：workbench 声明、`screenshot_b64` 剥离、取消看门狗、
+  错误分类与预算提醒与 P0 共用；工作台截图轮询不刷新空闲计时，浏览器仍会按真实动作
+  空闲回收（2026-12-11 修复）
 
 **线程模型**：Playwright sync API 绑定线程，桥必须单线程（`HTTPServer`，非 `ThreadingHTTPServer`）；同一会员的浏览器操作天然串行。启动前清理 `SingletonLock/Cookie/Socket`（docker stop 是 SIGKILL）。
 

@@ -65,7 +65,12 @@ worker 必须持有持久页面：
   动作传给 worker；worker 按会话持有 Playwright `context/page`，空闲 10 分钟或
   `close`/`cancel` 时销毁。历史实现每次请求 `launch → new_page → close`，`navigate`
   返回时页面已销毁，后续 `type` 在空白页等 30s 超时——这就是 `Page.fill: Timeout
-  30000ms exceeded` 的根因。
+  30000ms exceeded` 的根因。工作区模式（P2）同样按 `session_id` 分 page：
+  `agent_workspace_browser.py` 共享一个 persistent context、每个会话一个 page
+  （最多 4 页），登录态共享但页面状态互不影响。
+- **空闲回收只看真实动作**：`last_view`（工作台截图轮询）与 `last_action`（导航/点击/
+  输入等）分开，reaper 与 `MAX_SESSIONS` 淘汰只用 `last_action`。否则工作台每 2s
+  截图会让 Chromium 永不回收（2026-12-11 修复）。
 - **页面事实优先**：`navigate`/`snapshot` 返回 `text` 与 `elements`（可见输入框/按钮/
   链接的 tag/type/name/placeholder/aria/text + 建议 selector）。模型应按 snapshot
   事实选择 selector，失败时 worker 回传新的 `elements`，不重复同一选择器。支持
@@ -74,21 +79,35 @@ worker 必须持有持久页面：
 - **取消链路**：用户点停止 → 前端中止 SSE → 后端生成器 `finally` 取消本轮 CancelToken
   → `function_call_agent` 在工具执行前后检查令牌，并为未执行工具补 ToolMessage 闭合；
   `browser_action` 的看门狗线程检测到令牌后向 worker 发 `cancel`（关闭页面），正在
-  await 的 Playwright 动作立即以 `Target closed` 结束。审批等待中也检查令牌，避免
-  用户停止后仍留下 600s pending 确认。
+  await 的 Playwright 动作立即以 `Target closed` 结束。工作区模式下看门狗经
+  `workspace_browser_client.cancel()` 发独立 exec 请求调容器内桥的 `cancel`，不受
+  正在阻塞的动作请求影响。审批等待中也检查令牌，避免用户停止后仍留下 600s pending 确认。
 - **风险分档**：`browser_action` 不再整条登记为 high；navigate/snapshot/scroll/back/
   get_images/console/screenshot/wait 只读免确认；click/type/press 归入 **medium + 本机写入
   后果**，用户默认已授权本机写入时由 ActionReviewService 直接放行，**不再每次弹卡**。
   用户关闭「本机写入」自动授权、或管理员在工具治理中设 `require_confirmation=true` 时，
   才按 medium/high 确认；真实的发布/支付/删除仍走各自工具的红线。
+- **通道解析单一入口**：`browser_action` 与工作台都经
+  `internal/service/workspace_browser_client.py` 判定「工作区可用 → 容器内桥，否则
+  P0/桌面 bridge」；工作区不可用冷却 5 分钟后静默回退 P0。工作台结果带
+  `channel: "workspace" | "host"`，前端据此提示执行面。
 - **右侧工作台**：工具结果携带 `workbench={"type":"browser_session","id":<conversation_id>,
-  "device_id":...}`，前端打开 `BrowserSessionPanel`，经 `GET /space/browser-sessions/
-  <conversation_id>` 轮询 worker 截图；没有会话时返回 `no_session`，不会因轮询而新建 Chromium。
-  面板支持**手动后退 / 刷新 / 输入网址打开 / 适应宽度 / 全屏**，经
-  `POST /space/browser-sessions/<conversation_id>/action` 复用同一个 worker 会话
-  （`navigate` / `back` / `click` / `type` / `press` / `scroll` / `wait`；`reload` 由快照 URL
-  转 `navigate`），按会话归属校验，不新建第二套执行链，也不经过 Agent 审批（用户本人操作
-  自己的浏览器）。工作台宽度可拖拽（默认按视口 40% 取 480–760px，1920 宽屏为 760px；上限 1200px 且不超过 70vw 与中间列最小宽度）。
+  "device_id":...,"channel":"workspace"|"host"}`，前端打开 `BrowserSessionPanel`，经
+  `GET /space/browser-sessions/<conversation_id>` 轮询截图（工作区桥的 `screenshot_b64`
+  统一转成 `image_data_url`）；没有会话时返回 `no_session`，不会因轮询而新建 Chromium。
+  面板支持**手动后退 / 刷新 / 输入网址打开 / 截图点击 / 键盘输入 / 常用按键（Enter/Escape/Tab）
+  / 适应宽度 / 全屏**，经 `POST /space/browser-sessions/<conversation_id>/action` 复用同一个
+  worker 会话（`navigate` / `back` / `click` / `type` / `press` / `scroll` / `wait` /
+  `click_xy` / `type_text` / `press_key`；`reload` 由快照 URL 转 `navigate`）。坐标动作只
+  在工作台手动路径开放，不进 `browser_action` 的模型 schema——避免 Agent 按坐标误点。
+  按会话归属校验，不新建第二套执行链，也不经过 Agent 审批（用户本人操作自己的浏览器）。
+  工作台宽度可拖拽（默认按视口 40% 取 480–760px，1920 宽屏为 760px；上限 1200px 且不超过 70vw 与中间列最小宽度）。
+- **工作区结果统一后处理**：工作区分支与 P0 共用 `_finalize_result`（workbench 声明、
+  `screenshot_b64` 剥离、取消/错误分类、预算提醒）。此前工作区分支直接 `return`，
+  导致「工作区模式下面板不打开、截图进模型上下文、停止无效」（2026-12-11 修复）。
+- **文件互传仅工作区**：`upload_file` / `download_file` 只有工作区桥实现（`/work` 共享）；
+  P0/桌面 worker 对该动作返回 `error_code=unsupported_in_channel` 与可操作提示，
+  不再让模型猜。云端上传/下载完整实现（临时文件区）尚未做。
 
 **解析路径只有一条（工具与平台回收站同源）**：Agent 工具（`os_file_task` /
 `os_recycle_bin` / `os_snapshot` / `os_terminal` / `computer_action`）与平台回收站的

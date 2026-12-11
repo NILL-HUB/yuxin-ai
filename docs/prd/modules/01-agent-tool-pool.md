@@ -1772,6 +1772,17 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
 - **已知限制**：`stealthy_fetch` / `bulk_stealthy_fetch` 依赖 Camoufox，当前镜像**未安装**，调用会明确报错；如需启用须在 `api/Dockerfile` 追加 Camoufox 安装。
 - **配置提示**：该条目 `timeout_seconds` 为 120（浏览器抓取较慢）；Chromium 位于镜像内 `/opt/ms-playwright`（由镜像级 `PLAYWRIGHT_BROWSERS_PATH` 指定，与 `/root/.cache` 解耦）；tiktoken 编码缓存位于 `/opt/tiktoken`（由 `TIKTOKEN_CACHE_DIR` 指定）。
 
+### 10.9 浏览器类 MCP 目录项的定位（2026-12-11 核实）
+
+工具市场里的浏览器类 MCP 条目**默认都不绑定**（`api/.env` 的 `ASSISTANT_MCP_BINDINGS` 只有 `windows-mcp`）。一旦管理员把它们绑定进应用/助手，`McpToolFactory` 会把远端工具展开成独立工具（如 `browser_navigate`），它们与内置 `browser_action` **不共享**会话页、登录态、`storage_state`、验证码护栏、审批链路和工作台通道。据此分两类：
+
+| 条目 | 定位 | 结论 |
+|---|---|---|
+| `playwright-mcp`（`providers.yaml`，官方 Playwright MCP） | 能力与 `browser_action` 高度重叠（真实浏览器自动化、页面交互、截图） | **第二套实现**。默认不启用；如确需启用，必须与 `browser_action` 二选一（同一应用/助手内不得同时挂载），且只建议用于管理端/开发者调试，不进入用户面 |
+| `scrapling` | 抓取域（反爬、指纹伪装、批量并发、页面转 Markdown） | **功能补全**。与 `browser_action` 的分工见 §10.8：抓取 vs 交互，能力互补 |
+
+判定依据：`playwright-mcp` 与 `browser_action` 解决同一个问题（用浏览器完成交互式任务），只是驱动实现不同；`scrapling` 解决的是「批量抓取/反爬」，交互式操作仍明确指向 `browser_action`。若未来 MCP 通道要替代 `browser_action`，必须先补齐会话/登录态/审批/工作台/计费五条链路，不能直接绑定后并存。
+
 ---
 
 ## 11. 内置工具：知识库板块创建（create_knowledge_base）
