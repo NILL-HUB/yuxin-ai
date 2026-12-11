@@ -30,6 +30,26 @@ for (const file of requiredFiles) {
   if (!declared.has(file)) errors.push(`main.js 依赖 ${file}，但 build.files 未登记`)
 }
 
+// 运行时按路径加载的文件（loadFile / preload）不会被 `require('./x')` 扫到：
+// 典型是覆盖层页面与它的专用 preload。历史同源事故：require 扫到了、路径引用的漏了，
+// 装机后才暴露。这里显式收集 path.join(__dirname, '<file>') 的字面量。
+const pathJoinedFiles = [
+  ...new Set(
+    [...mainSrc.matchAll(/path\.join\(__dirname,\s*'([^']+)'\)/g)]
+      .map((m) => m[1])
+      .filter((name) => /\.(html|js|json|png|svg)$/i.test(name))
+  ),
+]
+for (const file of pathJoinedFiles) {
+  if (!fs.existsSync(path.join(root, file))) {
+    errors.push(`main.js 通过路径加载 ${file}，但文件不存在`)
+    continue
+  }
+  if (!declared.has(file) && !declared.has('assets/**')) {
+    errors.push(`main.js 通过路径加载 ${file}，但 build.files 未登记（安装版 app.asar 里不存在）`)
+  }
+}
+
 // 图标资源：运行时（托盘/窗口）与安装包（exe 图标）都要有真实文件
 const { TRAY_ICON_RELATIVE_PATH, APP_ICON_RELATIVE_PATH } = require(path.join(root, 'tray-icon.js'))
 const assetsGlobDeclared = declared.has('assets/**') || declared.has('assets')

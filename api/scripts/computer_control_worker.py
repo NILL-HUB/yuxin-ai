@@ -46,6 +46,146 @@ MAX_COORDINATE = 100000
 MAX_ACTIONS = 50
 MAX_MULTI_TARGETS = 20
 
+# ---------------------------------------------------------------------------
+# 电脑接管（2026-12-10）：前台降级许可 + 动作轨迹上报
+#
+# 设计口径（用户定调）：
+# - cua 后台控制（不抢焦点/不动真实鼠标）是**默认方案**；
+# - 只有它做不到的动作才**自动降级**到前台 GUI（pyautogui，真实鼠标键盘）；
+# - 降级前查桌面端策略：`auto`=允许自动降级（覆盖层随动作出现、操作完自动消失）；
+#   `off`=禁止（返回 needs_takeover，Agent 只能用后台方案或告知用户）；
+#   查不到一律按禁止处理（fail-closed）。
+#
+# 轨迹上报：**只上报前台动作**（后台 cua 不移动真实鼠标，画假光标会误导），
+# 桌面端据此创建覆盖层并续期空闲计时器——操作结束 4s 后自动消失。
+# ---------------------------------------------------------------------------
+ACTION_LABELS: dict[str, str] = {
+    "click": "点击界面",
+    "double_click": "双击界面",
+    "right_click": "右键点击",
+    "move": "移动鼠标",
+    "drag": "拖拽",
+    "scroll": "滚动页面",
+    "type": "输入文字",
+    "set_value": "填写内容",
+    "press": "按键",
+    "hotkey": "快捷键",
+    "screenshot": "查看屏幕",
+    "capture": "查看界面",
+    "launch_app": "打开应用",
+    "focus_window": "切换窗口",
+    "resize_window": "调整窗口",
+    "wait_for": "等待界面",
+    "multi_select": "批量勾选",
+    "multi_edit": "批量填写",
+    "list_apps": "查看应用列表",
+    "list_windows": "查看窗口列表",
+}
+_TAKEOVER_TIMEOUT_SECONDS = 1.5
+_ACTIVITY_TIMEOUT_SECONDS = 1.5
+
+
+def _bridge_url(env_key: str) -> str:
+    return str(os.environ.get(env_key) or "").strip()
+
+
+def _bridge_token() -> str:
+    return str(os.environ.get("COMPUTER_BRIDGE_TOKEN") or "").strip()
+
+
+def _post_bridge(url: str, payload: dict[str, Any], *, timeout: float) -> dict[str, Any] | None:
+    """POST 到桌面端 bridge（带 Bearer）。失败返回 None，调用方自行降级。"""
+    if not url:
+        return None
+    token = _bridge_token()
+    try:
+        import urllib.request
+
+        body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+        request = urllib.request.Request(
+            url,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json; charset=utf-8",
+                "Authorization": f"Bearer {token}",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8") or "{}")
+    except Exception:  # noqa: BLE001 - bridge 不在线/超时一律按不可用处理
+        return None
+
+
+def computer_foreground_allowed() -> bool:
+    """是否允许前台 GUI 降级（fail-closed：任何异常都视为不允许）。"""
+    url = _bridge_url("COMPUTER_FOREGROUND_URL")
+    if not url:
+        return False
+    # 查询是 GET 语义，但 bridge 只读 body 解析 JSON；发空对象即可
+    result = _post_bridge(url, {}, timeout=_TAKEOVER_TIMEOUT_SECONDS)
+    if not isinstance(result, dict):
+        return False
+    return bool(result.get("active"))
+
+
+def _activity_label(item: dict[str, Any]) -> str:
+    action = str(item.get("action") or "").strip().lower()
+    label = ACTION_LABELS.get(action, action or "操作")
+    if action == "hotkey":
+        keys = item.get("keys") or []
+        if keys:
+            return f"按下 {'+'.join(str(k) for k in keys)}"
+    if action == "press" and item.get("key"):
+        return f"按下 {item.get('key')}"
+    if action == "launch_app" and item.get("app"):
+        return f"打开「{item.get('app')}」"
+    if action in {"click", "double_click", "right_click"} and item.get("element_index") is not None:
+        return f"{label}元素 #{item.get('element_index')}"
+    return label
+
+
+def report_computer_activity(
+    actions: list[dict[str, Any]],
+    results: list[dict[str, Any]],
+    *,
+    foreground: bool,
+) -> None:
+    """把动作轨迹上报给桌面端覆盖层（后台线程，失败静默）。
+
+    只上报**带坐标**的动作会让光标跳动；带 element_index 的动作没有绝对坐标，
+    只更新状态条文案（不伪造位置——光标乱飞比不显示更糟）。
+    """
+    url = _bridge_url("COMPUTER_BRIDGE_URL")
+    if not url:
+        return
+
+    def _worker() -> None:
+        for index, item in enumerate(actions, start=1):
+            point_x = item.get("x")
+            point_y = item.get("y")
+            payload: dict[str, Any] = {
+                "action": str(item.get("action") or ""),
+                "label": _activity_label(item),
+                "step": index,
+                "foreground": bool(foreground),
+                "ok": bool(index - 1 < len(results) and results[index - 1].get("ok", True)),
+            }
+            if isinstance(point_x, (int, float)) and isinstance(point_y, (int, float)):
+                payload["x"] = int(point_x)
+                payload["y"] = int(point_y)
+            _post_bridge(url, payload, timeout=_ACTIVITY_TIMEOUT_SECONDS)
+
+    try:
+        import threading
+
+        thread = threading.Thread(target=_worker, name="computer-activity", daemon=True)
+        thread.start()
+    except Exception:  # noqa: BLE001
+        logger.debug("动作轨迹上报线程启动失败", exc_info=True)
+
+
+
 # 前台全局模拟动作（pyautogui 后端也能执行）
 _FOREGROUND_ACTIONS = frozenset(
     {"move", "click", "scroll", "type", "press", "hotkey", "screenshot", "multi_select", "multi_edit"}
@@ -767,6 +907,26 @@ def _run_actions(
 
 
 
+
+def _will_use_foreground(actions: list[dict[str, Any]], *, target: str = "") -> bool:
+    """本次动作序列是否会落到前台模拟（pyautogui）。
+
+    与 `_run_actions` 的后端选择**同一口径**：
+    - 安卓目标：走 ADB，不算前台输入（不抢电脑焦点）；
+    - 含 cua-only 动作或解析为 cua：后台控制，不算前台；
+    - 其余（显式 backend=pyautogui 或 auto 且 cua 不可用）：算前台。
+    """
+    if _is_android_target(target):
+        return False
+    if any(item.get("action") in _CUA_ONLY_ACTIONS for item in actions):
+        return False
+    backend = _resolve_backend()
+    for item in actions:
+        if item.get("backend"):
+            backend = item["backend"]
+            break
+    return backend == "pyautogui"
+
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         logger.info("%s - %s", self.address_string(), fmt % args)
@@ -799,9 +959,38 @@ class _Handler(BaseHTTPRequestHandler):
         if error:
             self._json_response({"ok": False, "error": error}, status=400)
             return
-        self._json_response(
-            _run_actions(actions, target=target, annotate=annotate)
-        )
+        # 前台输入闸门：pyautogui 会抢焦点、移动真实鼠标，必须用户已开启接管。
+        # 判定口径与 `_run_actions` 的后端选择保持一致（单一来源，避免两处漂移）。
+        foreground = _will_use_foreground(actions, target=target)
+        if foreground and not computer_foreground_allowed():
+            self._json_response(
+                {
+                    "ok": False,
+                    "code": "needs_takeover",
+                    "error": (
+                        "该操作需要前台 GUI 降级（真实鼠标键盘），但用户已在桌面客户端"
+                        "「设置 → 桌面客户端」关闭了「允许前台操作」。"
+                        "请改用后台方式（cua）完成，或让用户临时打开该开关后重试。"
+                    ),
+                    "results": [],
+                },
+                status=200,
+            )
+            return
+
+        outcome = _run_actions(actions, target=target, annotate=annotate)
+        # 轨迹上报：只在前台 GUI 动作时上报（后台 cua 不画假光标）；
+        # 只影响可视化，绝不影响动作结果
+        try:
+            if foreground:
+                report_computer_activity(
+                    actions,
+                    list(outcome.get("results") or []),
+                    foreground=True,
+                )
+        except Exception:  # noqa: BLE001
+            logger.debug("动作轨迹上报失败（忽略）", exc_info=True)
+        self._json_response(outcome)
 
     def _json_response(self, data: dict, status: int = 200):
         body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")

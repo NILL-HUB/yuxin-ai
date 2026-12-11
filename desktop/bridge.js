@@ -113,6 +113,17 @@ function createBridge(options = {}) {
   if (typeof options.wakeHandler === 'function') {
     targets['/wake'] = { handler: options.wakeHandler }
   }
+  // 电脑接管：computer worker 每执行一个动作就 POST 轨迹到这里，
+  // 主进程转给覆盖层画幽灵光标（2026-12-10）。worker 是独立进程、
+  // 拿不到 Electron 渲染层，所以必须经主进程中转。
+  if (typeof options.computerActivityHandler === 'function') {
+    targets['/computer-activity'] = { handler: options.computerActivityHandler }
+  }
+  // computer worker 执行前台（真实鼠标）动作前先查「是否允许降级到前台 GUI」：
+  // 用户关闭了该能力就必须拒绝，不能静默抢焦点。
+  if (typeof options.computerForegroundQueryHandler === 'function') {
+    targets['/computer-foreground'] = { handler: options.computerForegroundQueryHandler }
+  }
 
   return http.createServer((req, res) => {
     const target = targets[req.url && req.url.split('?')[0]]

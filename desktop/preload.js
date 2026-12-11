@@ -152,7 +152,6 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
   },
 })
 
-// 自绘标题栏窗口控制（titleBarStyle:hidden + titleBarOverlay 方案）
 contextBridge.exposeInMainWorld('yujianwoClipboard', {
   // file:// 加载的窗口不是安全上下文，navigator.clipboard 会被拒绝；
   // 统一走主进程 Electron clipboard（2026-11-22 实测：组件里复制按钮点了没反应）。
@@ -160,6 +159,7 @@ contextBridge.exposeInMainWorld('yujianwoClipboard', {
   readText: () => ipcRenderer.invoke('clipboard:read'),
 })
 
+// 自绘标题栏窗口控制（titleBarStyle:hidden，无系统 overlay；按钮由 renderer 画成胶囊）
 contextBridge.exposeInMainWorld('windowControls', {
   minimize: () => ipcRenderer.send('window:minimize'),
   toggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),

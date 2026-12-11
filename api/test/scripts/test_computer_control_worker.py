@@ -294,3 +294,118 @@ def test_resize_window_cua_merges_current_bounds(monkeypatch):
         "set_window_frame",
         {"pid": 5, "window_id": 6, "width": 1280, "height": 720, "x": 10, "y": 20},
     )
+
+
+class TestComputerTakeoverGate:
+    """电脑接管闸门（2026-12-10）。
+
+    前台 pyautogui 会抢焦点、移动真实鼠标：未接管必须结构化拒绝，
+    且回执要能指导用户「去哪开启」；安卓目标与 cua 后台动作不受影响。
+    """
+
+    def test_will_use_foreground_for_pyautogui(self, monkeypatch):
+        from scripts import computer_control_worker as ccw
+
+        monkeypatch.setattr(ccw, "_resolve_backend", lambda: "pyautogui")
+        actions = [{"action": "click", "x": 10, "y": 20}]
+        assert ccw._will_use_foreground(actions, target="desktop") is True
+
+    def test_will_not_use_foreground_for_cua(self, monkeypatch):
+        from scripts import computer_control_worker as ccw
+
+        monkeypatch.setattr(ccw, "_resolve_backend", lambda: "cua")
+        assert ccw._will_use_foreground([{"action": "click", "x": 1, "y": 2}]) is False
+
+    def test_will_not_use_foreground_for_android(self, monkeypatch):
+        from scripts import computer_control_worker as ccw
+
+        monkeypatch.setattr(ccw, "_resolve_backend", lambda: "pyautogui")
+        assert ccw._will_use_foreground([{"action": "click", "x": 1, "y": 2}], target="android") is False
+
+    def test_foreground_query_fail_closed(self, monkeypatch):
+        """bridge 不在线/未配置 → 视为不允许降级（绝不默认放行）。"""
+        from scripts import computer_control_worker as ccw
+
+        monkeypatch.delenv("COMPUTER_TAKEOVER_URL", raising=False)
+        assert ccw.computer_foreground_allowed() is False
+
+        monkeypatch.setenv("COMPUTER_TAKEOVER_URL", "http://127.0.0.1:1/computer-takeover")
+        monkeypatch.setenv("COMPUTER_BRIDGE_TOKEN", "t")
+        # 端口不可达：_post_bridge 返回 None → False
+        assert ccw.computer_foreground_allowed() is False
+
+    def test_foreground_query_reads_mode_flag(self, monkeypatch):
+        from scripts import computer_control_worker as ccw
+
+        monkeypatch.setenv("COMPUTER_TAKEOVER_URL", "http://bridge/computer-takeover")
+        monkeypatch.setattr(ccw, "_post_bridge", lambda *a, **kw: {"ok": True, "active": True})
+        assert ccw.computer_foreground_allowed() is True
+        monkeypatch.setattr(ccw, "_post_bridge", lambda *a, **kw: {"ok": True, "active": False})
+        assert ccw.computer_foreground_allowed() is False
+
+
+class TestActivityLabel:
+    """动作文案：给用户看的话术，不能把内部动作名直接抛出去。"""
+
+    def test_click_label(self):
+        from scripts import computer_control_worker as ccw
+
+        assert ccw._activity_label({"action": "click"}) == "点击界面"
+
+    def test_click_element_label(self):
+        from scripts import computer_control_worker as ccw
+
+        assert ccw._activity_label({"action": "click", "element_index": 3}) == "点击界面元素 #3"
+
+    def test_hotkey_label(self):
+        from scripts import computer_control_worker as ccw
+
+        assert ccw._activity_label({"action": "hotkey", "keys": ["ctrl", "s"]}) == "按下 ctrl+s"
+
+    def test_launch_app_label(self):
+        from scripts import computer_control_worker as ccw
+
+        assert ccw._activity_label({"action": "launch_app", "app": "微信"}) == "打开「微信」"
+
+
+class TestActivityReport:
+    """轨迹上报：带坐标才上报坐标；不带坐标也要上报文案（状态条仍要更新）。"""
+
+    def test_reports_coordinates_and_labels(self, monkeypatch):
+        from scripts import computer_control_worker as ccw
+
+        monkeypatch.setenv("COMPUTER_BRIDGE_URL", "http://bridge/computer-activity")
+        sent = []
+        monkeypatch.setattr(
+            ccw, "_post_bridge", lambda url, payload, timeout: sent.append(payload) or {"ok": True}
+        )
+        ccw.report_computer_activity(
+            [{"action": "click", "x": 120, "y": 340}, {"action": "click", "element_index": 2}],
+            [{"ok": True}, {"ok": False}],
+            foreground=True,
+        )
+        # 上报在后台线程：轮询等它完成（有上限，避免挂死）
+        import time
+
+        for _ in range(100):
+            if len(sent) >= 2:
+                break
+            time.sleep(0.01)
+
+        assert len(sent) == 2
+        assert sent[0]["x"] == 120 and sent[0]["y"] == 340
+        assert sent[0]["label"] == "点击界面"
+        assert sent[0]["step"] == 1 and sent[0]["foreground"] is True
+        # 元素寻址：不伪造坐标
+        assert "x" not in sent[1] and "y" not in sent[1]
+        assert sent[1]["label"] == "点击界面元素 #2"
+        assert sent[1]["ok"] is False
+
+    def test_no_url_no_report(self, monkeypatch):
+        from scripts import computer_control_worker as ccw
+
+        monkeypatch.delenv("COMPUTER_BRIDGE_URL", raising=False)
+        called = []
+        monkeypatch.setattr(ccw, "_post_bridge", lambda *a, **kw: called.append(1) or {})
+        ccw.report_computer_activity([{"action": "click", "x": 1, "y": 2}], [{"ok": True}], foreground=False)
+        assert called == []

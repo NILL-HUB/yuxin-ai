@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>小钰 · 电脑接管</title>
+    <style>
+      /*
+        全屏透明覆盖层：只画两样东西——
+        1) 顶部状态条（小钰正在操作你的电脑 + 当前动作 + 停止）
+        2) 幽灵光标与点击涟漪（模拟光标轨迹）
+
+        为什么整层透明 + pointer-events:none：这层盖在用户所有窗口之上，
+        绝不能挡住用户自己的点击。只有状态条区域由主进程动态开启鼠标事件
+        （见 preload 的 setBarInteractive）。
+      */
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        overflow: hidden;
+        user-select: none;
+        font-family: var(--font, "Microsoft YaHei", "PingFang SC", system-ui, sans-serif);
+      }
+
+      #stage {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+      }
+
+      /* ---------- 顶部状态条 ---------- */
+      #bar {
+        position: absolute;
+        top: 10px;
+        left: 50%;
+        transform: translateX(-50%) translateY(-8px);
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        max-width: min(820px, 90vw);
+        padding: 8px 10px 8px 12px;
+        border-radius: 999px;
+        background: rgba(24, 24, 28, 0.92);
+        color: #f5f5f7;
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+        opacity: 0;
+        transition: opacity 0.18s ease, transform 0.18s ease;
+        pointer-events: auto;
+        backdrop-filter: blur(10px);
+      }
+      #bar.visible {
+        opacity: 1;
+        transform: translateX(-50%) translateY(0);
+      }
+
+      #pulse {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #ff4d8d;
+        box-shadow: 0 0 0 0 rgba(255, 77, 141, 0.7);
+        animation: pulse 1.6s infinite;
+        flex: 0 0 auto;
+      }
+      @keyframes pulse {
+        0% { box-shadow: 0 0 0 0 rgba(255, 77, 141, 0.55); }
+        70% { box-shadow: 0 0 0 10px rgba(255, 77, 141, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(255, 77, 141, 0); }
+      }
+
+      #title {
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+        flex: 0 0 auto;
+      }
+      /* 标题与动作之间用分隔点隔开，避免两段中文贴在一起读成一句话 */
+      #title::after {
+        content: "·";
+        margin-left: 8px;
+        color: rgba(245, 245, 247, 0.35);
+        font-weight: 400;
+      }
+      #label {
+        font-size: 12.5px;
+        color: rgba(245, 245, 247, 0.72);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+      }
+      #step {
+        font-size: 11.5px;
+        color: rgba(245, 245, 247, 0.45);
+        font-variant-numeric: tabular-nums;
+        flex: 0 0 auto;
+      }
+      #step:not(:empty)::before {
+        content: "· ";
+        color: rgba(245, 245, 247, 0.28);
+      }
+
+      #stop {
+        flex: 0 0 auto;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(255, 255, 255, 0.08);
+        color: #fff;
+        font-size: 12px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        cursor: pointer;
+      }
+      #stop:hover {
+        background: rgba(255, 77, 141, 0.22);
+        border-color: rgba(255, 77, 141, 0.5);
+      }
+
+      /* ---------- 幽灵光标 ---------- */
+      #cursor {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 22px;
+        height: 26px;
+        opacity: 0;
+        transition:
+          left 0.28s cubic-bezier(0.22, 0.9, 0.3, 1),
+          top 0.28s cubic-bezier(0.22, 0.9, 0.3, 1),
+          opacity 0.16s ease;
+        filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.45));
+        will-change: left, top;
+      }
+      #cursor.visible {
+        opacity: 1;
+      }
+
+      /* 点击/落地涟漪 */
+      .ripple {
+        position: absolute;
+        width: 46px;
+        height: 46px;
+        margin-left: -23px;
+        margin-top: -23px;
+        border-radius: 50%;
+        border: 2px solid rgba(255, 77, 141, 0.85);
+        background: rgba(255, 77, 141, 0.14);
+        opacity: 0;
+        pointer-events: none;
+        animation: ripple 0.62s ease-out forwards;
+      }
+      @keyframes ripple {
+        0% { transform: scale(0.25); opacity: 0.95; }
+        100% { transform: scale(1); opacity: 0; }
+      }
+
+      /* 输入动作：光标旁飘一段极简「正在输入」提示，不模拟假文字 */
+      #typing {
+        position: absolute;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: #22232a;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #ffffff;
+        font-size: 11.5px;
+        white-space: nowrap;
+        opacity: 0;
+        transform: translateY(2px);
+        transition: opacity 0.16s ease, transform 0.16s ease;
+      }
+      #typing.visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <!-- 幽灵光标：SVG 箭头（模仿系统光标外形，但用品牌色描边） -->
+      <svg id="cursor" viewBox="0 0 22 26" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path
+          d="M2 2 L2 20.2 L7.1 15.6 L10.6 23.4 L13.6 22.1 L10.2 14.4 L17.2 14.2 Z"
+          fill="#ffffff"
+          stroke="#ff4d8d"
+          stroke-width="1.6"
+          stroke-linejoin="round"
+        />
+      </svg>
+      <div id="typing">正在输入…</div>
+      <div id="bar">
+        <span id="pulse"></span>
+        <span id="title">小钰正在操作你的电脑</span>
+        <span id="label"></span>
+        <span id="step"></span>
+        <button id="stop" type="button">停止操作</button>
+      </div>
+    </div>
+
+    <script>
+      (() => {
+        const api = window.computerOverlay
+        const barEl = document.getElementById('bar')
+        const labelEl = document.getElementById('label')
+        const stepEl = document.getElementById('step')
+        const cursorEl = document.getElementById('cursor')
+        const typingEl = document.getElementById('typing')
+
+        /** 上一次光标位置（首次不动画，直接落位） */
+        let lastPoint = null
+        /** 状态条区域是否已开启鼠标事件（避免每次 mousemove 都发 IPC） */
+        let barInteractive = false
+
+        const showBar = () => barEl.classList.add('visible')
+
+        const renderActivity = (payload) => {
+          const data = payload || {}
+          if (data.label) labelEl.textContent = String(data.label)
+          if (data.step) stepEl.textContent = `第 ${data.step} 步`
+
+          const hasPoint = Number.isFinite(data.x) && Number.isFinite(data.y)
+          if (!hasPoint) {
+            // 元素寻址类动作没有绝对坐标：只更新状态条文案，不伪造光标位置
+            typingEl.classList.toggle('visible', false)
+            return
+          }
+
+          const x = Number(data.x)
+          const y = Number(data.y)
+          if (lastPoint === null) {
+            cursorEl.style.transition = 'opacity 0.16s ease'
+            cursorEl.style.left = `${x}px`
+            cursorEl.style.top = `${y}px`
+            // 恢复位移动画（首帧只做淡入）
+            requestAnimationFrame(() => {
+              cursorEl.style.transition = ''
+            })
+          } else {
+            cursorEl.style.left = `${x}px`
+            cursorEl.style.top = `${y}px`
+          }
+          cursorEl.classList.add('visible')
+          lastPoint = { x, y }
+
+          // 输入类动作：光标旁显示「正在输入…」，不模拟假文字（避免误导）
+          if (data.action === 'type' || data.action === 'set_value') {
+            typingEl.style.left = `${x + 20}px`
+            typingEl.style.top = `${y + 22}px`
+            typingEl.classList.add('visible')
+            window.setTimeout(() => typingEl.classList.remove('visible'), 1200)
+          }
+
+          // click / drag 落点涟漪：让用户明确看到"点了这里"
+          if (data.action === 'click' || data.action === 'drag' || data.action === 'double_click') {
+            const ripple = document.createElement('div')
+            ripple.className = 'ripple'
+            ripple.style.left = `${x}px`
+            ripple.style.top = `${y}px`
+            document.getElementById('stage').appendChild(ripple)
+            window.setTimeout(() => ripple.remove(), 700)
+          }
+
+          if (data.ok === false) labelEl.textContent = `${labelEl.textContent}（失败）`
+        }
+
+        // ---- 状态条区域可点：指针进入条内才接收鼠标，其余区域保持穿透 ----
+        const syncBarInteractive = (inside) => {
+          if (inside === barInteractive) return
+          barInteractive = inside
+          api?.setBarInteractive?.(inside)
+        }
+        document.addEventListener('mousemove', (event) => {
+          const rect = barEl.getBoundingClientRect()
+          const inside =
+            event.clientX >= rect.left &&
+            event.clientX <= rect.right &&
+            event.clientY >= rect.top &&
+            event.clientY <= rect.bottom
+          syncBarInteractive(inside)
+        })
+
+        document.getElementById('stop').addEventListener('click', () => {
+          api?.stop?.()
+        })
+
+        api?.onActivity?.(renderActivity)
+        api?.onState?.((state) => {
+          const active = Boolean(state && state.active)
+          document.body.style.visibility = active ? 'visible' : 'hidden'
+          if (active) showBar()
+        })
+
+        // 就绪信号：主进程据此补发最近一次动作（避免窗口刚建好时丢首帧）。
+        // 不在这里 showBar：由主进程下发 active 状态后显示，避免"没动作也闪一下"。
+        api?.ready?.()
+      })()
+    </script>
+  </body>
+</html>
