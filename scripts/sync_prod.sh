@@ -40,7 +40,13 @@ PROD_HOST="${PROD_HOST:-ubuntu@203.195.197.34}"
 PROD_DIR="${PROD_DIR:-~/openagent}"
 WORK="$REPO_ROOT/.sync"
 DO_RESTART=0
-[[ "${1:-}" == "--restart" ]] && DO_RESTART=1
+ALLOW_DIRTY=0
+for arg in "$@"; do
+  case "$arg" in
+    --restart) DO_RESTART=1 ;;
+    --allow-dirty) ALLOW_DIRTY=1 ;;
+  esac
+done
 
 # 生产上必须删除的路径（相对 PROD_DIR）——与文件头的排除规则同源。
 PROD_PURGE_PATHS=(
@@ -55,6 +61,22 @@ PROD_PURGE_PATHS=(
   "mobile/dist"
   "api/scripts/pyinstaller/build"
 )
+
+# ── 防呆守卫：工作区有未提交改动时拒绝同步（2026-12-12 事故） ───────────────
+# 本脚本会把「未跟踪的新文件」一并同步（新文件必须这样才上得去），因此
+# 半成品代码同样会被推上生产：2026-12-11 一次同步把未提交的账号功能代码
+# （含未执行的新迁移）推到了生产 → 线上跑新代码、DB 缺列，用户直接报错。
+# 规则：必须先把改动提交完整（且迁移已在生产执行）再同步。
+if [[ "$ALLOW_DIRTY" != "1" ]]; then
+  # core.quotepath=false：中文文件名不转义，过滤规则才能命中
+  dirty="$(git -C "$REPO_ROOT" -c core.quotepath=false status --porcelain     | grep -vE '^\?\? (tmp-public-apps\.json|火山方舟|desktop/dist-dev-test)' || true)"
+  if [[ -n "$dirty" ]]; then
+    echo "✗ 工作区有未提交改动，拒绝同步（避免半成品上生产）："
+    echo "$dirty" | sed 's/^/    /'
+    echo "  请先提交（git add -A && git commit），或显式 --allow-dirty 跳过本守卫。"
+    exit 1
+  fi
+fi
 
 mkdir -p "$WORK"
 
@@ -158,3 +180,5 @@ if [[ "$DO_RESTART" == "1" ]]; then
 fi
 
 echo "完成。"
+echo "提醒：若本次包含 api/internal/migration/ 新迁移，必须在生产执行："
+echo "  sudo docker exec llmops-api sh -c 'cd /app/api && PYTHONPATH=/app/api alembic -c internal/migration/alembic.ini upgrade head'"
