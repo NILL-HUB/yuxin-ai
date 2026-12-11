@@ -82,3 +82,37 @@ export const closeBrowserSession = async (
   )
   return resp.data || { ok: false, session_id: sessionId }
 }
+
+/** 浏览器 handoff：Agent 在等待用户完成验证码/登录。 */
+export type BrowserSessionHandoff = {
+  ok: boolean
+  active: boolean
+  session_id: string
+  confirmation_id?: string
+  reason?: string
+  url?: string
+}
+
+export const getBrowserSessionHandoff = async (
+  sessionId: string,
+): Promise<BrowserSessionHandoff> => {
+  const resp = await get<BaseResponse<BrowserSessionHandoff>>(
+    `${sessionPath(sessionId)}/handoff`,
+  )
+  return resp.data || { ok: false, active: false, session_id: sessionId }
+}
+
+export const continueBrowserSessionHandoff = async (
+  sessionId: string,
+): Promise<{ ok: boolean; session_id: string; confirmation_id?: string; status?: string; error?: string }> => {
+  const resp = await post<
+    BaseResponse<{
+      ok: boolean
+      session_id: string
+      confirmation_id?: string
+      status?: string
+      error?: string
+    }>
+  >(`${sessionPath(sessionId)}/handoff/continue`)
+  return resp.data || { ok: false, session_id: sessionId }
+}

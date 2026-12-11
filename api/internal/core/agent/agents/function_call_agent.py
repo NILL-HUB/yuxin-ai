@@ -2996,7 +2996,23 @@ class FunctionCallAgent(BaseAgent):
             directive = self._extract_agent_directive(public_tool_result)
             if directive:
                 stop_tool = str(directive.get("stop_tool") or "").strip()
-                if stop_tool:
+                if str(directive.get("kind") or "") == "handoff":
+                    # 浏览器人工接管：创建确认并等待用户完成验证码/登录，
+                    # 用户点「继续」后同一轮继续（不结束任务）。
+                    serialized_tool_result, handoff_completed = (
+                        self._handle_browser_handoff(
+                            state=state,
+                            tool_call=tool_call,
+                            tool_policy=tool_policy,
+                            public_tool_result=public_tool_result,
+                            account_id=account_id,
+                            tool_call_id=id,
+                            latency=time.perf_counter() - start_at,
+                        )
+                    )
+                    if not handoff_completed and stop_tool:
+                        blocked_tools[stop_tool] = "handoff_not_completed"
+                elif stop_tool:
                     blocked_tools[stop_tool] = str(directive.get("reason") or "blocked")
             user_visible_tool_result = self._build_user_visible_tool_result(
                 tool_call["name"],
@@ -3416,6 +3432,127 @@ class FunctionCallAgent(BaseAgent):
             logger.warning("查询工具崩溃残留状态失败 tool=%s", tool_call.get("name"), exc_info=True)
             return False
 
+    def _handle_browser_handoff(
+        self,
+        *,
+        state: AgentState,
+        tool_call: dict[str, Any],
+        tool_policy: ToolPolicy,
+        public_tool_result: Any,
+        account_id,
+        tool_call_id: str,
+        latency: float,
+    ) -> tuple[str, bool]:
+        """浏览器人工接管：创建确认卡并阻塞等待用户点「继续」。
+
+        复用既有确认/等待框架（不新建第二套 handoff 状态机）：
+        - 确认记录 = pending 的 ToolConfirmation（tool_name=browser_action）；
+        - 用户在工作台点「继续」→ ToolConfirmationService.confirm；
+        - 本函数返回后，模型收到「先 snapshot」的提示，继续同一任务。
+
+        返回值：``(改写后的工具结果 JSON, 是否已完成)``。
+        """
+        payload: dict[str, Any] = {}
+        if isinstance(public_tool_result, dict):
+            payload = public_tool_result
+        elif isinstance(public_tool_result, str):
+            try:
+                parsed = json.loads(public_tool_result)
+                if isinstance(parsed, dict):
+                    payload = parsed
+            except Exception:
+                payload = {}
+        handoff = payload.get("handoff") if isinstance(payload.get("handoff"), dict) else {}
+        message = str(
+            handoff.get("message")
+            or "页面需要你手动完成操作（验证码/登录）后继续"
+        )
+        session_id = str(handoff.get("session_id") or payload.get("session_id") or "")
+        confirmation = self._create_tool_confirmation(
+            state,
+            tool_call,
+            tool_policy,
+            reason=f"浏览器等待人工操作：{message}",
+        )
+        if confirmation is None:
+            # 确认机制不可用：保留原结果，按失败处理
+            return (
+                json.dumps(payload or {"ok": False}, ensure_ascii=False, default=str),
+                False,
+            )
+        confirmation_id = str(confirmation.get("id") or "")
+        self.agent_queue_manager.publish(
+            state["task_id"],
+            AgentThought(
+                id=tool_call_id,
+                task_id=state["task_id"],
+                event=QueueEvent.TOOL_CONFIRMATION_REQUIRED.value,
+                thought="需要你完成页面操作后继续。",
+                observation=(
+                    f"{message}（确认ID: {confirmation_id}）。"
+                    "完成后点「继续」，我会接着操作。"
+                ),
+                tool=tool_call["name"],
+                tool_input=redact_tool_input(
+                    tool_call["name"], tool_call.get("args") or {}
+                ),
+                confirmation_id=confirmation_id,
+                confirmation_status="pending",
+                execution_summary=message,
+                risk_level=str(confirmation.get("risk_level") or "medium"),
+                grantable=False,
+                latency=latency,
+            ),
+        )
+        # handoff 不允许 30s 挂起宽限：用户可能要在页面里过验证码/登录。
+        decision = self._wait_for_confirmation(
+            confirmation_id,
+            account_id=account_id,
+            state=state,
+            allow_suspend=False,
+        )
+        if decision == "confirmed":
+            return (
+                json.dumps(
+                    {
+                        "ok": True,
+                        "handoff_completed": True,
+                        "session_id": session_id,
+                        "hint": (
+                            "用户已在页面上完成人工操作（验证码/登录等）。"
+                            "请先调用 snapshot 查看当前页面，再决定下一步；"
+                            "不要重复刚才失败的动作。"
+                        ),
+                    },
+                    ensure_ascii=False,
+                ),
+                True,
+            )
+        if decision == "suspend":
+            return (
+                json.dumps(
+                    {
+                        "ok": False,
+                        "handoff_pending": True,
+                        "error": "已挂起等待用户完成页面操作",
+                    },
+                    ensure_ascii=False,
+                ),
+                False,
+            )
+        return (
+            json.dumps(
+                {
+                    "ok": False,
+                    "handoff_cancelled": True,
+                    "error": "用户未完成页面操作（取消或等待超时）",
+                    "session_id": session_id,
+                },
+                ensure_ascii=False,
+            ),
+            False,
+        )
+
     def _create_tool_confirmation(
         self,
         state: AgentState,
@@ -3423,6 +3560,7 @@ class FunctionCallAgent(BaseAgent):
         tool_policy: ToolPolicy,
         *,
         review_decision: Any = None,
+        reason: str | None = None,
     ) -> dict[str, Any] | None:
         try:
             from types import SimpleNamespace
@@ -3467,7 +3605,7 @@ class FunctionCallAgent(BaseAgent):
                 risk_level=risk_level,
                 tool_input=dict(tool_call.get("args", {}) or {}),
                 spent_credits=0,
-                reason=f"等待你确认：{self._describe_tool_action(tool_name)}",
+                reason=reason or f"等待你确认：{self._describe_tool_action(tool_name)}",
                 conversation_id=_to_uuid_or_none(conversation_id_text),
                 message_id=_to_uuid_or_none(message_id_value),
                 # 复活轨道上下文（阶段 2）：suspended 由挂起实现置 True，
@@ -3500,17 +3638,21 @@ class FunctionCallAgent(BaseAgent):
         timeout_seconds: float | None = None,
         poll_interval: float | None = None,
         state: AgentState | None = None,
+        allow_suspend: bool = True,
     ) -> str:
         """挂起等待用户在确认卡片上选择。
 
         返回值：pending 不会返回；confirmed=用户已确认，cancelled=用户已取消，
         timeout=等待超时（调用方按安全默认取消并继续），suspend=已登记挂起
         （阶段 2b，仅续跑功能开启时可能出现：调用方结束本轮，绝不自动继续）。
+
+        handoff（浏览器人工接管）传 ``allow_suspend=False``：用户可能要在页面里
+        完成验证码/登录，不能让 30s 宽限把本轮提前收口；直接阻塞到确认/超时。
         """
         from internal.extension.database_extension import db
         from internal.model.tool_confirmation import ToolConfirmation
 
-        suspend_enabled = _confirmation_suspend_enabled()
+        suspend_enabled = _confirmation_suspend_enabled() and allow_suspend
         effective_timeout = (
             timeout_seconds
             if timeout_seconds is not None

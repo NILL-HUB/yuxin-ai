@@ -306,6 +306,100 @@ class BrowserSessionService(BaseService):
             "channel": "host",
         }
 
+    def get_handoff(self, *, account_id, session_id: str) -> dict[str, Any]:
+        """当前会话是否在等待用户完成页面操作（handoff）。
+
+        数据源是 `tool_confirmation` 里 pending 的 browser_action 确认：
+        handoff 复用既有确认/等待框架，不新建第二套状态机。
+        """
+        self._assert_owned(account_id, session_id)
+        row = self._pending_handoff(account_id, session_id)
+        if row is None:
+            return {
+                "ok": True,
+                "active": False,
+                "session_id": str(session_id),
+            }
+        tool_input = row.tool_input if isinstance(row.tool_input, dict) else {}
+        return {
+            "ok": True,
+            "active": True,
+            "session_id": str(session_id),
+            "confirmation_id": str(row.id),
+            "reason": str(row.reason or ""),
+            "url": str(tool_input.get("url") or ""),
+        }
+
+    def continue_handoff(self, *, account_id, session_id: str) -> dict[str, Any]:
+        """用户在工作台点「继续」：把 pending 的确认置为 confirmed。
+
+        Agent 侧正在 `_wait_for_confirmation` 阻塞等待；确认后同一轮继续。
+        重复点击幂等（已 confirmed 直接返回状态）。
+        """
+        self._assert_owned(account_id, session_id)
+        row = self._pending_handoff(account_id, session_id)
+        if row is None:
+            return {
+                "ok": False,
+                "session_id": str(session_id),
+                "error": "当前没有等待继续的浏览器操作",
+                "error_code": "no_handoff",
+            }
+        try:
+            from internal.model.account import Account
+
+            account = (
+                self.db.session.query(Account)
+                .filter(Account.id == UUID(str(account_id)))
+                .one_or_none()
+            )
+        except Exception:
+            account = None
+        if account is None:
+            return {
+                "ok": False,
+                "session_id": str(session_id),
+                "error": "账号不存在或已失效",
+                "error_code": "account_not_found",
+            }
+        from internal.service.tool_confirmation_service import (
+            ToolConfirmationService,
+        )
+
+        confirmation = ToolConfirmationService(db=self.db).confirm(
+            str(row.id), account
+        )
+        return {
+            "ok": True,
+            "session_id": str(session_id),
+            "confirmation_id": str(row.id),
+            "status": str(confirmation.status or ""),
+        }
+
+    def _pending_handoff(self, account_id, session_id: str):
+        """查该会话 pending 的 browser_action 确认（最新一条）。"""
+        from internal.model.tool_confirmation import ToolConfirmation
+
+        try:
+            conversation_id = UUID(str(session_id))
+            owner_id = UUID(str(account_id))
+        except (TypeError, ValueError):
+            return None
+        try:
+            return (
+                self.db.session.query(ToolConfirmation)
+                .filter(
+                    ToolConfirmation.owner_account_id == owner_id,
+                    ToolConfirmation.conversation_id == conversation_id,
+                    ToolConfirmation.tool_name == "browser_action",
+                    ToolConfirmation.status == "pending",
+                )
+                .order_by(ToolConfirmation.created_at.desc())
+                .first()
+            )
+        except Exception:
+            return None
+
     @staticmethod
     def _call_worker(
         payload: dict[str, Any], *, timeout: int = 20

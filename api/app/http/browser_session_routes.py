@@ -115,3 +115,45 @@ def register_routes(quart_app):
                 code="not_found", message=str(exc), data={}, status=404
             )
         return a._ok(result)
+
+    @quart_app.get("/space/browser-sessions/<session_id>/handoff")
+    async def async_browser_session_handoff(session_id: str) -> Response:
+        """当前会话是否在等待用户完成页面操作（验证码/登录）。"""
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException
+
+        account, service, err = await _resolve_session()
+        if err is not None:
+            return err
+        try:
+            result = await a._to_thread(
+                service.get_handoff,
+                account_id=account.id,
+                session_id=session_id,
+            )
+        except NotFoundException as exc:
+            return a._json_resp(
+                code="not_found", message=str(exc), data={}, status=404
+            )
+        return a._ok(result)
+
+    @quart_app.post("/space/browser-sessions/<session_id>/handoff/continue")
+    async def async_browser_session_handoff_continue(session_id: str) -> Response:
+        """用户完成页面操作后点「继续」：确认并唤醒等待中的 Agent。"""
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException
+
+        account, service, err = await _resolve_session()
+        if err is not None:
+            return err
+        try:
+            result = await a._to_thread(
+                service.continue_handoff,
+                account_id=account.id,
+                session_id=session_id,
+            )
+        except NotFoundException as exc:
+            return a._json_resp(
+                code="not_found", message=str(exc), data={}, status=404
+            )
+        return a._ok(result)

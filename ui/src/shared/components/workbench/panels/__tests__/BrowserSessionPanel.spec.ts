@@ -11,6 +11,8 @@ import { nextTick } from 'vue'
 
 const mocks = vi.hoisted(() => ({
   getBrowserSessionSnapshot: vi.fn(),
+  getBrowserSessionHandoff: vi.fn(),
+  continueBrowserSessionHandoff: vi.fn(),
   executeBrowserSessionAction: vi.fn(),
   closeBrowserSession: vi.fn(),
 }))
@@ -43,6 +45,12 @@ describe('BrowserSessionPanel', () => {
       title: 'Example 登录',
       image_data_url: 'data:image/png;base64,AAAA',
     })
+    mocks.getBrowserSessionHandoff.mockResolvedValue({
+      ok: true,
+      active: false,
+      session_id: 'conv-1',
+    })
+    mocks.continueBrowserSessionHandoff.mockResolvedValue({ ok: true })
     mocks.executeBrowserSessionAction.mockResolvedValue({ ok: true })
   })
 
@@ -129,6 +137,27 @@ describe('BrowserSessionPanel', () => {
       { action: 'press_key', key: 'Enter' },
       'device-1',
     )
+    wrapper.unmount()
+  })
+
+  it('shows the handoff card and continues through the session api', async () => {
+    mocks.getBrowserSessionHandoff.mockResolvedValue({
+      ok: true,
+      active: true,
+      session_id: 'conv-1',
+      confirmation_id: 'cf-1',
+      reason: '请完成验证码',
+    })
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('需要你完成页面操作')
+    expect(wrapper.text()).toContain('请完成验证码')
+
+    await wrapper.get('[data-testid="browser-handoff-continue"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.continueBrowserSessionHandoff).toHaveBeenCalledWith('conv-1')
     wrapper.unmount()
   })
 })

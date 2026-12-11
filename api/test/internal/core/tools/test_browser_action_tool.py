@@ -255,8 +255,11 @@ def test_browser_action_captcha_is_scoped_stop_not_task_hard_stop(monkeypatch):
     assert result["error_code"] == "captcha_blocked"
     assert result.get("blocked") is True
     assert not result.get("hard_stop")
+    assert result["agent_directive"]["kind"] == "handoff"
     assert result["agent_directive"]["stop_tool"] == "browser_action"
     assert result["agent_directive"]["handoff"] == "user"
+    assert result["handoff"]["session_id"] == "conv-1"
+    assert "继续" in result["handoff"]["message"]
     assert result["retryable"] is False
     assert "不要重复填写" in result["error"]
     assert "桌面设备" in result["error"]

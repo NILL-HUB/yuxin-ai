@@ -21,6 +21,9 @@ import {
   executeBrowserSessionAction,
   closeBrowserSession,
   getBrowserSessionSnapshot,
+  getBrowserSessionHandoff,
+  continueBrowserSessionHandoff,
+  type BrowserSessionHandoff,
   type BrowserSessionSnapshot,
 } from '@/shared/services/browser-session'
 import type { WorkbenchPayload } from '@/shared/views/workbench'
@@ -31,6 +34,8 @@ const { t } = useI18n()
 const POLL_INTERVAL_MS = 2000
 
 const snapshot = ref<BrowserSessionSnapshot | null>(null)
+const handoff = ref<BrowserSessionHandoff | null>(null)
+const handoffBusy = ref(false)
 const loading = ref(false)
 const actionBusy = ref(false)
 const closing = ref(false)
@@ -88,7 +93,11 @@ const refresh = async () => {
   }
   loading.value = true
   try {
-    const data = await getBrowserSessionSnapshot(sessionId.value, deviceId.value)
+    const [data, handoffData] = await Promise.all([
+      getBrowserSessionSnapshot(sessionId.value, deviceId.value),
+      getBrowserSessionHandoff(sessionId.value).catch(() => null),
+    ])
+    handoff.value = handoffData?.active ? handoffData : null
     snapshot.value = data
     if (data.ok) {
       errorText.value = ''
@@ -195,6 +204,22 @@ const handleTypeText = () => {
 
 const handlePressKey = (keyName: string) => {
   void runManualAction({ action: 'press_key', key: keyName })
+}
+
+const handleContinueHandoff = async () => {
+  if (!sessionId.value || handoffBusy.value || sessionGone.value) return
+  handoffBusy.value = true
+  try {
+    const result = await continueBrowserSessionHandoff(sessionId.value)
+    if (!result.ok) {
+      Message.warning(result.error || t('workbench.browserSession.handoffFailed'))
+    }
+    await refresh()
+  } catch {
+    Message.warning(t('workbench.browserSession.handoffFailed'))
+  } finally {
+    handoffBusy.value = false
+  }
 }
 
 const handleBack = () => void runAction('back')
@@ -353,6 +378,26 @@ onBeforeUnmount(() => {
       </AppButton>
     </div>
 
+    <div v-if="handoff?.active" class="wb-browser__handoff">
+      <div class="wb-browser__handoff-copy">
+        <span class="wb-browser__handoff-title">
+          {{ t('workbench.browserSession.handoffTitle') }}
+        </span>
+        <span class="wb-browser__handoff-hint">
+          {{ handoff.reason || t('workbench.browserSession.handoffHint') }}
+        </span>
+      </div>
+      <AppButton
+        variant="primary"
+        size="small"
+        data-testid="browser-handoff-continue"
+        :loading="handoffBusy"
+        @click="handleContinueHandoff"
+      >
+        {{ t('workbench.browserSession.continue') }}
+      </AppButton>
+    </div>
+
     <div v-if="imageUrl && !ended" class="wb-browser__interact">
       <a-input
         v-model="keyboardDraft"
@@ -476,6 +521,37 @@ onBeforeUnmount(() => {
 .wb-browser__url-input {
   flex: 1;
   min-width: 0;
+}
+
+.wb-browser__handoff {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--aicss-border);
+  border-left: 3px solid var(--aicss-accent);
+  background: var(--aicss-surface-2);
+  flex: none;
+}
+
+.wb-browser__handoff-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.wb-browser__handoff-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--aicss-text);
+}
+
+.wb-browser__handoff-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--aicss-muted);
 }
 
 .wb-browser__interact {

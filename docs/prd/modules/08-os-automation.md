@@ -105,6 +105,14 @@ worker 必须持有持久页面：
 - **工作区结果统一后处理**：工作区分支与 P0 共用 `_finalize_result`（workbench 声明、
   `screenshot_b64` 剥离、取消/错误分类、预算提醒）。此前工作区分支直接 `return`，
   导致「工作区模式下面板不打开、截图进模型上下文、停止无效」（2026-12-11 修复）。
+- **handoff 人工接管（2026-12-12）**：验证码/登录命中时 `browser_action` 返回
+  `agent_directive.kind=handoff`（保留 `error_code=captcha_blocked` 排障）；
+  `FunctionCallAgent._handle_browser_handoff` **复用 tool_confirmation 等待框架**创建
+  确认并阻塞（`allow_suspend=False`，避免 30s 挂起宽限把本轮提前收口），用户在工作台
+  完成验证/登录后点「继续」→ `POST /space/browser-sessions/<id>/handoff/continue`
+  → `ToolConfirmationService.confirm` → agent 收到「先 snapshot 再继续」的结果，
+  同一轮继续。工作台经 `GET /space/browser-sessions/<id>/handoff` 轮询 pending 状态；
+  不新建第二套等待/恢复状态机。超时/取消时确认记录收口，agent 返回可读终态。
 - **文件互传仅工作区**：`upload_file` / `download_file` 只有工作区桥实现（`/work` 共享）；
   P0/桌面 worker 对该动作返回 `error_code=unsupported_in_channel` 与可操作提示，
   不再让模型猜。云端上传/下载完整实现（临时文件区）尚未做。

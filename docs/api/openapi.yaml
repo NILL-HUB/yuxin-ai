@@ -36784,6 +36784,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /space/browser-sessions/{session_id}/handoff:
+    get:
+      tags:
+      - browser_session_routes
+      operationId: async_browser_session_handoff
+      summary: 当前会话是否在等待用户完成页面操作（验证码/登录）
+      x-auth: public
+      x-handler: async_browser_session_handoff
+      x-source: app/http/browser_session_routes.py
+      parameters:
+      - name: session_id
+        in: path
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /space/browser-sessions/{session_id}/handoff/continue:
+    post:
+      tags:
+      - browser_session_routes
+      operationId: async_browser_session_handoff_continue
+      summary: 用户完成页面操作后点「继续」：确认并唤醒等待中的 Agent
+      x-auth: public
+      x-handler: async_browser_session_handoff_continue
+      x-source: app/http/browser_session_routes.py
+      parameters:
+      - name: session_id
+        in: path
+        schema:
+          type: string
+        required: true
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /space/chunked-uploads/abort:
     post:
       tags:

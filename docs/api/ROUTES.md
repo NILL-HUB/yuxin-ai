@@ -9,9 +9,9 @@
 
 ## 总览
 
-- 路由总数：819
-- 唯一路径：703
-- 鉴权分布：admin(rbac) 342、user 335、public 77、admin(system_config:manage) 17、admin(agent_pool:read) 10、admin(agent_pool:manage) 8、admin(agent_host:manage) 7、admin(admin_workspace:read) 6、admin(agent_host:read) 2、admin(order:view) 2、admin(payment_config:manage) 2、a2a 1、admin(tool_governance:read) 1、admin(openapi:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1
+- 路由总数：821
+- 唯一路径：705
+- 鉴权分布：admin(rbac) 342、user 335、public 79、admin(system_config:manage) 17、admin(agent_pool:read) 10、admin(agent_pool:manage) 8、admin(agent_host:manage) 7、admin(admin_workspace:read) 6、admin(agent_host:read) 2、admin(order:view) 2、admin(payment_config:manage) 2、a2a 1、admin(tool_governance:read) 1、admin(openapi:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1
 - SSE 路由：20
 - 参数不完整（动态读取）：7
 - 响应未知：29
@@ -35,7 +35,7 @@
 | [admin_tool_market_routes](routes/admin_tool_market_routes.md) | 17 | admin(rbac) 17 |
 | [admin_workspace_routes](routes/admin_workspace_routes.md) | 6 | admin(admin_workspace:read) 6 |
 | [apps_routes](routes/apps_routes.md) | 34 | user 34 |
-| [browser_session_routes](routes/browser_session_routes.md) | 3 | public 3 |
+| [browser_session_routes](routes/browser_session_routes.md) | 5 | public 5 |
 | [chat_routes](routes/chat_routes.md) | 2 | user 2 |
 | [chunked_upload_routes](routes/chunked_upload_routes.md) | 6 | user 6 |
 | [commerce_routes](routes/commerce_routes.md) | 24 | user 20、public 4 |

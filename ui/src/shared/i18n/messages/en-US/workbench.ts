@@ -278,5 +278,9 @@ export default {
     typePlaceholder: 'Type text and press Enter to send it to the page',
     send: 'Type',
     pressKey: 'Press {key}',
+    handoffTitle: 'Action needed on this page',
+    handoffHint: 'Complete the captcha / sign-in, then click Continue',
+    continue: 'Continue',
+    handoffFailed: 'Failed to continue. Please try again.',
   },
 }

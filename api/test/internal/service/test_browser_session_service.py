@@ -243,3 +243,85 @@ def test_execute_action_rejects_missing_coordinates(monkeypatch):
 
     assert result["ok"] is False
     assert "x/y" in result["error"]
+
+
+# ── handoff：复用 pending tool_confirmation，不新建第二套等待状态 ──
+
+
+def test_get_handoff_returns_pending_confirmation(monkeypatch):
+    service = _service(SimpleNamespace(desktop_device_id=""))
+    session_id = str(uuid4())
+    monkeypatch.setattr(
+        service,
+        "_pending_handoff",
+        lambda account_id, sid: SimpleNamespace(
+            id=uuid4(),
+            reason="浏览器等待人工操作：请完成验证码",
+            tool_input={"url": "https://example.com/login"},
+        ),
+    )
+
+    result = service.get_handoff(account_id="acct-1", session_id=session_id)
+
+    assert result["ok"] is True
+    assert result["active"] is True
+    assert "验证码" in result["reason"]
+    assert result["url"] == "https://example.com/login"
+
+
+def test_get_handoff_inactive_without_pending(monkeypatch):
+    service = _service(SimpleNamespace(desktop_device_id=""))
+    monkeypatch.setattr(service, "_pending_handoff", lambda account_id, sid: None)
+
+    result = service.get_handoff(account_id="acct-1", session_id=str(uuid4()))
+
+    assert result["ok"] is True
+    assert result["active"] is False
+
+
+def test_continue_handoff_confirms_pending(monkeypatch):
+    from internal.service import tool_confirmation_service as tcs
+
+    service = _service(SimpleNamespace(desktop_device_id=""))
+    session_id = str(uuid4())
+    account_id = str(uuid4())
+    row = SimpleNamespace(id=uuid4())
+    account = SimpleNamespace(id=account_id)
+
+    class _AccountQuery:
+        def filter(self, *args, **kwargs):
+            return self
+
+        def one_or_none(self):
+            return account
+
+    monkeypatch.setattr(service, "_pending_handoff", lambda account_id, sid: row)
+    service.db = SimpleNamespace(
+        session=SimpleNamespace(query=lambda model: _AccountQuery())
+    )
+    monkeypatch.setattr(
+        tcs.ToolConfirmationService,
+        "confirm",
+        lambda self, confirmation_id, account: SimpleNamespace(status="confirmed"),
+    )
+
+    result = service.continue_handoff(
+        account_id=account_id, session_id=session_id
+    )
+
+    assert result["ok"] is True, result
+    assert result["status"] == "confirmed"
+    assert result["confirmation_id"] == str(row.id)
+
+
+def test_continue_handoff_without_pending_is_readable(monkeypatch):
+    service = _service(SimpleNamespace(desktop_device_id=""))
+    monkeypatch.setattr(service, "_pending_handoff", lambda account_id, sid: None)
+
+    result = service.continue_handoff(
+        account_id="acct-1", session_id=str(uuid4())
+    )
+
+    assert result["ok"] is False
+    assert result["error_code"] == "no_handoff"
+    assert "等待继续" in result["error"]

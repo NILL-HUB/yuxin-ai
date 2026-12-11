@@ -178,11 +178,11 @@ def _detect_captcha_signal(result: dict[str, Any]) -> bool:
 def _captcha_blocked_result(
     *, session_key: str, url: str, original: dict[str, Any]
 ) -> dict[str, Any]:
-    """验证码拦截：作用域停止（停用本工具），不做任务级 hard_stop。
+    """验证码拦截：转入 handoff（人工接管），不结束整个任务。
 
-    为什么不再 hard_stop：验证码是「当前入口需要人工」，不等于任务无法完成。
-    模型可能还有合法路径（用户已登录的 Cookie、改用桌面设备、换子页面）。
-    任务级硬停会把「需要交接」误判成「彻底失败」。
+    2026-12-12：从「作用域停止 + 让用户回复继续」升级为 handoff——
+    agent 会创建确认记录并等待，用户在工作台完成验证后点「继续」，
+    同一会话自动往下走（见 FunctionCallAgent 的 directive 处理）。
     """
     return {
         "ok": False,
@@ -194,18 +194,23 @@ def _captcha_blocked_result(
         "error_code": "captcha_blocked",
         "retryable": False,
         "error": (
-            "站点触发了 Cloudflare Turnstile / 人机验证，当前云端受控浏览器无法完成验证"
-            "（Turnstile 脚本可能被 CSP/网络限制拦截，表单提交会被静默重置）。\n"
-            "【不要重复填写/提交同一表单】请改用桌面设备或本机 Chrome 完成登录，"
-            "或向用户索取 Cookie / API Key / 已登录页面截图；也可以让用户在工作台画面里"
-            "手动完成验证后回复「继续」。"
+            "站点触发了 Cloudflare Turnstile / 人机验证，当前受控浏览器无法自动完成。\n"
+            "【不要重复填写/提交同一表单】请在右侧浏览器画面里手动完成验证"
+            "（可直接点击画面、输入文字），完成后点「继续」；"
+            "也可以改用桌面设备或向用户索取 Cookie / API Key。"
         ),
         "fallback_forbidden": ["os_terminal", "execute_code", "web_extract"],
         "agent_directive": {
-            "kind": "stop_tool",
+            "kind": "handoff",
             "stop_tool": "browser_action",
             "reason": "captcha",
             "handoff": "user",
+        },
+        "handoff": {
+            "reason": "captcha",
+            "message": "页面需要人机验证：请在右侧浏览器画面完成验证后点「继续」",
+            "session_id": session_key,
+            "url": url or str(original.get("url") or ""),
         },
     }
 

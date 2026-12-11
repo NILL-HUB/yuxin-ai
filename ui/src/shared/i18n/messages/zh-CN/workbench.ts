@@ -274,5 +274,9 @@ export default {
     typePlaceholder: '输入文字后回车发送到页面',
     send: '输入',
     pressKey: '按键 {key}',
+    handoffTitle: '需要你完成页面操作',
+    handoffHint: '完成验证码 / 登录后点「继续」',
+    continue: '继续',
+    handoffFailed: '继续失败，请重试',
   },
 }
