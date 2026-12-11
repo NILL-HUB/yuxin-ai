@@ -310,7 +310,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "生成辅助 Agent 的开场白/介绍文案",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": True,
+        "billable": False,
     },
     {
         "feature_key": "code_assistant",
@@ -325,10 +325,13 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_key": "conversation_summary",
         "feature_name": "会话摘要",
         "feature_category": "conversation",
-        "feature_description": "为长会话生成可读摘要",
+        # 系统自动行为（会话自动命名 / 关段摘要）：用户没发起、界面也看不到这笔扣费。
+        # 2026-12-12 用户实测：「充 20 万算力发一条消息变成 199998，但会话只显示消耗 1」
+        # —— 命名扣的 1 算力不可见，必然被判成乱计费。改为系统承担。
+        "feature_description": "为长会话生成可读摘要/自动命名（系统自动行为，不计费）",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": True,
+        "billable": False,
     },
     {
         "feature_key": "direct_answer",
@@ -492,7 +495,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "无专用 rerank 模型时的 LLM 重排兜底",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": True,
+        "billable": False,
     },
     {
         "feature_key": "schema_assistant",
@@ -510,7 +513,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "为应用/工作流/知识库自动分配标签",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": True,
+        "billable": False,
     },
     {
         # API 工具按次计费开关：billable=True 时由用户承担；

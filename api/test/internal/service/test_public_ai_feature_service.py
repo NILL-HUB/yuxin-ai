@@ -193,3 +193,33 @@ def test_is_feature_enabled_reflects_record_flag():
     assert svc.is_feature_enabled("conductor") is True
     svc = _feature_service(None)
     assert svc.is_feature_enabled("conductor") is True
+
+
+def test_system_automatic_features_are_not_billable():
+    """系统自动行为不得向用户计费（2026-12-12 实测缺陷的回归守卫）。
+
+    这些功能用户没发起、界面上也看不到扣费：
+    - 会话自动命名 / 关段摘要（conversation_summary）
+    - 检索内部 LLM 重排（rerank_fallback）
+    - 自动打标（tag_assignment）
+    - 首页助手开场白（assistant_agent_intro）
+
+    历史现象：新账号充 200000，发一条「记午饭 30 元」→ 余额 199998（主模型 1 + 命名 1），
+    但会话累计只显示 1（命名扣费挂合成 ID，JOIN 不到 message）→ 用户判定「乱计费」。
+    自动行为改为系统承担后，余额与显示一致。
+    """
+    from internal.service.public_ai_feature_service import _BUILTIN_FEATURES
+
+    by_key = {f["feature_key"]: f for f in _BUILTIN_FEATURES}
+    for key in (
+        "conversation_summary",
+        "rerank_fallback",
+        "tag_assignment",
+        "assistant_agent_intro",
+    ):
+        assert by_key[key]["billable"] is False, (
+            f"{key} 属系统自动行为，不得向用户计费（否则余额与界面显示对不上）"
+        )
+
+    # 用户发起的对话主路径仍计费（经 aggregator 归属 message，界面可见）
+    assert by_key["direct_answer"]["billable"] is True
