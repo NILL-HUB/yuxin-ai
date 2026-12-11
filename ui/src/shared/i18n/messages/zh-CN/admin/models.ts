@@ -82,13 +82,14 @@ export default  {
         pricePer1k: '单价/M',
         inputPrice: '输入价/M',
         outputPrice: '输出价/M',
-        pricing: '售价 / 成本（/M）',
+        pricing: '售价 / 成本',
         sellLabel: '售价',
         costLabel: '成本',
         sellAbbr: '售',
         costAbbr: '成',
         cacheHit: '缓存命中',
-        priceUnitHint: '售价:¥/M · 成本:¥/M（输入/输出）',
+        priceUnitHint:
+          '按各行标注的单位计价：Token 模式为 元/M；单次模式为 元/次、元/秒、元/分钟、元/张等（跟随「计量单位」）',
         margin: '毛利率',
         marginHint: '参考毛利率（利润 ÷ 售价；峰谷模型按峰档、输入:输出=3:1 估算）',
         maxTokens: '最大Tokens',
@@ -111,8 +112,8 @@ export default  {
         outputPrice: '输出售价（元/M）',
         inputCost: '输入成本（元/M）',
         outputCost: '输出成本（元/M）',
-        pricePerCall: '每次售价（元/次）',
-        costPerCall: '每次成本（元/次）',
+        pricePerCall: '单位售价（元/{unit}）',
+        costPerCall: '单位成本（元/{unit}）',
         maxTokens: '最大 Tokens',
         maxInputTokens: '最大输入 Tokens',
         maxOutputTokens: '最大输出 Tokens',
@@ -132,15 +133,15 @@ export default  {
       },
       groups: {
         pricingModeTitle: '计价形态',
-        pricingModeDesc: '常规按 Token 计价；单次按每次调用计价。两种形态都可开启谷峰，按峰/谷档取价；切换后另一形态的价格不参与计费。',
+        pricingModeDesc: '常规按 Token 计价；按量按「计量单位」计价（次/秒/分钟/张等，单位跟随下方选择）。两种形态都可开启谷峰，按峰/谷档取价；切换后另一形态的价格不参与计费。',
         pricingModeLabel: '计价方式',
         billingUnit: '计量单位',
         pricingModeToken: '常规（按 Token）',
-        pricingModePerCall: '单次（按次）',
+        pricingModePerCall: '按量（按次/秒/分钟等）',
         sellPrice: '销售定价与成本基准（售价 元/M · 成本 元/M）',
-        perCallPrice: '按次计价（售价 元/次 · 成本 元/次）',
+        perCallPrice: '按量计价（售价 元/{unit} · 成本 元/{unit}）',
         perCallPriceDesc:
-          '单次形态按元/次计费；售价为用户每次消耗的人民币金额，成本仅用于对账与毛利。切换为单次后，Token 价格列不参与计费。',
+          '按量形态按「元/{unit}」计费（单位跟随下方「计量单位」，如次/秒/分钟/张）；售价为用户每次消耗的人民币金额，成本仅用于对账与毛利。切换到按量后，Token 价格列不参与计费。',
         sellPriceDesc:
           '售价为用户每 M token 消耗的人民币金额（含毛利）；成本为每 M token 实际成本（元），仅用于对账与毛利、不参与用户扣费',
         costBase: '成本基准',
@@ -156,7 +157,7 @@ export default  {
         peakValleyInlineHint:
           '该模型已启用谷峰定价：售价与成本按下方「峰档/谷档」分别设置（售价与成本均为 元/M）。',
         peakValleyInlineHintPerCall:
-          '该模型按单次计价：下方「峰档/谷档」售价与成本均为 元/次。',
+          '该模型按量计价：下方「峰档/谷档」售价与成本均为 元/{unit}。',
         peakValleySwitch: '谷峰计价（分时段）',
       },
       pricingMode: {
@@ -200,8 +201,8 @@ export default  {
         valleyCost: '谷档成本',
         peakTitle: '峰档（售价 元/M · 成本 元/M）',
         valleyTitle: '谷档（售价 元/M · 成本 元/M）',
-        peakTitlePerCall: '峰档（售价 元/次 · 成本 元/次）',
-        valleyTitlePerCall: '谷档（售价 元/次 · 成本 元/次）',
+        peakTitlePerCall: '峰档（售价 元/{unit} · 成本 元/{unit}）',
+        valleyTitlePerCall: '谷档（售价 元/{unit} · 成本 元/{unit}）',
         dim: {
           input: '输入（未命中）元/M',
           output: '输出元/M',

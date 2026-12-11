@@ -150,6 +150,7 @@ export default {
     unbindConfirm: '确认解绑',
     unbound: '已解绑',
     unbindFailed: '解绑失败',
+    revokedHint: '该设备已解绑，不再参与执行',
     empty: '还没有绑定的设备',
     emptyHint: '在桌面客户端登录后，这台电脑会自动出现在这里。',
     loadFailed: '加载设备失败',

@@ -154,6 +154,7 @@ export default {
     unbindConfirm: 'Unbind',
     unbound: 'Unbound',
     unbindFailed: 'Failed to unbind',
+    revokedHint: 'This device is unbound and no longer used',
     empty: 'No devices yet',
     emptyHint: 'Sign in on the desktop app and this computer will appear here.',
     loadFailed: 'Failed to load devices',

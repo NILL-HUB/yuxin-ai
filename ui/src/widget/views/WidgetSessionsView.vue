@@ -80,7 +80,6 @@ import {
   getRecentConversations,
   updateConversationName,
 } from '@/shared/services/conversation'
-import { listDesktopDevices } from '@/shared/services/desktop-device'
 import type { ConversationPlacement } from '@/shared/services/conversation'
 import type { RecentConversation } from '@/shared/models/conversation'
 import { resolveSessionDisplayName } from '@/shared/utils/conversation-display'
@@ -104,12 +103,22 @@ const loading = ref(false)
 const keyword = ref('')
 const items = ref<SessionItem[]>([])
 const placements = ref<ConversationPlacement[]>([])
-const onlineDevices = ref<Set<string>>(new Set())
 
 const deviceName = (id: string | null | undefined) => {
   if (!id) return t('widget.sessions.cloud')
   const placement = placements.value.find((p) => p.device_id === id)
   return placement?.name || t('mobile.place.unknownDevice')
+}
+
+/**
+ * 在线态只读位置聚合（服务端按物理机器身份归并后的唯一权威），
+ * 不再自己拿设备列表按 device_id 比对——旧 device_id 被解绑、机器以新身份
+ * 在线时，自行判定会把整组会话误标「离线」（2026-12-03 实测）。
+ */
+const deviceOnline = (id: string | null | undefined) => {
+  if (!id) return true
+  const placement = placements.value.find((p) => p.device_id === id)
+  return Boolean(placement?.online)
 }
 
 const placeLabel = (item: SessionItem) => deviceName(item.desktop_device_id)
@@ -156,7 +165,7 @@ const groups = computed(() => {
     result.push({
       key: deviceId,
       label: deviceName(deviceId),
-      offline: !onlineDevices.value.has(deviceId),
+      offline: !deviceOnline(deviceId),
       items: list,
     })
   }
@@ -173,16 +182,13 @@ const load = async (options: { force?: boolean } = {}) => {
   lastLoadedAt = now
   loading.value = true
   try {
-    const [recent, placement, devices] = await Promise.all([
+    // 位置聚合已含 online（同机归并后的权威态），不再额外拉设备列表自行判定。
+    const [recent, placement] = await Promise.all([
       getRecentConversations(80).catch(() => ({ data: [] })),
       getConversationPlacements().catch(() => ({ data: [] })),
-      listDesktopDevices().catch(() => ({ data: [] })),
     ])
     items.value = (recent.data || []) as SessionItem[]
     placements.value = (placement.data || []) as ConversationPlacement[]
-    onlineDevices.value = new Set(
-      (devices.data || []).filter((d) => d.status === 'online').map((d) => d.device_id),
-    )
   } finally {
     loading.value = false
   }

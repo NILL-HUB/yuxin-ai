@@ -82,13 +82,14 @@ export default  {
         pricePer1k: 'Price /M',
         inputPrice: 'Input /M',
         outputPrice: 'Output /M',
-        pricing: 'Sell / Cost (/M)',
+        pricing: 'Sell / Cost',
         sellLabel: 'Sell',
         costLabel: 'Cost',
         sellAbbr: 'S',
         costAbbr: 'C',
         cacheHit: 'Cache hit',
-        priceUnitHint: 'Sell: ¥/M · Cost: ¥/M (input/output)',
+        priceUnitHint:
+          'Priced per row unit: token mode is ¥/M; per-call mode follows the billing unit (¥/call, ¥/sec, ¥/min, ¥/image, …)',
         margin: 'Margin',
         marginHint:
           'Ref. gross margin rate (profit ÷ sell price, peak tier for peak/valley models; 3:1 input/output weighting)',
@@ -112,8 +113,8 @@ export default  {
         outputPrice: 'Output sell price (CNY/M)',
         inputCost: 'Input cost (CNY/M)',
         outputCost: 'Output cost (CNY/M)',
-        pricePerCall: 'Sell price per call (CNY)',
-        costPerCall: 'Cost per call (CNY)',
+        pricePerCall: 'Sell price per unit (CNY/{unit})',
+        costPerCall: 'Cost per unit (CNY/{unit})',
         maxTokens: 'Max tokens',
         maxInputTokens: 'Max input tokens',
         maxOutputTokens: 'Max output tokens',
@@ -133,15 +134,15 @@ export default  {
       },
       groups: {
         pricingModeTitle: 'Pricing Basis',
-        pricingModeDesc: 'Regular bills per token; per-call bills per invocation. Both support peak/valley tiers; the other basis price columns are ignored after switching.',
+        pricingModeDesc: 'Token mode bills per token; metered mode bills per the selected billing unit (call/sec/min/image). Both support peak/valley tiers; the other basis price columns are ignored after switching.',
         pricingModeLabel: 'Pricing basis',
         billingUnit: 'Billing unit',
         pricingModeToken: 'Regular (per token)',
-        pricingModePerCall: 'Per call',
+        pricingModePerCall: 'Metered (call/sec/min/…)',
         sellPrice: 'Sell price & cost base (sell CNY/M · cost CNY/M)',
-        perCallPrice: 'Per-call pricing (sell CNY/call · cost CNY/call)',
+        perCallPrice: 'Usage pricing (sell CNY/{unit} · cost CNY/{unit})',
         perCallPriceDesc:
-          'Billed per call in CNY; sell price is charged per call, cost is used for reconciliation and margin only. Token price columns are ignored in per-call mode.',
+          'Billed per \"CNY/{unit}\" (unit follows the Billing unit selector: call/sec/min/image); sell price is charged per unit, cost is for reconciliation and margin only. In metered mode the token price columns are not used.',
         sellPriceDesc:
           'Sell price is the CNY charged per M tokens (includes margin); cost is the actual per-M cost in CNY, used for reconciliation and margin only, never charged to users',
         costBase: 'Cost Base',
@@ -158,7 +159,7 @@ export default  {
         peakValleyInlineHint:
           'This model uses peak/valley pricing: set sell price and cost per peak/valley tier below (sell price and cost are both in CNY/M).',
         peakValleyInlineHintPerCall:
-          'This model is billed per call: the peak/valley sell prices and costs below are in CNY/call.',
+          'This model is metered: the peak/valley sell prices and costs below are all CNY/{unit}.',
         peakValleySwitch: 'Peak/valley pricing (time-based)',
       },
       pricingMode: {
@@ -202,8 +203,8 @@ export default  {
         valleyCost: 'Valley cost base',
         peakTitle: 'Peak tier (sell CNY/M · cost CNY/M)',
         valleyTitle: 'Valley tier (sell CNY/M · cost CNY/M)',
-        peakTitlePerCall: 'Peak tier (sell CNY/call · cost CNY/call)',
-        valleyTitlePerCall: 'Valley tier (sell CNY/call · cost CNY/call)',
+        peakTitlePerCall: 'Peak tier (sell CNY/{unit} · cost CNY/{unit})',
+        valleyTitlePerCall: 'Valley tier (sell CNY/{unit} · cost CNY/{unit})',
         dim: {
           input: 'Input (cache miss) CNY/M',
           output: 'Output CNY/M',

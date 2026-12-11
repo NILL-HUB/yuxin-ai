@@ -62,7 +62,8 @@ describe('WidgetDevicesView', () => {
 
     expect(mocks.list).toHaveBeenCalledTimes(1)
     expect(wrapper.get('.wd-name').text()).toBe('我的台式机')
-    expect(wrapper.text()).toContain('windows')
+    // 展示层按平台格式化（不再原样输出 process.platform 的 windows/win32）
+    expect(wrapper.text()).toContain('Windows')
   })
 
   it('renames a device via PATCH', async () => {
@@ -79,7 +80,7 @@ describe('WidgetDevicesView', () => {
     expect(wrapper.text()).toContain('书房电脑')
   })
 
-  it('unbinds only after confirmation', async () => {
+  it('unbinds only after confirmation and reloads the list', async () => {
     const wrapper = mountView()
     await flushPromises()
 
@@ -88,11 +89,25 @@ describe('WidgetDevicesView', () => {
 
     const modal = wrapper.findComponent(AppConfirmModal)
     expect(modal.props('visible')).toBe(true)
+    // 解绑成功后服务端不再返回该设备（同机旧身份也会被一并收敛）
+    mocks.devices = []
     modal.vm.$emit('confirm')
     await flushPromises()
 
     expect(mocks.revoke).toHaveBeenCalledWith('dev-1')
+    // 解绑后重新拉列表，而不是只删本地这条（否则与服务端不一致）
+    expect(mocks.list).toHaveBeenCalledTimes(2)
     expect(wrapper.find('.wd-name').exists()).toBe(false)
+  })
+
+  it('does not offer actions for a revoked device row', async () => {
+    // 后端默认不返回已解绑设备；若显式带出（排障/并发），只读展示，不再给解绑按钮
+    mocks.devices = [device({ status: 'revoked', is_default: false })]
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('.wd-btn.danger').exists()).toBe(false)
+    expect(wrapper.text()).toContain('该设备已解绑')
   })
 
   it('emits back for the mine root view', async () => {

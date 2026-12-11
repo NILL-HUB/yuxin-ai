@@ -39,6 +39,10 @@
               {{ t('widget.devices.save') }}
             </button>
           </template>
+          <template v-else-if="device.status === 'revoked'">
+            <!-- 已解绑行由后端默认不返回；若显式带出（排障/并发刷新），只读展示，不再给操作 -->
+            <span class="wd-revoked">{{ t('widget.devices.revokedHint') }}</span>
+          </template>
           <template v-else>
             <button type="button" class="wd-btn ghost" @click="startEdit(device)">
               {{ t('widget.devices.rename') }}
@@ -191,8 +195,10 @@ const confirmUnbind = async () => {
   unbinding.value = true
   try {
     await revokeDesktopDevice(device.device_id)
-    devices.value = devices.value.filter((row) => row.device_id !== device.device_id)
     pendingUnbind.value = null
+    // 解绑后重新拉列表（而不是本地 filter）：同机旧身份会被服务端一并收敛、
+    // 默认设备可能转移，只删本地这条会留下与后端不一致的列表。
+    await load()
     Message.success(t('widget.devices.unbound'))
   } catch (err) {
     Message.error(getErrorMessage(err, t('widget.devices.unbindFailed')))

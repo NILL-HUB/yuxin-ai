@@ -808,6 +808,23 @@ const pricingBlockOf = (model: ModelRecord): { lines: PricingLine[]; cached: { s
 // 列表毛利标签：售价与成本同为元/1k，同单位直减后折算为 /M（marginOf 返回元/M）
 // 当前模型类型是否需要上下文长度配置
 const hasContextField = computed(() => !CONTEXT_LESS_MODEL_TYPES.includes(modelForm.value.model_type))
+/**
+ * 按模型类型推断默认计量单位（与后端 `_default_billing_unit` 同源口径）。
+ *
+ * 为什么前端也要有：新建表单默认 `billing_unit='call'` 会**覆盖**后端默认值，
+ * 于是「图像生成模型默认按次、语音默认按次」——保存后价格标签与真实计价口径
+ * 不一致（用户设 2 元/分钟，页面显示 2 元/次）。切换类型时自动带上正确单位。
+ */
+const DEFAULT_BILLING_UNIT_BY_TYPE: Record<string, string> = {
+  image_generation: 'image',
+  video_generation: 'second',
+  tts: 'second',
+  asr: 'second',
+  ocr: 'image',
+  digital_human: 'second',
+}
+const defaultUnitForType = (modelType?: string): string =>
+  DEFAULT_BILLING_UNIT_BY_TYPE[String(modelType || '')] || 'call'
 // 切换模型类型时，自动调整 token 上限：切到无上下文类型时清零，切到有上下文类型且当前为 0 时恢复默认
 watch(
   () => modelForm.value.model_type,
@@ -821,6 +838,11 @@ watch(
       if (modelForm.value.max_output_tokens === 0) {
         modelForm.value.max_output_tokens = 4096
       }
+    }
+    // 计量单位跟随类型：仅在用户没手动改过（仍是上一类型默认值）时自动切，
+    // 避免把用户显式选过的「分钟」覆盖成「秒」。
+    if (modelForm.value.billing_unit === defaultUnitForType(oldType)) {
+      modelForm.value.billing_unit = defaultUnitForType(newType)
     }
   },
 )
@@ -955,7 +977,8 @@ const openCreateModel = () => {
     price_per_call: 0,
     cost_per_call: 0,
     pricing_mode: 'token',
-    billing_unit: 'call',
+    // 跟随默认模型类型（chat → call）；切类型时 watch 会自动同步
+    billing_unit: defaultUnitForType('chat'),
   quantity_tiers: [] as Array<{ max: number; price: number; cost: number; label: string }>,
     peak_price_per_call: 0,
     peak_cost_per_call: 0,
@@ -1663,14 +1686,14 @@ onMounted(() => {
           <h4 class="form-group-title">
             {{
               modelForm.pricing_mode === 'per_call'
-                ? t('admin.models.groups.perCallPrice')
+                ? t('admin.models.groups.perCallPrice', { unit: unitLabelOf(modelForm.billing_unit) })
                 : t('admin.models.groups.sellPrice')
             }}
           </h4>
           <p class="form-group-desc">
             {{
               modelForm.pricing_mode === 'per_call'
-                ? t('admin.models.groups.perCallPriceDesc')
+                ? t('admin.models.groups.perCallPriceDesc', { unit: unitLabelOf(modelForm.billing_unit) })
                 : t('admin.models.groups.sellPriceDesc')
             }}
           </p>
@@ -1767,13 +1790,13 @@ onMounted(() => {
           <!-- 单次（按次）：单档价格 -->
           <div v-else-if="!modelForm.peak_valley_enabled" class="pricing-grid">
             <div class="pricing-cell">
-              <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
+              <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall', { unit: unitLabelOf(modelForm.billing_unit) }) }}</div>
               <a-input-number v-model="modelForm.price_per_call" name="price_per_call" :min="0" :precision="6" class="w-full">
                 <template #prefix><span class="text-gray-400">¥</span></template>
               </a-input-number>
             </div>
             <div class="pricing-cell">
-              <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
+              <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall', { unit: unitLabelOf(modelForm.billing_unit) }) }}</div>
               <a-input-number v-model="modelForm.cost_per_call" name="cost_per_call" :min="0" :precision="6" class="w-full">
                 <template #prefix><span class="text-gray-400">¥</span></template>
               </a-input-number>
@@ -1823,17 +1846,17 @@ onMounted(() => {
           <template v-else>
             <h5 class="form-subgroup-title flex items-center gap-1.5">
               <a-tag size="small" color="purple">{{ t('admin.models.pricingMode.peakTagLabel') }}</a-tag>
-              {{ t('admin.models.pricingMode.peakTitlePerCall') }}
+              {{ t('admin.models.pricingMode.peakTitlePerCall', { unit: unitLabelOf(modelForm.billing_unit) }) }}
             </h5>
             <div class="pricing-grid">
               <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
+                <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall', { unit: unitLabelOf(modelForm.billing_unit) }) }}</div>
                 <a-input-number v-model="modelForm.peak_price_per_call" name="peak_price_per_call" :min="0" :precision="6" class="w-full">
                   <template #prefix><span class="text-gray-400">¥</span></template>
                 </a-input-number>
               </div>
               <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
+                <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall', { unit: unitLabelOf(modelForm.billing_unit) }) }}</div>
                 <a-input-number v-model="modelForm.peak_cost_per_call" name="peak_cost_per_call" :min="0" :precision="6" class="w-full">
                   <template #prefix><span class="text-gray-400">¥</span></template>
                 </a-input-number>
@@ -1841,17 +1864,17 @@ onMounted(() => {
             </div>
             <h5 class="form-subgroup-title flex items-center gap-1.5">
               <a-tag size="small">{{ t('admin.models.pricingMode.valleyTagLabel') }}</a-tag>
-              {{ t('admin.models.pricingMode.valleyTitlePerCall') }}
+              {{ t('admin.models.pricingMode.valleyTitlePerCall', { unit: unitLabelOf(modelForm.billing_unit) }) }}
             </h5>
             <div class="pricing-grid">
               <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
+                <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall', { unit: unitLabelOf(modelForm.billing_unit) }) }}</div>
                 <a-input-number v-model="modelForm.valley_price_per_call" name="valley_price_per_call" :min="0" :precision="6" class="w-full">
                   <template #prefix><span class="text-gray-400">¥</span></template>
                 </a-input-number>
               </div>
               <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
+                <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall', { unit: unitLabelOf(modelForm.billing_unit) }) }}</div>
                 <a-input-number v-model="modelForm.valley_cost_per_call" name="valley_cost_per_call" :min="0" :precision="6" class="w-full">
                   <template #prefix><span class="text-gray-400">¥</span></template>
                 </a-input-number>
@@ -2009,6 +2032,7 @@ onMounted(() => {
               modelForm.pricing_mode === 'per_call'
                 ? 'admin.models.groups.peakValleyInlineHintPerCall'
                 : 'admin.models.groups.peakValleyInlineHint',
+              { unit: unitLabelOf(modelForm.billing_unit) },
             )
           }}
         </a-alert>
