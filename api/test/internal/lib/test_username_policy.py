@@ -6,12 +6,17 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 
 from internal.lib.username_policy import (
     generate_user_no,
     is_user_no,
+    next_user_no_change_at,
     normalize_username,
+    user_no_change_month,
+    validate_user_no,
     validate_username,
 )
 
@@ -70,15 +75,59 @@ def test_normalize_username_should_apply_nfkc():
     "value,expected",
     [
         ("12345678", True),
-        ("00000000", True),
-        ("1234567", False),
-        ("123456789", False),
+        ("123456", True),
+        ("1" * 32, True),
+        # 5 位过短 / 33 位过长 / 前导零 / 非数字 → 不是合法用户ID（登录走用户名分支）
+        ("12345", False),
+        ("1" * 33, False),
+        ("00000000", False),
+        ("01234567", False),
         ("1234abcd", False),
         ("", False),
     ],
 )
 def test_is_user_no(value, expected):
     assert is_user_no(value) is expected
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("123456", "123456"),
+        ("  12345678  ", "12345678"),
+        ("1" * 32, "1" * 32),
+    ],
+)
+def test_validate_user_no_should_accept_editable_values(value, expected):
+    assert validate_user_no(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value,message",
+    [
+        ("", "不能为空"),
+        ("   ", "不能为空"),
+        ("12345", "长度需为6~32位"),
+        ("1" * 33, "长度需为6~32位"),
+        ("0123456", "首位不能为 0"),
+        ("1234abcd", "仅支持数字"),
+        ("12 3456", "仅支持数字"),
+    ],
+)
+def test_validate_user_no_should_reject_invalid_values(value, message):
+    with pytest.raises(ValueError, match=message):
+        validate_user_no(value)
+
+
+def test_user_no_change_month_should_use_beijing_natural_month():
+    # UTC 2026-01-31 16:30 == 北京时间 2026-02-01 00:30 → 属于 2 月
+    assert user_no_change_month(datetime(2026, 1, 31, 16, 30)) == (2026, 2)
+    assert user_no_change_month(datetime(2026, 1, 31, 15, 59)) == (2026, 1)
+
+
+def test_next_user_no_change_at_should_be_first_day_of_next_beijing_month():
+    # 北京时间 2026-01-15 08:00 修改 → 下次可改为北京时间 2026-02-01 00:00（UTC 2026-01-31 16:00）
+    assert next_user_no_change_at(datetime(2026, 1, 15, 0, 0)) == datetime(2026, 1, 31, 16, 0)
 
 
 def test_generate_user_no_should_retry_until_unique():

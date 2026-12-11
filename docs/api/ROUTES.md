@@ -9,9 +9,9 @@
 
 ## 总览
 
-- 路由总数：818
-- 唯一路径：702
-- 鉴权分布：admin(rbac) 342、user 334、public 77、admin(system_config:manage) 17、admin(agent_pool:read) 10、admin(agent_pool:manage) 8、admin(agent_host:manage) 7、admin(admin_workspace:read) 6、admin(agent_host:read) 2、admin(order:view) 2、admin(payment_config:manage) 2、a2a 1、admin(tool_governance:read) 1、admin(openapi:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1
+- 路由总数：819
+- 唯一路径：703
+- 鉴权分布：admin(rbac) 342、user 335、public 77、admin(system_config:manage) 17、admin(agent_pool:read) 10、admin(agent_pool:manage) 8、admin(agent_host:manage) 7、admin(admin_workspace:read) 6、admin(agent_host:read) 2、admin(order:view) 2、admin(payment_config:manage) 2、a2a 1、admin(tool_governance:read) 1、admin(openapi:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1
 - SSE 路由：20
 - 参数不完整（动态读取）：7
 - 响应未知：29
@@ -21,7 +21,7 @@
 | 模块 | 路由数 | 鉴权分布 |
 |---|---|---|
 | [a2a_routes](routes/a2a_routes.md) | 2 | public 1、a2a 1 |
-| [account_auth_routes](routes/account_auth_routes.md) | 53 | user 37、public 16 |
+| [account_auth_routes](routes/account_auth_routes.md) | 54 | user 38、public 16 |
 | [admin_agent_host_routes](routes/admin_agent_host_routes.md) | 9 | admin(agent_host:manage) 7、admin(agent_host:read) 2 |
 | [admin_commerce_routes](routes/admin_commerce_routes.md) | 10 | admin(order:view) 2、admin(payment_config:manage) 2、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1 |
 | [admin_routes_1](routes/admin_routes_1.md) | 50 | admin(rbac) 50 |

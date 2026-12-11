@@ -35,7 +35,7 @@ import {
   buildSessionMetaItems,
 } from '@/user/layouts/components/setting-session-display'
 import { DEFAULT_LOCALE, type AppLocale, isSupportedLocale, setAppLocale } from '@/shared/i18n'
-import { getAiWatermark, updateAiWatermark } from '@/shared/services/account'
+import { getAiWatermark, updateAiWatermark, updateUserNo } from '@/shared/services/account'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import ThemePicker from '@/shared/components/ThemePicker.vue'
 import DeviceListPanel from '@/user/components/DeviceListPanel.vue'
@@ -522,14 +522,59 @@ const resetForms = () => {
 
 const handleCancel = () => emits('update:visible', false)
 
-const handleCopyAccountId = async () => {
-  await copyTextToClipboard(accountStore.account.id)
-  Message.success(t('settings.messages.copyAccountIdSuccess'))
-}
-
 const handleCopyUserNo = async () => {
   await copyTextToClipboard(accountStore.account.user_no)
   Message.success(t('settings.messages.copyUserNoSuccess'))
+}
+
+// ============ 用户ID 自助修改（2026-12-11） ============
+// 规则：仅数字、6~32 位、首位非 0、全局唯一；自然月只能改一次（后端强校验，前端同步提示）。
+const USER_NO_PATTERN = /^[1-9]\d{5,31}$/
+const editUserNoMode = ref(false)
+const editUserNoValue = ref('')
+const editUserNoSaving = ref(false)
+
+const userNoNextChangeText = computed(() => {
+  const timestamp = Number(accountStore.account.user_no_next_change_at || 0)
+  if (!timestamp) return ''
+  return t('settings.profile.userNoNextChangeHint', {
+    date: formatTimestampLong(timestamp).slice(0, 10),
+  })
+})
+
+const openEditUserNo = () => {
+  editUserNoValue.value = accountStore.account.user_no || ''
+  editUserNoMode.value = true
+}
+
+const handleUserNoInput = (value: string | Event) => {
+  const raw =
+    typeof value === 'string'
+      ? value
+      : String((value?.target as HTMLInputElement | null)?.value ?? '')
+  editUserNoValue.value = raw.replace(/\D/g, '').slice(0, 32)
+}
+
+const handleSubmitUserNo = async () => {
+  const value = editUserNoValue.value.trim()
+  if (!USER_NO_PATTERN.test(value)) {
+    Message.error(t('settings.profile.userNoInvalid'))
+    return
+  }
+  editUserNoSaving.value = true
+  try {
+    const resp = await updateUserNo(value)
+    accountStore.update({
+      user_no: resp.data.user_no,
+      user_no_next_change_at: resp.data.user_no_next_change_at,
+    })
+    Message.success(t('settings.messages.userNoUpdateSuccess'))
+    editUserNoMode.value = false
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('settings.messages.userNoUpdateFailed')))
+  } finally {
+    editUserNoSaving.value = false
+  }
 }
 
 // 上传组件 custom-request 回调参数
@@ -1099,7 +1144,7 @@ onBeforeUnmount(() => {
                 <div v-if="!updateEmailMode" class="flex items-center gap-2">
                   <!-- 邮箱只读展示直接取账号 store：accountForm 是打开弹窗时的快照，
                        换绑成功后不会自动同步，会一直显示旧邮箱直到刷新页面 -->
-                  <a-input readonly :model-value="accountStore.account.email" />
+                  <a-input readonly :model-value="accountStore.account.email" data-test="profile-email" />
                   <a-button class="rounded-lg shrink-0" @click="handleStartUpdateEmail">
                     {{ $t('settings.profile.changeEmail') }}
                   </a-button>
@@ -1166,7 +1211,43 @@ onBeforeUnmount(() => {
 
             <div class="rounded-xl border border-border-c bg-surface-2 px-4 py-4">
               <div class="text-sm text-muted mb-1">{{ $t('settings.profile.userNo') }}</div>
-              <div class="flex items-center gap-2">
+              <!-- 编辑态：仅数字、6~32 位、首位非 0；自然月只能改一次（后端强校验） -->
+              <div v-if="editUserNoMode" class="flex flex-col gap-2">
+                <div class="flex items-center gap-2">
+                  <a-input
+                    v-model="editUserNoValue"
+                    :placeholder="$t('settings.profile.userNoPlaceholder')"
+                    :maxlength="32"
+                    data-test="user-no-input"
+                    @input="handleUserNoInput"
+                  />
+                  <a-button
+                    class="rounded-lg shrink-0"
+                    @click="
+                      () => {
+                        editUserNoMode = false
+                        editUserNoValue = accountStore.account.user_no
+                      }
+                    "
+                  >
+                    {{ $t('common.actions.cancel') }}
+                  </a-button>
+                  <a-button
+                    type="primary"
+                    class="rounded-lg shrink-0"
+                    data-test="user-no-save"
+                    :loading="editUserNoSaving"
+                    @click="handleSubmitUserNo"
+                  >
+                    {{ $t('common.actions.save') }}
+                  </a-button>
+                </div>
+                <p class="text-xs text-muted">{{ $t('settings.profile.userNoRule') }}</p>
+                <p v-if="userNoNextChangeText" class="text-xs text-muted">
+                  {{ userNoNextChangeText }}
+                </p>
+              </div>
+              <div v-else class="flex items-center gap-2">
                 <div class="text-sm text-text">{{ accountStore.account.user_no || '—' }}</div>
                 <a-button
                   v-if="accountStore.account.user_no"
@@ -1179,24 +1260,21 @@ onBeforeUnmount(() => {
                     <icon-copy />
                   </template>
                 </a-button>
-                <span class="text-xs text-muted">{{ $t('settings.profile.userNoHint') }}</span>
-              </div>
-            </div>
-
-            <div class="rounded-xl border border-border-c bg-surface-2 px-4 py-4">
-              <div class="text-sm text-muted mb-1">{{ $t('settings.profile.accountId') }}</div>
-              <div class="flex items-center gap-2">
-                <div class="text-sm text-text break-all">{{ accountStore.account.id }}</div>
                 <a-button
                   type="text"
                   size="mini"
                   class="!text-text-2"
-                  @click="handleCopyAccountId"
+                  :title="$t('settings.profile.editUserNo')"
+                  @click="openEditUserNo"
                 >
                   <template #icon>
-                    <icon-copy />
+                    <icon-edit />
                   </template>
                 </a-button>
+                <span class="text-xs text-muted">{{ $t('settings.profile.userNoHint') }}</span>
+              </div>
+              <div v-if="!editUserNoMode && userNoNextChangeText" class="mt-1 text-xs text-muted">
+                {{ userNoNextChangeText }}
               </div>
             </div>
 

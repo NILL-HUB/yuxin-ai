@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   sendVerifyEmailCode: vi.fn(),
   verifyEmail: vi.fn(),
   getPrivacyStatus: vi.fn(),
+  updateUserNo: vi.fn(),
 }))
 
 const account = (overrides: Record<string, unknown> = {}) => ({
@@ -99,6 +100,12 @@ vi.mock('@/shared/hooks/use-account', async () => {
     }),
   }
 })
+
+vi.mock('@/shared/services/account', () => ({
+  getAiWatermark: vi.fn().mockResolvedValue({ data: { enabled: false } }),
+  updateAiWatermark: vi.fn(),
+  updateUserNo: mocks.updateUserNo,
+}))
 
 vi.mock('@/shared/services/privacy', () => ({
   getPrivacyStatus: mocks.getPrivacyStatus,
@@ -342,7 +349,7 @@ describe('SettingModal profile tab', () => {
   it('renders the profile email directly from the account store (no stale snapshot)', async () => {
     const data = account({ email: 'old-email@example.com' })
     const wrapper = await mountProfileTab(data)
-    const emailInput = wrapper.find('input[readonly]')
+    const emailInput = wrapper.find('input[data-test="profile-email"]')
 
     expect((emailInput.element as HTMLInputElement).value).toBe('old-email@example.com')
 
@@ -351,6 +358,35 @@ describe('SettingModal profile tab', () => {
     await nextTick()
 
     expect((emailInput.element as HTMLInputElement).value).toBe('new-email@example.com')
+  })
+
+  it('updates the editable user ID and follows the store', async () => {
+    mocks.updateUserNo.mockResolvedValue({
+      data: { user_no: '88888888', user_no_next_change_at: 4102444800 },
+    })
+    const wrapper = await mountProfileTab(
+      account({ user_no: '12345678', user_no_next_change_at: 0 })
+    )
+
+    const editButton = wrapper
+      .findAll('button')
+      .find((button) => button.attributes('title') === '修改用户ID')
+    expect(editButton).toBeTruthy()
+    await editButton!.trigger('click')
+
+    const input = wrapper.find('input[data-test="user-no-input"]')
+    expect(input.exists()).toBe(true)
+    await input.setValue('88888888')
+
+    await wrapper.find('button[data-test="user-no-save"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateUserNo).toHaveBeenCalledWith('88888888')
+    expect(mocks.accountUpdate).toHaveBeenCalledWith({
+      user_no: '88888888',
+      user_no_next_change_at: 4102444800,
+    })
+    expect(mocks.messageSuccess).toHaveBeenCalled()
   })
 })
 

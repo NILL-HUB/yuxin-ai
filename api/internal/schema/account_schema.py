@@ -1,10 +1,26 @@
+from datetime import UTC, datetime
+
 from marshmallow import Schema, fields, pre_dump
 from internal.model import Account
 from internal.lib.helper import datetime_to_timestamp
+from internal.lib.username_policy import next_user_no_change_at, user_no_change_month
 from wtforms import Form
 from wtforms import StringField, IntegerField
 from wtforms.validators import AnyOf, DataRequired, regexp, Length, NumberRange, URL, Optional, Email
 from pkg.password import password_pattern
+
+
+def _resolve_user_no_next_change_at(changed_at) -> int:
+    """用户ID下次可修改时间戳（0 = 当前可改）。
+
+    同一北京自然月内改过 → 返回次月 1 日 00:00；跨月或从未改过 → 0。
+    """
+    if not changed_at:
+        return 0
+    now = datetime.now(UTC).replace(tzinfo=None)
+    if user_no_change_month(changed_at) != user_no_change_month(now):
+        return 0
+    return datetime_to_timestamp(next_user_no_change_at(changed_at))
 
 
 class AccountOAuthBindingResp(Schema):
@@ -19,6 +35,8 @@ class GetCurrentUserResp(Schema):
     name = fields.String(dump_default="")
     username = fields.String(dump_default="")
     user_no = fields.String(dump_default="")
+    # 用户ID下次可修改时间戳：0=当前可改（同一自然月内只能改一次）
+    user_no_next_change_at = fields.Integer(dump_default=0)
     email = fields.String(dump_default="")
     email_verified = fields.Boolean(dump_default=False)
     phone = fields.String(dump_default="")
@@ -57,6 +75,9 @@ class GetCurrentUserResp(Schema):
                 "name": data.get("name", ""),
                 "username": data.get("username", ""),
                 "user_no": data.get("user_no", ""),
+                "user_no_next_change_at": _resolve_user_no_next_change_at(
+                    data.get("user_no_changed_at")
+                ),
                 "email": data.get("email", ""),
                 "email_verified": bool(data.get("email_verified", False)),
                 "phone": data.get("phone", ""),
@@ -79,6 +100,9 @@ class GetCurrentUserResp(Schema):
             "name": data.name,
             "username": getattr(data, "username", ""),
             "user_no": getattr(data, "user_no", ""),
+            "user_no_next_change_at": _resolve_user_no_next_change_at(
+                getattr(data, "user_no_changed_at", None)
+            ),
             "email": data.email,
             "email_verified": getattr(data, "email_verified_at", None) is not None,
             "phone": getattr(data, "phone", ""),

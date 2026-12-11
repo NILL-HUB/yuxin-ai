@@ -46,6 +46,13 @@ export const updateName = (name: string) => {
   })
 }
 
+// 修改当前登录账号用户ID（仅数字、6~32 位、首位非 0、自然月限一次）
+export const updateUserNo = (user_no: string) => {
+  return post<BaseResponse<{ user_no: string; user_no_next_change_at: number }>>(`/account/user-no`, {
+    body: { user_no },
+  })
+}
+
 // 修改当前登录账号头像
 export const updateAvatar = (avatar: string) => {
   return post<BaseResponse<Record<string, unknown>>>(`/account/avatar`, {

@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/account_auth_routes.py`
-- 路由数：53
-- 鉴权分布：user 37、public 16
+- 路由数：54
+- 鉴权分布：user 38、public 16
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -40,6 +40,7 @@
 | POST | `/account/sessions/{session_id}/revoke` | user | path(session_id:str!) | null | async 撤销指定登录会话 |
 | POST | `/account/sms-notify` | user | body(enabled:?) | {sms_notify_enabled} | 更新短信通知开关（审批页：默认开启，可关闭；手机 APP 审批页复用同一接口） |
 | POST | `/account/theme` | user | body(theme:?) | {theme} | 更新账号主题（跨设备跟随） |
+| POST | `/account/user-no` | user | body(user_no:?) | {user_no, user_no_next_change_at} | async 修改用户ID（仅数字、6~32 位、首位非 0、全局唯一、自然月限一次） |
 | DELETE | `/account/voiceprint` | user | — | unknown | 删除声纹（幂等） |
 | GET | `/account/voiceprint` | user | — | unknown | 查询声纹录入状态（不含向量本身） |
 | PUT | `/account/voiceprint` | user | body(dimension:?, sample_count:?, embedding:?, model_name:?) | unknown | 保存/覆盖声纹向量（由桌面端本机提取后上传，不接收原始录音） |

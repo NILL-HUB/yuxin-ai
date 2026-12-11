@@ -48,8 +48,10 @@ export type GetCurrentUserResponse = BaseResponse<{
   name: string
   /** 登录用户名（支持中文）；OAuth-only 账号可能为空 */
   username: string
-  /** 系统分配的 8 位数字用户ID，可替代用户名登录 */
+  /** 用户ID：注册随机分配，可在设置里改为 6~32 位数字（首位非 0），可替代用户名登录 */
   user_no: string
+  /** 用户ID下次可修改时间戳（0=当前可改；自然月限一次） */
+  user_no_next_change_at: number
   email: string
   email_verified: boolean
   phone: string

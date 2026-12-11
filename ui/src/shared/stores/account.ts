@@ -8,6 +8,7 @@ const initAccount = {
   name: '',
   username: '',
   user_no: '',
+  user_no_next_change_at: 0,
   email: '',
   email_verified: false,
   phone: '',

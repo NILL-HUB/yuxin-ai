@@ -2965,6 +2965,90 @@ class TestAccountService:
         with pytest.raises(FailException, match="账号不存在"):
             service.password_login("13800138000", "pwd")
 
+    def _make_update_user_no_case(
+        self, monkeypatch, *, now, changed_at=None, occupied=False
+    ):
+        """构造 update_user_no 测试上下文：唯一性查询按「user_no / 历史纯数字用户名」两次返回。"""
+        account = Account(id=uuid4(), username="小明", user_no="12345678")
+        account.user_no_changed_at = changed_at
+        session = _SessionStub(
+            {
+                # 唯一性查询是 query(Account.id)，stub 需按列对象登记两次结果
+                Account.id: [
+                    _QueryStub(one_or_none_result="hit" if occupied else None),
+                    _QueryStub(one_or_none_result=None),
+                ]
+            }
+        )
+        service = _new_account_service(
+            db=_DBStub(session),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+        monkeypatch.setattr(_AccountService, "_now", classmethod(lambda cls: now))
+        return service, account
+
+    def test_update_user_no_should_update_value_and_record_month(self, monkeypatch):
+        now = datetime(2026, 5, 20, 4, 0, 0)
+        service, account = self._make_update_user_no_case(monkeypatch, now=now)
+
+        result = service.update_user_no(account, " 88888888 ")
+
+        assert result.user_no == "88888888"
+        assert result.user_no_changed_at == now
+
+    def test_update_user_no_should_reject_same_as_current(self, monkeypatch):
+        service, account = self._make_update_user_no_case(
+            monkeypatch, now=datetime(2026, 5, 20, 4, 0, 0)
+        )
+
+        with pytest.raises(ValidateErrorException, match="相同"):
+            service.update_user_no(account, "12345678")
+
+    def test_update_user_no_should_reject_second_change_in_same_month(self, monkeypatch):
+        service, account = self._make_update_user_no_case(
+            monkeypatch,
+            now=datetime(2026, 5, 20, 4, 0, 0),
+            changed_at=datetime(2026, 5, 2, 3, 0, 0),
+        )
+
+        with pytest.raises(ValidateErrorException, match="每月只能修改一次"):
+            service.update_user_no(account, "88888888")
+
+    def test_update_user_no_should_allow_change_in_new_month(self, monkeypatch):
+        service, account = self._make_update_user_no_case(
+            monkeypatch,
+            now=datetime(2026, 5, 20, 4, 0, 0),
+            changed_at=datetime(2026, 4, 30, 3, 0, 0),
+        )
+
+        result = service.update_user_no(account, "88888888")
+
+        assert result.user_no == "88888888"
+
+    def test_update_user_no_should_reject_occupied_value(self, monkeypatch):
+        service, account = self._make_update_user_no_case(
+            monkeypatch, now=datetime(2026, 5, 20, 4, 0, 0), occupied=True
+        )
+
+        with pytest.raises(ValidateErrorException, match="已被占用"):
+            service.update_user_no(account, "88888888")
+
+    @pytest.mark.parametrize(
+        "value,message",
+        [
+            ("0123456", "首位不能为 0"),
+            ("12345", "长度需为6~32位"),
+            ("1234abcd", "仅支持数字"),
+        ],
+    )
+    def test_update_user_no_should_reject_invalid_format(self, monkeypatch, value, message):
+        service, account = self._make_update_user_no_case(
+            monkeypatch, now=datetime(2026, 5, 20, 4, 0, 0)
+        )
+
+        with pytest.raises(ValidateErrorException, match=message):
+            service.update_user_no(account, value)
+
 
 class TestSendBindPhoneCode:
     def test_send_bind_phone_code_should_raise_when_channel_disabled(self, monkeypatch):

@@ -34,8 +34,11 @@ class Account(Base):
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
     name = Column(String(255), nullable=False, server_default=text("''::character varying"))
-    # 系统分配的 8 位数字用户ID：可替代用户名登录（用户名允许中文后解决输入成本）
-    user_no = Column(String(16), nullable=False, server_default=text("''::character varying"))
+    # 用户ID：注册时随机分配 8 位数字，用户可在设置里改为 6~32 位数字（首位非 0）；
+    # 唯一索引保证不可重复，可替代用户名登录（用户名允许中文后解决输入成本）
+    user_no = Column(String(32), nullable=False, server_default=text("''::character varying"))
+    # 上次修改用户ID的时间：用于「自然月只能改一次」判定（NULL = 从未改过）
+    user_no_changed_at = Column(DateTime, nullable=True)
     username = Column(String(64), nullable=False, server_default=text("''::character varying"))
     email = Column(String(255), nullable=False, server_default=text("''::character varying"))
     email_verified_at = Column(DateTime, nullable=True)

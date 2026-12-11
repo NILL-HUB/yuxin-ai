@@ -436,6 +436,7 @@ export type ApiRoute =
   | 'POST /account/sms-notify'
   | 'POST /account/theme'
   | 'POST /account/undo'
+  | 'POST /account/user-no'
   | 'POST /admin/admin-users'
   | 'POST /admin/admin-users/{admin_id}/disable'
   | 'POST /admin/admin-users/{admin_id}/enable'
@@ -2384,6 +2385,8 @@ export interface GetApiToolProvidersWithPageResp {
   icon: string;
   description: string;
   headers: Array<Record<string, unknown>>;
+  resource_id: string;
+  price_per_call: string;
   tools: Array<Record<string, unknown>>;
   creator_name: string;
   creator_avatar: string;
@@ -2398,6 +2401,10 @@ export interface GetApiToolResp {
   description: string;
   inputs: Array<Record<string, unknown>>;
   task_keywords: Array<string>;
+  engine: string;
+  adapter_key: string;
+  priority: number;
+  enabled: boolean;
   provider: Record<string, unknown>;
 }
 
@@ -2604,6 +2611,7 @@ export interface GetCurrentUserResp {
   name: string;
   username: string;
   user_no: string;
+  user_no_next_change_at: number;
   email: string;
   email_verified: boolean;
   phone: string;

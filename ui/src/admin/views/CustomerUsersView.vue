@@ -351,6 +351,7 @@ onMounted(async () => {
                     <template v-if="record.username"> · {{ record.username }}</template>
                   </span>
                   <div class="cell-id-row">
+                    <span class="cell-id-label">{{ t('admin.customerUsers.accountId') }}</span>
                     <code class="cell-id">{{ record.id }}</code>
                     <a-button size="mini" type="text" @click="copyUserId(record.id)">{{ t('admin.customerUsers.copyId') }}</a-button>
                   </div>
@@ -529,6 +530,12 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.cell-id-label {
+  font-size: 11px;
+  color: #667085;
+  white-space: nowrap;
 }
 
 .cell-id {

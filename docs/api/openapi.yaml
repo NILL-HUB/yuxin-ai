@@ -1989,6 +1989,68 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /account/user-no:
+    post:
+      tags:
+      - account_auth_routes
+      operationId: async_update_user_no
+      summary: async 修改用户ID（仅数字、6~32 位、首位非 0、全局唯一、自然月限一次）
+      x-auth: user
+      x-handler: async_update_user_no
+      x-source: app/http/account_auth_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      - name: user_no
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                user_no:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        user_no: {}
+                        user_no_next_change_at: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /account/voiceprint:
     get:
       tags:
@@ -44484,6 +44546,10 @@ components:
           type: array
           items:
             type: object
+        resource_id:
+          type: string
+        price_per_call:
+          type: string
         tools:
           type: array
           items:
@@ -44517,6 +44583,14 @@ components:
           type: array
           items:
             type: string
+        engine:
+          type: string
+        adapter_key:
+          type: string
+        priority:
+          type: integer
+        enabled:
+          type: boolean
         provider:
           type: object
       x-source: internal/schema/api_tool_schema.py
@@ -44923,6 +44997,8 @@ components:
           type: string
         user_no:
           type: string
+        user_no_next_change_at:
+          type: integer
         email:
           type: string
         email_verified:

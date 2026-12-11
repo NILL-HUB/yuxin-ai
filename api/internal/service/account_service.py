@@ -23,11 +23,15 @@ from internal.exception import (
 )
 from internal.extension.redis_extension import redis_client
 from internal.lib.username_policy import (
-    USER_NO_RULE_MESSAGE,
+    CN_TZ,
+    USER_NO_GENERATE_FAILED_MESSAGE,
     generate_user_no,
     is_user_no,
+    next_user_no_change_at,
     normalize_identifier,
     normalize_username,
+    user_no_change_month,
+    validate_user_no,
     validate_username,
 )
 from internal.model import Account, AccountOAuth, AccountSession, AdminUser
@@ -725,7 +729,7 @@ class AccountService(BaseService):
         ).one_or_none()
 
     def get_account_by_user_no(self, user_no: str) -> Account:
-        """根据 8 位用户ID查询账号信息。"""
+        """根据用户ID查询账号信息（6~32 位数字、首位非 0）。"""
         normalized_user_no = str(user_no or "").strip()
         if not is_user_no(normalized_user_no):
             return None
@@ -743,10 +747,10 @@ class AccountService(BaseService):
         ).one_or_none()
 
     def get_account_by_identifier(self, identifier: str) -> Account:
-        """按登录标识查询账号：邮箱 / 8 位用户ID / 用户名。
+        """按登录标识查询账号：邮箱 / 用户ID / 用户名。
 
         - 含 ``@`` 按邮箱；
-        - 8 位纯数字优先按用户ID，未命中再兼容历史纯数字用户名（新账号禁止纯数字用户名）；
+        - 合法用户ID（6~32 位数字、首位非 0）优先按用户ID，未命中再兼容历史纯数字用户名；
         - 其余按用户名（英文大小写不敏感）。
         """
         normalized_identifier = normalize_identifier(identifier)
@@ -773,27 +777,61 @@ class AccountService(BaseService):
             AccountSession.created_at.desc(),
         ).all()
 
-    def _user_no_exists(self, candidate: str) -> bool:
+    def _user_no_exists(self, candidate: str, *, exclude_account_id=None) -> bool:
         """用户ID唯一性判定：同时避开已有用户ID与历史纯数字用户名（防登录歧义）。"""
-        if (
-            self.db.session.query(Account.id)
-            .filter(Account.user_no == candidate)
-            .first()
-            is not None
-        ):
-            return True
-        return (
-            self.db.session.query(Account.id)
-            .filter(func.lower(Account.username) == candidate)
-            .first()
-            is not None
+        user_no_query = self.db.session.query(Account.id).filter(
+            Account.user_no == candidate
         )
+        username_query = self.db.session.query(Account.id).filter(
+            func.lower(Account.username) == candidate
+        )
+        if exclude_account_id is not None:
+            user_no_query = user_no_query.filter(Account.id != exclude_account_id)
+            username_query = username_query.filter(Account.id != exclude_account_id)
+        if user_no_query.first() is not None:
+            return True
+        return username_query.first() is not None
 
     def _generate_user_no(self) -> str:
         try:
             return generate_user_no(self._user_no_exists)
         except RuntimeError as exc:
-            raise FailException(USER_NO_RULE_MESSAGE) from exc
+            raise FailException(USER_NO_GENERATE_FAILED_MESSAGE) from exc
+
+    def update_user_no(self, account: Account, user_no: str) -> Account:
+        """用户自助修改用户ID。
+
+        规则（2026-12-11 产品口径）：仅数字、6~32 位、首位非 0、全局不可重复；
+        「一个月只能改一次」按北京时间自然月判定——同一自然月内第二次修改直接拒绝，
+        次月 1 日 00:00（北京时间）起恢复。改成与当前相同的值不消耗当月额度。
+        """
+        try:
+            candidate = validate_user_no(user_no)
+        except ValueError as exc:
+            message = str(exc)
+            raise ValidateErrorException(message, {"user_no": [message]}) from exc
+
+        current = str(account.user_no or "")
+        if candidate == current:
+            message = "新用户ID与当前用户ID相同"
+            raise ValidateErrorException(message, {"user_no": [message]})
+
+        now = self._now()
+        changed_at = account.user_no_changed_at
+        if changed_at is not None and user_no_change_month(changed_at) == user_no_change_month(now):
+            next_change_at = next_user_no_change_at(changed_at)
+            local_next = next_change_at.replace(tzinfo=UTC).astimezone(CN_TZ)
+            message = (
+                f"用户ID每月只能修改一次，{local_next.strftime('%Y-%m-%d')}（北京时间）后可再修改"
+            )
+            raise ValidateErrorException(message, {"user_no": [message]})
+
+        if self._user_no_exists(candidate, exclude_account_id=account.id):
+            message = "该用户ID已被占用，请换一个"
+            raise ValidateErrorException(message, {"user_no": [message]})
+
+        self.update(account, user_no=candidate, user_no_changed_at=now)
+        return account
 
     def create_account(self, **kwargs) -> Account:
         """根据传递的键值对创建账号信息；未显式指定时自动分配 8 位用户ID。"""

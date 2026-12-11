@@ -130,6 +130,7 @@ def register_routes(quart_app):
             "name": account.name,
             "username": account.username or "",
             "user_no": account.user_no or "",
+            "user_no_changed_at": getattr(account, "user_no_changed_at", None),
             "email": account.email,
             "email_verified": account.email_verified_at is not None,
             "phone": mask_phone(account.phone),
@@ -210,6 +211,29 @@ def register_routes(quart_app):
         except ValidateErrorException as exc:
             return _validation_error_response(exc)
         return _ok_msg("更新账号名称成功")
+
+    @quart_app.post("/account/user-no")
+    async def async_update_user_no() -> Response:
+        """async 修改用户ID（仅数字、6~32 位、首位非 0、全局唯一、自然月限一次）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True) or {}
+        user_no = str(payload.get("user_no") or "")
+        try:
+            await _to_thread(_get_service(AccountService).update_user_no, account, user_no)
+        except ValidateErrorException as exc:
+            return _validation_error_response(exc)
+
+        from internal.schema.account_schema import _resolve_user_no_next_change_at
+
+        return _ok({
+            "user_no": account.user_no or "",
+            "user_no_next_change_at": _resolve_user_no_next_change_at(
+                getattr(account, "user_no_changed_at", None)
+            ),
+        })
 
     @quart_app.post("/account/avatar")
     async def async_update_avatar() -> Response:
