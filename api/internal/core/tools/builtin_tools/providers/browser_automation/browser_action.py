@@ -22,9 +22,14 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import mimetypes
+import os
 import threading
+import urllib.parse
+import urllib.request
 from typing import Any, Literal
 
 from langchain_core.tools import BaseTool
@@ -65,8 +70,8 @@ class BrowserActionInput(BaseModel):
             "console=读取页面控制台日志，screenshot=截取当前页面，"
             "save_login=把当前页面的登录态保存下来（之后长期复用），"
             "clear_login=清除已保存的登录态（退出登录），"
-            "upload_file=把工作区 /work 下的文件上传到页面文件框（需 selector+path，仅工作区模式），"
-            "download_file=点击下载并保存到工作区 /work（需 selector+path，仅工作区模式）"
+            "upload_file=上传文件到页面文件框（工作区用 selector+path，云端用 selector+file_url），"
+            "download_file=点击下载并保存（工作区存 /work，云端落文件中心产物）"
         ),
     )
     url: str = Field(
@@ -104,6 +109,18 @@ class BrowserActionInput(BaseModel):
             "（必须以 /work/ 开头；仅在工作区模式下有效）"
         ),
     )
+    file_url: str = Field(
+        "",
+        description=(
+            "upload_file 的文件来源 URL（http/https，云端/桌面模式）；"
+            "文件会先下载到服务端再传给浏览器，单文件上限 20MB。"
+            "与 path（工作区 /work）二选一。"
+        ),
+    )
+    file_name: str = Field(
+        "",
+        description="upload_file 的文件名（可选；默认取 file_url 最后一段）",
+    )
 
 
 def _normalize_text(value: Any) -> str:
@@ -115,6 +132,12 @@ def _normalize_text(value: Any) -> str:
 # 预算默认 60 次，80% 时返回收尾提醒；到顶才结束本轮，并明确告知可继续。
 MAX_ACTIONS_PER_RUN = 60
 BUDGET_WARNING_RATIO = 0.8
+
+#: 云端文件互传单次上限（与 worker 的 MAX_TRANSFER_BYTES 同量级）。
+MAX_TRANSFER_BYTES = 20 * 1024 * 1024
+
+#: 允许上传时下载的来源（http/https + 公网；SSRF 校验复用 worker 的 _safe_url）。
+_UPLOAD_FETCH_TIMEOUT_SECONDS = 30
 
 # ── 工作区模式（P2，2026-12-10）────────────────────────────────────────
 # 会员若有常驻工作区，浏览器优先跑在**工作区容器内**：shell 与浏览器共享
@@ -237,6 +260,81 @@ def _action_budget_result(*, session_key: str, action_count: int = 0) -> dict[st
     }
 
 
+def _safe_filename(value: Any, fallback: str = "upload.bin") -> str:
+    """清洗文件名：去目录分隔符与 Windows 非法字符，保留中文与扩展名。"""
+    raw = str(value or "").replace("\\", "/").split("/")[-1].strip()
+    cleaned = "".join(
+        ch for ch in raw if ch not in '/\\:*?"<>|' and ord(ch) >= 32
+    ).strip()
+    return (cleaned or fallback)[:180]
+
+
+def _download_file_url(file_url: str) -> tuple[bytes, str, str]:
+    """从 http/https URL 下载上传源（SSRF/大小校验后返回 bytes/文件名/MIME）。"""
+    from scripts.browser_automation_worker import _safe_url
+
+    safe_url = _safe_url(file_url)
+    request = urllib.request.Request(
+        safe_url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            )
+        },
+    )
+    with urllib.request.urlopen(
+        request, timeout=_UPLOAD_FETCH_TIMEOUT_SECONDS
+    ) as response:
+        length = int(response.headers.get("Content-Length") or 0)
+        if length > MAX_TRANSFER_BYTES:
+            raise ValueError(
+                f"文件超过 {MAX_TRANSFER_BYTES // (1024 * 1024)}MB 限制"
+            )
+        content = response.read(MAX_TRANSFER_BYTES + 1)
+        if len(content) > MAX_TRANSFER_BYTES:
+            raise ValueError(
+                f"文件超过 {MAX_TRANSFER_BYTES // (1024 * 1024)}MB 限制"
+            )
+        content_type = (
+            str(response.headers.get("Content-Type") or "")
+            .split(";")[0]
+            .strip()
+        )
+    filename = _safe_filename(
+        os.path.basename(urllib.parse.urlparse(safe_url).path), "upload.bin"
+    )
+    return content, filename, content_type or "application/octet-stream"
+
+
+def _save_download_artifact(
+    account_id: Any, filename: str, content: bytes, mime_type: str
+) -> dict[str, Any]:
+    """把浏览器下载内容落文件中心（产物目录），返回可下载信息。"""
+    from app.http.module import injector
+    from internal.service.file_center_service import FileCenterService
+
+    service = injector.get(FileCenterService)
+    result = service.save_generated_asset(
+        account_id,
+        filename=_safe_filename(filename, "download"),
+        content=content,
+        mime_type=mime_type or None,
+        folder="downloads",
+        asset_folder="产物",
+    )
+    upload_file = result.get("upload_file")
+    entry = result.get("entry")
+    return {
+        "entry_id": str(getattr(entry, "id", "") or ""),
+        "upload_file_id": str(getattr(upload_file, "id", "") or ""),
+        "name": str(getattr(upload_file, "name", filename) or filename),
+        "size": len(content),
+        "url": str(result.get("url") or ""),
+    }
+
+
 def _call_worker(payload: dict[str, Any], *, timeout: int | None = None) -> dict[str, Any]:
     # urllib 超时 = 页面动作超时(ms) + 30s 缓冲，避免动作未完成即被客户端掐断
     effective_timeout = timeout or ((int(payload.get("timeout") or 30000) // 1000) + 30)
@@ -263,8 +361,8 @@ class BrowserActionTool(BaseTool):
         "返回、按键、列出图片、读取控制台日志或截图。用于需要动态渲染、登录后页面、"
         "表单操作的网页任务。同一会话内会复用同一个浏览器页面：先 navigate/snapshot "
         "读取页面事实，再用返回的 selector 操作；操作失败时重新 snapshot，不要重复"
-        "同一个选择器。upload_file/download_file 仅工作区模式支持（云端/桌面返回 "
-        "unsupported_in_channel）。"
+        "同一个选择器。upload_file/download_file：工作区模式用 /work 路径，"
+        "云端/桌面用 file_url（≤20MB）上传，下载内容落文件中心产物。"
     )
     args_schema: type[BaseModel] = BrowserActionInput
     requester: str = ""
@@ -624,38 +722,96 @@ class BrowserActionTool(BaseTool):
             "wait_ms": int(kwargs.get("wait_ms") or 0),
             "timeout": int(kwargs.get("timeout") or 30000),
             "path": _normalize_text(kwargs.get("path")),
+            "file_url": _normalize_text(kwargs.get("file_url")),
+            "file_name": _normalize_text(kwargs.get("file_name")),
             "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
             "session_id": _normalize_text(self.session_id),
         }
         # ── 工作区模式（P2）：有常驻工作区时浏览器跑在容器内 ────────────
-        workspace_result = self._try_workspace_browser(
-            payload, cancel_token=cancel_token
-        )
+        # file_url 上传走「服务端下载 → base64 → 浏览器」的云端通道，不需要
+        # /work 共享目录；此时跳过工作区桥，避免桥报缺少 path。
+        workspace_result = None
+        if not (payload["action"] == "upload_file" and payload.get("file_url")):
+            workspace_result = self._try_workspace_browser(
+                payload, cancel_token=cancel_token
+            )
         if workspace_result is not None:
             # 工作区结果必须走与 P0 相同的后处理：workbench 声明、截图剥离、
             # 取消/错误分类、预算提醒。此前直接 return 导致工作区分支
             # 「画面打不开、截图进上下文、停止无效」（2026-12-11 缺陷）。
             return self._finalize_result(workspace_result, payload, session_key)
 
-        # upload/download 只有工作区桥实现。没有工作区时直接给出可操作提示，
-        # 不再把请求打到 P0 worker 换一个「不支持的浏览器操作」。
-        if payload["action"] in {"upload_file", "download_file"}:
-            return json.dumps(
-                {
-                    "ok": False,
-                    "action": payload["action"],
-                    "session_id": session_key,
-                    "error": (
-                        "upload_file/download_file 仅在工作区模式（会员常驻容器）支持；"
-                        "当前浏览器没有与文件系统共享的 /work 目录。"
-                        "请改用带工作区的账号，或让用户手动上传文件。"
-                    ),
-                    "error_code": "unsupported_in_channel",
-                    "retryable": False,
-                },
-                ensure_ascii=False,
-            )
+        # 云端文件互传（2026-12-12）：不依赖 /work。
+        # - 上传：file_url → 服务端下载（SSRF/20MB 校验）→ base64 → worker buffer；
+        # - 下载：worker base64 → 文件中心产物，结果只返回 artifact（base64 不进上下文）。
+        if payload["action"] == "upload_file":
+            if not payload.get("file_url"):
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "action": "upload_file",
+                        "session_id": session_key,
+                        "error": (
+                            "云端上传需要 file_url（http/https 文件地址）；"
+                            "path（/work）仅工作区模式支持"
+                        ),
+                        "error_code": "missing_file_source",
+                        "retryable": False,
+                    },
+                    ensure_ascii=False,
+                )
+            try:
+                content, filename, mime_type = _download_file_url(
+                    payload["file_url"]
+                )
+            except Exception as exc:  # noqa: BLE001 - 返回可读错误
+                logger.warning("下载上传源失败 url=%s", payload.get("file_url"), exc_info=True)
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "action": "upload_file",
+                        "session_id": session_key,
+                        "error": f"下载上传源失败：{exc}",
+                        "error_code": "file_fetch_failed",
+                        "retryable": False,
+                    },
+                    ensure_ascii=False,
+                )
+            payload = {
+                **payload,
+                "file_b64": base64.b64encode(content).decode("ascii"),
+                "file_name": payload.get("file_name") or filename,
+                "file_mime": mime_type,
+            }
+        if payload["action"] == "download_file":
+            result = _call_worker(payload, timeout=120)
+            if not isinstance(result, dict):
+                result = {"ok": False, "error": str(result)}
+            encoded = result.pop("download_b64", None)
+            if result.get("ok") and encoded:
+                filename = str(result.get("filename") or "download")
+                try:
+                    content = base64.b64decode(encoded)
+                    result["artifact"] = _save_download_artifact(
+                        self.requester,
+                        filename,
+                        content,
+                        mimetypes.guess_type(filename)[0]
+                        or "application/octet-stream",
+                    )
+                    result["download_available"] = True
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "下载文件落文件中心失败 name=%s", filename, exc_info=True
+                    )
+                    result = {
+                        **result,
+                        "ok": False,
+                        "error": f"下载成功但保存到文件中心失败：{exc}",
+                        "error_code": "artifact_save_failed",
+                    }
+            return self._finalize_result(result, payload, session_key)
 
         # 登录态注入（P0）：把该账号加密保存的 storage_state 交给 worker，
         # worker 在新建 context 时应用一次 → 用户登录一次、后续长期复用。
@@ -752,6 +908,8 @@ class BrowserActionTool(BaseTool):
         image_base64 = result.pop("image_base64", None)
         image_data_url = result.pop("image_data_url", None)
         screenshot_b64 = result.pop("screenshot_b64", None)
+        # 下载内容由文件中心接管：base64 绝不能进模型上下文（会撑爆 token）
+        result.pop("download_b64", None)
         if image_base64 or image_data_url or screenshot_b64:
             result["image_available"] = True
         # 工具声明「可视化作业面」：右侧工作台据此展示浏览器画面（即使本次动作失败，

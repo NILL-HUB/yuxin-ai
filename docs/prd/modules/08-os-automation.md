@@ -113,9 +113,14 @@ worker 必须持有持久页面：
   → `ToolConfirmationService.confirm` → agent 收到「先 snapshot 再继续」的结果，
   同一轮继续。工作台经 `GET /space/browser-sessions/<id>/handoff` 轮询 pending 状态；
   不新建第二套等待/恢复状态机。超时/取消时确认记录收口，agent 返回可读终态。
-- **文件互传仅工作区**：`upload_file` / `download_file` 只有工作区桥实现（`/work` 共享）；
-  P0/桌面 worker 对该动作返回 `error_code=unsupported_in_channel` 与可操作提示，
-  不再让模型猜。云端上传/下载完整实现（临时文件区）尚未做。
+- **文件互传（2026-12-12）**：
+  - 工作区模式：`upload_file` / `download_file` 用 `/work` 路径（shell 与浏览器共享目录）。
+  - 云端/桌面模式：`upload_file` 支持 `file_url`（http/https，API 先做 SSRF 与 20MB
+    校验后下载，再以 base64 传给 worker 的 `set_input_files` buffer）；`download_file`
+    由 worker 以 base64 返回，API 落文件中心产物
+    （`FileCenterService.save_generated_asset`），结果只返回 `artifact`，base64
+    不进模型上下文；worker 临时文件在 `finally` 删除。`path`（/work）在非工作区
+    返回 `missing_file_source`，提示改用 `file_url`。
 
 **解析路径只有一条（工具与平台回收站同源）**：Agent 工具（`os_file_task` /
 `os_recycle_bin` / `os_snapshot` / `os_terminal` / `computer_action`）与平台回收站的

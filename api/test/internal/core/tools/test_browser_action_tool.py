@@ -351,14 +351,14 @@ def test_browser_action_marks_transient_worker_error_retryable(monkeypatch):
     assert result["error_code"] in {"agent_timeout", "network_error"}
 
 
-def test_upload_without_workspace_returns_actionable_channel_error(monkeypatch):
-    """P0/桌面没有 /work：upload_file 必须明确「仅工作区支持」，不能裸说 unsupported。"""
+def test_upload_without_source_returns_actionable_error(monkeypatch):
+    """云端上传需要 file_url；/work 路径只在工作区模式有效。"""
     monkeypatch.setattr(
         BrowserActionTool, "_workspace_service", lambda self: None
     )
     called = {"value": False}
 
-    def fake_call_worker(payload):
+    def fake_call_worker(payload, timeout=None):
         called["value"] = True
         return {"ok": True}
 
@@ -371,6 +371,78 @@ def test_upload_without_workspace_returns_actionable_channel_error(monkeypatch):
     )
 
     assert result["ok"] is False
-    assert result["error_code"] == "unsupported_in_channel"
-    assert "工作区" in result["error"]
-    assert called["value"] is False, "不应把请求打到 P0 worker 再换一个裸错误"
+    assert result["error_code"] == "missing_file_source"
+    assert "file_url" in result["error"]
+    assert called["value"] is False, "没有 file_url 时不应打到 worker"
+
+
+def test_upload_file_url_is_encoded_to_worker(monkeypatch):
+    import base64
+    import uuid
+
+    monkeypatch.setattr(
+        BrowserActionTool, "_workspace_service", lambda self: None
+    )
+    monkeypatch.setattr(
+        browser_action_module,
+        "_download_file_url",
+        lambda url: (b"hello", "a.txt", "text/plain"),
+    )
+    captured = {}
+
+    def fake_call_worker(payload, timeout=None):
+        captured.update(payload)
+        return {"ok": True, "files": [{"name": "a.txt", "size": 5}]}
+
+    monkeypatch.setattr(browser_action_module, "_call_worker", fake_call_worker)
+
+    result = json.loads(
+        BrowserActionTool(requester=str(uuid.uuid4()), session_id="conv-1")._run(
+            action="upload_file",
+            selector="#file",
+            file_url="https://example.com/a.txt",
+        )
+    )
+
+    assert result["ok"] is True
+    assert captured["file_b64"] == base64.b64encode(b"hello").decode()
+    assert captured["file_name"] == "a.txt"
+    assert captured["file_mime"] == "text/plain"
+
+
+def test_download_saves_artifact_and_strips_base64(monkeypatch):
+    import base64
+    import uuid
+
+    monkeypatch.setattr(
+        BrowserActionTool, "_workspace_service", lambda self: None
+    )
+    monkeypatch.setattr(
+        browser_action_module,
+        "_call_worker",
+        lambda payload, timeout=None: {
+            "ok": True,
+            "download_b64": base64.b64encode(b"data").decode(),
+            "filename": "报告.pdf",
+        },
+    )
+    monkeypatch.setattr(
+        browser_action_module,
+        "_save_download_artifact",
+        lambda account_id, filename, content, mime: {
+            "entry_id": "e1",
+            "name": filename,
+            "size": len(content),
+        },
+    )
+
+    result = json.loads(
+        BrowserActionTool(requester=str(uuid.uuid4()), session_id="conv-1")._run(
+            action="download_file", selector="#dl"
+        )
+    )
+
+    assert result["ok"] is True
+    assert result["artifact"]["name"] == "报告.pdf"
+    assert result["download_available"] is True
+    assert "download_b64" not in result

@@ -138,10 +138,25 @@ def test_manual_actions_payload_validation():
     assert "按键" in _validate_payload({"action": "press_key"})["error"]
 
 
-def test_upload_download_rejected_with_actionable_channel_error():
-    """P0/桌面 worker 没有 /work：必须明确「仅工作区支持」，不能裸说 unsupported。"""
-    for action in ("upload_file", "download_file"):
-        result = _validate_payload({"action": action})
-        assert result["ok"] is False
-        assert result["error_code"] == "unsupported_in_channel"
-        assert "工作区" in result["error"]
+def test_upload_download_payload_validation():
+    """P0 worker 也支持云端文件互传（2026-12-12）：校验 base64/selector/文件名。"""
+    assert (
+        _validate_payload(
+            {
+                "action": "upload_file",
+                "selector": "#file",
+                "file_name": "a.txt",
+                "file_b64": "aGVsbG8=",
+            }
+        )
+        is None
+    )
+    assert "selector" in _validate_payload({"action": "upload_file"})["error"]
+    assert "file_b64" in _validate_payload(
+        {"action": "upload_file", "selector": "#file", "file_name": "a.txt"}
+    )["error"]
+    assert "file_name" in _validate_payload(
+        {"action": "upload_file", "selector": "#file", "file_b64": "aGVsbG8="}
+    )["error"]
+    assert "selector" in _validate_payload({"action": "download_file"})["error"]
+    assert _validate_payload({"action": "download_file", "selector": "#link"}) is None

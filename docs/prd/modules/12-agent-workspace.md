@@ -126,6 +126,9 @@ iptables -I FORWARD -i agent-ws -d <主项目内网网段> -j DROP
 - **按会话分页**：桥共享一个 persistent context，每个 `session_id` 一个 page（最多 4 页）；两个会话各自导航互不影响。此前所有会话共用同一页面（2026-12-11 修复）。
 - `upload_file`：把 `/work` 下的文件设置到页面文件框（返回 `input.files` 作为证据；headless 不派发 change 事件，页面预览文案不可靠）
 - `download_file`：点击下载并保存到 `/work`，随后可被 shell 处理或上传别处
+- **云端/桌面模式不依赖 /work**（2026-12-12）：`upload_file` 用 `file_url`（API 下载后
+  base64 → worker `set_input_files` buffer）；`download_file` 的 base64 由 API 落文件中心
+  产物，结果只返回 `artifact`；工作区仍保持 `/work` 共享语义。
 - profile 在 `/work/.browser-profile`（持久卷），容器 stop/start 后登录态仍在
 - 桥不可用（旧镜像/内存不足）→ **静默降级** P0 云端浏览器，并冷却 5 分钟
 - 验证码护栏在工作区模式同样生效（不因换环境绕过）；用户在**工作台**上可直接点击画面、

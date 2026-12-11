@@ -39,6 +39,7 @@ import os
 import sys
 import re
 import socket
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -83,18 +84,21 @@ _ALLOWED_ACTIONS = frozenset(
         "click_xy",
         "type_text",
         "press_key",
+        # 云端文件互传（2026-12-12）：主项目把文件 bytes/base64 随请求传入，
+        # worker 不依赖共享文件系统；下载以 base64 返回，由主项目落文件中心。
+        "upload_file",
+        "download_file",
     }
 )
+
+#: 云端文件互传单次上限（base64 后约 27MB，HTTP 可接受；超过拒绝，避免撑爆内存）。
+MAX_TRANSFER_BYTES = 20 * 1024 * 1024
 
 #: 手动接管动作：没有会话时必须返回 no_session，**不能**凭空新建空白页。
 _MANUAL_ACTIONS = frozenset({"click_xy", "type_text", "press_key"})
 
 #: 必须已有会话才能执行的动作（截图轮询与手动接管）。
 _SESSION_REQUIRED_ACTIONS = frozenset({"screenshot"}) | _MANUAL_ACTIONS
-
-#: 文件互传动作只在工作区桥实现；P0/桌面 worker 明确拒绝，避免「schema 有、
-#: 执行时说 unsupported」的裸错误。
-_WORKSPACE_ONLY_ACTIONS = frozenset({"upload_file", "download_file"})
 
 # 代理软件的 **fake-IP** 段（Clash/Surge 默认 198.18.0.0/15，RFC 2544 基准测试段）。
 # 实测（2026-10-14）：开着 fake-IP 代理的机器上，**任何域名**都解析到 198.18.x.x，
@@ -180,19 +184,6 @@ def _validate_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
     url = str(payload.get("url") or "").strip()
     selector = str(payload.get("selector") or "").strip()
     text = str(payload.get("text") or "")
-    if action in _WORKSPACE_ONLY_ACTIONS:
-        # 云端/桌面 P0 worker 没有共享文件系统：直接给出可操作提示，
-        # 不要让模型看到「不支持的浏览器操作」这种无信息量的裸错误。
-        return {
-            "ok": False,
-            "error": (
-                "upload_file/download_file 仅在工作区模式（会员常驻容器）支持；"
-                "当前浏览器没有与文件系统共享的 /work 目录。"
-                "请改用带工作区的账号，或让用户手动上传文件。"
-            ),
-            "error_code": "unsupported_in_channel",
-            "retryable": False,
-        }
     if action not in _ALLOWED_ACTIONS:
         return {"ok": False, "error": f"不支持的浏览器操作: {action}"}
     if action in {"navigate", "console"} and not url:
@@ -210,6 +201,22 @@ def _validate_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
         return {"ok": False, "error": "type_text 操作需要 text"}
     if action == "press_key" and not (text or str(payload.get("key") or "").strip()):
         return {"ok": False, "error": "press_key 操作需要按键名（如 Enter/Escape/Tab）"}
+    if action == "upload_file":
+        if not selector:
+            return {"ok": False, "error": "upload_file 操作需要 selector"}
+        if not str(payload.get("file_b64") or "").strip():
+            return {"ok": False, "error": "upload_file 操作需要 file_b64（文件内容）"}
+        if not str(payload.get("file_name") or "").strip():
+            return {"ok": False, "error": "upload_file 操作需要 file_name"}
+        encoded = str(payload.get("file_b64") or "")
+        if len(encoded) > (MAX_TRANSFER_BYTES * 4 // 3 + 1024):
+            return {
+                "ok": False,
+                "error": f"上传文件超过 {MAX_TRANSFER_BYTES // (1024 * 1024)}MB 限制",
+                "error_code": "file_too_large",
+            }
+    if action == "download_file" and not selector:
+        return {"ok": False, "error": "download_file 操作需要 selector"}
     return None
 
 
@@ -500,6 +507,10 @@ class BrowserRuntime:
                     return await self._page_result(session, action)
                 if action in _MANUAL_ACTIONS:
                     return await self._manual_action(session, action, payload)
+                if action == "upload_file":
+                    return await self._upload_file(session, payload, timeout_ms)
+                if action == "download_file":
+                    return await self._download_file(session, payload, timeout_ms)
                 if action == "get_images":
                     images = await session.page.evaluate(
                         "() => Array.from(document.images).map(img => ({"
@@ -740,6 +751,105 @@ class BrowserRuntime:
             "elements": elements,
             "element_count": len(elements),
         }
+
+    async def _upload_file(
+        self, session: _Session, payload: dict[str, Any], timeout_ms: int
+    ) -> dict[str, Any]:
+        """云端上传：主项目把文件内容以 base64 传入，worker 用内存 buffer 设置文件框。
+
+        不依赖共享文件系统；工作区模式仍走 `/work` 路径（见
+        agent_workspace_browser.py）。
+        """
+        selector = _normalize_selector(str(payload.get("selector") or ""))
+        file_name = str(payload.get("file_name") or "").strip() or "upload.bin"
+        file_mime = (
+            str(payload.get("file_mime") or "").strip()
+            or "application/octet-stream"
+        )
+        try:
+            content = base64.b64decode(str(payload.get("file_b64") or ""), validate=True)
+        except Exception:
+            return {
+                "ok": False,
+                "action": "upload_file",
+                "session_id": session.key,
+                "error": "文件内容不是合法的 base64",
+                "error_code": "invalid_file_payload",
+            }
+        if len(content) > MAX_TRANSFER_BYTES:
+            return {
+                "ok": False,
+                "action": "upload_file",
+                "session_id": session.key,
+                "error": f"上传文件超过 {MAX_TRANSFER_BYTES // (1024 * 1024)}MB 限制",
+                "error_code": "file_too_large",
+            }
+        await session.page.set_input_files(
+            selector,
+            {"name": file_name, "mimeType": file_mime, "buffer": content},
+            timeout=min(timeout_ms, LOCATOR_TIMEOUT_CAP_MS),
+        )
+        files: list[dict[str, Any]] = []
+        try:
+            files = await session.page.eval_on_selector(
+                selector,
+                "el => el.files ? Array.from(el.files).map(f => ({name: f.name, size: f.size})) : []",
+            )
+        except Exception:
+            # role=/text= 等非 CSS selector 无法直接 eval；上传本身已成功
+            pass
+        return {
+            "ok": True,
+            "action": "upload_file",
+            "session_id": session.key,
+            "file_name": file_name,
+            "size": len(content),
+            "files": files,
+        }
+
+    async def _download_file(
+        self, session: _Session, payload: dict[str, Any], timeout_ms: int
+    ) -> dict[str, Any]:
+        """云端下载：点击下载并把内容以 base64 返回，由主项目落文件中心。
+
+        临时文件在 finally 删除；超过上限直接拒绝，避免把大文件读进内存/上下文。
+        """
+        selector = _normalize_selector(str(payload.get("selector") or ""))
+        tmp_fd, tmp_path = tempfile.mkstemp(prefix="browser-download-")
+        os.close(tmp_fd)
+        try:
+            async with session.page.expect_download(timeout=timeout_ms) as info:
+                await session.page.click(
+                    selector, timeout=min(timeout_ms, LOCATOR_TIMEOUT_CAP_MS)
+                )
+            download = await info.value
+            await download.save_as(tmp_path)
+            size = os.path.getsize(tmp_path)
+            if size > MAX_TRANSFER_BYTES:
+                return {
+                    "ok": False,
+                    "action": "download_file",
+                    "session_id": session.key,
+                    "error": (
+                        f"下载文件超过 {MAX_TRANSFER_BYTES // (1024 * 1024)}MB 限制"
+                    ),
+                    "error_code": "file_too_large",
+                }
+            with open(tmp_path, "rb") as fh:
+                content = fh.read()
+            return {
+                "ok": True,
+                "action": "download_file",
+                "session_id": session.key,
+                "download_b64": base64.b64encode(content).decode("ascii"),
+                "filename": str(download.suggested_filename or "download"),
+                "size": size,
+            }
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
     async def _manual_action(
         self, session: _Session, action: str, payload: dict[str, Any]
