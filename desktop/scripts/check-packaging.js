@@ -31,14 +31,19 @@ if (releaseNotesRelative) {
     errors.push(`发版说明文件不存在：${releaseNotesRelative}`)
   } else {
     const notes = fs.readFileSync(releaseNotesPath, 'utf-8')
+    // 只检查**第一个版本小节之前**的头部：那里是维护者说明（曾整段泄露给用户）。
+    // 版本正文是用户可见文案，允许合理提及这些词（如「修复：更新弹窗里出现了
+    // 内部说明」这类版本说明本身）——全文匹配会把正当文案误判为违规。
+    const firstHeading = notes.search(/^#{2,3}\s*\d+\.\d+\.\d+/m)
+    const header = firstHeading === -1 ? notes : notes.slice(0, firstHeading)
     for (const marker of [
       'electron-builder',
       'releaseNotesFile',
       'npm run dist',
       '每次发版前更新',
     ]) {
-      if (notes.includes(marker)) {
-        errors.push(`发版说明包含内部维护说明（${marker}），会原样展示给用户`)
+      if (header.includes(marker)) {
+        errors.push(`发版说明头部含内部维护说明（${marker}），会原样展示给用户`)
       }
     }
     if (!/^#{2,3}\s*\d+\.\d+\.\d+/m.test(notes)) {
