@@ -182,3 +182,64 @@ def test_execute_action_reload_navigates_to_snapshot_url(monkeypatch):
     assert result["ok"] is True
     assert captured["action"] == "navigate"
     assert captured["url"] == "https://example.com/account"
+
+
+def test_read_snapshot_prefers_workspace_channel(monkeypatch):
+    """工作区模式：工作台必须读容器内浏览器，否则画面与 agent 执行面不一致。"""
+    service = _service(SimpleNamespace(desktop_device_id=""))
+    session_id = str(uuid4())
+    monkeypatch.setattr(
+        service,
+        "_call_workspace_browser",
+        lambda account_id, payload: {
+            "ok": True,
+            "screenshot_b64": "abc",
+            "url": "https://example.com/login",
+            "title": "Login",
+        },
+    )
+
+    result = service.read_snapshot(account_id="acct-1", session_id=session_id)
+
+    assert result["ok"] is True
+    assert result["channel"] == "workspace"
+    assert result["image_data_url"].startswith("data:image/png;base64,")
+
+
+def test_execute_action_passes_manual_coordinates_to_workspace(monkeypatch):
+    service = _service(SimpleNamespace(desktop_device_id=""))
+    session_id = str(uuid4())
+    captured = {}
+
+    def fake_workspace(account_id, payload):
+        captured.update(payload)
+        return {"ok": True}
+
+    monkeypatch.setattr(service, "_call_workspace_browser", fake_workspace)
+
+    result = service.execute_action(
+        account_id="acct-1",
+        session_id=session_id,
+        action="click_xy",
+        x=120,
+        y=340,
+    )
+
+    assert result["ok"] is True
+    assert captured["action"] == "click_xy"
+    assert captured["session_id"] == session_id
+    assert captured["x"] == 120 and captured["y"] == 340
+
+
+def test_execute_action_rejects_missing_coordinates(monkeypatch):
+    service = _service(SimpleNamespace(desktop_device_id=""))
+    monkeypatch.setattr(
+        service, "_call_workspace_browser", lambda account_id, payload: {"ok": True}
+    )
+
+    result = service.execute_action(
+        account_id="acct-1", session_id=str(uuid4()), action="click_xy"
+    )
+
+    assert result["ok"] is False
+    assert "x/y" in result["error"]

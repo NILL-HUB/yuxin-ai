@@ -65,8 +65,8 @@ class BrowserActionInput(BaseModel):
             "console=读取页面控制台日志，screenshot=截取当前页面，"
             "save_login=把当前页面的登录态保存下来（之后长期复用），"
             "clear_login=清除已保存的登录态（退出登录），"
-            "upload_file=把工作区 /work 下的文件上传到页面文件框（需 selector+path），"
-            "download_file=点击下载并保存到工作区 /work（需 selector+path）"
+            "upload_file=把工作区 /work 下的文件上传到页面文件框（需 selector+path，仅工作区模式），"
+            "download_file=点击下载并保存到工作区 /work（需 selector+path，仅工作区模式）"
         ),
     )
     url: str = Field(
@@ -121,35 +121,9 @@ BUDGET_WARNING_RATIO = 0.8
 # /work，于是「shell 下载 → 浏览器上传」天然成立（P0 的独立 worker 没有共享
 # 文件系统，做不到）。
 #
-# 降级策略：容器里没起桥（旧镜像 / 内存不足 / curl 失败）时，**静默回退**
-# 到 P0 云端浏览器，并把该账号标记冷却 5 分钟，避免每次动作都先失败一次。
-_WORKSPACE_BROWSER_COOLDOWN_SECONDS = 300
-_workspace_browser_down: dict[str, float] = {}
-_workspace_browser_lock = threading.Lock()
-WORKSPACE_BROWSER_PORT = 9222
-
-
-def _workspace_browser_ready(account_id: str) -> bool:
-    import time as _time
-
-    with _workspace_browser_lock:
-        until = _workspace_browser_down.get(account_id) or 0.0
-    return _time.time() >= until
-
-
-def _mark_workspace_browser_down(account_id: str, reason: str) -> None:
-    import time as _time
-
-    with _workspace_browser_lock:
-        _workspace_browser_down[account_id] = (
-            _time.time() + _WORKSPACE_BROWSER_COOLDOWN_SECONDS
-        )
-    logger.warning(
-        "工作区浏览器不可用，%ss 内回退云端浏览器 account=%s: %s",
-        _WORKSPACE_BROWSER_COOLDOWN_SECONDS,
-        account_id[:8],
-        reason,
-    )
+# 通道判定、exec 调用与冷却已收敛到 `internal.service.workspace_browser_client`
+# （2026-12-11：工作台也需要同一条通道，禁止在这里再复制一份 exec 命令）。
+from internal.service import workspace_browser_client as _workspace_browser
 
 # 只有强信号才判定 Captcha，避免把普通页面里提到 captcha 的文案误判。
 _CAPTCHA_STRONG_MARKERS = (
@@ -284,7 +258,8 @@ class BrowserActionTool(BaseTool):
         "返回、按键、列出图片、读取控制台日志或截图。用于需要动态渲染、登录后页面、"
         "表单操作的网页任务。同一会话内会复用同一个浏览器页面：先 navigate/snapshot "
         "读取页面事实，再用返回的 selector 操作；操作失败时重新 snapshot，不要重复"
-        "同一个选择器。"
+        "同一个选择器。upload_file/download_file 仅工作区模式支持（云端/桌面返回 "
+        "unsupported_in_channel）。"
     )
     args_schema: type[BaseModel] = BrowserActionInput
     requester: str = ""
@@ -320,30 +295,13 @@ class BrowserActionTool(BaseTool):
     def _workspace_service(self):
         """返回可用的工作区服务；未启用/非会员/冷却中返回 None。
 
-        这里只判「能力是否可用」，会员校验仍由 AgentWorkspaceService 负责
-        （单一权威），避免两处口径分叉。
+        判定已收敛到 `workspace_browser_client.resolve_target`（单一权威），
+        工具与工作台共用；这里保留方法名作为既有单测的注入点。
         """
         account_id = _normalize_text(self.requester)
         if not account_id:
             return None
-        if not _workspace_browser_ready(account_id):
-            return None
-        try:
-            from internal.service.global_control_config_service import (
-                GlobalControlConfigService,
-            )
-
-            cfg = GlobalControlConfigService.get_agent_workspace()
-            if not cfg.get("enabled") or not cfg.get("browser_in_workspace", True):
-                return None
-        except Exception:
-            return None
-        try:
-            from internal.service.agent_workspace_service import AgentWorkspaceService
-
-            return AgentWorkspaceService()
-        except Exception:
-            return None
+        return _workspace_browser.resolve_target(account_id)
 
     def _workspace_profile_action(self, action: str) -> str | None:
         """工作区模式下 save_login / clear_login 的语义。"""
@@ -393,7 +351,9 @@ class BrowserActionTool(BaseTool):
             ensure_ascii=False,
         )
 
-    def _try_workspace_browser(self, payload: dict) -> dict | None:
+    def _try_workspace_browser(
+        self, payload: dict, *, cancel_token: Any = None
+    ) -> dict | None:
         """尝试在工作区容器内执行浏览器动作；不可用时返回 None（降级 P0）。"""
         service = self._workspace_service()
         if service is None:
@@ -409,50 +369,45 @@ class BrowserActionTool(BaseTool):
         }:
             return None
 
-        bridge_payload = {
-            "action": payload.get("action") or "navigate",
-            "url": payload.get("url") or "",
-            "selector": payload.get("selector") or "",
-            "text": payload.get("text") or "",
-            "timeout_ms": min(int(payload.get("timeout") or 30000), 60000),
-            "seconds": max(0.0, min(int(payload.get("wait_ms") or 0) / 1000.0, 30.0))
-            or 1.0,
-            "path": payload.get("path") or "",
-        }
-        import base64
+        # 用户点停止：向容器内桥发 cancel（只关当前会话页）。动作本身在
+        # service.exec 里阻塞，独立线程发第二个 exec 才能及时打断。
+        stop_watch = threading.Event()
 
-        encoded = base64.b64encode(
-            json.dumps(bridge_payload, ensure_ascii=False).encode("utf-8")
-        ).decode("ascii")
-        # 经 daemon 的 exec 通道访问容器内 127.0.0.1，不需要端口映射。
-        # base64 传输避开 JSON 里引号与 shell 的相互转义。
-        command = (
-            f"printf %s '{encoded}' | base64 -d | "
-            f"curl -s -m 90 -X POST http://127.0.0.1:{WORKSPACE_BROWSER_PORT}/act "
-            "-H 'Content-Type: application/json' --data-binary @-"
-        )
-        try:
-            result = service.exec(account_id, command=command, timeout_seconds=120)
-        except Exception as exc:  # noqa: BLE001 - 任何失败都降级，不打断用户
-            _mark_workspace_browser_down(account_id, f"exec 失败：{exc}")
-            return None
-        if result.get("exit_code") != 0 or not str(result.get("stdout") or "").strip():
-            _mark_workspace_browser_down(
-                account_id,
-                f"桥无响应 exit={result.get('exit_code')} err={str(result.get('stderr') or '')[:120]}",
+        def _watch_cancel() -> None:
+            while not stop_watch.wait(0.3):
+                if cancel_token is None or not cancel_token.is_cancelled():
+                    continue
+                _workspace_browser.cancel(
+                    account_id, str(payload.get("session_id") or "")
+                )
+                return
+
+        watchdog = None
+        if cancel_token is not None:
+            watchdog = threading.Thread(
+                target=_watch_cancel,
+                name="workspace-browser-cancel",
+                daemon=True,
             )
-            return None
+            watchdog.start()
         try:
-            data = json.loads(str(result.get("stdout") or ""))
-        except Exception:
-            _mark_workspace_browser_down(account_id, "桥返回非 JSON（镜像未更新？）")
+            data = _workspace_browser.call_with_service(
+                service, account_id, payload
+            )
+        finally:
+            stop_watch.set()
+            if watchdog is not None and watchdog.is_alive():
+                watchdog.join(timeout=1)
+        if data is None:
             return None
-        if not isinstance(data, dict):
-            _mark_workspace_browser_down(account_id, "桥返回非对象")
-            return None
-        if data.get("ok") is False and "Connection refused" in str(data.get("error") or ""):
-            _mark_workspace_browser_down(account_id, "容器内浏览器桥未启动")
-            return None
+        if cancel_token is not None and cancel_token.is_cancelled():
+            return {
+                "ok": False,
+                "cancelled": True,
+                "session_id": _normalize_text(payload.get("session_id") or account_id),
+                "error": "用户已停止浏览器操作",
+                "error_code": "cancelled",
+            }
         # 验证码/人机验证同样是「当前入口需要人工」：作用域停止（与 P0 同口径），
         # 不能因为跑在容器里就绕过这条护栏。
         if _detect_captcha_signal(data):
@@ -669,9 +624,33 @@ class BrowserActionTool(BaseTool):
             "session_id": _normalize_text(self.session_id),
         }
         # ── 工作区模式（P2）：有常驻工作区时浏览器跑在容器内 ────────────
-        workspace_result = self._try_workspace_browser(payload)
+        workspace_result = self._try_workspace_browser(
+            payload, cancel_token=cancel_token
+        )
         if workspace_result is not None:
-            return json.dumps(workspace_result, ensure_ascii=False)
+            # 工作区结果必须走与 P0 相同的后处理：workbench 声明、截图剥离、
+            # 取消/错误分类、预算提醒。此前直接 return 导致工作区分支
+            # 「画面打不开、截图进上下文、停止无效」（2026-12-11 缺陷）。
+            return self._finalize_result(workspace_result, payload, session_key)
+
+        # upload/download 只有工作区桥实现。没有工作区时直接给出可操作提示，
+        # 不再把请求打到 P0 worker 换一个「不支持的浏览器操作」。
+        if payload["action"] in {"upload_file", "download_file"}:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "action": payload["action"],
+                    "session_id": session_key,
+                    "error": (
+                        "upload_file/download_file 仅在工作区模式（会员常驻容器）支持；"
+                        "当前浏览器没有与文件系统共享的 /work 目录。"
+                        "请改用带工作区的账号，或让用户手动上传文件。"
+                    ),
+                    "error_code": "unsupported_in_channel",
+                    "retryable": False,
+                },
+                ensure_ascii=False,
+            )
 
         # 登录态注入（P0）：把该账号加密保存的 storage_state 交给 worker，
         # worker 在新建 context 时应用一次 → 用户登录一次、后续长期复用。
@@ -712,10 +691,24 @@ class BrowserActionTool(BaseTool):
                 "error_code": "cancelled",
             }
 
+        return self._finalize_result(result, payload, session_key)
+
+    def _finalize_result(
+        self, result: Any, payload: dict[str, Any], session_key: str
+    ) -> str:
+        """P0 / 工作区共用的结果后处理（单一实现）。
+
+        负责：类型归一、桌面不可用标注、验证码作用域停止、session_id 补齐、
+        瞬时失败分类、预算提醒、截图剥离、workbench 声明。
+        """
         if not isinstance(result, dict):
             result = {"ok": False, "error": str(result), "session_id": session_key}
         result = annotate_desktop_unavailable(result)
-        if not result.get("cancelled") and _detect_captcha_signal(result):
+        if (
+            not result.get("cancelled")
+            and result.get("error_code") != "captcha_blocked"
+            and _detect_captcha_signal(result)
+        ):
             logger.warning(
                 "浏览器命中验证码/人机验证，强制停止 session=%s url=%s",
                 session_key,
@@ -749,16 +742,18 @@ class BrowserActionTool(BaseTool):
                 "请优先收尾并给用户阶段性结论；需要更多步骤可让用户回复「继续」。"
             )
         # 截图只走工作台后端接口，不回灌模型上下文/工具消息（base64 会撑爆上下文，
-        # 且页面可能含登录态/隐私内容）。模型需要页面事实时用 snapshot 的 text/elements。
+        # 且页面可能含登录态/隐私内容）。工作区桥返回的字段名是 screenshot_b64，
+        # 与 P0 的 image_base64/image_data_url 一并剥离。
         image_base64 = result.pop("image_base64", None)
         image_data_url = result.pop("image_data_url", None)
-        if image_base64 or image_data_url:
+        screenshot_b64 = result.pop("screenshot_b64", None)
+        if image_base64 or image_data_url or screenshot_b64:
             result["image_available"] = True
         # 工具声明「可视化作业面」：右侧工作台据此展示浏览器画面（即使本次动作失败，
         # 用户也能看到当前页面，便于判断登录页/验证码/页面结构）。只有真正拿到了
         # worker 会话（ok 或 session_id）才打开——连接未配置/设备离线时不弹空面板。
         if (
-            payload["action"] not in {"cancel", "close"}
+            payload.get("action") not in {"cancel", "close"}
             and not result.get("cancelled")
             and self.session_id
             and (result.get("ok") or result.get("session_id"))
@@ -771,6 +766,8 @@ class BrowserActionTool(BaseTool):
                     "title": str(result.get("title") or "浏览器"),
                     "url": str(result.get("url") or payload.get("url") or ""),
                     "device_id": _normalize_text(self.device_id),
+                    # 通道：前端据此提示「画面来自工作区/P0」，避免执行面不一致时误解
+                    "channel": "workspace" if result.get("workspace") else "host",
                 },
             )
         return json.dumps(result, ensure_ascii=False, default=str)

@@ -83,6 +83,12 @@ class BrowserSessionService(BaseService):
             "device_id": str(device_id or conversation.desktop_device_id or ""),
             "timeout": 15000,
         }
+        # 工作区优先：与 browser_action 的通道解析顺序保持一致。否则 agent 在
+        # 容器里执行、工作台去 P0 截图，用户看到的是另一个浏览器的画面
+        # （2026-12-11 缺陷）。
+        workspace = self._call_workspace_browser(account_id, payload)
+        if workspace is not None:
+            return self._workspace_snapshot_result(session_id, workspace)
         result = self._call_worker_for_conversation(conversation, payload)
         if not result.get("ok"):
             return {
@@ -90,6 +96,7 @@ class BrowserSessionService(BaseService):
                 "session_id": str(session_id),
                 "error": str(result.get("error") or "浏览器会话不可用"),
                 "error_code": str(result.get("error_code") or "browser_unavailable"),
+                "channel": "host",
             }
         return {
             "ok": True,
@@ -99,6 +106,43 @@ class BrowserSessionService(BaseService):
             "image_data_url": str(result.get("image_data_url") or ""),
             "width": int(result.get("width") or 1280),
             "height": int(result.get("height") or 800),
+            "channel": "host",
+        }
+
+    @staticmethod
+    def _call_workspace_browser(
+        account_id, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """走工作区桥；不可用（无工作区/冷却/桥失败）返回 None 由调用方降级。"""
+        from internal.service import workspace_browser_client
+
+        return workspace_browser_client.call(account_id, payload)
+
+    @staticmethod
+    def _workspace_snapshot_result(
+        session_id: str, result: dict[str, Any]
+    ) -> dict[str, Any]:
+        """把工作区桥的 screenshot_b64 统一成前端使用的 image_data_url。"""
+        if not result.get("ok"):
+            return {
+                "ok": False,
+                "session_id": str(session_id),
+                "error": str(result.get("error") or "浏览器会话不可用"),
+                "error_code": str(result.get("error_code") or "browser_unavailable"),
+                "channel": "workspace",
+            }
+        encoded = str(result.get("screenshot_b64") or "")
+        return {
+            "ok": True,
+            "session_id": str(session_id),
+            "url": str(result.get("url") or ""),
+            "title": str(result.get("title") or ""),
+            "image_data_url": (
+                f"data:image/png;base64,{encoded}" if encoded else ""
+            ),
+            "width": int(result.get("width") or 1280),
+            "height": int(result.get("height") or 800),
+            "channel": "workspace",
         }
 
     def execute_action(
@@ -112,12 +156,18 @@ class BrowserSessionService(BaseService):
         selector: str = "",
         text: str = "",
         wait_ms: int = 0,
+        x: float | None = None,
+        y: float | None = None,
+        key: str = "",
     ) -> dict[str, Any]:
-        """工作台手动操作（导航/后退/刷新/点击/输入/按键/滚动）。
+        """工作台手动操作（导航/后退/刷新/点击/输入/按键/滚动/坐标点击）。
 
         与 Agent 的 browser_action 共用同一个 worker 会话；只允许会话所有者操作，
         不新建第二套浏览器执行链。手动操作不经过 Agent 审批（用户本人在操作自己的
         浏览器），但仍受会话归属校验。
+
+        坐标点击/键盘输入（click_xy/type_text/press_key）只在这里开放：
+        验证码/登录页需要用户在画面上直接操作，agent 的 selector 定位覆盖不了。
         """
         conversation = self._assert_owned(account_id, session_id)
         normalized_action = str(action or "").strip().lower()
@@ -129,6 +179,9 @@ class BrowserSessionService(BaseService):
             "press",
             "scroll",
             "wait",
+            "click_xy",
+            "type_text",
+            "press_key",
         }
         if normalized_action == "reload":
             snapshot = self.read_snapshot(
@@ -163,6 +216,34 @@ class BrowserSessionService(BaseService):
                 "session_id": str(session_id),
                 "error": "该操作需要页面元素 selector",
             }
+        if normalized_action == "click_xy":
+            if x is None or y is None:
+                return {
+                    "ok": False,
+                    "session_id": str(session_id),
+                    "error": "坐标点击需要 x/y 数值",
+                }
+            try:
+                x = float(x)
+                y = float(y)
+            except (TypeError, ValueError):
+                return {
+                    "ok": False,
+                    "session_id": str(session_id),
+                    "error": "坐标点击需要合法的 x/y 数值",
+                }
+        if normalized_action == "type_text" and not text:
+            return {
+                "ok": False,
+                "session_id": str(session_id),
+                "error": "键盘输入需要 text",
+            }
+        if normalized_action == "press_key" and not (key or text):
+            return {
+                "ok": False,
+                "session_id": str(session_id),
+                "error": "按键操作需要按键名",
+            }
 
         payload = {
             "action": normalized_action,
@@ -172,14 +253,26 @@ class BrowserSessionService(BaseService):
             "url": str(url or ""),
             "selector": str(selector or ""),
             "text": str(text or ""),
+            "key": str(key or text or ""),
             "wait_ms": max(0, int(wait_ms or 0)),
             "timeout": 30000,
+            "x": x,
+            "y": y,
         }
+        # 通道顺序与 browser_action 一致：工作区优先，不可用才降级 P0/桌面。
+        workspace = self._call_workspace_browser(account_id, payload)
+        if workspace is not None:
+            workspace.pop("screenshot_b64", None)
+            workspace.pop("image_base64", None)
+            workspace.pop("image_data_url", None)
+            workspace["channel"] = "workspace"
+            return workspace
         result = self._call_worker_for_conversation(conversation, payload, timeout=60)
         # 截图类返回也可能带 base64；这里只返回操作结果，下一轮 read_snapshot 取画面。
         if isinstance(result, dict):
             result.pop("image_base64", None)
             result.pop("image_data_url", None)
+            result["channel"] = "host"
         return (
             result
             if isinstance(result, dict)
@@ -197,11 +290,20 @@ class BrowserSessionService(BaseService):
             "device_id": str(device_id or conversation.desktop_device_id or ""),
             "timeout": 10000,
         }
+        workspace = self._call_workspace_browser(account_id, payload)
+        if workspace is not None:
+            return {
+                "ok": bool(workspace.get("ok")),
+                "session_id": str(session_id),
+                "error": str(workspace.get("error") or ""),
+                "channel": "workspace",
+            }
         result = self._call_worker_for_conversation(conversation, payload)
         return {
             "ok": bool(result.get("ok")),
             "session_id": str(session_id),
             "error": str(result.get("error") or ""),
+            "channel": "host",
         }
 
     @staticmethod

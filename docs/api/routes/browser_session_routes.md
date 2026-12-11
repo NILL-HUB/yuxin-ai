@@ -14,5 +14,5 @@
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
 | GET | `/space/browser-sessions/{session_id}` | public | path(session_id:str!); query(device_id:?) | unknown | — |
-| POST | `/space/browser-sessions/{session_id}/action` | public | path(session_id:str!); query(device_id:?); body(device_id:?, action:?, url:?, selector:?, text:?, wait_ms:?) | unknown | 工作台手动浏览器操作（导航/后退/刷新/点击/输入等） |
+| POST | `/space/browser-sessions/{session_id}/action` | public | path(session_id:str!); query(device_id:?); body(device_id:?, x:?, y:?, action:?, url:?, selector:?, text:?, wait_ms:?, key:?) | unknown | 工作台手动浏览器操作（导航/后退/刷新/点击/输入等） |
 | POST | `/space/browser-sessions/{session_id}/close` | public | path(session_id:str!); query(device_id:?) | unknown | — |

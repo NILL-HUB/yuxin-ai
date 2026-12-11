@@ -73,9 +73,27 @@ class TestBridgeContract:
             "type",
             "upload_file",
             "download_file",
+            # 工作台手动接管（2026-12-11）
+            "click_xy",
+            "type_text",
+            "press_key",
         ):
             assert action in module._ALLOWED_ACTIONS
         assert "drop_database" not in module._ALLOWED_ACTIONS
+
+    def test_sessions_are_isolated_by_page(self):
+        """同一账号多会话必须各一个 page，不能共享页面状态。"""
+        source = _bridge_source()
+        assert "_page_for" in source
+        assert "MAX_PAGES" in source
+        assert "_page_last_action" in source
+        assert "session_id" in source
+
+    def test_screenshot_does_not_extend_idle_timer(self):
+        """工作台截图轮询只算查看，不能续空闲回收计时。"""
+        source = _bridge_source()
+        assert "last_action" in source
+        assert "截图只是" in source or "不续" in source
 
     def test_file_actions_restricted_to_work(self):
         source = _bridge_source()
@@ -239,18 +257,21 @@ class TestBrowserActionWorkspaceBranch:
         assert payload["timeout_ms"] == 5000
 
     def test_exec_failure_degrades_and_cools_down(self, monkeypatch):
+        from internal.service import workspace_browser_client
+
         service = _FakeWorkspaceService(raise_exec=True)
         module, tool = self._tool(service, monkeypatch)
         account = tool.requester
-        module._workspace_browser_down.pop(account, None)
+        workspace_browser_client.reset(account)
         assert tool._try_workspace_browser({"action": "navigate", "session_id": "s"}) is None
-        assert account in module._workspace_browser_down, "失败后必须冷却，避免每次都先失败"
-        assert not module._workspace_browser_ready(account)
-        # 冷却期间不再尝试（_workspace_service 之外的二次保护）
-        assert module._workspace_browser_ready(account) is False
-        module._workspace_browser_down.pop(account, None)
+        assert not workspace_browser_client.ready(account), (
+            "失败后必须冷却，避免每次都先失败"
+        )
+        workspace_browser_client.reset(account)
 
     def test_no_bridge_returns_none(self, monkeypatch):
+        from internal.service import workspace_browser_client
+
         service = _FakeWorkspaceService(
             exec_result={
                 "exit_code": 7,
@@ -259,9 +280,9 @@ class TestBrowserActionWorkspaceBranch:
             }
         )
         module, tool = self._tool(service, monkeypatch)
-        module._workspace_browser_down.pop(tool.requester, None)
+        workspace_browser_client.reset(tool.requester)
         assert tool._try_workspace_browser({"action": "navigate", "session_id": "s"}) is None
-        module._workspace_browser_down.pop(tool.requester, None)
+        workspace_browser_client.reset(tool.requester)
 
     def test_stopped_workspace_still_tried(self, monkeypatch):
         """stopped 的工作区允许尝试（exec 会自动唤醒），不因此跳过。"""
@@ -320,3 +341,43 @@ class TestBrowserActionWorkspaceBranch:
         reply = json.loads(tool._workspace_profile_action("clear_login"))
         assert reply["ok"] is True
         assert "rm -rf /work/.browser-profile" in service.commands[-1]
+
+    def test_workspace_result_declares_workbench_and_strips_screenshot(self, monkeypatch):
+        """工作区结果必须走统一后处理：面板要能打开，截图不能进模型上下文。"""
+        service = _FakeWorkspaceService(
+            exec_result={
+                "exit_code": 0,
+                "stdout": json.dumps(
+                    {
+                        "ok": True,
+                        "screenshot_b64": "abc",
+                        "url": "https://example.com",
+                        "title": "Example",
+                    }
+                ),
+                "stderr": "",
+            }
+        )
+        module, tool = self._tool(service, monkeypatch)
+        tool.session_id = "conv-9"
+        result = json.loads(tool._run(action="screenshot"))
+        assert "screenshot_b64" not in result
+        assert result["image_available"] is True
+        assert result["workbench"]["id"] == "conv-9"
+        assert result["workbench"]["channel"] == "workspace"
+
+    def test_workspace_upload_is_not_rejected_as_unsupported(self, monkeypatch):
+        service = _FakeWorkspaceService(
+            exec_result={
+                "exit_code": 0,
+                "stdout": json.dumps({"ok": True, "files": []}),
+                "stderr": "",
+            }
+        )
+        module, tool = self._tool(service, monkeypatch)
+        tool.session_id = "conv-9"
+        result = json.loads(
+            tool._run(action="upload_file", selector="#f", path="/work/a.txt")
+        )
+        assert result["ok"] is True
+        assert result.get("error_code") != "unsupported_in_channel"

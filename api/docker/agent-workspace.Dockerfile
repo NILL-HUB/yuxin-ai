@@ -76,7 +76,9 @@ RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
 
 # Playwright + Chromium（headless）。P2 起浏览器与 shell 同容器：
 # shell 下载的文件可直接被浏览器上传，登录 profile 落在 /work/.browser-profile。
-RUN pip3 install --no-cache-dir --break-system-packages playwright==1.49.1 \
+# 版本必须与 api/requirements-workers.txt 保持一致（2026-12-11：此前 1.49.1
+# 与云端 1.55.0 漂移，locator/下载行为不一致，排障时容易误判）。
+RUN pip3 install --no-cache-dir --break-system-packages playwright==1.55.0 \
     && PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
        playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* /root/.cache

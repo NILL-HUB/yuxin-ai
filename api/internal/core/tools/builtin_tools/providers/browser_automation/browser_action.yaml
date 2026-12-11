@@ -1,6 +1,6 @@
 name: browser_action
 label: 浏览器自动化
-description: 在受控浏览器中打开网页、读取页面与可交互元素、点击、填写表单、滚动、返回或截图；同一会话复用同一页面。默认关闭，需配置 browser worker；打开/读取/截图免确认，点击/填写等写操作按 medium 风险确认一次。
+description: 在受控浏览器中打开网页、读取页面与可交互元素、点击、填写表单、滚动、返回或截图；同一会话复用同一页面。默认关闭，需配置 browser worker；打开/读取/截图免确认，点击/填写等写操作按 medium 风险确认一次。upload_file/download_file 仅工作区模式（会员常驻容器，/work 文件互通）支持，云端/桌面浏览器会返回 unsupported_in_channel。
 params: []
 task_keywords:
   - 打开网页

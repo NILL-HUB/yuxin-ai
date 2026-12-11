@@ -346,3 +346,28 @@ def test_browser_action_marks_transient_worker_error_retryable(monkeypatch):
     assert result["ok"] is False
     assert result["retryable"] is True
     assert result["error_code"] in {"agent_timeout", "network_error"}
+
+
+def test_upload_without_workspace_returns_actionable_channel_error(monkeypatch):
+    """P0/桌面没有 /work：upload_file 必须明确「仅工作区支持」，不能裸说 unsupported。"""
+    monkeypatch.setattr(
+        BrowserActionTool, "_workspace_service", lambda self: None
+    )
+    called = {"value": False}
+
+    def fake_call_worker(payload):
+        called["value"] = True
+        return {"ok": True}
+
+    monkeypatch.setattr(browser_action_module, "_call_worker", fake_call_worker)
+
+    result = json.loads(
+        BrowserActionTool(requester="acct-1", session_id="conv-1")._run(
+            action="upload_file", selector="#file", path="/work/a.txt"
+        )
+    )
+
+    assert result["ok"] is False
+    assert result["error_code"] == "unsupported_in_channel"
+    assert "工作区" in result["error"]
+    assert called["value"] is False, "不应把请求打到 P0 worker 再换一个裸错误"

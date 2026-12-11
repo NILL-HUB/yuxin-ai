@@ -80,6 +80,9 @@ def register_routes(quart_app):
                 selector=str(body.get("selector") or ""),
                 text=str(body.get("text") or ""),
                 wait_ms=int(body.get("wait_ms") or 0),
+                x=body.get("x"),
+                y=body.get("y"),
+                key=str(body.get("key") or ""),
             )
         except NotFoundException as exc:
             return a._json_resp(

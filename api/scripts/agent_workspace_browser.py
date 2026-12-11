@@ -67,6 +67,9 @@ DEFAULT_PROFILE = "/work/.browser-profile"
 # 空闲多久关闭 chromium（profile 保留）。浏览器常驻会吃 200~400MB 内存，
 # 工作区内存 1GB，空闲必须释放。
 IDLE_CLOSE_SECONDS = 30 * 60
+# 同一账号最多同时保留几个会话页面。工作区是一个 persistent context，
+# 多会话共享登录态但各自一个 page，避免两个会话互相踩页面状态。
+MAX_PAGES = 4
 MAX_TEXT_CHARS = 12000
 MAX_ELEMENTS = 60
 DEFAULT_TIMEOUT_MS = 10_000
@@ -87,22 +90,41 @@ _ALLOWED_ACTIONS = frozenset(
         "upload_file",
         "download_file",
         "close",
+        "cancel",
         "status",
+        # 工作台手动接管（2026-12-11）：验证码/登录页由用户直接操作，
+        # 与 P0 worker 同名同语义。
+        "click_xy",
+        "type_text",
+        "press_key",
     }
 )
 
 
 class BrowserSession:
-    """单个 persistent context 的懒加载封装（进程内唯一）。"""
+    """单个 persistent context + 多会话页面的懒加载封装（进程内唯一）。
+
+    ## 为什么按 session 分 page 而不是分 context
+
+    `launch_persistent_context` 一个 profile 只能对应一个 context；工作区的
+    登录态在 profile 里，多 context 会争抢同一 profile 目录。因此共享一个
+    context、按浏览器会话（conversation_id）各开一个 page：登录态共享，
+    页面状态互不影响（2026-12-11 修：此前所有会话共用同一 page）。
+    """
 
     def __init__(self, profile_dir: str) -> None:
         self.profile_dir = profile_dir
         self._playwright = None
         self._context = None
-        self._page = None
+        # session_key -> page
+        self._pages: dict[str, Any] = {}
+        # session_key -> 最后一次真实动作（不把截图轮询算进去）
+        self._page_last_action: dict[str, float] = {}
+        # session_key -> console 日志
+        self._console: dict[str, list[str]] = {}
+        self._last_action = 0.0
         self._last_used = 0.0
         self._lock = threading.Lock()
-        self._console: list[str] = []
         os.makedirs(profile_dir, exist_ok=True)
 
     # ------------------------------------------------------------------
@@ -141,14 +163,60 @@ class BrowserSession:
                 "--no-default-browser-check",
             ],
         )
-        pages = self._context.pages
-        self._page = pages[0] if pages else self._context.new_page()
-        self._page.set_default_timeout(DEFAULT_TIMEOUT_MS)
-        self._page.on("console", lambda msg: self._console.append(f"{msg.type}: {msg.text}"))
-        self._console = self._console[-200:]
         logger.info("浏览器已启动 profile=%s", self.profile_dir)
 
+    def _page_for(self, key: str) -> Any:
+        """取/建会话页面；超过 MAX_PAGES 时关最久未动作的页面。"""
+        page = self._pages.get(key)
+        if page is not None and not page.is_closed():
+            return page
+        if page is not None:
+            self._pages.pop(key, None)
+        if len(self._pages) >= MAX_PAGES:
+            oldest_key = min(
+                self._pages,
+                key=lambda item: self._page_last_action.get(item, 0.0),
+            )
+            logger.info("会话页面超上限，关闭最久未动作的页面 session=%s", oldest_key)
+            self._close_page(oldest_key)
+        # persistent context 启动时自带一个 about:blank 页面：优先复用，
+        # 避免每个会话都多一个空白标签。
+        if not self._pages and self._context.pages:
+            page = self._context.pages[0]
+        else:
+            page = self._context.new_page()
+        page.set_default_timeout(DEFAULT_TIMEOUT_MS)
+        page.on(
+            "console",
+            lambda msg, session_key=key: self._append_console(session_key, msg),
+        )
+        self._pages[key] = page
+        self._page_last_action[key] = time.time()
+        # 新建页面本身算一次活动：否则首个请求只调 status/合法 no_session 时，
+        # _last_action=0 会让 maybe_close_idle 误判「空闲很久」并关掉 context。
+        self._last_action = self._page_last_action[key]
+        logger.info("会话页面创建 session=%s 当前页数=%s", key, len(self._pages))
+        return page
+
+    def _close_page(self, key: str) -> None:
+        page = self._pages.pop(key, None)
+        self._page_last_action.pop(key, None)
+        self._console.pop(key, None)
+        if page is not None:
+            try:
+                if not page.is_closed():
+                    page.close()
+            except Exception:
+                logger.warning("关闭会话页面失败 session=%s", key, exc_info=True)
+
+    def _append_console(self, key: str, msg: Any) -> None:
+        logs = self._console.setdefault(key, [])
+        logs.append(f"{msg.type}: {msg.text}")
+        del logs[:-200]
+
     def close(self) -> None:
+        for key in list(self._pages):
+            self._close_page(key)
         for closer in (
             lambda: self._context and self._context.close(),
             lambda: self._playwright and self._playwright.stop(),
@@ -158,13 +226,26 @@ class BrowserSession:
             except Exception:
                 logger.warning("关闭浏览器失败", exc_info=True)
         self._context = None
-        self._page = None
+        self._pages = {}
+        self._page_last_action = {}
+        self._console = {}
         self._playwright = None
 
     def maybe_close_idle(self) -> None:
         if self._context is None:
             return
-        if time.time() - self._last_used > IDLE_CLOSE_SECONDS:
+        now = time.time()
+        for key in list(self._pages):
+            # 截图轮询只刷新 _last_used，不刷新 _page_last_action，
+            # 否则工作台一直开着就永远不回收（2026-12-11 缺陷）。
+            if now - self._page_last_action.get(key, now) > IDLE_CLOSE_SECONDS:
+                logger.info("会话页面空闲超时，关闭页面（profile 保留）session=%s", key)
+                self._close_page(key)
+        if (
+            not self._pages
+            and self._last_action
+            and now - self._last_action > IDLE_CLOSE_SECONDS
+        ):
             logger.info("浏览器空闲超时，关闭 context（profile 保留）")
             self.close()
 
@@ -173,30 +254,76 @@ class BrowserSession:
         action = str(payload.get("action") or "snapshot").strip().lower()
         if action not in _ALLOWED_ACTIONS:
             return {"ok": False, "error": f"不支持的动作：{action}"}
+        key = str(
+            payload.get("session_id") or payload.get("session_key") or "default"
+        ).strip()[:200] or "default"
         with self._lock:
             # 空闲检查放在请求处理线程里做：Playwright 不能被别的线程碰
+            now = time.time()
+            self._last_used = now
             self.maybe_close_idle()
-            self._last_used = time.time()
             if action == "status":
+                pages = []
+                for page_key, page in self._pages.items():
+                    try:
+                        pages.append(
+                            {
+                                "session_id": page_key,
+                                "url": page.url or "",
+                                "title": page.title(),
+                            }
+                        )
+                    except Exception:
+                        pages.append({"session_id": page_key, "url": "", "title": ""})
                 return {
                     "ok": True,
                     "running": self._context is not None,
-                    "url": self._page.url if self._page else "",
+                    "session_id": key,
+                    "pages": pages,
                     "profile_dir": self.profile_dir,
                 }
             if action == "close":
-                self.close()
-                return {"ok": True, "closed": True}
+                # 不带 session_id 的 close 是容器 stop 前的 flush：必须关整个
+                # context，Chromium 才会把 cookie/localStorage 写回 profile。
+                if payload.get("session_id") or payload.get("session_key"):
+                    self._close_page(key)
+                else:
+                    self.close()
+                return {"ok": True, "closed": True, "session_id": key}
+            if action == "cancel":
+                if payload.get("session_id") or payload.get("session_key"):
+                    self._close_page(key)
+                else:
+                    self.close()
+                return {"ok": True, "cancelled": True, "session_id": key}
+            # 截图/手动接管只能作用于已有会话，不能凭空新建页面。
+            if action in {
+                "screenshot",
+                "click_xy",
+                "type_text",
+                "press_key",
+            } and key not in self._pages:
+                return {
+                    "ok": False,
+                    "action": action,
+                    "session_id": key,
+                    "error": "浏览器会话不存在或已结束",
+                    "error_code": "no_session",
+                }
             try:
                 self._ensure()
-                return self._dispatch(action, payload)
+                page = self._page_for(key)
+                # 截图只是「看」：不续会话页面的空闲计时，也不续 context。
+                if action != "screenshot":
+                    self._page_last_action[key] = now
+                    self._last_action = now
+                return self._dispatch(action, payload, page, key)
             except Exception as exc:  # noqa: BLE001 - 返回可读错误，不抛栈
                 logger.warning("浏览器动作失败 action=%s", action, exc_info=True)
                 return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
     # ------------------------------------------------------------------
-    def _dispatch(self, action: str, payload: dict) -> dict:
-        page = self._page
+    def _dispatch(self, action: str, payload: dict, page: Any, key: str) -> dict:
         timeout = int(payload.get("timeout_ms") or DEFAULT_TIMEOUT_MS)
 
         if action == "navigate":
@@ -237,11 +364,39 @@ class BrowserSession:
             return {"ok": True, "url": page.url, "title": page.title()}
 
         if action == "press":
-            key = str(payload.get("text") or payload.get("key") or "").strip()
-            if not key:
+            key_name = str(payload.get("text") or payload.get("key") or "").strip()
+            if not key_name:
                 return {"ok": False, "error": "press 缺少按键名"}
-            page.keyboard.press(key)
+            page.keyboard.press(key_name)
             return {"ok": True}
+
+        if action == "click_xy":
+            try:
+                x = float(payload.get("x"))
+                y = float(payload.get("y"))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "click_xy 需要合法的 x/y 坐标"}
+            page.mouse.click(x, y)
+            return {
+                "ok": True,
+                "session_id": key,
+                "url": page.url,
+                "title": page.title(),
+            }
+
+        if action == "type_text":
+            text = str(payload.get("text") or "")
+            if not text:
+                return {"ok": False, "error": "type_text 需要 text"}
+            page.keyboard.type(text, delay=10)
+            return {"ok": True, "session_id": key}
+
+        if action == "press_key":
+            key_name = str(payload.get("key") or payload.get("text") or "").strip()
+            if not key_name:
+                return {"ok": False, "error": "press_key 需要按键名"}
+            page.keyboard.press(key_name)
+            return {"ok": True, "session_id": key}
 
         if action == "get_images":
             images = page.eval_on_selector_all(
@@ -251,7 +406,7 @@ class BrowserSession:
             return {"ok": True, "images": images}
 
         if action == "console":
-            return {"ok": True, "logs": self._console[-50:]}
+            return {"ok": True, "logs": self._console.get(key, [])[-50:]}
 
         if action == "screenshot":
             raw = page.screenshot(full_page=False)
