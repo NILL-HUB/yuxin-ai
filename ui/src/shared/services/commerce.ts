@@ -16,8 +16,42 @@ export const listPlans = async (params: { current_page: number; page_size: numbe
   return response.data
 }
 
+/**
+ * 客户端形态：决定支付形态（后端据此选支付宝 page/wap、微信 native/h5）。
+ *
+ * 为什么不靠后端按 UA 猜：App 内用系统浏览器打开时 UA 可能被改写，
+ * 而前端**明确知道自己跑在什么容器里**。显式传更可靠，后端只在缺省时按 UA 兜底。
+ */
+export const resolveClientChannel = (): 'web' | 'h5' => {
+  if (typeof window === 'undefined') return 'web'
+  // Capacitor / 移动浏览器：用 H5 形态（可唤起微信/支付宝 App）
+  const isCapacitor = Boolean(
+    (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor
+      ?.isNativePlatform?.(),
+  )
+  const isMobileUa = /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent || '')
+  return isCapacitor || isMobileUa ? 'h5' : 'web'
+}
+
 export const createOrder = async (planId: string, payMethod: string) => {
-  const response = await post<OrderCreateResponse>('/orders', { body: { plan_id: planId, pay_method: payMethod } })
+  const response = await post<OrderCreateResponse>('/orders', {
+    body: {
+      plan_id: planId,
+      pay_method: payMethod,
+      client_channel: resolveClientChannel(),
+    },
+  })
+  return response.data
+}
+
+/**
+ * 主动查单同步（支付回调丢失时的兜底）。
+ *
+ * 用户在支付页完成后回到应用，前端轮询本接口；以渠道侧「已支付」为准补确认。
+ * 后端 `confirm_paid` 幂等，重复调用不会重复发放权益。
+ */
+export const syncOrderStatus = async (orderNo: string) => {
+  const response = await post<OrderResponse>(`/orders/${encodeURIComponent(orderNo)}/sync`)
   return response.data
 }
 

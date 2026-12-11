@@ -35,9 +35,29 @@ export type AdminPurchaseOrder = PurchaseOrder & {
   user_email?: string | null
 }
 
+/**
+ * 在线支付参数（后端 `create_payment` 的返回，按渠道形态不同字段不同）。
+ *
+ * - `pay_type='page'|'h5'`：有 `pay_url`，前端跳转 / App 用系统浏览器打开
+ * - `pay_type='native'`：有 `code_url`（二维码内容），前端渲染二维码让用户扫
+ *
+ * 前端**必须按 `pay_type` 分支**，不能假设一定有 `pay_url`——把 native 的
+ * 二维码内容当成 URL 跳转会打开一个空白页。
+ */
+export type PaymentParams = {
+  provider: string
+  pay_type: 'page' | 'h5' | 'native' | string
+  /** 跳转支付地址（page / h5 形态） */
+  pay_url?: string
+  /** 二维码内容（native 形态，需前端渲染成二维码图片） */
+  code_url?: string
+  out_trade_no: string
+  amount: number
+}
+
 export type OrderCreateResult = {
   order: PurchaseOrder
-  payment_params: Record<string, unknown> | null
+  payment_params: PaymentParams | null
 }
 
 export type RefundRecord = {

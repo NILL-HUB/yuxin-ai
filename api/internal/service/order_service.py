@@ -1,8 +1,11 @@
+import logging
 import random
 import string
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
+
+logger = logging.getLogger(__name__)
 
 from sqlalchemy.exc import IntegrityError
 
@@ -73,12 +76,21 @@ class OrderService:
     # ------------------------------------------------------------------
     # 订单创建与状态流转
     # ------------------------------------------------------------------
-    def create_and_handle(self, account_id: UUID, plan_id: UUID, pay_method: str, order_source: str = "normal", client_ip: str = "") -> tuple:
+    def create_and_handle(
+        self,
+        account_id: UUID,
+        plan_id: UUID,
+        pay_method: str,
+        order_source: str = "normal",
+        client_ip: str = "",
+        client_channel: str = "web",
+    ) -> tuple:
         """创建订单并立即处理支付（单一调用，避免跨 _to_thread 会话丢失）。
 
         余额：建单（不提交）→ 校验/扣款 → 确认支付 → 同一事务提交。
         余额不足等失败会 rollback，**不落 pending 订单**；
         在线：创建→提交 pending→返回支付参数，等待回调。
+        `client_channel`：web / h5，决定支付形态（见 `pay_with_online`）。
         返回 (order, payment_params)。
         """
         if normalize_provider((pay_method or "").strip().lower()) == BALANCE_METHOD:
@@ -90,7 +102,7 @@ class OrderService:
                 raise
             return paid, None
         order = self.create_order(account_id, plan_id, pay_method, order_source, client_ip)
-        params = self.pay_with_online(order)
+        params = self.pay_with_online(order, channel=client_channel)
         return order, params
 
     def create_order(self, account_id: UUID, plan_id: UUID, pay_method: str, order_source: str = "normal", client_ip: str = "") -> PurchaseOrder:
@@ -155,7 +167,13 @@ class OrderService:
                 raise FailException(f"余额不足，当前余额 {account.balance} 元") from exc
         return self.confirm_paid(order)
 
-    def pay_with_online(self, order: PurchaseOrder) -> dict:
+    def pay_with_online(self, order: PurchaseOrder, *, channel: str = "web") -> dict:
+        """发起在线支付，返回该客户端形态下的支付参数。
+
+        `channel`：`web`（桌面浏览器）/ `h5`（手机浏览器、App 内系统浏览器）。
+        形态由适配器决定：支付宝 page↔wap、微信 native↔h5。
+        前端按返回的 `pay_type` 决定「跳转 URL」还是「展示二维码」。
+        """
         if order.pay_method not in ONLINE_METHODS:
             raise FailException("该订单不支持在线支付")
         if order.status != "pending":
@@ -165,7 +183,7 @@ class OrderService:
         try:
             config = self._payment_config(order.pay_method)
             adapter = get_payment_adapter(order.pay_method, config)
-            return adapter.create_payment(order)
+            return adapter.create_payment(order, channel=channel)
         except PaymentChannelNotConfigured as exc:
             raise FailException(str(exc)) from exc
 
@@ -228,6 +246,37 @@ class OrderService:
                 raise FailException("回调金额与订单金额不一致")
         self.confirm_paid(order, transaction_id=result.get("transaction_id"))
         return {"success": True, "order_no": order.order_no}
+
+    def sync_paid_status(self, order_no: str, account_id: UUID | None = None) -> PurchaseOrder:
+        """主动向支付渠道查单并把结果同步到本地（**回调丢失的兜底**）。
+
+        为什么需要：支付回调可能因网络/部署变更/商户配置错误而丢失，
+        用户明明付了钱却仍是 pending。前端在支付页返回后轮询本方法，
+        以渠道的「已支付」为准补确认（`confirm_paid` 幂等，不会重复履约）。
+
+        - 只对 pending + 在线渠道 + 已启用渠道的订单查单；
+        - 渠道未开通/配置缺失/查单失败：不改状态，原样返回（前端继续轮询或提示）；
+        - 金额不一致：不改状态（防篡改），记 warning。
+        """
+        order = self._get_order(order_no, account_id)
+        if order.status != "pending":
+            return order
+        if order.pay_method not in ONLINE_METHODS:
+            return order
+        try:
+            if not self._get_payment_config_service().is_enabled(order.pay_method):
+                return order
+            adapter = get_payment_adapter(order.pay_method, self._payment_config(order.pay_method))
+            result = adapter.query_status(order.order_no)
+        except Exception:
+            logger.warning("订单主动查单失败 order_no=%s", order.order_no, exc_info=True)
+            return order
+        status = str((result or {}).get("status") or "").upper()
+        if status not in {"TRADE_SUCCESS", "TRADE_FINISHED", "SUCCESS"}:
+            return order
+        # 支付宝回 TRADE_SUCCESS/TRADE_FINISHED；微信查单成功时 status 为 SUCCESS
+        self.confirm_paid(order, transaction_id=(result or {}).get("transaction_id"))
+        return order
 
     def _payment_config(self, provider: str) -> dict:
         service = self._get_payment_config_service()

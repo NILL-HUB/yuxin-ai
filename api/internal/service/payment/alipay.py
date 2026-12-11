@@ -92,7 +92,8 @@ class AlipayAdapter(PaymentGatewayProtocol):
             "version": "1.0",
             "biz_content": json.dumps(biz_content, ensure_ascii=False, separators=(",", ":")),
         }
-        if method == "alipay.trade.page.pay":
+        # 两类「跳转支付」都要带 notify_url/return_url；query 只需 notify_url。
+        if method in ("alipay.trade.page.pay", "alipay.trade.wap.pay"):
             notify = (config.get("notify_url") or "").strip()
             if notify:
                 params["notify_url"] = notify
@@ -105,16 +106,32 @@ class AlipayAdapter(PaymentGatewayProtocol):
                 params["notify_url"] = notify
         return params
 
-    def create_payment(self, order) -> dict:
+    def create_payment(self, order, *, channel: str = "web") -> dict:
+        """创建支付。`channel` 决定用哪个形态：
+
+        - `web`（桌面浏览器）：`alipay.trade.page.pay`（电脑网站支付）
+        - `h5`（手机浏览器/App 内系统浏览器）：`alipay.trade.wap.pay`（手机网站支付）
+
+        page.pay 在手机浏览器上体验差（提示「请在电脑上打开」），所以手机端
+        优先 wap；但两者返回的 `pay_url` 都是普通 URL，都能渲染成二维码供
+        支付宝 App 扫一扫/长按识别，因此 `pay_type` 不是「唯一用法」。
+        """
         config = self._require("app_id", "private_key", "ali_public_key")
+        is_h5 = str(channel or "").strip().lower() in ("h5", "mobile", "wap")
+        method = "alipay.trade.wap.pay" if is_h5 else "alipay.trade.page.pay"
         try:
             biz_content = {
                 "out_trade_no": order.order_no,
                 "total_amount": f"{float(order.amount):.2f}",
                 "subject": self._description(order),
-                "product_code": "FAST_INSTANT_TRADE_PAY",
+                "product_code": "QUICK_WAP_WAY" if is_h5 else "FAST_INSTANT_TRADE_PAY",
             }
-            params = self._common_params("alipay.trade.page.pay", biz_content)
+            if is_h5:
+                # quit_url：用户在支付宝页点「返回」时回到我们的收银台
+                ret = (config.get("return_url") or "").strip()
+                if ret:
+                    biz_content["quit_url"] = ret
+            params = self._common_params(method, biz_content)
             params["sign"] = rsa2_sign(config["private_key"], _sign_str(params))
             pay_url = ALIPAY_GATEWAY + "?" + urllib.parse.urlencode(params)
         except PaymentChannelNotConfigured:
@@ -123,7 +140,7 @@ class AlipayAdapter(PaymentGatewayProtocol):
             raise FailException(f"支付宝下单失败：{exc}") from exc
         return {
             "provider": "alipay",
-            "pay_type": "page",
+            "pay_type": "h5" if is_h5 else "page",
             "pay_url": pay_url,
             "out_trade_no": order.order_no,
             "amount": float(order.amount),

@@ -17,8 +17,22 @@ class PaymentGatewayProtocol:
     def __init__(self, config: dict | None = None):
         self.config = config or {}
 
-    def create_payment(self, order) -> dict:
-        """返回前端支付参数（收银台 URL / 预支付单 / 二维码内容）。"""
+    def create_payment(self, order, *, channel: str = "web") -> dict:
+        """返回前端支付参数（收银台 URL / 预支付单 / 二维码内容）。
+
+        `channel` 区分客户端形态（2026-12-04 打通 Web 支付链路时引入）：
+        - `web`：桌面浏览器 → 跳转页（支付宝 page）/ 扫码（微信 native）
+        - `h5`：手机浏览器或 App 内系统浏览器 → H5 跳转（支付宝 wap / 微信 h5）
+
+        适配器按自身能力选择形态；不支持的形态应降级到可用的形态并如实
+        返回 `pay_type`，前端据此决定跳转还是展示二维码。
+
+        注意：`pay_type` 不等于「只有一种用法」。`pay_url`（page/h5）本身是
+        URL，同样可以渲染成二维码；`code_url`（native）也可以被保存或长按识别。
+        手机上「扫自己屏幕」的替代路径是**保存二维码到相册**后用微信/支付宝
+        扫一扫选图，或直接**长按识别**——所以移动端并非只能用 H5。
+        选 h5 的理由是「跳转唤起 App 更顺手」，不是「native 在手机上不可用」。
+        """
         raise NotImplementedError
 
     def verify_callback(self, payload, headers: dict | None = None) -> dict:

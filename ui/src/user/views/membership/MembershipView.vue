@@ -39,9 +39,11 @@ import type {
   BalanceProfile,
   CommercePlan,
   PaymentMethod,
+  PaymentParams,
   PurchaseOrder,
   WithdrawalRecord,
 } from '@/shared/models/commerce'
+import PaymentCheckoutModal from '@/shared/components/PaymentCheckoutModal.vue'
 import type {
   CreditTransaction,
   MembershipSummary,
@@ -370,6 +372,25 @@ const topupChannel = ref('')
 const purchasePlanId = ref('')
 const purchaseMethod = ref('balance')
 const orderLoading = ref(false)
+/**
+ * 在线支付收银台：`payment_params` 必须真的用起来。
+ * 此前只弹「订单已创建」，用户无法完成支付（2026-12-04 打通链路）。
+ */
+const checkoutVisible = ref(false)
+const checkoutPayment = ref<PaymentParams | null>(null)
+const checkoutOrderNo = ref('')
+const openCheckout = (params: PaymentParams | null, orderNo: string) => {
+  if (!params) return
+  checkoutPayment.value = params
+  checkoutOrderNo.value = orderNo
+  checkoutVisible.value = true
+}
+
+/** 收银台确认支付成功：刷新套餐/余额/订单，用户立即看到权益到账。 */
+const onCheckoutPaid = async () => {
+  Message.success(t('membership.status.payment.paid'))
+  await loadAll()
+}
 const balanceNotEnough = computed(() => {
   const plan = plans.value.find((p) => p.id === purchasePlanId.value)
   if (!plan || purchaseMethod.value !== 'balance') return false
@@ -380,14 +401,16 @@ const handleTopup = async () => {
   orderLoading.value = true
   try {
     const result = await createOrder(topupPlanId.value, topupChannel.value)
-    if (result?.payment_params) {
-      Message.info('在线支付订单已创建，请在支付完成后刷新查看')
-    } else {
-      Message.success(t('membership.balance.rechargeSuccess'))
-      await loadAll()
-    }
     topupPlanId.value = ''
     topupChannel.value = ''
+    if (result?.payment_params) {
+      // 在线支付：打开收银台，余额到账由 paid 回调刷新
+      openCheckout(result.payment_params, result.order?.order_no || '')
+      return
+    }
+    // 余额/免支付渠道：下单即到账
+    Message.success(t('membership.balance.rechargeSuccess'))
+    await loadAll()
   } catch (error) {
     Message.error(getErrorMessage(error, '创建充值订单失败'))
   } finally {
@@ -399,15 +422,15 @@ const handlePurchase = async () => {
   orderLoading.value = true
   try {
     const result = await createOrder(purchasePlanId.value, purchaseMethod.value)
-    if (purchaseMethod.value === 'balance') {
-      Message.success(t('membership.balance.purchaseSuccess'))
-    } else if (result?.payment_params) {
-      Message.info('在线支付订单已创建，请在支付完成后刷新查看')
-    } else {
-      Message.success(t('membership.balance.purchaseSuccess'))
-    }
     purchasePlanId.value = ''
-    await loadAll()
+    if (purchaseMethod.value === 'balance' || !result?.payment_params) {
+      Message.success(t('membership.balance.purchaseSuccess'))
+      await loadAll()
+      return
+    }
+    // 在线支付：订单此刻仍是 pending，不刷新（刷新也看不到权益）；
+    // 权益由收银台的 paid 回调触发 loadAll。
+    openCheckout(result.payment_params, result.order?.order_no || '')
   } catch (error) {
     Message.error(getErrorMessage(error, '创建购买订单失败'))
   } finally {
@@ -1137,6 +1160,14 @@ onMounted(loadAll)
         />
       </div>
     </a-modal>
+
+    <!-- 在线支付收银台：跳转支付 / 扫码 + 支付后轮询确认 -->
+    <PaymentCheckoutModal
+      v-model:visible="checkoutVisible"
+      :payment="checkoutPayment"
+      :order-no="checkoutOrderNo"
+      @paid="onCheckoutPaid"
+    />
   </div>
 </template>
 

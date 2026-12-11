@@ -151,8 +151,11 @@ class TestAuthNegativePaths:
             ("POST", "/ai/mcp-schema-chat"),
             ("POST", "/api/async/chat/completion"),
             ("POST", "/async/chat/completion"),
-            ("POST", "/upload-files/file"),
-            # 注意：/conversations/<id>/is-pinned 不在此列——置顶是用户端会话列表能力，
+            # 注意：/upload-files/file **不在此列**——2026-12-04 起它是对话附件的
+            # 文档上传入口（用户传 PDF/PPT 等），已从用户端黑名单移除。
+            # 语义见 support._USER_API_BLOCKED_PREFIXES 的注释与
+            # test_user_token_should_allow_document_upload。
+            # 注意：/conversations/<id>/is-pinned 也不在此列——置顶是用户端会话能力，
             # 已在 support 放行列表显式放行；语义见 support._is_user_api_blocked。
         ],
     )
@@ -262,6 +265,39 @@ class TestAuthNegativePaths:
             async with asgi_app.quart_app.test_client() as client:
                 resp = await client.get(
                     "/tool-confirmations",
+                    headers={"Authorization": "Bearer user-token"},
+                )
+                return resp
+
+        resp = asyncio.run(_run())
+        assert resp.status_code != 403
+
+    def test_user_token_should_allow_document_upload(self, monkeypatch):
+        """对话附件文档上传：普通用户 JWT 必须能访问 `/upload-files/file`。
+
+        2026-12-04 之前该路径在用户端黑名单里（当时只给管理员用），
+        导致「用户传 PDF」直接 403——对话框里根本没有文档入口。
+        现在它是对话附件的文档上传通道；安全边界由扩展名白名单、
+        体积上限与 upload_file 归属校验承担，不靠路径黑名单。
+        """
+        account = SimpleNamespace(
+            id=HOME_ACCOUNT_ID,
+            is_authenticated=True,
+            name="tester",
+            email="tester@example.com",
+        )
+        monkeypatch.setattr(
+            JwtService,
+            "parse_token",
+            lambda token: {"sub": str(HOME_ACCOUNT_ID)},
+        )
+        monkeypatch.setattr(support, "_load_account", lambda _aid: account)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                # 不带文件：只要不是 403 就说明权限门已放行（实际校验在路由内部）
+                resp = await client.post(
+                    "/upload-files/file",
                     headers={"Authorization": "Bearer user-token"},
                 )
                 return resp

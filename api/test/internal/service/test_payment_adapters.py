@@ -205,3 +205,160 @@ class TestNormalization:
         assert get_payment_adapter("wechat").provider == "wechat"
         assert get_payment_adapter("wechatpay").provider == "wechat"
         assert get_payment_adapter("alipay").provider == "alipay"
+
+# ---------------------------------------------------------------------------
+# 支付形态选择（2026-12-04 打通 Web 支付链路）
+# ---------------------------------------------------------------------------
+#
+# 背景：此前只实现了「桌面形态」（支付宝 page / 微信 native）。手机浏览器里
+# 支付宝 page 会提示「请在电脑上打开」、微信 native 返回的二维码没法「扫自己
+# 屏幕」，等于移动端完全付不了款。现在按 client_channel 选形态：
+#   - web → 支付宝 page.pay / 微信 native（扫码）
+#   - h5  → 支付宝 wap.pay  / 微信 h5（返回 h5_url，可唤起 App）
+
+
+class TestAlipayChannelForms:
+    def make_config(self):
+        return {
+            "app_id": "2021003122699999",
+            "private_key": MERCHANT_PRIVATE,
+            "ali_public_key": MERCHANT_PUBLIC,
+            "notify_url": "https://example.com/api/payments/notify/alipay",
+            "return_url": "https://example.com/membership",
+        }
+
+    def test_web_uses_page_pay(self):
+        from internal.service.payment.alipay import AlipayAdapter
+
+        params = AlipayAdapter(self.make_config()).create_payment(_OrderStub(), channel="web")
+        assert params["pay_type"] == "page"
+        assert "alipay.trade.page.pay" in params["pay_url"]
+
+    def test_h5_uses_wap_pay(self):
+        """手机浏览器必须走 wap.pay：page.pay 在手机上会提示去电脑打开。"""
+        from internal.service.payment.alipay import AlipayAdapter
+
+        params = AlipayAdapter(self.make_config()).create_payment(_OrderStub(), channel="h5")
+        assert params["pay_type"] == "h5"
+        assert "alipay.trade.wap.pay" in params["pay_url"]
+
+    def test_h5_carries_quit_url(self):
+        """wap 形态要带 quit_url：用户在支付宝页点返回能回到收银台。"""
+        import urllib.parse
+
+        from internal.service.payment.alipay import AlipayAdapter
+
+        params = AlipayAdapter(self.make_config()).create_payment(_OrderStub(), channel="h5")
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(params["pay_url"]).query)
+        biz = json.loads(query["biz_content"][0])
+        assert biz["product_code"] == "QUICK_WAP_WAY"
+        assert biz["quit_url"] == "https://example.com/membership"
+
+    def test_page_does_not_use_quick_wap_way(self):
+        import urllib.parse
+
+        from internal.service.payment.alipay import AlipayAdapter
+
+        params = AlipayAdapter(self.make_config()).create_payment(_OrderStub(), channel="web")
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(params["pay_url"]).query)
+        biz = json.loads(query["biz_content"][0])
+        assert biz["product_code"] == "FAST_INSTANT_TRADE_PAY"
+        assert "quit_url" not in biz
+
+    def test_page_and_wap_both_carry_notify_and_return_url(self):
+        import urllib.parse
+
+        from internal.service.payment.alipay import AlipayAdapter
+
+        adapter = AlipayAdapter(self.make_config())
+        for channel in ("web", "h5"):
+            params = adapter.create_payment(_OrderStub(), channel=channel)
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(params["pay_url"]).query)
+            assert query["notify_url"][0] == "https://example.com/api/payments/notify/alipay"
+            assert query["return_url"][0] == "https://example.com/membership"
+
+
+class TestWechatChannelForms:
+    def make_config(self):
+        return {
+            "app_id": "wx-test-appid",
+            "mch_id": "1900000109",
+            "serial_no": "5157F09EFDC096DE15EBE81A47057A7232F1B8E1",
+            "private_key": MERCHANT_PRIVATE,
+            "api_v3_key": "a" * 32,
+            "notify_url": "https://example.com/api/payments/notify/wechat",
+        }
+
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def _patch_post(self, monkeypatch, payload):
+        import internal.service.payment.wechat_pay as wx
+
+        captured = {}
+
+        def _post(url, data=None, headers=None, timeout=None):
+            captured["url"] = url
+            captured["body"] = json.loads((data or b"{}").decode("utf-8"))
+            return self._Resp(payload)
+
+        monkeypatch.setattr(wx.requests, "post", _post)
+        return captured
+
+    def test_web_uses_native_qrcode(self, monkeypatch):
+        from internal.service.payment.wechat_pay import WechatPayAdapter
+
+        captured = self._patch_post(monkeypatch, {"code_url": "weixin://wxpay/bizpayurl?pr=abc"})
+
+        params = WechatPayAdapter(self.make_config()).create_payment(_OrderStub(), channel="web")
+
+        assert captured["url"].endswith("/v3/pay/transactions/native")
+        assert params["pay_type"] == "native"
+        assert params["code_url"].startswith("weixin://")
+        assert "scene_info" not in captured["body"]
+
+    def test_h5_uses_h5_endpoint_and_returns_url(self, monkeypatch):
+        """手机端必须走 H5：native 的二维码内容没法「扫自己屏幕」。"""
+        from internal.service.payment.wechat_pay import WechatPayAdapter
+
+        captured = self._patch_post(
+            monkeypatch, {"h5_url": "https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=1"}
+        )
+
+        params = WechatPayAdapter(self.make_config()).create_payment(_OrderStub(), channel="h5")
+
+        assert captured["url"].endswith("/v3/pay/transactions/h5")
+        assert params["pay_type"] == "h5"
+        assert params["pay_url"].startswith("https://wx.tenpay.com/")
+        # H5 必填场景信息（含客户端 IP，微信用它做风控）
+        assert "scene_info" in captured["body"]
+        assert captured["body"]["scene_info"]["h5_info"]["type"] == "Wap"
+
+    def test_h5_uses_order_client_ip(self, monkeypatch):
+        from internal.service.payment.wechat_pay import WechatPayAdapter
+
+        class _OrderWithIp(_OrderStub):
+            client_ip = "203.0.113.9, 10.0.0.1"
+
+        captured = self._patch_post(monkeypatch, {"h5_url": "https://wx.tenpay.com/x"})
+
+        WechatPayAdapter(self.make_config()).create_payment(_OrderWithIp(), channel="h5")
+
+        # 取 X-Forwarded-For 第一段，而不是整串
+        assert captured["body"]["scene_info"]["payer_client_ip"] == "203.0.113.9"
+
+    def test_h5_missing_url_raises(self, monkeypatch):
+        from internal.exception import FailException
+        from internal.service.payment.wechat_pay import WechatPayAdapter
+
+        self._patch_post(monkeypatch, {})
+
+        with pytest.raises(FailException) as exc:
+            WechatPayAdapter(self.make_config()).create_payment(_OrderStub(), channel="h5")
+        assert "支付地址" in str(exc.value)

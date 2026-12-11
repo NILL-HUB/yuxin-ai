@@ -640,3 +640,117 @@ class TestPaymentConfigService:
         assert config.configs["app_id"] == "wx123"
         assert config.configs["mch_id"].startswith("gAAAAA") is True  # Fernet token 特征前缀
         assert "very-secret-key" not in str(config.configs)
+
+class TestSyncPaidStatus:
+    """主动查单兜底（2026-12-04 打通 Web 支付链路时新增）。
+
+    支付回调可能因部署变更/商户配置错误而丢失，用户付了钱仍停在 pending。
+    前端在支付页返回后轮询 `/orders/<no>/sync`，以渠道查单为准补确认。
+    """
+
+    def _service(self, session, *, enabled=True, query_result=None, query_raises=False):
+        service = make_service(
+            session,
+            _BalanceStub(),
+            _DistributionStub(),
+            _PaymentConfigStub(enabled=enabled, config={}),
+        )
+
+        class _Adapter:
+            def query_status(self, order_no):
+                if query_raises:
+                    raise RuntimeError("channel down")
+                return query_result or {}
+
+        import internal.service.order_service as order_mod
+
+        service._test_adapter = _Adapter()
+        original = order_mod.get_payment_adapter
+        order_mod.get_payment_adapter = lambda *a, **kw: service._test_adapter
+        service._restore_adapter = lambda: setattr(order_mod, "get_payment_adapter", original)
+        return service
+
+    def test_pending_order_gets_confirmed_when_channel_reports_paid(self):
+        """渠道回 TRADE_SUCCESS → 本地补确认（用户已付钱不该停在 pending）。"""
+        plan = _plan()
+        order = PurchaseOrder(
+            account_id=uuid4(), order_no="PO-S-1", plan_type="membership",
+            amount="100.00", status="pending", plan_id=plan.id, pay_method="alipay",
+        )
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=plan),   # _fulfill_rights
+            _QueryStub(first_result=None),         # membership
+            _QueryStub(one_or_none_result=None),   # credit account
+            _QueryStub(one_or_none_result=plan),   # auto renewal
+            _QueryStub(one_or_none_result=order),
+        ])
+        service = self._service(
+            session, query_result={"status": "TRADE_SUCCESS", "transaction_id": "TX-SYNC"}
+        )
+        try:
+            result = service.sync_paid_status("PO-S-1")
+        finally:
+            service._restore_adapter()
+
+        assert result.status == "paid"
+        assert result.transaction_id == "TX-SYNC"
+
+    def test_pending_order_stays_pending_when_channel_reports_wait(self):
+        order = PurchaseOrder(
+            account_id=uuid4(), order_no="PO-S-2", plan_type="membership",
+            amount="100.00", status="pending", plan_id=uuid4(), pay_method="alipay",
+        )
+        session = _SessionStub([_QueryStub(one_or_none_result=order)])
+        service = self._service(session, query_result={"status": "WAIT_BUYER_PAY"})
+        try:
+            result = service.sync_paid_status("PO-S-2")
+        finally:
+            service._restore_adapter()
+
+        assert result.status == "pending"
+
+    def test_query_failure_does_not_change_status(self):
+        """渠道不可用/网络异常时不能把订单改坏（原样返回让前端继续轮询）。"""
+        order = PurchaseOrder(
+            account_id=uuid4(), order_no="PO-S-3", plan_type="membership",
+            amount="100.00", status="pending", plan_id=uuid4(), pay_method="alipay",
+        )
+        session = _SessionStub([_QueryStub(one_or_none_result=order)])
+        service = self._service(session, query_raises=True)
+        try:
+            result = service.sync_paid_status("PO-S-3")
+        finally:
+            service._restore_adapter()
+
+        assert result.status == "pending"
+
+    def test_already_paid_order_short_circuits(self):
+        """已支付订单不再查单（幂等、省一次外部调用）。"""
+        order = PurchaseOrder(
+            account_id=uuid4(), order_no="PO-S-4", plan_type="membership",
+            amount="100.00", status="paid", plan_id=uuid4(), pay_method="alipay",
+        )
+        session = _SessionStub([_QueryStub(one_or_none_result=order)])
+        service = self._service(session, query_result={"status": "TRADE_SUCCESS"})
+        try:
+            result = service.sync_paid_status("PO-S-4")
+        finally:
+            service._restore_adapter()
+
+        assert result.status == "paid"
+
+    def test_balance_order_is_not_queried(self):
+        """余额支付没有外部渠道，不该发起查单。"""
+        order = PurchaseOrder(
+            account_id=uuid4(), order_no="PO-S-5", plan_type="membership",
+            amount="100.00", status="pending", plan_id=uuid4(), pay_method="balance",
+        )
+        session = _SessionStub([_QueryStub(one_or_none_result=order)])
+        service = self._service(session, query_result={"status": "TRADE_SUCCESS"})
+        try:
+            result = service.sync_paid_status("PO-S-5")
+        finally:
+            service._restore_adapter()
+
+        assert result.status == "pending"

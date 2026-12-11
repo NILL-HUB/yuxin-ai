@@ -197,6 +197,14 @@
 
       <p class="mm-foot">{{ t('mobile.membership.footnote') }}</p>
     </template>
+
+    <!-- 在线支付收银台（H5 跳转 / 扫码 + 支付后轮询确认） -->
+    <PaymentCheckoutModal
+      v-model:visible="checkoutVisible"
+      :payment="checkoutPayment"
+      :order-no="checkoutOrderNo"
+      @paid="onCheckoutPaid"
+    />
   </div>
 </template>
 
@@ -228,8 +236,10 @@ import type {
   BalanceProfile,
   CommercePlan,
   PaymentMethod,
+  PaymentParams,
   PurchaseOrder,
 } from '@/shared/models/commerce'
+import PaymentCheckoutModal from '@/shared/components/PaymentCheckoutModal.vue'
 import type { CreditTransaction, MembershipSummary } from '@/shared/models/billing'
 import { getErrorMessage } from '@/shared/utils/error'
 import MobileTopBar from './components/MobileTopBar.vue'
@@ -238,6 +248,20 @@ const { t } = useI18n()
 
 const loading = ref(false)
 const orderLoading = ref(false)
+// 在线支付收银台（此前只提示「订单已创建」，用户无法完成支付）
+const checkoutVisible = ref(false)
+const checkoutPayment = ref<PaymentParams | null>(null)
+const checkoutOrderNo = ref('')
+const openCheckout = (params: PaymentParams | null, orderNo: string) => {
+  if (!params) return
+  checkoutPayment.value = params
+  checkoutOrderNo.value = orderNo
+  checkoutVisible.value = true
+}
+const onCheckoutPaid = async () => {
+  Message.success(t('membership.status.payment.paid'))
+  await load()
+}
 const redeeming = ref(false)
 
 const summary = ref<MembershipSummary | null>(null)
@@ -389,14 +413,13 @@ const buy = async () => {
   orderLoading.value = true
   try {
     const result = await createOrder(selectedPlanId.value, purchaseMethod.value)
-    if (purchaseMethod.value === 'balance') {
+    if (purchaseMethod.value === 'balance' || !result?.payment_params) {
       Message.success(t('mobile.membership.purchaseSuccess'))
-    } else if (result?.payment_params) {
-      Message.info(t('mobile.membership.orderCreated'))
-    } else {
-      Message.success(t('mobile.membership.purchaseSuccess'))
+      await load()
+      return
     }
-    await load()
+    // 在线支付：订单此刻仍 pending，刷新看不到权益；由收银台 paid 回调刷新
+    openCheckout(result.payment_params, result.order?.order_no || '')
   } catch (error) {
     Message.error(getErrorMessage(error, t('mobile.membership.purchaseFailed')))
   } finally {
@@ -409,14 +432,12 @@ const topup = async () => {
   orderLoading.value = true
   try {
     const result = await createOrder(selectedTopupId.value, topupMethod.value)
-    if (topupMethod.value === 'balance') {
+    if (topupMethod.value === 'balance' || !result?.payment_params) {
       Message.success(t('mobile.membership.topupSuccess'))
-    } else if (result?.payment_params) {
-      Message.info(t('mobile.membership.orderCreated'))
-    } else {
-      Message.success(t('mobile.membership.topupSuccess'))
+      await load()
+      return
     }
-    await load()
+    openCheckout(result.payment_params, result.order?.order_no || '')
   } catch (error) {
     Message.error(getErrorMessage(error, t('mobile.membership.topupFailed')))
   } finally {

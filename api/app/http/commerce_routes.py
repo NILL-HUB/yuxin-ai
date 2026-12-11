@@ -521,6 +521,17 @@ def register_routes(quart_app):
         payload = await request.get_json(force=True, silent=True) or {}
         plan_id = str(payload.get("plan_id") or "").strip()
         pay_method = str(payload.get("pay_method") or "").strip()
+        # 客户端形态：web（桌面浏览器）/ h5（手机浏览器、App 内系统浏览器）。
+        # 决定支付形态（支付宝 page↔wap、微信 native↔h5）——手机端用错形态会直接付不了款。
+        client_channel = str(payload.get("client_channel") or "").strip().lower()
+        if client_channel not in ("web", "h5"):
+            # 未显式传时按 UA 推断，兜底给 web（桌面跳转最通用）
+            ua = str(request.headers.get("User-Agent") or "").lower()
+            client_channel = (
+                "h5"
+                if any(token in ua for token in ("android", "iphone", "ipad", "mobile"))
+                else "web"
+            )
         if not plan_id or not pay_method:
             return a._json_resp(
                 code="validate_error",
@@ -530,13 +541,20 @@ def register_routes(quart_app):
             )
         parsed_plan_id = parse_uuid_param(plan_id, "plan_id")
         order_service = a._get_service(OrderService)
+        # 真实客户端 IP 优先取代理头（微信 H5 风控必须真实 IP）
+        client_ip = (
+            str(request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+            or str(request.headers.get("X-Real-IP") or "").strip()
+            or str(request.remote_addr or "")
+        )
         order, payment_params = await a._to_thread(
             order_service.create_and_handle,
             account.id,
             parsed_plan_id,
             pay_method,
             "normal",
-            str(request.remote_addr or ""),
+            client_ip,
+            client_channel,
         )
         return a._ok(OrderCreateResultResp().dump({
             "order": OrderResp().dump(order_service.serialize(order)),
@@ -583,6 +601,26 @@ def register_routes(quart_app):
             return err
         order = await a._to_thread(a._get_service(OrderService).cancel, order_no, account.id)
         return a._ok(OrderResp().dump(a._get_service(OrderService).serialize(order)))
+
+    @quart_app.post("/orders/<order_no>/sync")
+    async def order_sync(order_no: str):
+        """主动向渠道查单并同步状态（支付回调丢失时的兜底）。
+
+        前端在支付页返回后轮询本接口：用户已经付过钱，就不该因为回调丢了
+        而停在 pending。`confirm_paid` 幂等，重复调用不会重复发放权益。
+        """
+        from app.http import asgi_app as a
+        from internal.schema.order_schema import OrderResp
+        from internal.service.order_service import OrderService
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        order_service = a._get_service(OrderService)
+        order = await a._to_thread(
+            order_service.sync_paid_status, order_no, account.id
+        )
+        return a._ok(OrderResp().dump(order_service.serialize(order)))
 
     @quart_app.post("/orders/<order_no>/mock-paid")
     async def order_mock_paid(order_no: str):
