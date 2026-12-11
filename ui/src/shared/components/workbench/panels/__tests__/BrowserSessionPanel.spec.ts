@@ -160,4 +160,32 @@ describe('BrowserSessionPanel', () => {
     expect(mocks.continueBrowserSessionHandoff).toHaveBeenCalledWith('conv-1')
     wrapper.unmount()
   })
+
+  it('shows the read-only and origin-restricted policy tags', async () => {
+    mocks.getBrowserSessionSnapshot.mockResolvedValue({
+      ok: true,
+      session_id: 'conv-1',
+      url: 'https://example.com',
+      title: 'Example',
+      image_data_url: 'data:image/png;base64,AAAA',
+      policy: { read_only: true, allowed_origins: [] },
+    })
+    const readonlyWrapper = mountPanel()
+    await flushPromises()
+    expect(readonlyWrapper.text()).toContain('只读')
+    readonlyWrapper.unmount()
+
+    mocks.getBrowserSessionSnapshot.mockResolvedValue({
+      ok: true,
+      session_id: 'conv-1',
+      url: 'https://example.com',
+      title: 'Example',
+      image_data_url: 'data:image/png;base64,AAAA',
+      policy: { read_only: false, allowed_origins: ['https://example.com'] },
+    })
+    const originWrapper = mountPanel()
+    await flushPromises()
+    expect(originWrapper.text()).toContain('仅限指定站点')
+    originWrapper.unmount()
+  })
 })

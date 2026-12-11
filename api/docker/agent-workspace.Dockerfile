@@ -87,6 +87,8 @@ RUN pip3 install --no-cache-dir --break-system-packages playwright==1.55.0 \
 # 于是「shell 下载 → 浏览器上传」天然成立（Manus 的工具集形态）。
 # 桥只监听 127.0.0.1，主项目经 daemon 的 exec 通道调用，不开端口映射。
 COPY agent_workspace_browser.py /opt/agent-tools/agent_workspace_browser.py
+# 会话策略（只读/域名白名单）与 P0 worker 共用同一实现，禁止在桥里复制一份。
+COPY browser_policy.py /opt/agent-tools/browser_policy.py
 
 # 工作卷挂载点。daemon 以 -v <host>/ws/<id>:/work 覆盖它。
 RUN mkdir -p /work /opt/ms-playwright /opt/agent-tools \

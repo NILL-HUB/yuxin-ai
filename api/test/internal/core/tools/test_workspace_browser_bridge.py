@@ -95,6 +95,27 @@ class TestBridgeContract:
         assert "last_action" in source
         assert "截图只是" in source or "不续" in source
 
+    def test_bridge_enforces_session_policy(self):
+        """只读/域名白名单与 P0 共用 browser_policy，桥必须逐动作校验。"""
+        source = _bridge_source()
+        assert "_policies" in source
+        assert "policy_block_reason" in source
+        assert "policy_blocked" in source
+
+    def test_workspace_payload_carries_policy(self):
+        from internal.service.workspace_browser_client import build_bridge_payload
+
+        payload = build_bridge_payload(
+            {
+                "action": "navigate",
+                "session_id": "conv-1",
+                "read_only": True,
+                "allowed_origins": ["https://example.com"],
+            }
+        )
+        assert payload["read_only"] is True
+        assert payload["allowed_origins"] == ["https://example.com"]
+
     def test_file_actions_restricted_to_work(self):
         source = _bridge_source()
         assert 'if not path.startswith("/work/")' in source

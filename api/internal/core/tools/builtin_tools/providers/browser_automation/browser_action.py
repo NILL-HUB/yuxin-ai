@@ -121,6 +121,20 @@ class BrowserActionInput(BaseModel):
         "",
         description="upload_file 的文件名（可选；默认取 file_url 最后一段）",
     )
+    read_only: bool | None = Field(
+        None,
+        description=(
+            "会话级只读策略：true 时拒绝点击/输入/按键/滚动/上传/下载，"
+            "仍允许打开、读取、截图；不传则沿用会话已有设置。"
+        ),
+    )
+    allowed_origins: list[str] | None = Field(
+        None,
+        description=(
+            "会话级域名白名单（如 https://example.com）；设置后拒绝导航到白名单外"
+            "及在当前白名单外页面执行动作；不传则沿用会话已有设置。"
+        ),
+    )
 
 
 def _normalize_text(value: Any) -> str:
@@ -724,6 +738,8 @@ class BrowserActionTool(BaseTool):
             "path": _normalize_text(kwargs.get("path")),
             "file_url": _normalize_text(kwargs.get("file_url")),
             "file_name": _normalize_text(kwargs.get("file_name")),
+            "read_only": kwargs.get("read_only"),
+            "allowed_origins": kwargs.get("allowed_origins"),
             "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
             "session_id": _normalize_text(self.session_id),

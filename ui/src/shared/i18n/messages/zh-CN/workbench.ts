@@ -278,5 +278,7 @@ export default {
     handoffHint: '完成验证码 / 登录后点「继续」',
     continue: '继续',
     handoffFailed: '继续失败，请重试',
+    readOnly: '只读',
+    originRestricted: '仅限指定站点',
   },
 }

@@ -107,6 +107,7 @@ class BrowserSessionService(BaseService):
             "width": int(result.get("width") or 1280),
             "height": int(result.get("height") or 800),
             "channel": "host",
+            "policy": result.get("policy") or {},
         }
 
     @staticmethod
@@ -143,6 +144,7 @@ class BrowserSessionService(BaseService):
             "width": int(result.get("width") or 1280),
             "height": int(result.get("height") or 800),
             "channel": "workspace",
+            "policy": result.get("policy") or {},
         }
 
     def execute_action(

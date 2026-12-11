@@ -136,6 +136,8 @@ iptables -I FORWARD -i agent-ws -d <主项目内网网段> -j DROP
 - **工作区结果走统一后处理**：workbench 声明、`screenshot_b64` 剥离、取消看门狗、
   错误分类与预算提醒与 P0 共用；工作台截图轮询不刷新空闲计时，浏览器仍会按真实动作
   空闲回收（2026-12-11 修复）
+- **会话策略**：只读/域名白名单与 P0 共用 `scripts/browser_policy.py`，桥按会话页面
+  保存并逐动作校验（`policy_blocked`）；工作台快照返回 `policy` 并显示标签。
 
 **线程模型**：Playwright sync API 绑定线程，桥必须单线程（`HTTPServer`，非 `ThreadingHTTPServer`）；同一会员的浏览器操作天然串行。启动前清理 `SingletonLock/Cookie/Socket`（docker stop 是 SIGKILL）。
 

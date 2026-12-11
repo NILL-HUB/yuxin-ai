@@ -17,6 +17,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import AppButton from '@/shared/components/AppButton.vue'
+import AppTag from '@/shared/components/AppTag.vue'
 import {
   executeBrowserSessionAction,
   closeBrowserSession,
@@ -59,6 +60,10 @@ const pageUrl = computed(
 )
 const pageTitle = computed(
   () => String(snapshot.value?.title || props.payload.title || '').trim(),
+)
+const policyReadOnly = computed(() => Boolean(snapshot.value?.policy?.read_only))
+const policyOrigins = computed(
+  () => snapshot.value?.policy?.allowed_origins || [],
 )
 const ended = computed(
   () => sessionGone.value || snapshot.value?.error_code === 'no_session',
@@ -303,6 +308,16 @@ onBeforeUnmount(() => {
         </span>
       </div>
       <div class="wb-browser__actions">
+        <AppTag v-if="policyReadOnly" variant="warning">
+          {{ t('workbench.browserSession.readOnly') }}
+        </AppTag>
+        <AppTag
+          v-else-if="policyOrigins.length"
+          variant="info"
+          :title="policyOrigins.join(', ')"
+        >
+          {{ t('workbench.browserSession.originRestricted') }}
+        </AppTag>
         <AppButton
           variant="ghost"
           size="small"

@@ -2,6 +2,11 @@ import { type BaseResponse } from '@/shared/models/base'
 import { get, post } from '@/shared/utils/request'
 
 /** 浏览器会话画面（右侧工作台轮询用）。session_id = conversation_id。 */
+export type BrowserSessionPolicy = {
+  read_only?: boolean
+  allowed_origins?: string[]
+}
+
 export type BrowserSessionSnapshot = {
   ok: boolean
   session_id: string
@@ -12,6 +17,8 @@ export type BrowserSessionSnapshot = {
   height?: number
   error?: string
   error_code?: string
+  channel?: string
+  policy?: BrowserSessionPolicy
 }
 
 const sessionPath = (sessionId: string) =>

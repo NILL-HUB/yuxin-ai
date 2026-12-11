@@ -282,5 +282,7 @@ export default {
     handoffHint: 'Complete the captcha / sign-in, then click Continue',
     continue: 'Continue',
     handoffFailed: 'Failed to continue. Please try again.',
+    readOnly: 'Read-only',
+    originRestricted: 'Restricted sites',
   },
 }

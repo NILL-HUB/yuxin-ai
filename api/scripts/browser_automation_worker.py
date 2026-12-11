@@ -100,6 +100,41 @@ _MANUAL_ACTIONS = frozenset({"click_xy", "type_text", "press_key"})
 #: 必须已有会话才能执行的动作（截图轮询与手动接管）。
 _SESSION_REQUIRED_ACTIONS = frozenset({"screenshot"}) | _MANUAL_ACTIONS
 
+#: 只读模式下拒绝的写动作（与工作区桥共用 browser_policy 单一实现）。
+try:  # `python -m scripts.xxx` / 包内导入
+    from scripts.browser_policy import (
+        READ_ONLY_BLOCKED_ACTIONS as _READ_ONLY_BLOCKED_ACTIONS,
+        normalize_origin as _normalize_origin,
+        normalize_origins as _normalize_origins,
+        policy_block_reason as _policy_block_reason_impl,
+    )
+except ImportError:  # `python scripts/browser_automation_worker.py` 直接运行
+    from browser_policy import (  # type: ignore[no-redef]
+        READ_ONLY_BLOCKED_ACTIONS as _READ_ONLY_BLOCKED_ACTIONS,
+        normalize_origin as _normalize_origin,
+        normalize_origins as _normalize_origins,
+        policy_block_reason as _policy_block_reason_impl,
+    )
+
+
+def _policy_block_reason(
+    session: "_Session", action: str, url: str = ""
+) -> str:
+    """会话策略校验：只读拒绝写动作；域名白名单拒绝越界导航/当前页。"""
+    current_url = ""
+    if not url and session.page is not None:
+        try:
+            current_url = session.page.url or ""
+        except Exception:
+            current_url = ""
+    return _policy_block_reason_impl(
+        read_only=session.read_only,
+        allowed_origins=session.allowed_origins,
+        action=action,
+        current_url=current_url,
+        target_url=url,
+    )
+
 # 代理软件的 **fake-IP** 段（Clash/Surge 默认 198.18.0.0/15，RFC 2544 基准测试段）。
 # 实测（2026-10-14）：开着 fake-IP 代理的机器上，**任何域名**都解析到 198.18.x.x，
 # 而 Python 的 ipaddress 把它判为 is_private → 旧实现会把**所有公网站点**当成私网拒绝，
@@ -244,6 +279,8 @@ class _Session:
         "lock",
         "last_used",
         "last_action",
+        "read_only",
+        "allowed_origins",
         "closed",
         "cancelled",
     )
@@ -259,6 +296,9 @@ class _Session:
         # 截图会不断续命，Chromium 永不回收（2026-12-11 实测缺陷）。
         self.last_used = now
         self.last_action = now
+        # 会话级策略（2026-12-12）：read_only 拒写动作；allowed_origins 限域名。
+        self.read_only = False
+        self.allowed_origins: tuple[str, ...] = ()
         self.closed = False
         self.cancelled = False
 
@@ -273,6 +313,14 @@ def _mark_touch(session: "_Session", action: str, now: float | None = None) -> N
     session.last_used = current
     if str(action or "").strip().lower() != "screenshot":
         session.last_action = current
+
+
+def _apply_session_policy(session: "_Session", payload: dict[str, Any]) -> None:
+    """按本次 payload 更新会话策略；未传的字段保留会话已有设置。"""
+    if payload.get("read_only") is not None:
+        session.read_only = bool(payload.get("read_only"))
+    if payload.get("allowed_origins") is not None:
+        session.allowed_origins = _normalize_origins(payload.get("allowed_origins"))
 
 
 class BrowserRuntime:
@@ -410,6 +458,23 @@ class BrowserRuntime:
             # 工作台每 2s 轮询截图：它只是「看」，不是「用」。不续 last_action，
             # 否则空闲回收永远不触发（2026-12-11 缺陷）。
             _mark_touch(session, action)
+            _apply_session_policy(session, payload)
+            policy_block = _policy_block_reason(
+                session, action, url if action == "navigate" else ""
+            )
+            if policy_block:
+                return {
+                    "ok": False,
+                    "action": action,
+                    "session_id": key,
+                    "error": policy_block,
+                    "error_code": "policy_blocked",
+                    "retryable": False,
+                    "policy": {
+                        "read_only": session.read_only,
+                        "allowed_origins": list(session.allowed_origins),
+                    },
+                }
             try:
                 if action == "navigate":
                     await self._navigate(session, url, timeout_ms, wait_ms)
@@ -750,6 +815,10 @@ class BrowserRuntime:
             "text": (text or "")[:MAX_TEXT_CHARS],
             "elements": elements,
             "element_count": len(elements),
+            "policy": {
+                "read_only": session.read_only,
+                "allowed_origins": list(session.allowed_origins),
+            },
         }
 
     async def _upload_file(
@@ -889,6 +958,10 @@ class BrowserRuntime:
             "session_id": session.key,
             "url": page.url or "",
             "title": await page.title(),
+            "policy": {
+                "read_only": session.read_only,
+                "allowed_origins": list(session.allowed_origins),
+            },
         }
 
     async def _screenshot_result(self, session: _Session) -> dict[str, Any]:
@@ -908,6 +981,10 @@ class BrowserRuntime:
             "image_data_url": f"data:image/jpeg;base64,{encoded}",
             "width": viewport.get("width", 1280),
             "height": viewport.get("height", 800),
+            "policy": {
+                "read_only": session.read_only,
+                "allowed_origins": list(session.allowed_origins),
+            },
         }
 
     async def _error_result(
@@ -918,6 +995,10 @@ class BrowserRuntime:
             "session_id": session.key,
             "error": message,
             "error_code": error_code,
+            "policy": {
+                "read_only": session.read_only,
+                "allowed_origins": list(session.allowed_origins),
+            },
         }
         try:
             result["url"] = session.page.url or ""

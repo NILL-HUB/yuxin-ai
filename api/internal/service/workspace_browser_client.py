@@ -141,6 +141,8 @@ def build_bridge_payload(payload: dict[str, Any]) -> dict[str, Any]:
         )
         or 1.0,
         "path": str(payload.get("path") or ""),
+        "read_only": payload.get("read_only"),
+        "allowed_origins": payload.get("allowed_origins"),
     }
 
 

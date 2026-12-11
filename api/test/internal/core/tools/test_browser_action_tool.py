@@ -351,6 +351,26 @@ def test_browser_action_marks_transient_worker_error_retryable(monkeypatch):
     assert result["error_code"] in {"agent_timeout", "network_error"}
 
 
+def test_browser_action_passes_session_policy(monkeypatch):
+    """只读/域名白名单是会话级策略：首次动作随 payload 下发，worker 保存。"""
+    captured = {}
+    monkeypatch.setattr(
+        browser_action_module,
+        "_call_worker",
+        lambda payload, timeout=None: captured.update(payload) or {"ok": True},
+    )
+
+    BrowserActionTool(session_id="conv-policy")._run(
+        action="navigate",
+        url="https://example.com",
+        read_only=True,
+        allowed_origins=["https://example.com"],
+    )
+
+    assert captured["read_only"] is True
+    assert captured["allowed_origins"] == ["https://example.com"]
+
+
 def test_upload_without_source_returns_actionable_error(monkeypatch):
     """云端上传需要 file_url；/work 路径只在工作区模式有效。"""
     monkeypatch.setattr(

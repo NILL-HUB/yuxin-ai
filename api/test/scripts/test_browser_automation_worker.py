@@ -160,3 +160,45 @@ def test_upload_download_payload_validation():
     )["error"]
     assert "selector" in _validate_payload({"action": "download_file"})["error"]
     assert _validate_payload({"action": "download_file", "selector": "#link"}) is None
+
+
+# ── 会话策略（2026-12-12：只读 / 域名白名单） ──
+
+
+def test_policy_origin_normalization_and_blocking():
+    from scripts.browser_policy import (
+        normalize_origin,
+        normalize_origins,
+        policy_block_reason,
+    )
+
+    assert normalize_origin("https://Example.com:443/a") == "https://example.com"
+    assert normalize_origin("http://example.com:80") == "http://example.com"
+    assert normalize_origin("http://example.com:8080") == "http://example.com:8080"
+    assert normalize_origin("file:///etc/passwd") == ""
+    assert normalize_origins(
+        ["https://a.com", "https://a.com/", "bad", "http://b.com:80"]
+    ) == ("https://a.com", "http://b.com")
+
+    assert policy_block_reason(
+        read_only=True, allowed_origins=(), action="click"
+    )
+    assert (
+        policy_block_reason(read_only=True, allowed_origins=(), action="navigate")
+        == ""
+    )
+    assert policy_block_reason(
+        read_only=False,
+        allowed_origins=("https://a.com",),
+        action="navigate",
+        target_url="https://b.com/x",
+    )
+    assert (
+        policy_block_reason(
+            read_only=False,
+            allowed_origins=("https://a.com",),
+            action="navigate",
+            target_url="https://a.com/x",
+        )
+        == ""
+    )

@@ -60,6 +60,11 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
+try:  # 容器内 /opt/agent-tools 与脚本同目录
+    from browser_policy import normalize_origins, policy_block_reason
+except ImportError:  # 包内导入（测试/本机）
+    from scripts.browser_policy import normalize_origins, policy_block_reason
+
 logger = logging.getLogger("agent_workspace_browser")
 
 DEFAULT_PORT = 9222
@@ -120,6 +125,8 @@ class BrowserSession:
         self._pages: dict[str, Any] = {}
         # session_key -> 最后一次真实动作（不把截图轮询算进去）
         self._page_last_action: dict[str, float] = {}
+        # session_key -> (read_only, allowed_origins)
+        self._policies: dict[str, tuple[bool, tuple[str, ...]]] = {}
         # session_key -> console 日志
         self._console: dict[str, list[str]] = {}
         self._last_action = 0.0
@@ -201,6 +208,7 @@ class BrowserSession:
     def _close_page(self, key: str) -> None:
         page = self._pages.pop(key, None)
         self._page_last_action.pop(key, None)
+        self._policies.pop(key, None)
         self._console.pop(key, None)
         if page is not None:
             try:
@@ -228,6 +236,7 @@ class BrowserSession:
         self._context = None
         self._pages = {}
         self._page_last_action = {}
+        self._policies = {}
         self._console = {}
         self._playwright = None
 
@@ -262,6 +271,13 @@ class BrowserSession:
             now = time.time()
             self._last_used = now
             self.maybe_close_idle()
+            # 会话级策略：本次显式传值则更新，否则沿用已有设置。
+            read_only, allowed_origins = self._policies.get(key, (False, ()))
+            if payload.get("read_only") is not None:
+                read_only = bool(payload.get("read_only"))
+            if payload.get("allowed_origins") is not None:
+                allowed_origins = normalize_origins(payload.get("allowed_origins"))
+            self._policies[key] = (read_only, allowed_origins)
             if action == "status":
                 pages = []
                 for page_key, page in self._pages.items():
@@ -313,6 +329,35 @@ class BrowserSession:
             try:
                 self._ensure()
                 page = self._page_for(key)
+                current_url = ""
+                try:
+                    current_url = page.url or ""
+                except Exception:
+                    current_url = ""
+                block = policy_block_reason(
+                    read_only=read_only,
+                    allowed_origins=allowed_origins,
+                    action=action,
+                    current_url=current_url,
+                    target_url=(
+                        str(payload.get("url") or "")
+                        if action == "navigate"
+                        else ""
+                    ),
+                )
+                if block:
+                    return {
+                        "ok": False,
+                        "action": action,
+                        "session_id": key,
+                        "error": block,
+                        "error_code": "policy_blocked",
+                        "retryable": False,
+                        "policy": {
+                            "read_only": read_only,
+                            "allowed_origins": list(allowed_origins),
+                        },
+                    }
                 # 截图只是「看」：不续会话页面的空闲计时，也不续 context。
                 if action != "screenshot":
                     self._page_last_action[key] = now
@@ -323,6 +368,13 @@ class BrowserSession:
                 return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
     # ------------------------------------------------------------------
+    def _policy_payload(self, key: str) -> dict:
+        read_only, allowed_origins = self._policies.get(key, (False, ()))
+        return {
+            "read_only": read_only,
+            "allowed_origins": list(allowed_origins),
+        }
+
     def _dispatch(self, action: str, payload: dict, page: Any, key: str) -> dict:
         timeout = int(payload.get("timeout_ms") or DEFAULT_TIMEOUT_MS)
 
@@ -334,7 +386,7 @@ class BrowserSession:
             return {"ok": True, "url": page.url, "title": page.title()}
 
         if action == "snapshot":
-            return {"ok": True, **self._snapshot(page)}
+            return {"ok": True, "policy": self._policy_payload(key), **self._snapshot(page)}
 
         if action == "click":
             selector = str(payload.get("selector") or "").strip()
@@ -410,7 +462,11 @@ class BrowserSession:
 
         if action == "screenshot":
             raw = page.screenshot(full_page=False)
-            return {"ok": True, "screenshot_b64": base64.b64encode(raw).decode("ascii")}
+            return {
+                "ok": True,
+                "screenshot_b64": base64.b64encode(raw).decode("ascii"),
+                "policy": self._policy_payload(key),
+            }
 
         if action == "wait":
             seconds = float(payload.get("seconds") or 1.0)

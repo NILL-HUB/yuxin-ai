@@ -113,6 +113,12 @@ worker 必须持有持久页面：
   → `ToolConfirmationService.confirm` → agent 收到「先 snapshot 再继续」的结果，
   同一轮继续。工作台经 `GET /space/browser-sessions/<id>/handoff` 轮询 pending 状态；
   不新建第二套等待/恢复状态机。超时/取消时确认记录收口，agent 返回可读终态。
+- **会话策略（2026-12-12）**：`browser_action` 支持 `read_only`（拒绝点击/输入/按键/
+  滚动/上传/下载，仍允许导航/读取/截图）与 `allowed_origins`（按 origin 精确匹配，
+  拒绝越界导航与非白名单页面上的动作）。策略随会话保存：首次动作设置、后续继承，
+  显式传值可更新。P0 worker 与工作区桥共用 `scripts/browser_policy.py` 单一实现；
+  工作台快照返回 `policy`，面板显示「只读 / 仅限指定站点」标签。popup/iframe 的
+  顶层导航仍受主页面策略校验，按 tab 的细粒度策略留到多标签阶段。
 - **文件互传（2026-12-12）**：
   - 工作区模式：`upload_file` / `download_file` 用 `/work` 路径（shell 与浏览器共享目录）。
   - 云端/桌面模式：`upload_file` 支持 `file_url`（http/https，API 先做 SSRF 与 20MB
