@@ -301,7 +301,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 **覆盖安装守卫（2026-11-20）**：`desktop/build/installer.nsh` 的 `customInit` 在安装前用 `taskkill /T` 结束 `钰见我.exe` / `yujianwo-worker.exe` / `cua-driver*.exe` 进程树并等待文件释放。历史事故：旧客户端运行中安装，NSIS 返回成功却没替换文件，留下旧 exe + 半更新资源，双击无反应、启动崩溃（`0x80000003`）。数据链路为**单向透传**：
 
 1. 发布端 `build.releaseInfo.releaseNotesFile = release-notes.md`（`desktop/package.json`）→ `electron-builder` 把 `desktop/release-notes.md` 内容写入 `latest.yml` 的 `releaseNotes` 字段；
-2. 客户端 `updater.js` 的 `pickUpdateInfo` / `normalizeReleaseNotes` 把 `UpdateInfo` 归一为 `{ version, releaseNotes }`（`releaseNotes` 兼容 string / `Array<{version,note}>` / null）；
+2. 客户端 `updater.js` 的 `pickUpdateInfo` / `normalizeReleaseNotes` 把 `UpdateInfo` 归一为 `{ version, releaseNotes }`（`releaseNotes` 兼容 string / `Array<{version,note}>` / null），并**只保留第一个版本小节（`## x.y.z`）之后的内容**——0.1.56 曾把 `release-notes.md` 头部的维护说明原样展示给用户，现显示侧兜底丢弃版本小节之前的模板文字；
 3. `main.js` 的 `setupUpdater.onStatus` 向全部窗口 `webContents.send('desktop:update-status', { status, version, releaseNotes, manual })`；
 4. `preload.js` 暴露 `onUpdateStatus(callback)` 订阅与 `quitAndInstall()`；**两个消费方订阅同一事件**——更新弹窗（`DesktopUpdateModal.vue`：仅 `available` 时弹出，`downloaded` 只更新弹窗内状态）与设置页「桌面客户端 → 检查更新」按钮（`DesktopClientPanel.vue`：把 `checking` / `available` / `not-available` / `downloaded` / `error` 映射为即时文案，修复此前成功后永久停在「正在检查」的缺陷；`not-available` 仅在 `manual:true` 时提示「已是最新」，自动巡检不打扰）。主进程在检查失败（`error` 事件）时同样广播 `status='error'`，否则按钮无从知晓失败。
 
@@ -314,7 +314,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 **发布步骤**：
 
-1. 递增 `desktop/package.json` 的 `version`（**必须递增**，`electron-updater` 依据 `latest.yml` 中的版本比对），并更新 `desktop/release-notes.md` 写明本次更新历程（该文件内容即客户端弹窗展示的文案）；
+1. 递增 `desktop/package.json` 的 `version`（**必须递增**，`electron-updater` 依据 `latest.yml` 中的版本比对），并更新 `desktop/release-notes.md` 写明本次更新历程（该文件内容即客户端弹窗展示的文案，**只写用户可见的白话说明**，禁止写 `electron-builder` / `npm run dist` / 「每次发版前更新」等维护步骤；`check:packaging` 会拦住这类内部标记，并校验首个版本小节与 `package.json` 的 `version` 一致）；
 2. `cd desktop && npm run dist` → 产物在 `dist-nsis/`，含 `钰见我 Setup <版本>.exe`、`latest.yml`、`*.blockmap`；
 3. 将 **`*.exe` + `latest.yml` + `*.blockmap` 三者同批**上传到更新包目录（默认 `https://openllm.cloud/desktop-updates/`）；
 4. 在 admin「全局控制配置 → 桌面客户端」填入该更新包地址并**打开「向客户端推送更新」开关**——开关关闭时客户端静默跳过检查，新版本不会下发。

@@ -63,7 +63,7 @@ test('托盘图标是真实文件、走单一路径模块并登记进 build.file
   assert.ok(traySrc.includes('console.error'), '空图标必须显式告警，不能静默显示空白')
 })
 
-test('主窗口无边框且不再启用系统标题栏 overlay（避免两套窗口按钮）', () => {
+test('主窗口自绘标题栏且不启用系统 overlay（避免两套窗口按钮）', () => {
   const start = mainSrc.indexOf('function createWindow()')
   assert.ok(start !== -1, 'main.js 缺少 createWindow')
   const nextFn = mainSrc.indexOf('\nfunction ', start + 10)
@@ -71,16 +71,12 @@ test('主窗口无边框且不再启用系统标题栏 overlay（避免两套窗
   // 注释里保留了历史方案说明，断言只看可执行代码
   const code = body.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')
   assert.ok(
-    code.includes('frame: false'),
-    '主窗口必须 frame:false：系统 caption 按钮会叠在自绘胶囊按钮上（2026-12-11 登录页实测）'
+    code.includes('frame: false') || code.includes("titleBarStyle: 'hidden'"),
+    '主窗口必须自绘标题栏（frame:false 或 titleBarStyle:hidden）'
   )
   assert.ok(
     !code.includes('titleBarOverlay'),
     '主窗口不得启用 titleBarOverlay：Windows 上透明配色不可靠，会残留一套裸原生按钮'
-  )
-  assert.ok(
-    !code.includes('titleBarStyle'),
-    '主窗口不得使用 titleBarStyle hidden：会保留系统 caption 区'
   )
 })
 

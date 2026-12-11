@@ -66,16 +66,28 @@ function pickUpdateInfo(info) {
   }
 }
 
-// electron-updater 的 releaseNotes 可能是 string、Array<{version, note}> 或 null，统一为字符串
+// electron-updater 的 releaseNotes 可能是 string、Array<{version, note}> 或 null，统一为字符串。
+// 只展示从第一个版本小节（## x.y.z）开始的内容：文件头部的维护说明/模板文字曾被原样
+// 打进 latest.yml 展示给用户（2026-12-11 0.1.56 实测），这里在显示侧再兜一层。
+const RELEASE_NOTES_HEADING_RE = /^#{2,3}\s*\d+\.\d+\.\d+\s*$/m
+
+function trimToVersionSection(text) {
+  const trimmed = String(text || '').trim()
+  if (!trimmed) return ''
+  const match = trimmed.match(RELEASE_NOTES_HEADING_RE)
+  return match && match.index !== undefined ? trimmed.slice(match.index).trim() : trimmed
+}
+
 function normalizeReleaseNotes(notes) {
   if (!notes) return ''
-  if (typeof notes === 'string') return notes.trim()
+  if (typeof notes === 'string') return trimToVersionSection(notes)
   if (Array.isArray(notes)) {
-    return notes
-      .map((item) => (item && item.note) || '')
-      .filter(Boolean)
-      .join('\n')
-      .trim()
+    return trimToVersionSection(
+      notes
+        .map((item) => (item && item.note) || '')
+        .filter(Boolean)
+        .join('\n'),
+    )
   }
   return ''
 }

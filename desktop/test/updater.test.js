@@ -37,6 +37,27 @@ test('normalizeReleaseNotes keeps strings and trims them', () => {
   assert.equal(normalizeReleaseNotes('  a\nb  '), 'a\nb')
 })
 
+test('normalizeReleaseNotes drops maintenance preamble before the first version', () => {
+  const raw = [
+    '# 更新历程',
+    '',
+    '> 本文件由 electron-builder 在 npm run dist 时读取',
+    '> 每次发版前更新本文件',
+    '',
+    '## 0.1.56',
+    '',
+    '- 修复 A',
+    '',
+    '## 0.1.55',
+    '',
+    '- 新增 B',
+  ].join('\n')
+  assert.equal(
+    normalizeReleaseNotes(raw),
+    '## 0.1.56\n\n- 修复 A\n\n## 0.1.55\n\n- 新增 B',
+  )
+})
+
 test('normalizeReleaseNotes joins version notes into lines', () => {
   assert.equal(
     normalizeReleaseNotes([

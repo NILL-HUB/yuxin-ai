@@ -19,6 +19,40 @@ const pkg = require(path.join(root, 'package.json'))
 const mainSrc = fs.readFileSync(path.join(root, 'main.js'), 'utf-8')
 const errors = []
 
+// 发版说明会被 electron-builder 原样写进 latest.yml 的 releaseNotes，客户端
+// 「发现新版本」弹窗直接展示。文件头部的维护说明曾整段泄露给用户
+// （2026-12-11 0.1.56 实测：electron-builder 用法 + 每次发版前更新提示），
+// 这里在发布前拦住内部标记，避免同类内容再次进入安装包。
+const releaseNotesRelative =
+  pkg.build && pkg.build.releaseInfo && pkg.build.releaseInfo.releaseNotesFile
+if (releaseNotesRelative) {
+  const releaseNotesPath = path.join(root, releaseNotesRelative)
+  if (!fs.existsSync(releaseNotesPath)) {
+    errors.push(`发版说明文件不存在：${releaseNotesRelative}`)
+  } else {
+    const notes = fs.readFileSync(releaseNotesPath, 'utf-8')
+    for (const marker of [
+      'electron-builder',
+      'releaseNotesFile',
+      'npm run dist',
+      '每次发版前更新',
+    ]) {
+      if (notes.includes(marker)) {
+        errors.push(`发版说明包含内部维护说明（${marker}），会原样展示给用户`)
+      }
+    }
+    if (!/^#{2,3}\s*\d+\.\d+\.\d+/m.test(notes)) {
+      errors.push('发版说明缺少版本小节（如 ## 0.1.56）')
+    }
+    const latestVersion = notes.match(/^#{2,3}\s*(\d+\.\d+\.\d+)/m)
+    if (latestVersion && latestVersion[1] !== pkg.version) {
+      errors.push(
+        `发版说明首个版本 ${latestVersion[1]} 与 package.json 的 ${pkg.version} 不一致`
+      )
+    }
+  }
+}
+
 // 仅统计形如 require('./xxx') 的本地模块（含连字符命名），排除 require('./x/y') 子目录写法。
 const requiredFiles = [
   ...new Set(
