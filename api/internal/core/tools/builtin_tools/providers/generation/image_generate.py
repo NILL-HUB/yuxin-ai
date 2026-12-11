@@ -127,6 +127,7 @@ def _resolve_model_and_call(
     size: str,
     extra_params: dict[str, Any],
     account_id: Any = None,
+    message_id: str = "",
 ) -> str:
     """按场景选模型 → 发请求 → 解析结果（逐候选降级）。"""
     candidates = scene_router.resolve_candidates("image_generation", scene)
@@ -203,6 +204,17 @@ def _resolve_model_and_call(
                 )
                 for url in urls
             ]
+            # **成功才计费**（2026-12-03 修）：此前本工具完全没有计费调用，
+            # 模型池里配好的按次价（Seedream-5.5 分档 0.13/0.23/0.52 元/张）
+            # 从未生效——用户看到的「6 算力」其实只是同轮 LLM 的 token 费用。
+            # 只对真正落库成功的张数计费；失败/降级不计（降级候选走下一轮循环）。
+            _charge_generated_images(
+                account_id=account_id,
+                creds=creds,
+                assets=assets,
+                scene=scene,
+                message_id=message_id,
+            )
             return build_image_result(
                 assets,
                 model=model_name,
@@ -220,6 +232,90 @@ def _resolve_model_and_call(
             )
 
     raise FailException(f"图片生成失败（所有候选均失败）：{last_error}")
+
+
+def _measure_image_megapixels(asset: dict[str, Any]) -> float:
+    """读一张已落库图片的百万像素（计费档位判据）。
+
+    档位口径是「单张百万像素」（`resource_config.quantity_basis=megapixel`），
+    所以必须用**真实图片尺寸**，不能用请求里的 size 字符串——供应商可能忽略
+    或调整尺寸（方舟对面积有下限校验，实际出图可能与请求不同）。
+
+    读不到时返回 0：`_resolve_quantity_tiers(0)` 会落到最低档（保守少收，
+    而不是按最高档多收）。这里失败只影响分档精度，不能影响生成结果。
+    """
+    url = str((asset or {}).get("url") or "").strip()
+    if not url:
+        return 0.0
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+
+        response = requests.get(url, timeout=30)
+        response.raise_for_status()
+        with Image.open(BytesIO(response.content)) as image:
+            width, height = image.size
+        return round(float(width * height) / 1_000_000, 3)
+    except Exception:  # noqa: BLE001 - 尺寸读不到不该影响生成
+        logger.debug("image_generate: 读取图片像素失败，按最低档计费 url=%s", url[:80], exc_info=True)
+        return 0.0
+
+
+def _charge_generated_images(
+    *,
+    account_id: Any,
+    creds: dict[str, Any],
+    assets: list[dict[str, Any]],
+    scene: str,
+    message_id: str = "",
+) -> None:
+    """按**实际出图张数与单张像素**计费（统一内核 `charge_resource`）。
+
+    为什么在这里而不是工具包装层：包装层只能按「调用一次 = 1 次」计费，
+    而图片模型是按张、按像素分档的（3 张 4.19M → P≤4.63M 档 × 3）。
+    计费口径必须与实际用量一致，因此由掌握真实产物的本工具落账。
+
+    计费失败**不阻断交付**：图已经生成并落库，扣费异常只记日志（与
+    `tool_billing_wrapper` 的「计费失败不影响工具结果」同一约定）。
+    """
+    if not account_id or not assets:
+        return
+    resource_id = str((creds or {}).get("id") or "").strip()
+    if not resource_id:
+        # 资源行 id 缺失说明模型池记录不完整（历史凭证来自旧版本）。
+        # 不静默放过：留 info 供排障，但不扣费（没有资源行无法计价）。
+        logger.info(
+            "image_generate: 候选模型缺少资源行 id，跳过计费 model=%s",
+            (creds or {}).get("model"),
+        )
+        return
+    try:
+        from internal.service.resource_billing_service import charge_resource
+
+        megapixels = max((_measure_image_megapixels(asset) for asset in assets), default=0.0)
+        charge_resource(
+            account_id,
+            resource_id=resource_id,
+            quantity=len(assets),
+            unit="image",
+            source_type="image_generation",
+            feature_key="image_generation",
+            resource_kind="image_generation",
+            task_id=message_id,
+            description=f"图片生成（{scene}）：{len(assets)} 张",
+            tool_name="image_generate",
+            provider=str((creds or {}).get("provider") or ""),
+            meter_value=megapixels,
+        )
+    except Exception:  # noqa: BLE001 - 计费失败不影响已生成的图
+        logger.warning(
+            "image_generate: 计费失败 account=%s model=%s scene=%s",
+            account_id,
+            (creds or {}).get("model"),
+            scene,
+            exc_info=True,
+        )
 
 
 def _parse_extra_params(raw: Any) -> dict[str, Any]:
@@ -252,6 +348,10 @@ def image_generate(**kwargs: Any) -> Tool:
     的文件中心（只写公共目录，用户在自己的文件中心看不到）。
     """
     factory_account = str(kwargs.get("account_id") or kwargs.get("requester") or "").strip()
+    # 计费用的任务锚点（同一消息内重试只扣一次），由包装层/工厂透传。
+    factory_message_id = str(
+        kwargs.get("message_id") or kwargs.get("task_id") or ""
+    ).strip()
 
     def _run(
         prompt: str,
@@ -285,7 +385,9 @@ def image_generate(**kwargs: Any) -> Tool:
             extra_params=_parse_extra_params(extra_params),
             account_id=factory_account
             or str(inner.get("account_id") or inner.get("requester") or "").strip()
-            or None,        )
+            or None,
+            message_id=factory_message_id,
+        )
 
     return StructuredTool.from_function(
         func=_run,

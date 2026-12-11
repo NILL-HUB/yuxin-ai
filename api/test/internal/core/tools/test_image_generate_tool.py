@@ -285,3 +285,194 @@ class TestCandidateFallback:
 
         assert captured["model_type"] == "image_generation"
         assert captured["scene"] == "image_edit"
+
+
+class TestBilling:
+    """图片生成计费链路（2026-12-03 修复）。
+
+    核查背景：用户反馈「豆包 5.5 生成两张图（一失败一成功）只扣 6 算力，
+    疑似只算了 LLM」。实测确认 `image_generate` 从未调用 `charge_resource`，
+    模型池里配好的按次分档价（Seedream-5.5：0.13/0.23/0.52 元/张）完全没生效，
+    那 6 算力是同轮 LLM 的 token 费用。
+
+    这里守三件事：
+    1. 成功出图必须按「张数 × 单张像素档位」扣费（不是按调用次数）；
+    2. 全部候选失败时不得扣费（用户没拿到东西）；
+    3. 计费异常不得影响已生成的图交付。
+    """
+
+    _CREDS = {
+        "provider": "VolcanoArk",
+        "model": "doubao-seedream-5-5-261028",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "api_key": "k",
+        "id": "resource-42",
+    }
+
+    def _install(self, monkeypatch, *, urls, megapixels=4.19):
+        monkeypatch.setattr(
+            img.scene_router, "resolve_candidates", lambda *a, **kw: [dict(self._CREDS)]
+        )
+        monkeypatch.setattr(img.dialects, "provider_of", lambda *a, **kw: "ark")
+        monkeypatch.setattr(img.dialects, "build_image_request", lambda **kw: {"prompt": "x"})
+        monkeypatch.setattr(
+            img.dialects, "parse_image_response", lambda *a, **kw: list(urls)
+        )
+
+        class _Resp:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"data": [{"url": u} for u in urls]}
+
+        monkeypatch.setattr(img.requests, "post", lambda *a, **kw: _Resp())
+        monkeypatch.setattr(
+            img,
+            "persist_remote_image",
+            lambda url, **kw: {
+                "url": f"https://cos/{url.rsplit('/', 1)[-1]}",
+                "id": "uf-1",
+                "name": "x.png",
+                "extension": "png",
+            },
+        )
+        monkeypatch.setattr(
+            img, "_measure_image_megapixels", lambda asset: megapixels
+        )
+
+    def _capture_charge(self, monkeypatch):
+        calls = []
+
+        def _charge(account_id, **kwargs):
+            calls.append({"account_id": account_id, **kwargs})
+            return {"skipped": False}
+
+        import internal.service.resource_billing_service as billing
+
+        monkeypatch.setattr(billing, "charge_resource", _charge)
+        return calls
+
+    def test_charges_per_image_with_megapixel_tier(self, monkeypatch):
+        self._install(monkeypatch, urls=["https://tmp/a.png", "https://tmp/b.png"])
+        calls = self._capture_charge(monkeypatch)
+
+        tool = img.image_generate(account_id="acc-1", message_id="msg-9")
+        tool.invoke({"prompt": "两只猫"})
+
+        assert len(calls) == 1
+        call = calls[0]
+        assert call["account_id"] == "acc-1"
+        assert call["resource_id"] == "resource-42"
+        # 按张数计费
+        assert call["quantity"] == 2
+        assert call["unit"] == "image"
+        # 档位判据是单张百万像素，不是张数
+        assert call["meter_value"] == 4.19
+        assert call["feature_key"] == "image_generation"
+        assert call["resource_kind"] == "image_generation"
+        # 同一消息内重试只扣一次
+        assert call["task_id"] == "msg-9"
+
+    def test_no_charge_when_all_candidates_fail(self, monkeypatch):
+        import pytest as _pytest
+
+        monkeypatch.setattr(
+            img.scene_router, "resolve_candidates", lambda *a, **kw: [dict(self._CREDS)]
+        )
+        monkeypatch.setattr(img.dialects, "provider_of", lambda *a, **kw: "ark")
+        monkeypatch.setattr(img.dialects, "build_image_request", lambda **kw: {})
+        monkeypatch.setattr(
+            img.requests,
+            "post",
+            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("upstream down")),
+        )
+        calls = self._capture_charge(monkeypatch)
+
+        tool = img.image_generate(account_id="acc-1")
+        with _pytest.raises(Exception):
+            tool.invoke({"prompt": "猫"})
+
+        assert calls == []
+
+    def test_billing_failure_does_not_break_delivery(self, monkeypatch):
+        """图已经生成并落库：扣费异常只记日志，不能让用户拿不到图。"""
+        import json
+
+        self._install(monkeypatch, urls=["https://tmp/a.png"])
+        import internal.service.resource_billing_service as billing
+
+        monkeypatch.setattr(
+            billing,
+            "charge_resource",
+            lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("billing down")),
+        )
+
+        tool = img.image_generate(account_id="acc-1")
+        payload = json.loads(tool.invoke({"prompt": "猫"}))
+
+        assert payload["ok"] is True
+        assert payload["artifacts"][0]["url"].endswith("a.png")
+
+    def test_missing_resource_id_skips_charging(self, monkeypatch):
+        """模型池记录没有 id（历史凭证）时跳过计费，而不是拿空 id 去扣。"""
+        creds_without_id = {k: v for k, v in self._CREDS.items() if k != "id"}
+        monkeypatch.setattr(
+            img.scene_router, "resolve_candidates", lambda *a, **kw: [dict(creds_without_id)]
+        )
+        monkeypatch.setattr(img.dialects, "provider_of", lambda *a, **kw: "ark")
+        monkeypatch.setattr(img.dialects, "build_image_request", lambda **kw: {})
+        monkeypatch.setattr(
+            img.dialects, "parse_image_response", lambda *a, **kw: ["https://tmp/a.png"]
+        )
+
+        class _Resp:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"data": [{"url": "https://tmp/a.png"}]}
+
+        monkeypatch.setattr(img.requests, "post", lambda *a, **kw: _Resp())
+        monkeypatch.setattr(
+            img,
+            "persist_remote_image",
+            lambda url, **kw: {"url": "https://cos/a.png", "id": "", "name": "a.png"},
+        )
+        monkeypatch.setattr(img, "_measure_image_megapixels", lambda asset: 1.0)
+        calls = self._capture_charge(monkeypatch)
+
+        tool = img.image_generate(account_id="acc-1")
+        tool.invoke({"prompt": "猫"})
+
+        assert calls == []
+
+
+def test_measure_image_megapixels_reads_real_size(monkeypatch):
+    """档位判据必须用真实图片尺寸（供应商可能改尺寸），读不到按 0（最低档）。"""
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (2048, 2048), "white").save(buffer, format="PNG")
+
+    class _Resp:
+        content = buffer.getvalue()
+
+        @staticmethod
+        def raise_for_status():
+            return None
+
+    monkeypatch.setattr(img, "requests", type("R", (), {"get": staticmethod(lambda *a, **kw: _Resp())}))
+
+    value = img._measure_image_megapixels({"url": "https://cos/x.png"})
+
+    assert value == 4.194  # 2048*2048 / 1e6
+
+
+def test_measure_image_megapixels_returns_zero_when_unreadable(monkeypatch):
+    monkeypatch.setattr(
+        img, "requests", type("R", (), {"get": staticmethod(lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("x")))})
+    )
+    assert img._measure_image_megapixels({"url": "https://cos/x.png"}) == 0.0
