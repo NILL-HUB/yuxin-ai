@@ -21,7 +21,8 @@
 #    `desktop-updates/app-releases/` 目录，那是**独立副本**，不是 COS 代理。
 #    只跑本脚本 → 用户从官网下载到的仍是旧 APK（App 内自动更新走 COS 才拿到新版）。
 #    完整发布还需要：
-#      scp app-release.apk  → server:desktop-updates/app-releases/yujianwo-latest.apk
+#      scp app-release.apk  → server:desktop-updates/app-releases/yujianwo-<版本>.apk
+#      scp app-release.apk  → server:desktop-updates/app-releases/yujianwo-latest.apk（兼容旧链接）
 #      scp latest.json       → server:desktop-updates/app-releases/latest.json
 #
 # 2. **本脚本写的是**本地** `llmops-api` 容器的 DB**。若目标是生产，
@@ -167,13 +168,18 @@ with app.app_context():
     assert hashlib.sha256(raw).hexdigest() == sha256, "本地与容器内 APK 不一致"
     assert len(raw) == size, "大小不一致"
 
-    apk_key = "app/releases/android/yujianwo-latest.apk"
+    versioned_name = f"yujianwo-{version}.apk"
+    versioned_key = f"app/releases/android/{versioned_name}"
+    # 兼容旧固定链接/官网固定入口：latest 副本继续覆盖式保留；
+    # 新下载地址（App 更新 + admin 下载入口）指向带版本号的文件。
+    latest_key = "app/releases/android/yujianwo-latest.apk"
     manifest_key = "app/releases/android/latest.json"
 
-    apk_url = CosService.publish_release_asset(key=apk_key, content=raw)
+    apk_url = CosService.publish_release_asset(key=versioned_key, content=raw)
+    CosService.publish_release_asset(key=latest_key, content=raw)
     manifest = {
         "version": version,
-        "path": "yujianwo-latest.apk",  # 相对 feed 目录，避免重复拼接
+        "path": versioned_name,  # 相对 feed 目录；带版本号，浏览器下载文件名可读
         "size": size,
         "sha256": sha256,
         "notes": notes,
@@ -206,4 +212,4 @@ with app.app_context():
     ))
 PY
 
-echo "==> 完成：v$VERSION 已发布（下载地址与 App 更新清单均为固定路径）"
+echo "==> 完成：v$VERSION 已发布（下载地址带版本号，latest 副本兼容旧链接）"
