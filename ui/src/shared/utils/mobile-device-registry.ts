@@ -59,18 +59,34 @@ export const resolveMobileDeviceId = (): string => {
 const collectMobileDeviceInfo = (): {
   name: string
   platform: string
-  osName: string
-  osVersion: string
+  os_name: string
+  os_version: string
   arch: string
 } => {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
   const androidMatch = /Android\s+([\d.]+)/i.exec(ua)
+  const iosMatch = /(?:iPhone|CPU) OS\s+([\d_]+)/i.exec(ua)
+  const isAndroid = /Android/i.test(ua)
+  const isIos = /iPhone|iPad|iPod/i.test(ua)
   return {
     name: '手机（钰见我 App）',
-    platform: 'mobile',
-    osName: /Android/i.test(ua) ? 'Android' : '',
-    osVersion: androidMatch ? androidMatch[1] : '',
-    arch: /arm64|aarch64/i.test(ua) ? 'arm64' : '',
+    // 用 android/ios 而不是笼统的 mobile：展示层能直接映射语义标签，
+    // 未来 iOS 版也不会被标成未知平台。
+    platform: isAndroid ? 'android' : isIos ? 'ios' : 'mobile',
+    // 字段名必须是后端契约的 snake_case；此前写成 osName/osVersion，
+    // 后端读 os_name/os_version 得到空串，导致「我的设备」显示未知平台
+    // （2026-12-12 用户反馈；与桌面端 2026-11-24 的 camel/snake 事故同源）。
+    os_name: isAndroid ? 'Android' : isIos ? 'iOS' : '',
+    os_version: androidMatch
+      ? androidMatch[1]
+      : iosMatch
+        ? iosMatch[1].replace(/_/g, '.')
+        : '',
+    arch: /arm64|aarch64/i.test(ua)
+      ? 'arm64'
+      : /x86_64|amd64/i.test(ua)
+        ? 'x64'
+        : '',
   }
 }
 

@@ -23,6 +23,9 @@ export const platformI18nKey = (platform?: string): string => {
   if (value === 'linux') return 'common.platform.linux'
   if (value === 'android') return 'common.platform.android'
   if (value === 'ios' || value === 'iphone' || value === 'ipad') return 'common.platform.ios'
+  // 旧版手机 App 只上报 platform=mobile（os_name 为空）：给一个可读兜底，
+  // 不再显示「未知平台」。字段修复后的新版本会走 android/ios 分支。
+  if (value === 'mobile') return 'common.platform.mobile'
   return 'common.platform.unknown'
 }
 

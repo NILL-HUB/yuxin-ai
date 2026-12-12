@@ -14,6 +14,7 @@ export default  {
       linux: 'Linux',
       android: 'Android',
       ios: 'iOS',
+      mobile: 'Mobile device',
       unknown: 'Unknown platform',
     },
     errors: {
