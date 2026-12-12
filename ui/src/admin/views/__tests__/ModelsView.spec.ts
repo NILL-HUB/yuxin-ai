@@ -164,16 +164,25 @@ const tagStub = {
 
 const modalStub = {
   props: ['visible', 'title', 'okLoading', 'maskClosable', 'hideCancel'],
-  emits: ['ok', 'cancel', 'update:visible'],
+  emits: ['before-ok', 'ok', 'cancel', 'update:visible'],
   template: `
     <div v-if="visible" class="a-modal">
       <h3 v-if="title" class="modal-title">{{ title }}</h3>
       <slot />
       <slot name="footer">
-        <button class="modal-ok" type="button" @click="$emit('ok')">OK</button>
+        <button class="modal-ok" type="button" @click="onOk">OK</button>
       </slot>
     </div>
   `,
+  methods: {
+    onOk() {
+      // 模型弹窗用 @before-ok（异步保存），其它弹窗用 @ok；两者都发，
+      // 与实际 Arco 行为一致（before-ok 通过后才会发 ok）。
+      const self = this as unknown as { $emit: (name: string) => void }
+      self.$emit('before-ok')
+      self.$emit('ok')
+    },
+  },
 }
 
 const modelRecords = [
@@ -343,6 +352,44 @@ describe('ModelsView', () => {
     expect(wrapper.find('input[name="peak_output_price_per_1k_tokens"]').exists()).toBe(true)
     expect(wrapper.find('input[name="valley_input_price_per_1k_tokens"]').exists()).toBe(true)
     expect(wrapper.find('input[name="valley_output_price_per_1k_tokens"]').exists()).toBe(true)
+    // Token 模式只出现 Token 峰谷价，不能把按次峰谷价也渲染出来
+    expect(wrapper.find('input[name="peak_price_per_call"]').exists()).toBe(false)
+    expect(wrapper.find('input[name="valley_price_per_call"]').exists()).toBe(false)
+  })
+
+  it('renders a single fallback price input', async () => {
+    const wrapper = await renderView()
+
+    await buttonByText(wrapper, '新建模型').trigger('click')
+    await nextTick()
+
+    // 兜底售价只有一个输入框；开启谷峰后也不重复出现
+    expect(wrapper.findAll('input[name="price_per_1k_tokens"]')).toHaveLength(1)
+    await wrapper.find('input.peak-valley-switch').setValue(true)
+    await nextTick()
+    expect(wrapper.findAll('input[name="price_per_1k_tokens"]')).toHaveLength(1)
+  })
+
+  it('renders per-call peak prices only in per-call mode with the switch on', async () => {
+    const wrapper = await renderView()
+
+    await buttonByText(wrapper, '新建模型').trigger('click')
+    await nextTick()
+
+    const state = (wrapper.vm as unknown as { modelForm: Record<string, unknown> }).modelForm
+    state.pricing_mode = 'per_call'
+    await nextTick()
+
+    expect(wrapper.find('input[name="peak_price_per_call"]').exists()).toBe(false)
+
+    await wrapper.find('input.peak-valley-switch').setValue(true)
+    await nextTick()
+
+    expect(wrapper.find('input[name="peak_price_per_call"]').exists()).toBe(true)
+    expect(wrapper.find('input[name="valley_price_per_call"]').exists()).toBe(true)
+    // 按次模式不应出现 Token 峰谷输入框
+    expect(wrapper.find('input[name="peak_input_price_per_1k_tokens"]').exists()).toBe(false)
+    expect(wrapper.find('input[name="valley_input_price_per_1k_tokens"]').exists()).toBe(false)
   })
 
   it('shows cached price inputs only when cache split is enabled without peak-valley', async () => {
@@ -636,6 +683,11 @@ describe('ModelsView', () => {
     const wrapper = await renderView()
 
     await buttonByText(wrapper, '新建模型').trigger('click')
+    await nextTick()
+    const state = (wrapper.vm as unknown as { modelForm: Record<string, unknown> }).modelForm
+    state.provider = 'openai'
+    state.model_name = 'gpt-test'
+    state.display_name = 'GPT Test'
     await nextTick()
     await wrapper.find('.modal-ok').trigger('click')
     await flushPromises()

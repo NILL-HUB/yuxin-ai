@@ -1661,14 +1661,6 @@ onMounted(() => {
             </a-radio-group>
           </a-form-item>
           <a-form-item
-            v-if="modelForm.pricing_mode === 'token'"
-            :label="t('admin.models.fields.fallbackPrice')"
-            field="price_per_1k_tokens"
-          >
-            <a-input-number v-model="modelForm.price_per_1k_tokens" :min="0" :precision="6" class="w-40" />
-            <template #extra>{{ t('admin.models.fields.fallbackPriceHint') }}</template>
-          </a-form-item>
-          <a-form-item
             v-if="modelForm.pricing_mode === 'per_call'"
             :label="t('admin.models.groups.billingUnit')"
             field="billing_unit"
@@ -1697,6 +1689,10 @@ onMounted(() => {
                 : t('admin.models.groups.sellPriceDesc')
             }}
           </p>
+          <!-- 谷峰开关放在价格之前：关闭时只显示单档价，打开后才出现峰/谷价 -->
+          <a-form-item :label="t('admin.models.groups.peakValleySwitch')" field="peak_valley_enabled">
+            <a-switch v-model="modelForm.peak_valley_enabled" class="peak-valley-switch" />
+          </a-form-item>
           <!-- 常规（按 Token）：单档价格 -->
           <div v-if="modelForm.pricing_mode === 'token' && !modelForm.peak_valley_enabled" class="pricing-grid">
             <div class="pricing-cell">
@@ -1842,8 +1838,9 @@ onMounted(() => {
               </div>
             </div>
           </div>
-          <!-- 单次（按次）：谷峰价格 -->
-          <template v-else>
+          <!-- 单次（按次）：谷峰价格（仅在开关打开时显示；此前 v-else 误挂到
+               数量分档的 v-if 上，导致 token 模式同时出现按次峰谷，按次模式反而看不到） -->
+          <template v-if="modelForm.pricing_mode === 'per_call' && modelForm.peak_valley_enabled">
             <h5 class="form-subgroup-title flex items-center gap-1.5">
               <a-tag size="small" color="purple">{{ t('admin.models.pricingMode.peakTagLabel') }}</a-tag>
               {{ t('admin.models.pricingMode.peakTitlePerCall', { unit: unitLabelOf(modelForm.billing_unit) }) }}
@@ -1944,10 +1941,6 @@ onMounted(() => {
               </div>
             </div>
           </template>
-          <!-- 谷峰开关（当前形态） -->
-          <a-form-item :label="t('admin.models.groups.peakValleySwitch')" field="peak_valley_enabled">
-            <a-switch v-model="modelForm.peak_valley_enabled" class="peak-valley-switch" />
-          </a-form-item>
           <a-button
             v-if="modelForm.pricing_mode === 'token'"
             type="outline"
@@ -2041,7 +2034,7 @@ onMounted(() => {
             <span class="font-medium">{{ t('admin.models.groups.marginPreview', { percent: formatSigned(marginPercent) }) }}</span>
           </a-tooltip>
         </a-alert>
-        <div v-if="!modelForm.peak_valley_enabled && modelForm.pricing_mode === 'token'" class="form-group">
+        <div v-if="modelForm.pricing_mode === 'token'" class="form-group">
           <h4 class="form-group-title">{{ t('admin.models.groups.fallback') }}</h4>
           <p class="form-group-desc">{{ t('admin.models.groups.fallbackDesc') }}</p>
           <a-alert v-if="splitSellPriceActive" type="info" show-icon class="mb-2">{{ t('admin.models.groups.fallbackInactiveAlert') }}</a-alert>

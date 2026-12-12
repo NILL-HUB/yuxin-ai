@@ -120,8 +120,6 @@ export default  {
         keyValue: 'Key 明文',
         fallbackModelId: '降级模型 ID',
         priority: '优先级',
-        fallbackPrice: '兜底售价（元/百万 token）',
-        fallbackPriceHint: '仅当输入/输出售价为 0 时使用；列表毛利已纳入',
         providerDisabled: '已停用',
         priorityHint: '数值越大越优先；同优先级按成本升序选择',
         modelId: '绑定模型 ID',
@@ -155,9 +153,9 @@ export default  {
         fallbackInactiveAlert:
           '已设置输入/输出售价，此兜底单价不参与计费（售价缺失的维度才会回退到它）',
         peakValleyInlineHint:
-          '该模型已启用谷峰定价：售价与成本按下方「峰档/谷档」分别设置（售价与成本均为 元/M）。',
+          '该模型已启用谷峰定价：售价与成本按「峰档/谷档」分别设置（售价与成本均为 元/M）。',
         peakValleyInlineHintPerCall:
-          '该模型按量计价：下方「峰档/谷档」售价与成本均为 元/{unit}。',
+          '该模型按量计价：「峰档/谷档」售价与成本均为 元/{unit}。',
         peakValleySwitch: '谷峰计价（分时段）',
       },
       pricingMode: {

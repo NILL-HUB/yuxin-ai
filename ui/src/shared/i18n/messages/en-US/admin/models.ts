@@ -121,8 +121,6 @@ export default  {
         keyValue: 'Key plaintext',
         fallbackModelId: 'Fallback model ID',
         priority: 'Priority',
-        fallbackPrice: 'Fallback price (CNY/1M tokens)',
-        fallbackPriceHint: 'Used only when input/output price is 0; included in margin',
         providerDisabled: 'disabled',
         priorityHint: 'Higher value wins; equal priority is ordered by cost ascending',
         modelId: 'Bound model ID',
@@ -157,9 +155,9 @@ export default  {
         fallbackInactiveAlert:
           'Input/output sell prices are set, so this fallback price is not used for billing (only dimensions missing a sell price fall back to it)',
         peakValleyInlineHint:
-          'This model uses peak/valley pricing: set sell price and cost per peak/valley tier below (sell price and cost are both in CNY/M).',
+          'This model uses peak/valley pricing: set sell price and cost per peak/valley tier (both in CNY/M).',
         peakValleyInlineHintPerCall:
-          'This model is metered: the peak/valley sell prices and costs below are all CNY/{unit}.',
+          'This model is metered: the peak/valley sell prices and costs are all CNY/{unit}.',
         peakValleySwitch: 'Peak/valley pricing (time-based)',
       },
       pricingMode: {
