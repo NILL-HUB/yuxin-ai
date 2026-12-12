@@ -8,6 +8,11 @@
 # 文件名 yujianwo-worker.exe。写入后 FileDescription="小钰 · 本机能力服务"、
 # ProductName="钰见我" —— 主程序 钰见我.exe 与本机能力服务在任务管理器里一眼可分。
 #
+# 注意（2026-12-13）：--onefile 在 Windows 上每个服务会显示两条同名进程
+# （bootloader 父进程 + 实际 Python 子进程，4 个服务共 8 条），这是 PyInstaller
+# 的正常行为，不是重复实例/僵尸进程。若要降到 4 条，需改 --onedir + COLLECT，
+# 并同步 desktop/package.json 的 extraResources（安装目录会变大）。
+#
 # 说明：
 # - worker_super 只 import 各 worker 模块，第三方依赖在各 worker 内部延迟 import；
 #   computer worker 的 pyautogui/Pillow 已显式打包（见下 collect_all），使桌面端

@@ -89,7 +89,15 @@ test('win 段写入 exe 图标与版本元数据（进程名不能再是 Electro
     false,
     'signAndEditExecutable=false 会跳过 rcedit，exe 仍显示 Electron；只需跳过签名请用 signExecutable=false'
   )
-  assert.ok(mainSrc.includes("app.setAppUserModelId('ai.yujianwo.desktop')"), '缺少 AUMID')
+  assert.ok(mainSrc.includes("require('./app-identity')"), '缺少应用身份模块')
+  assert.ok(
+    mainSrc.includes('app.setAppUserModelId(APP_IDENTITY.aumid)'),
+    'AUMID 未按构建区分（开发版会命中旧 Electron 快捷方式）'
+  )
+  assert.ok(
+    mainSrc.includes('mainWindow.setIcon(resolveAppIconPath(__dirname))'),
+    '无边框窗口创建后未显式设置品牌图标'
+  )
   assert.ok(
     mainSrc.includes('resolveAppIconPath(__dirname)'),
     'BrowserWindow 未设置品牌图标（dev 模式任务栏会显示 electron 默认图标）'

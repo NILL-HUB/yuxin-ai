@@ -6,7 +6,19 @@ Electron 壳复用现有 Vue3 Web UI，并托管本机能力 Worker：
 - `browser_automation_worker.py`：浏览器自动化（Playwright）
 - `computer_control_worker.py`：计算机控制（pyautogui）
 - `render_worker.py`：本机视频渲染出片（HyperFrames CLI + Chromium + ffmpeg）
-- `wake_word_worker.py`：本地唤醒词（openWakeWord）
+- `wake_word_worker.py`：本地唤醒词（sherpa-onnx KWS，中文）
+
+## 进程树与应用身份
+
+- 4 个本机服务（os/browser/computer/render）各启动一个 `yujianwo-worker.exe <service>`。
+  PyInstaller `--onefile` 在 Windows 上会显示**两条同名进程**：bootloader 父进程 +
+  实际运行 Python 的子进程；这是正常行为，不是重复实例（任务管理器 12 条 =
+  4 个 Electron 进程 + 4 个服务 × 2）。
+- 如果要把「小钰 · 本机能力服务」从 8 条降到 4 条，需要把 `worker.spec` 改成
+  `--onedir` 并调整 `extraResources`；代价是安装包/安装目录变大，当前保留 onefile。
+- 应用身份由 `app-identity.js` 统一：开发版 AUMID `ai.yujianwo.desktop.dev`，
+  生产版 `ai.yujianwo.desktop`。不要在 main.js 里硬编码，否则 Windows 会命中旧的
+  Electron 快捷方式，任务栏显示默认图标、进程组显示 Electron。
 
 ## 开发
 

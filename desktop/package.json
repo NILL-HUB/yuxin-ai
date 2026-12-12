@@ -36,6 +36,7 @@
       "main.js",
       "preload.js",
       "server-config.js",
+      "app-identity.js",
       "credential-store.js",
       "device-registry.js",
       "device-gateway.js",

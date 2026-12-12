@@ -25,6 +25,7 @@ const {
   cuaDriverStatus,
   resolveCuaDriverExe,
 } = require('./cua-driver-host')
+const { resolveAppIdentity } = require('./app-identity')
 const { createTray } = require('./tray')
 const { resolveAppIconPath } = require('./tray-icon')
 const { setupUpdater, configureUpdater, checkForUpdates, schedulePeriodicChecks, autoUpdater } = require('./updater')
@@ -43,6 +44,24 @@ const {
   saveAppMode,
 } = require('./app-mode')
 const { createDeviceGateway } = require('./device-gateway')
+
+// 应用身份（开发版 / 生产版）单一权威：AUMID 必须与安装包 appId 一致，
+// 否则 Windows 会找旧 Electron 快捷方式，任务栏显示默认图标、进程组显示 Electron。
+const APP_IDENTITY = resolveAppIdentity({
+  appName: app.getName(),
+  exeName: path.basename(process.execPath),
+  packaged: app.isPackaged,
+})
+// 显示名按构建区分；userData 必须保持历史目录，避免登录态/device-id 丢失。
+// 未打包开发（npm start）继续使用 yujianwo-desktop，与安装版 Dev 的 -dev 分开。
+const APP_USER_DATA_DIR_NAME = app.isPackaged
+  ? APP_IDENTITY.userDataDirName
+  : 'yujianwo-desktop'
+app.setName(APP_IDENTITY.displayName)
+app.setPath(
+  'userData',
+  path.join(app.getPath('appData'), APP_USER_DATA_DIR_NAME),
+)
 
 // 内置入口：开发版安装包（「钰见我 Dev」）默认连本机后端，生产版连生产域名；
 // 显式 DESKTOP_ENTRY_ORIGIN 仍优先（本地 npm start 调试用）。
@@ -192,8 +211,8 @@ let lastComputerActivity = null
 let computerOverlayReady = false
 
 // Windows 任务栏 / 通知中心的应用身份，与 electron-builder 的 appId 保持一致；
-// 否则通知会显示为 electron.app.*，任务栏也无法按应用正确分组。
-app.setAppUserModelId('ai.yujianwo.desktop')
+// 开发版必须用 .dev，否则会命中旧 Electron 快捷方式（任务栏默认图标/进程组 Electron）。
+app.setAppUserModelId(APP_IDENTITY.aumid)
 
 // ── 单实例：同一用户只允许一个桌面端进程 ─────────────────────────────────────
 // 关闭窗口只是隐藏到托盘（见 createWindow 的 close 处理），用户很容易在「以为
@@ -2222,6 +2241,14 @@ function createWindow() {
       sandbox: true,
     },
   })
+
+  // 无边框窗口在部分 Windows 版本上会忽略 BrowserWindow.icon（任务栏回落 Electron 默认图标）；
+  // 创建后再显式设置一次，确保 dev/打包模式都使用品牌图标。
+  try {
+    mainWindow.setIcon(resolveAppIconPath(__dirname))
+  } catch {
+    // 图标异常不阻断窗口创建（打包守卫已校验资源）
+  }
 
   if (savedState && savedState.isMaximized) {
     mainWindow.maximize()
