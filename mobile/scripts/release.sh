@@ -58,6 +58,18 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
 echo "==> 发布版本: $VERSION"
 
+# App 更新公告：从 mobile/release-notes.md 读取当前版本小节，写进 latest.json 的
+# notes（App 内更新弹窗直接展示）。缺失时仍允许发布，但明确警告，避免又回到
+# “公告永远为空”的静默状态。
+RELEASE_NOTES_FILE="$MOBILE_DIR/release-notes.md"
+RELEASE_NOTES=""
+if [[ -f "$RELEASE_NOTES_FILE" ]]; then
+  RELEASE_NOTES="$(node "$MOBILE_DIR/scripts/extract-release-notes.mjs" "$RELEASE_NOTES_FILE" "$VERSION")"
+fi
+if [[ -z "$RELEASE_NOTES" ]]; then
+  echo "    警告：$RELEASE_NOTES_FILE 没有 $VERSION 的更新内容，App 更新公告将为空" >&2
+fi
+
 # 0) **先**把版本写进 mobile/package.json：Android 的 versionName 由它推导
 #    （见 android/app/build.gradle），而 App 内更新检查用 versionName 与服务端
 #    发布清单比较。历史事故（2026-11-29）：这段原来在构建**之后**执行，打出来的
@@ -125,10 +137,13 @@ echo "==> APK: $("$PYTHON_BIN" -c "print(f'{int($SIZE)/1048576:.1f} MB')")  sha2
 
 # 3) 发布到固定 key + 写最新配置
 echo "==> [3/4] 上传到稳定路径并更新配置"
+# notes 走 base64 传给容器：多行/引号不会破坏 docker exec 的参数。
+RELEASE_NOTES_B64="$("$PYTHON_BIN" -c "import base64,sys;print(base64.b64encode(sys.argv[1].encode('utf-8')).decode())" "$RELEASE_NOTES")"
 docker cp "$APK_PATH" "$CONTAINER:/tmp/yujianwo-app-$VERSION.apk"
 # 注意：`python -` 从 stdin 读脚本时**不接受位置参数**（`-` 之后会被当成脚本路径），
 # 必须用环境变量传递（2026-11-29 实测：位置参数被忽略导致版本/地址被写成空串）。
-docker exec -i   -e "RELEASE_VERSION=$VERSION"   -e "RELEASE_SHA256=$SHA256"   -e "RELEASE_SIZE=$SIZE"   "$CONTAINER" python - <<'PY'
+docker exec -i   -e "RELEASE_VERSION=$VERSION"   -e "RELEASE_SHA256=$SHA256"   -e "RELEASE_SIZE=$SIZE"   -e "RELEASE_NOTES_B64=$RELEASE_NOTES_B64"   "$CONTAINER" python - <<'PY'
+import base64
 import hashlib
 import json
 import os
@@ -136,6 +151,7 @@ import os
 version = os.environ["RELEASE_VERSION"]
 sha256 = os.environ["RELEASE_SHA256"]
 size = int(os.environ["RELEASE_SIZE"])
+notes = base64.b64decode(os.environ.get("RELEASE_NOTES_B64") or "").decode("utf-8").strip()
 if not version:
     raise SystemExit("RELEASE_VERSION 为空，拒绝发布（防止把配置写成空串）")
 
@@ -160,7 +176,7 @@ with app.app_context():
         "path": "yujianwo-latest.apk",  # 相对 feed 目录，避免重复拼接
         "size": size,
         "sha256": sha256,
-        "notes": "",
+        "notes": notes,
         "mandatory": False,
         "min_supported_version": "0.1.0",
     }

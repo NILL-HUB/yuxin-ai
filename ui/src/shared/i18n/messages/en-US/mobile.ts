@@ -273,10 +273,10 @@ export default {
   },
   update: {
     title: 'New version available',
-    version: 'Current {from} → latest {to}',
-    size: 'Package size: {size}',
+    version: 'New version {to} (current {from})',
+    size: 'About {size} to download',
     unknownVersion: 'unknown',
-    download: 'Download',
+    download: 'Update now',
     later: 'Later',
     checkFailed: 'Failed to check for updates. Please try again later.',
     upToDate: 'You are on the latest version',

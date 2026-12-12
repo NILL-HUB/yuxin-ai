@@ -62,6 +62,39 @@ export const formatBytes = (bytes: number): string => {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(1)} MB`
 }
 
+/** 更新弹窗文案的取词函数（由组件用 i18n 注入，工具层不依赖 vue-i18n）。 */
+export type AppUpdateLabels = {
+  /** 例：新版本 0.1.7（当前 0.1.6） */
+  version: (to: string, from: string) => string
+  /** 例：下载约 26.3 MB */
+  size: (size: string) => string
+  unknownVersion: string
+}
+
+/**
+ * 统一的更新弹窗正文（MobileShell 启动检查与「我的」手动检查共用）。
+ *
+ * 只保留用户需要的信息：新版本号、当前版本、下载大小、发布说明。
+ * 发布说明来自 latest.json 的 notes（发版时从 mobile/release-notes.md 写入），
+ * 这里再做一次长度兜底，避免历史清单里的长文本把弹窗撑爆。
+ */
+export const buildAppUpdateContent = (
+  decision: AppUpdateDecision,
+  manifest: AppUpdateManifest,
+  labels: AppUpdateLabels,
+): string => {
+  const from = decision.currentVersion || labels.unknownVersion
+  const lines = [labels.version(manifest.version, from)]
+  const size = formatBytes(manifest.size)
+  if (size) lines.push(labels.size(size))
+  const notes = String(manifest.notes || '').trim()
+  if (notes) {
+    const clipped = notes.length > 800 ? `${notes.slice(0, 800).trimEnd()}…` : notes
+    lines.push('', clipped)
+  }
+  return lines.join('\n')
+}
+
 /** 读取当前壳版本（`@capacitor/app` 只在原生可用）。 */
 export const getCurrentAppVersion = async (): Promise<string> => {
   if (!isNativeApp()) return ''

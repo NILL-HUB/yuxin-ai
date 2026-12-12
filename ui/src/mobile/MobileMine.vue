@@ -132,8 +132,8 @@ import { getConversationPlacements } from '@/shared/services/conversation'
 import { getCurrentUser } from '@/shared/services/account'
 import { getMembershipSummary } from '@/shared/services/billing'
 import {
+  buildAppUpdateContent,
   checkAppUpdate,
-  formatBytes,
   getCurrentAppVersion,
   openUpdateUrl,
 } from '@/shared/utils/app-update'
@@ -180,15 +180,13 @@ const handleCheckUpdate = async () => {
       return
     }
     const manifest = decision.manifest
-    const lines = [
-      t('mobile.update.version', { from: decision.currentVersion, to: manifest.version }),
-    ]
-    const size = formatBytes(manifest.size)
-    if (size) lines.push(t('mobile.update.size', { size }))
-    if (manifest.notes) lines.push('', manifest.notes)
     Modal.confirm({
       title: t('mobile.update.title'),
-      content: lines.join('\n'),
+      content: buildAppUpdateContent(decision, manifest, {
+        version: (to, from) => t('mobile.update.version', { from, to }),
+        size: (size) => t('mobile.update.size', { size }),
+        unknownVersion: t('mobile.update.unknownVersion'),
+      }),
       okText: t('mobile.update.download'),
       cancelText: t('mobile.update.later'),
       hideCancel: Boolean(manifest.mandatory),

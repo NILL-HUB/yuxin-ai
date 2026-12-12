@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
   getConversationPlacements: vi.fn(),
   getCurrentUser: vi.fn(),
   getMembershipSummary: vi.fn(),
-  getClientDownloads: vi.fn(),
   logout: vi.fn(),
 }))
 
@@ -23,12 +22,13 @@ vi.mock('@/shared/services/billing', () => ({
   getMembershipSummary: mocks.getMembershipSummary,
 }))
 
-vi.mock('@/shared/services/client-downloads', () => ({
-  getClientDownloads: mocks.getClientDownloads,
-}))
-
 vi.mock('@/shared/services/auth', () => ({
   logout: mocks.logout,
+}))
+
+vi.mock('@/shared/utils/request', () => ({
+  get: vi.fn(),
+  post: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -73,25 +73,6 @@ const stubs = {
   'icon-message': { template: '<i />' },
 }
 
-const downloadsPayload = (overrides: Record<string, unknown> = {}) => ({
-  enabled: true,
-  desktop: {
-    available: true,
-    url: 'https://cdn.example.com/yujianwo-setup.exe',
-    version: '0.1.51',
-    size: 0,
-    source: 'config',
-  },
-  android: {
-    available: true,
-    url: 'https://cdn.example.com/yujianwo.apk',
-    version: '0.1.0',
-    size: 0,
-    source: 'config',
-  },
-  ...overrides,
-})
-
 const mountPage = async () => {
   mocks.getConversationPlacements.mockResolvedValue([])
   mocks.getCurrentUser.mockResolvedValue({ data: { name: '测试用户' } })
@@ -105,45 +86,11 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
-describe('MobileMine 客户端下载入口', () => {
-  it('renders desktop and android download rows when configured', async () => {
-    mocks.getClientDownloads.mockResolvedValue({ data: downloadsPayload() })
-
-    const wrapper = await mountPage()
-
-    expect(wrapper.text()).toContain('桌面客户端')
-    expect(wrapper.text()).toContain('Android App')
-    const links = wrapper.findAll('a')
-    expect(links.some((link) => link.attributes('href') === 'https://cdn.example.com/yujianwo-setup.exe')).toBe(true)
-    expect(links.some((link) => link.attributes('href') === 'https://cdn.example.com/yujianwo.apk')).toBe(true)
-  })
-
-  it('hides the section when the master switch is off', async () => {
-    mocks.getClientDownloads.mockResolvedValue({ data: downloadsPayload({ enabled: false }) })
-
+describe('MobileMine 下载入口（0.1.7 起移除）', () => {
+  it('does not render client download rows in the mine page', async () => {
     const wrapper = await mountPage()
 
     expect(wrapper.text()).not.toContain('桌面客户端')
-  })
-
-  it('hides the section when no platform is available', async () => {
-    mocks.getClientDownloads.mockResolvedValue({
-      data: downloadsPayload({
-        desktop: { available: false, url: '', version: '', size: 0, source: '' },
-        android: { available: false, url: '', version: '', size: 0, source: '' },
-      }),
-    })
-
-    const wrapper = await mountPage()
-
-    expect(wrapper.text()).not.toContain('桌面客户端')
-  })
-
-  it('degrades silently when the endpoint fails', async () => {
-    mocks.getClientDownloads.mockRejectedValue(new Error('network'))
-
-    const wrapper = await mountPage()
-
-    expect(wrapper.text()).not.toContain('桌面客户端')
+    expect(wrapper.text()).not.toContain('Android App')
   })
 })

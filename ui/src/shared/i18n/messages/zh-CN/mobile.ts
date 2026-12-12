@@ -271,10 +271,10 @@ export default {
   },
   update: {
     title: '发现新版本',
-    version: '当前 {from} → 最新 {to}',
-    size: '安装包大小：{size}',
+    version: '新版本 {to}（当前 {from}）',
+    size: '下载约 {size}',
     unknownVersion: '未知版本',
-    download: '去下载',
+    download: '立即更新',
     later: '稍后',
     checkFailed: '检查更新失败，请稍后重试',
     upToDate: '已是最新版本',
