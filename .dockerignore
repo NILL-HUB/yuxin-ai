@@ -5,3 +5,13 @@
 
 # Exclude runtime volume data from Docker build contexts.
 docker/volumes/
+
+# 构建上下文瘦身：node_modules 与前端产物都在镜像内重新生成，
+# 不随上下文传输（历史每次构建要传 726MB node_modules，2026-12-13 实测）
+**/node_modules
+ui/dist
+ui/dist-mobile
+ui/dist-desktop
+desktop/dist
+desktop/dist-nsis
+desktop/vendor
