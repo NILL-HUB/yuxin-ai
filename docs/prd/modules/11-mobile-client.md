@@ -60,8 +60,8 @@
 
 | 页面 | 负责 | 数据/操作 |
 |---|---|---|
-| 会员中心 `/m/membership` | **充值、兑换、订单记录、算力流水** | 会员状态与算力余额（`/membership/summary`，`is_active` 为身份唯一权威）；会员套餐（`plan_type=membership`，默认选第一个付费套餐避免落到 0 元体验卡）与算力充值（`balance` 余额充值 + `credits` 算力包）；余额/在线支付下单（`/orders`）；兑换码；算力流水（`/membership/credit-transactions`，10 条/页「加载更多」）；最近订单 |
-| 分享赚钱 `/m/referral` | **分销、提现、查看下级** | 可提现佣金/累计提现/下级人数（`/account/balance` + `/distribution/me`）；邀请码、邀请链接、二维码（`/distribution/qrcode`）、佣金比例；申请提现（`/balance/withdraw`，最低 1 元且不超过佣金余额）与提现记录；我的下级（`/distribution/subordinates`）；佣金记录（`/distribution/commissions`） |
+| 会员中心 `/m/membership` | **充值、兑换、订单记录、算力流水** | 会员状态与算力余额（`/membership/summary`，`is_active` 为身份唯一权威）；会员套餐（`plan_type=membership`，默认选第一个付费套餐避免落到 0 元体验卡）与算力充值（`balance` 余额充值 + `credits` 算力包）；余额/在线支付下单（`/orders`）；**分组标题行展示账户余额 `¥x.xx`**，余额支付不可用时提示「账户余额 ¥a，不足以支付 ¥b，可改用在线支付或先充值」；兑换码；算力流水（`/membership/credit-transactions`，10 条/页「加载更多」）；最近订单 |
+| 分享赚钱 `/m/referral` | **分销、提现、查看下级** | **可提现余额 = 账户余额 `balance`**（佣金与充值都入 balance，提现也扣 balance；`commission_balance` 是只增的累计佣金 `total_commission`，买套餐后不会减少，不能用作可提现口径）；累计提现/下级人数（`/account/balance` + `/distribution/me`）；邀请码、邀请链接、佣金比例；**二维码由前端基于 `share_url` 生成**（`/distribution/qrcode` 在服务端缺 qrcode 库时降级 JSON、无可用图；`qrcode` 包为 CJS，必须动态 `import()` 取默认导出，静态默认导入在生产构建为 `undefined`）；申请提现（`/balance/withdraw`，最低 1 元且不超过账户余额）与提现记录；我的下级（`/distribution/subordinates`）；佣金记录（`/distribution/commissions`） |
 
 入口均在「我的 → 我的东西」，两页都用 `MobileTopBar` 返回 `/m/mine`。
 
@@ -87,17 +87,21 @@
   **站外入口落点（2026-12-06 修）**：手机/平板浏览器（H5）或 Capacitor 原生壳打开**站点根路径**（`/` 或 `/home`）时，全局守卫（`ui/src/router/index.ts` 的 `shouldUseMobileShell()` 分支）落到 **`/m/home`**，与会话列表 `/m/chat` 区分。历史上该分支曾指向 `/m/chat`，导致新用户首次打开网址直接看到会话列表，§1.2 的首屏能力（按住说话、`home-route` 指代路由、环境选择）在首次入口上完全用不到。守卫测试：`ui/src/router/__tests__/mobile-shell-entry.spec.ts`（4 条，含「管理端两个 `/admin/m` 分流点未被误改」的反向断言）。**管理端** `/admin` 在移动壳下仍分流到 `/admin/m`，不受此改动影响。
 - **执行位置**：`useMobileShell().place` 单一状态——会话列表按 `place` 筛选；新会话的环境选择（`MobilePlacePicker`，列表与会话内共用）决定 `device_id`（云端=不绑设备）；打开已有会话时列表把 `desktop_device_id` 作为 `?device_id=` 带过去，会话页据此展示位置并在后续请求中保持绑定。
 
-### 2.1 统一设计基座（2026-11-17 落地）
+### 2.1 统一设计基座（2026-11-17 落地；2026-12-13 翻新为 iOS 视觉语言）
 
 **目标**：消除「首页壳 + 旧页面路由拼接」的割裂感——所有移动端页面共享同一套骨架、间距与顶栏，功能一个不少。
+2026-12-13 起全套基座改为 **Apple HIG（iOS）视觉语言**：系统字体栈（SF Pro / PingFang SC）、
+Large Title、Inset Grouped 分组卡片、44px 导航栏（毛玻璃 + hairline）、按压弹簧缩放；
+**强调色跟随主题 `--aicss-accent`（粉/蓝 × 明暗四皮肤自动适配），不写死 iOS 蓝**。类名与页面 DOM 不变。
 
 | 层 | 单一实现 | 说明 |
 |---|---|---|
-| 页面骨架/间距 | `ui/src/mobile/ui.css`（`m2-*` 基座 + 过渡期 `m-*` 统一值） | 页面左右留白统一 14px；卡片 `m2-card`（表面色 + 边框 + 圆角 + 卡片阴影）；列表行 `m2-row`（整行可点 + 分隔线）；空/加载态 `m-empty` / `m-state`；区块标题 `m-sectitle` / `m2-section__title` 统一 12px/600/muted |
-| 顶栏 | `ui/src/mobile/components/MobileTopBar.vue` | 返回 + 标题 + `right` 插槽；`plain` 变体用于非吸顶场景；**页面不再各写 header**。返回按钮是全端唯一实现 `.m2-back`：38px 白底圆钮 + 边框 + 轻阴影 + 深色箭头（会话详情页同一份），避免「找不到返回」；顶栏/首页/会话头统一加 `env(safe-area-inset-top)`，防止刘海与状态栏压住入口 |
+| 页面骨架/间距 | `ui/src/mobile/ui.css`（`m2-*` 基座 + 过渡期 `m-*` 统一值） | iOS Inset Grouped：页面左右 16px、分组卡片 12px 圆角 + `0 0 0 0.5px` hairline；列表行 `m2-row` 最小 52px、16px 正文、分隔线从文字对齐处起（左 16px）；空/加载态 `m-empty` / `m-state`；分组标题 13px 常规灰 |
+| 顶栏 | `ui/src/mobile/components/MobileTopBar.vue` | iOS 导航栏：44px 高 + 毛玻璃（`saturate(180%) blur(20px)`）+ 底部 hairline；标题 17px/600；返回为**透明底强调色 chevron（44px 触区）**（`.m2-back`）；`right` 插槽 + `.m2-navbtn` 文字动作；`plain` 变体用于非吸顶场景；**页面不再各写 header**；顶栏/首页/会话头统一加 `env(safe-area-inset-top)` |
+| 字体/动效 | `ui.css` 的 `--m-ios-font` / `--m-ease-spring` | 系统字体栈优先，数字等宽（`tabular-nums`）；按压反馈 `scale(0.94~0.97)` + `cubic-bezier(0.34,1.56,0.64,1)` 弹簧；尊重 `prefers-reduced-motion` |
 | 入口壳 | `MobileShell.vue` | 纯容器（`router-view` + 首次引导判定），无 tabbar/drawer；`use-mobile-shell.ts` 只保留 `place/onboarded` 与 UA 判定 |
 | 卡片化二级页 | 我的 / 设置 / 会话记录 / 会话管理 / 设备 / 审批 / 会员中心 / 分享赚钱 | 分组标题 + 白卡 + 行分隔；会话管理底部操作条改为 sticky（`重命名 / 删除`）；会员/分享页 hero 卡用主题强调色渐变，选中套餐带勾选与高亮 |
-| 颜色 | 只用主题 token | 移动端已清零硬编码 hex/rgb：强调文字 `--color-white`、危险 `--aicss-danger(-soft)`、成功 `--aicss-success`、遮罩 `--color-mask-bg`、阴影 `--aicss-shadow-*` |
+| 颜色 | 只用主题 token（强调色跟随主题） | 强调色一律 `--aicss-accent`（四套皮肤自动适配，**不写死 iOS 蓝**）；危险 `--aicss-danger(-soft)`、成功 `--aicss-success`、遮罩 `--color-mask-bg`、阴影 `--aicss-shadow-*`；hairline 用 `--aicss-border` 派生（`--m-hairline`） |
 | 主题选择卡 | `shared/components/ThemePicker.vue` | 两列卡片压缩预览（64×48）+ 标题不换行，修复「芭比粉」在移动端换行成两行 |
 | 语音手势 | `voice-gesture.ts`（纯函数，单一权威）+ 首页录音态 UI | 按住后显示：上方 **✕ 取消胶囊**、下方左右落点（`← 实时对话` / `锁定 →`）；**取消=指针命中胶囊矩形热区**（`resolveVoiceGesture(dx,dy,overCancel)`，不再按上滑距离），左右仍按 90px 位移阈值，松手才生效；旧横向滑条已删除 |
 

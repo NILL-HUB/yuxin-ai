@@ -1,10 +1,10 @@
 <template>
-  <div class="m-page m-page--inset">
-    <MobileTopBar :title="t('mobile.settings.title')" />
+  <div class="ios-page">
+    <IosNavBar :title="t('mobile.settings.title')" />
 
     <!-- 基本资料 -->
     <div class="m-sectitle">{{ t('mobile.settings.profile') }}</div>
-    <div class="m2-card">
+    <div class="ios-card">
     <div class="m-row">
       <span class="m-row__label">{{ t('mobile.settings.avatar') }}</span>
       <span class="m-row__spacer" />
@@ -31,7 +31,7 @@
 
     <!-- 安全中心 -->
     <div class="m-sectitle">{{ t('mobile.settings.security') }}</div>
-    <div class="m2-card">
+    <div class="ios-card">
     <div class="m-row m-row--stack">
       <input v-model="currentPassword" type="password" class="m-input" :placeholder="t('mobile.settings.currentPassword')" />
       <input v-model="newPassword" type="password" class="m-input" :placeholder="t('mobile.settings.newPassword')" />
@@ -44,7 +44,7 @@
 
     <!-- 语言 -->
     <div class="m-sectitle">{{ t('mobile.settings.language') }}</div>
-    <div class="m2-card">
+    <div class="ios-card">
     <div class="m-row">
       <button
         v-for="option in localeOptions"
@@ -68,7 +68,7 @@
 
     <!-- 登录设备 -->
     <div class="m-sectitle">{{ t('mobile.settings.devices') }}</div>
-    <div class="m2-card">
+    <div class="ios-card">
     <p v-if="sessionsLoading" class="m-state">{{ t('mobile.common.loading') }}</p>
     <div v-for="session in sessions" :key="session.id" class="m-row m-row--stack-start">
       <div class="m-device__head">
@@ -104,7 +104,7 @@ import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { useAccountStore } from '@/shared/stores/account'
 import ThemePicker from '@/shared/components/ThemePicker.vue'
-import MobileTopBar from './components/MobileTopBar.vue'
+import { IosNavBar } from './components/ios'
 import {
   getAccountSessions,
   updateAvatar,

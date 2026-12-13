@@ -1,10 +1,10 @@
 <template>
   <div class="m-page">
-    <MobileTopBar :title="headTitle" back-to="/m/home">
+    <IosNavBar :title="headTitle" back-to="/m/home">
       <template #right>
         <button
           type="button"
-          class="m-sortbtn"
+          class="ios-btn ios-btn--gray ios-btn--sm"
           :aria-label="t('mobile.sessions.sortLabel')"
           @click="toggleSort"
         >
@@ -13,13 +13,13 @@
             sortBy === 'updated' ? t('mobile.sessions.sortByUpdated') : t('mobile.sessions.sortByCreated')
           }}</span>
         </button>
-        <button type="button" class="m-iconbtn" :aria-label="t('mobile.common.refresh')" @click="load">
+        <button type="button" class="ios-nav__iconbtn" :aria-label="t('mobile.common.refresh')" @click="load">
           <icon-refresh />
         </button>
         <button
           v-if="scopedPlace"
           type="button"
-          class="m-managebtn"
+          class="ios-nav__action"
           @click="openManage"
         >
           {{ t('mobile.sessions.manage') }}
@@ -27,67 +27,57 @@
         <!-- 新建会话：先选执行环境（云端 / 某台设备）再进入新会话 -->
         <button
           type="button"
-          class="m-iconbtn"
+          class="ios-nav__iconbtn"
           :aria-label="t('mobile.sessions.newChat')"
           @click="pickerVisible = true"
         >
           <icon-plus />
         </button>
       </template>
-    </MobileTopBar>
+    </IosNavBar>
 
     <p v-if="loading" class="m-state">{{ t('mobile.common.loading') }}</p>
 
     <template v-else>
       <!-- 定时任务：按任务聚合（点任务看运行记录），入口保留在会话记录页 -->
-      <section v-if="!scopedPlace && scheduleGroups.length" class="m-group">
-        <h2 class="m-group__title">{{ t('mobile.schedules.title') }}</h2>
-        <button
+      <IosList v-if="!scopedPlace && scheduleGroups.length" :header="t('mobile.schedules.title')">
+        <IosListRow
           v-for="group in scheduleGroups"
           :key="group.schedule_task_id"
-          type="button"
-          class="m-card m-card--schedule"
+          clickable
+          :label="group.task_name"
+          :description="`${t('mobile.schedules.runCount', { count: group.run_count })}${group.last_run_at ? ' · ' + t('mobile.schedules.latest', { time: relativeTime(group.last_run_at) }) : ''}`"
           @click="openScheduleGroup(group)"
         >
-          <span class="m-card__main">
-            <span class="m-card__title">{{ group.task_name }}</span>
-            <span class="m-card__meta">
-              {{ t('mobile.schedules.runCount', { count: group.run_count }) }}
-              <template v-if="group.last_run_at"> · {{ t('mobile.schedules.latest', { time: relativeTime(group.last_run_at) }) }}</template>
+          <template #right>
+            <span v-if="!group.enabled" class="m-badge m-badge--muted">
+              {{ t('mobile.schedules.disabled') }}
             </span>
-          </span>
-          <span v-if="!group.enabled" class="m-badge m-badge--muted">{{ t('mobile.schedules.disabled') }}</span>
-          <icon-right v-else class="m-card__chev" />
-        </button>
-      </section>
+            <icon-right v-else class="ios-row__chev" />
+          </template>
+        </IosListRow>
+      </IosList>
 
       <!-- 未选位置：按执行位置聚合（云端 / 各设备） -->
-      <section v-if="!scopedPlace" class="m-group">
-        <h2 class="m-group__title">{{ t('mobile.sessions.locationsTitle') }}</h2>
-        <button
-          v-for="place in placements"
-          :key="`${place.type}:${place.device_id || ''}`"
-          type="button"
-          class="m-card"
-          @click="openPlace(place)"
-        >
-          <span class="m-card__main">
-            <span class="m-card__title">
-              {{ place.type === 'cloud' ? t('mobile.place.cloud') : place.name || t('mobile.place.unknownDevice') }}
-            </span>
-            <span class="m-card__meta">
-              {{ t('mobile.sessions.count', { count: place.count }) }}
-            </span>
-          </span>
-          <icon-right class="m-card__chev" />
-        </button>
+      <div v-if="!scopedPlace">
+        <IosList :header="t('mobile.sessions.locationsTitle')">
+          <IosListRow
+            v-for="place in placements"
+            :key="`${place.type}:${place.device_id || ''}`"
+            clickable
+            :label="place.type === 'cloud' ? t('mobile.place.cloud') : place.name || t('mobile.place.unknownDevice')"
+            :value="t('mobile.sessions.count', { count: place.count })"
+            chevron
+            @click="openPlace(place)"
+          />
+        </IosList>
         <p class="m-page__hint">{{ t('mobile.sessions.locationsHint') }}</p>
         <div v-if="!placements.length" class="m-empty">
           <icon-message class="m-empty__icon" />
           <p class="m-empty__title">{{ t('mobile.sessions.emptyAll') }}</p>
           <p class="m-empty__hint">{{ t('mobile.sessions.emptyHint') }}</p>
         </div>
-      </section>
+      </div>
 
       <!-- 已选位置：时间分区（今天 / 昨天 / 本周 / 更早） -->
       <template v-else>
@@ -101,28 +91,24 @@
             }}
           </span>
         </div>
-        <section v-for="group in groups" :key="group.key" class="m-group">
-          <h2 class="m-group__title">{{ group.label }}</h2>
-          <button
+        <IosList v-for="group in groups" :key="group.key" :header="group.label">
+          <IosListRow
             v-for="item in group.items"
             :key="item.id"
-            type="button"
-            class="m-card"
+            clickable
+            :label="displayName(item)"
+            :description="`${placeTag(item.desktop_device_id)} · ${relativeTime(sortTs(item))}`"
             @click="openConversation(item)"
           >
-            <span class="m-card__main">
-              <span class="m-card__title">{{ displayName(item) }}</span>
-              <span class="m-card__meta">
-                {{ placeTag(item.desktop_device_id) }} · {{ relativeTime(sortTs(item)) }}
+            <template #right>
+              <span class="m-badge" :class="item.is_running ? 'is-running' : 'is-done'">
+                <span v-if="item.is_running" class="m-badge__spinner" aria-hidden="true" />
+                <icon-check v-else class="m-badge__icon" aria-hidden="true" />
+                {{ item.is_running ? t('mobile.sessions.statusRunning') : t('mobile.sessions.statusDone') }}
               </span>
-            </span>
-            <span class="m-badge" :class="item.is_running ? 'is-running' : 'is-done'">
-              <span v-if="item.is_running" class="m-badge__spinner" aria-hidden="true" />
-              <icon-check v-else class="m-badge__icon" aria-hidden="true" />
-              {{ item.is_running ? t('mobile.sessions.statusRunning') : t('mobile.sessions.statusDone') }}
-            </span>
-          </button>
-        </section>
+            </template>
+          </IosListRow>
+        </IosList>
 
         <div v-if="!groups.length" class="m-empty">
           <icon-message class="m-empty__icon" />
@@ -163,7 +149,7 @@ import {
 } from '@/shared/services/conversation'
 import type { ConversationPlacement } from '@/shared/services/conversation'
 import type { RecentConversation, ScheduleGroup } from '@/shared/models/conversation'
-import MobileTopBar from './components/MobileTopBar.vue'
+import { IosList, IosListRow, IosNavBar } from './components/ios'
 import MobilePlacePicker from './MobilePlacePicker.vue'
 import MobileScheduleGroupSheet from './MobileScheduleGroupSheet.vue'
 import { resolveSessionDisplayName } from '@/shared/utils/conversation-display'
@@ -372,13 +358,13 @@ watch(() => route.query.place, load)
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin: 10px 14px 0;
-  padding: 10px 12px;
-  border-radius: var(--aicss-radius-sm);
-  border: 1px solid color-mix(in srgb, var(--aicss-warning) 45%, transparent);
+  margin: 12px 16px 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 0;
   background: var(--aicss-warning-soft);
   color: var(--aicss-text);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.55;
 }
 .m-device-notice__icon {
@@ -392,50 +378,60 @@ watch(() => route.query.place, load)
 .m-managebtn {
   appearance: none;
   font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--aicss-accent-text);
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--aicss-accent);
   border: 0;
   background: transparent;
-  padding: 6px 4px;
+  height: 44px;
+  padding: 0 8px;
   cursor: pointer;
   flex: 0 0 auto;
 }
+.m-managebtn:active {
+  opacity: 0.55;
+}
 .m-page__hint {
-  margin: 10px 14px 0;
-  font-size: 11px;
+  margin: 10px 16px 0;
+  font-size: 13px;
   line-height: 1.55;
-  color: var(--aicss-subtle);
+  color: var(--aicss-muted);
 }
 
 /* 排序切换（显示当前排序字段，点击切换） */
 .m-sortbtn {
   appearance: none;
   font: inherit;
-  font-size: 11.5px;
+  font-size: 13px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border: 1px solid var(--aicss-border-strong);
+  border: 0;
   background: var(--aicss-surface-2);
   color: var(--aicss-text-2);
   border-radius: 999px;
-  padding: 4px 10px;
+  height: 32px;
+  padding: 0 12px;
   cursor: pointer;
   flex: 0 0 auto;
   white-space: nowrap;
+  transition: transform 0.16s var(--m-ease-spring), background-color 0.16s ease;
+}
+.m-sortbtn:active {
+  transform: scale(0.96);
+  background: var(--aicss-surface-3);
 }
 
 
 /* ---------- 时间分区 ---------- */
 .m-group { display: flex; flex-direction: column; }
 .m-group__title {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
   color: var(--aicss-muted);
   margin: 0;
-  padding: 14px 14px 6px;
+  padding: 20px 16px 7px;
 }
 
 /* ---------- 会话卡片（对齐 ZCode 手机端） ---------- */
@@ -445,28 +441,36 @@ watch(() => route.query.place, load)
   text-align: left;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  margin: 0 14px 8px;
-  padding: 12px;
-  border: 1px solid var(--aicss-border);
+  gap: 12px;
+  margin: 0 16px 8px;
+  padding: 14px 16px;
+  border: 0;
   background: var(--aicss-surface);
-  border-radius: var(--aicss-radius);
+  border-radius: 12px;
+  box-shadow: 0 0 0 0.5px var(--m-hairline, color-mix(in srgb, var(--aicss-border) 85%, transparent));
   color: var(--aicss-text-2);
   cursor: pointer;
-  width: calc(100% - 28px);
+  width: calc(100% - 32px);
+  transition: transform 0.16s var(--m-ease-spring), background-color 0.12s ease;
+}
+.m-card:active {
+  transform: scale(0.985);
+  background: var(--aicss-surface-2);
 }
 .m-card__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .m-card__title {
   color: var(--aicss-text);
-  font-size: 14.5px;
-  line-height: 1.4;
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.2px;
+  line-height: 1.35;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 .m-card__meta {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--aicss-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -479,7 +483,7 @@ watch(() => route.query.place, load)
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   padding: 3px 10px;
   border-radius: 999px;
   white-space: nowrap;
@@ -527,7 +531,7 @@ watch(() => route.query.place, load)
   color: var(--aicss-muted);
 }
 .m-empty__icon { font-size: 30px; color: var(--aicss-subtle); }
-.m-empty__title { color: var(--aicss-text); margin: 6px 0 0; }
-.m-empty__hint { font-size: 12px; margin: 0; line-height: 1.6; }
+.m-empty__title { color: var(--aicss-text-2); font-size: 15px; font-weight: 500; margin: 4px 0 0; }
+.m-empty__hint { font-size: 12.5px; margin: 0; line-height: 1.6; }
 
 </style>

@@ -1,10 +1,10 @@
 <template>
-  <div class="m-page m-page--inset">
-    <MobileTopBar :title="t('mobile.referral.title')" back-to="/m/mine">
+  <div class="ios-page">
+    <IosNavBar :title="t('mobile.referral.title')" back-to="/m/mine">
       <template #right>
         <button
           type="button"
-          class="m-iconbtn"
+          class="ios-nav__iconbtn"
           :aria-label="t('mobile.common.refresh')"
           :disabled="loading"
           @click="load"
@@ -12,7 +12,7 @@
           <icon-refresh />
         </button>
       </template>
-    </MobileTopBar>
+    </IosNavBar>
 
     <p v-if="loading && !distribution" class="m-state">{{ t('mobile.common.loading') }}</p>
 
@@ -29,7 +29,7 @@
 
       <!-- 邀请好友 -->
       <div class="m-sectitle">{{ t('mobile.referral.inviteSection') }}</div>
-      <div class="m2-card">
+      <div class="ios-card">
         <div class="m2-row">
           <span class="m2-row__label">{{ t('mobile.referral.referralCode') }}</span>
           <span class="m2-row__value">{{ referralCode || '-' }}</span>
@@ -64,7 +64,7 @@
 
       <!-- 面对面扫码注册：二维码 + 保存到相册（手机场景的主入口） -->
       <div class="m-sectitle">{{ t('mobile.referral.scanTitle') }}</div>
-      <div class="m2-card mr-scan">
+      <div class="ios-card mr-scan">
         <p class="mr-scan__hint">{{ t('mobile.referral.scanSubtitle') }}</p>
         <div class="mr-scan__qr">
           <img
@@ -95,7 +95,7 @@
 
       <!-- 提现 -->
       <div class="m-sectitle">{{ t('mobile.referral.withdrawSection') }}</div>
-      <div class="m2-card mr-withdraw">
+      <div class="ios-card mr-withdraw">
         <input
           v-model="withdrawDraft"
           class="mm-input"
@@ -107,7 +107,7 @@
         />
         <button
           type="button"
-          class="m2-btn m2-btn--primary"
+          class="ios-btn ios-btn--filled"
           :disabled="!canWithdraw"
           @click="withdraw"
         >
@@ -115,7 +115,7 @@
         </button>
       </div>
 
-      <div v-if="withdrawals.length" class="m2-card mr-list">
+      <div v-if="withdrawals.length" class="ios-card mr-list">
         <div v-for="item in withdrawals" :key="item.id" class="m2-row">
           <span class="m2-row__label">{{ formatTime(item.created_at) }}</span>
           <span class="m2-row__value">¥{{ Number(item.amount).toFixed(2) }}</span>
@@ -125,7 +125,7 @@
 
       <!-- 我的下级 -->
       <div class="m-sectitle">{{ t('mobile.referral.subordinatesSection') }}</div>
-      <div class="m2-card">
+      <div class="ios-card">
         <p v-if="!subordinates.length" class="mm-empty">{{ t('mobile.referral.subordinatesEmpty') }}</p>
         <div v-for="item in subordinates" :key="item.id" class="m2-row">
           <span class="m2-row__label">{{ item.name || item.email || '-' }}</span>
@@ -135,7 +135,7 @@
 
       <!-- 佣金记录 -->
       <div class="m-sectitle">{{ t('mobile.referral.commissionSection') }}</div>
-      <div class="m2-card">
+      <div class="ios-card">
         <p v-if="!commissions.length" class="mm-empty">{{ t('mobile.referral.commissionEmpty') }}</p>
         <div v-for="item in commissions" :key="item.id" class="m2-row">
           <span class="m2-row__label">{{ item.buyer_name || item.description || '-' }}</span>
@@ -173,7 +173,7 @@ import type {
 } from '@/shared/models/distribution'
 import { getErrorMessage } from '@/shared/utils/error'
 import { saveFileNative } from '@/shared/utils/native-bridge'
-import MobileTopBar from './components/MobileTopBar.vue'
+import { IosNavBar } from './components/ios'
 
 const { t } = useI18n()
 
@@ -192,7 +192,9 @@ const savingQr = ref(false)
 
 const withdrawDraft = ref('')
 
-const commission = computed(() => Number(profile.value?.commission_balance || 0).toFixed(2))
+// 可提现余额 = 当前余额 balance（佣金与充值都入 balance，提现也扣 balance）。
+// 不能用 commission_balance（= 累计佣金 total_commission，只增不减，买套餐后不会减少）。
+const commission = computed(() => Number(profile.value?.balance || 0).toFixed(2))
 const withdrawn = computed(() => Number(profile.value?.total_withdrawn || 0).toFixed(2))
 const referralCode = computed(() => distribution.value?.referral_code || '')
 const subordinateCount = computed(() => Number(distribution.value?.subordinate_count || 0))
@@ -208,7 +210,7 @@ const withdrawAmount = computed(() => Number(withdrawDraft.value || 0))
 const canWithdraw = computed(() => {
   if (withdrawing.value) return false
   if (withdrawAmount.value < 1) return false
-  return withdrawAmount.value <= Number(profile.value?.commission_balance || 0)
+  return withdrawAmount.value <= Number(profile.value?.balance || 0)
 })
 
 const formatTime = (value: number | null) => {
@@ -242,11 +244,29 @@ const load = async () => {
 
     qrLoading.value = true
     try {
-      const qr = await getDistributionQrcode()
-      qrcodeUrl.value = qr?.qrcode_url || ''
-      if (qr?.share_url) shareUrl.value = qr.share_url
-    } catch {
-      /* 二维码失败不影响分享链接 */
+      // 分享链接优先取分销概要；缺失时向后端要（/distribution/qrcode 的 JSON 降级）
+      let url = shareUrl.value
+      if (!url) {
+        const qr = await getDistributionQrcode()
+        url = qr?.share_url || ''
+        if (url) shareUrl.value = url
+      }
+      if (url) {
+        // qrcode 是 CJS 包：用动态 import 取 CJS 互操作后的默认导出，
+        // 静态 `import QRCode from 'qrcode'` 在生产构建里会变成 undefined
+        // （ReferenceError: QRCode is not defined，2026-12-13 实测）。
+        const mod = (await import('qrcode')) as unknown as {
+          default?: { toDataURL: (text: string, opts?: object) => Promise<string> }
+          toDataURL?: (text: string, opts?: object) => Promise<string>
+        }
+        const QRCode = mod.default ?? mod
+        qrcodeUrl.value = await QRCode.toDataURL(url, { margin: 1, width: 480 })
+      } else {
+        qrcodeUrl.value = ''
+      }
+    } catch (err) {
+      // 二维码失败不影响分享链接；打印原因（前端库异常时不能静默）
+      console.error('[referral] qrcode generate failed', err)
     } finally {
       qrLoading.value = false
     }
@@ -305,7 +325,7 @@ const withdraw = async () => {
     Message.warning(t('mobile.referral.minAmount'))
     return
   }
-  if (withdrawAmount.value > Number(profile.value?.commission_balance || 0)) {
+  if (withdrawAmount.value > Number(profile.value?.balance || 0)) {
     Message.warning(t('mobile.referral.exceedBalance'))
     return
   }
@@ -357,7 +377,7 @@ onMounted(load)
 .mr-qr {
   width: 168px;
   height: 168px;
-  border-radius: var(--aicss-radius-sm, 8px);
+  border-radius: 10px;
   background: var(--color-white);
 }
 
@@ -365,7 +385,7 @@ onMounted(load)
   width: 100%;
   padding: 10px 0;
   border: none;
-  border-radius: var(--aicss-radius-sm, 8px);
+  border-radius: 10px;
   background: var(--aicss-accent);
   color: var(--color-white);
   font-size: 14px;
@@ -379,7 +399,7 @@ onMounted(load)
 .mr-hero {
   margin-top: 10px;
   padding: 18px 16px;
-  border-radius: var(--aicss-radius);
+  border-radius: 14px;
   background: linear-gradient(
     135deg,
     var(--aicss-accent),

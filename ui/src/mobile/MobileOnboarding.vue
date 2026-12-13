@@ -1,5 +1,5 @@
 <template>
-  <div class="ob">
+  <div class="ob ios">
     <header class="ob__head">
       <button type="button" class="ob__skip" @click="finish">
         {{ t('mobile.onboarding.skip') }}
@@ -192,6 +192,9 @@ onMounted(() => {
 }
 .ob__head { display: flex; justify-content: flex-end; }
 .ob__skip {
+  color: var(--ios-tint, var(--aicss-accent));
+  font-size: 17px;
+  min-height: 44px;
   appearance: none;
   border: 0;
   background: transparent;
@@ -219,7 +222,7 @@ onMounted(() => {
   padding: 10px;
   border: 1.5px solid var(--aicss-border);
   background: var(--aicss-surface);
-  border-radius: var(--aicss-radius);
+  border-radius: 14px;
   color: var(--aicss-text-2);
   cursor: pointer;
 }
@@ -269,7 +272,7 @@ onMounted(() => {
   align-items: center;
   gap: 10px;
   padding: 12px;
-  border-radius: var(--aicss-radius);
+  border-radius: 14px;
   border: 1px solid var(--aicss-border);
   background: var(--aicss-surface);
 }
@@ -293,7 +296,7 @@ onMounted(() => {
   flex-direction: column;
   gap: 4px;
   padding: 13px;
-  border-radius: var(--aicss-radius);
+  border-radius: 14px;
   border: 1px solid var(--aicss-border);
   background: var(--aicss-surface);
 }
@@ -307,7 +310,7 @@ onMounted(() => {
   display: flex;
   justify-content: flex-end;
   padding: 14px;
-  border-radius: var(--aicss-radius);
+  border-radius: 14px;
   border: 1px dashed var(--aicss-border-strong);
 }
 .ob__mock-pill {
@@ -341,6 +344,11 @@ onMounted(() => {
 .ob__dots i { width: 6px; height: 6px; border-radius: 999px; background: var(--aicss-border-strong); }
 .ob__dots i.is-on { width: 16px; border-radius: 3px; background: var(--aicss-accent); }
 .ob__primary {
+  border-radius: 14px;
+  min-height: 50px;
+  background: var(--ios-tint, var(--aicss-accent));
+  font-size: 17px;
+  font-weight: 600;
   appearance: none;
   font: inherit;
   font-size: 15px;

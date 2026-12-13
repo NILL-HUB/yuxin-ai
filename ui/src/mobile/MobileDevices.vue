@@ -1,12 +1,12 @@
 <template>
-  <div class="m-page">
-    <MobileTopBar :title="t('mobile.devices.title')">
+  <div class="ios-page">
+    <IosNavBar :title="t('mobile.devices.title')">
       <template #right>
-        <button type="button" class="m-iconbtn" :aria-label="t('mobile.common.refresh')" @click="load">
+        <button type="button" class="ios-nav__iconbtn" :aria-label="t('mobile.common.refresh')" @click="load">
           <icon-refresh />
         </button>
       </template>
-    </MobileTopBar>
+    </IosNavBar>
 
     <p v-if="loading" class="m-state">{{ t('mobile.common.loading') }}</p>
 
@@ -62,7 +62,7 @@ import { desktopDeviceSummary } from '@/shared/utils/platform-label'
 import { listDesktopDevices } from '@/shared/services/desktop-device'
 import type { DesktopDeviceItem } from '@/shared/services/desktop-device'
 import { getConversationPlacements } from '@/shared/services/conversation'
-import MobileTopBar from './components/MobileTopBar.vue'
+import { IosNavBar } from './components/ios'
 import { useMobileShell } from './use-mobile-shell'
 
 const { t } = useI18n()
@@ -114,7 +114,7 @@ onMounted(load)
   padding: 12px;
   border: 1px solid var(--aicss-border);
   background: var(--aicss-surface);
-  border-radius: var(--aicss-radius);
+  border-radius: 14px;
 }
 .m-device.is-offline { opacity: 0.62; }
 .m-device__icon { font-size: 19px; color: var(--aicss-muted); flex: 0 0 auto; }

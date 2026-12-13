@@ -1172,15 +1172,21 @@ onUnmounted(() => {
 .m-chat__head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 4px;
+  gap: 4px;
+  padding: env(safe-area-inset-top, 0px) 8px 0;
+  min-height: 44px;
   flex: 0 0 auto;
+  background: color-mix(in srgb, var(--aicss-surface) 72%, transparent);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  box-shadow: inset 0 -0.5px var(--m-hairline, color-mix(in srgb, var(--aicss-border) 85%, transparent));
 }
 .m-chat__title {
   flex: 1;
   min-width: 0;
-  font-size: 15px;
-  font-weight: 500;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
   color: var(--aicss-text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1190,27 +1196,31 @@ onUnmounted(() => {
 }
 .m-iconbtn {
   appearance: none;
-  border: 1px solid transparent;
+  border: 0;
   background: transparent;
-  color: var(--aicss-text-2);
-  width: 34px;
-  height: 34px;
+  color: var(--aicss-accent);
+  width: 44px;
+  height: 44px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex: 0 0 auto;
+  transition: background-color 0.16s ease, transform 0.16s var(--m-ease-spring);
 }
-.m-iconbtn:hover { background: var(--aicss-surface-2); }
+.m-iconbtn:active {
+  background: color-mix(in srgb, var(--aicss-accent) 10%, transparent);
+  transform: scale(0.94);
+}
 
 .m-chat__meta {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 14px 4px;
+  padding: 2px 16px 4px;
   flex: 0 0 auto;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--aicss-muted);
 }
 .m-chat__place {
@@ -1243,10 +1253,10 @@ onUnmounted(() => {
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: 6px 12px 4px;
+  padding: 10px 16px 4px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
 }
 .m-chat__turn { display: flex; flex-direction: column; gap: 14px; }
 .m-chat__state { color: var(--aicss-muted); text-align: center; padding: 12px 0; }
@@ -1255,17 +1265,17 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   padding: 48px 20px;
   text-align: center;
   color: var(--aicss-muted);
 }
 .m-chat__empty-icon { font-size: 30px; color: var(--aicss-subtle); }
-.m-chat__empty-hint { font-size: 12px; margin: 0; }
+.m-chat__empty-hint { font-size: 12.5px; margin: 0; }
 
 .m-chat__composer {
   flex: 0 0 auto;
-  padding: 6px 12px calc(10px + env(safe-area-inset-bottom, 0));
+  padding: 8px 12px calc(12px + env(safe-area-inset-bottom, 0));
 }
 /* 机密记忆确认 / 澄清卡：贴在输入区上方（2026-12-05 前端审计补） */
 .m-chat__prompt {

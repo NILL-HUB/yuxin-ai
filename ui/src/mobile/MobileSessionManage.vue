@@ -1,12 +1,12 @@
 <template>
-  <div class="m-page">
-    <MobileTopBar :title="placeLabel || t('mobile.sessionManage.title')" back-to="/m/chat">
+  <div class="ios-page">
+    <IosNavBar :title="placeLabel || t('mobile.sessionManage.title')" back-to="/m/chat">
       <template #right>
         <button type="button" class="ms__toggle" @click="toggleAll">
           {{ allSelected ? t('mobile.sessionManage.clearAll') : t('mobile.sessionManage.selectAll') }}
         </button>
       </template>
-    </MobileTopBar>
+    </IosNavBar>
 
     <p class="m-note">{{ t('mobile.sessionManage.hint') }}</p>
 
@@ -16,7 +16,7 @@
         <div class="m2-section__head">
           <span class="m2-section__title">{{ group.label }}</span>
         </div>
-        <div class="m2-card">
+        <div class="ios-card">
           <div v-for="item in group.items" :key="item.id" class="m2-row">
             <button
               type="button"
@@ -91,7 +91,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
-import MobileTopBar from './components/MobileTopBar.vue'
+import { IosNavBar } from './components/ios'
 import { useI18n } from 'vue-i18n'
 import { Message, Modal } from '@arco-design/web-vue'
 

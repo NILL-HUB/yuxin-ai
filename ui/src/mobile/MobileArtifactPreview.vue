@@ -1,5 +1,5 @@
 <template>
-  <AppModal v-model:visible="visibleModel" :title="title" hide-footer width="94vw">
+  <IosSheet v-model:visible="visibleModel" :title="title">
     <div v-if="artifact" class="m-artifact">
       <div class="m-artifact__preview">
         <FilePreviewPanel
@@ -18,7 +18,7 @@
         </AppButton>
       </div>
     </div>
-  </AppModal>
+  </IosSheet>
 </template>
 
 <script lang="ts">
@@ -40,7 +40,7 @@ export type MobileArtifact = {
  */
 import { computed, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AppModal from '@/shared/components/AppModal.vue'
+import { IosSheet } from './components/ios'
 import AppButton from '@/shared/components/AppButton.vue'
 
 // 文件预览面板内含 docx/xlsx/pdf/pptx 渲染库（数 MB），只在用户点「预览」时加载；
@@ -81,7 +81,7 @@ const close = () => emit('update:visible', false)
   min-height: 220px;
   overflow: hidden;
   border: 1px solid var(--aicss-border);
-  border-radius: var(--aicss-radius-sm);
+  border-radius: 12px;
   background: var(--aicss-surface-2);
 }
 .m-artifact__actions {

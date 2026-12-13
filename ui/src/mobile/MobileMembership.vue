@@ -1,10 +1,10 @@
 <template>
-  <div class="m-page m-page--inset">
-    <MobileTopBar :title="t('mobile.membership.title')" back-to="/m/mine">
+  <div class="ios-page">
+    <IosNavBar :title="t('mobile.membership.title')" back-to="/m/mine">
       <template #right>
         <button
           type="button"
-          class="m-iconbtn"
+          class="ios-nav__iconbtn"
           :aria-label="t('mobile.common.refresh')"
           :disabled="loading"
           @click="load"
@@ -12,7 +12,7 @@
           <icon-refresh />
         </button>
       </template>
-    </MobileTopBar>
+    </IosNavBar>
 
     <p v-if="loading && !summary" class="m-state">{{ t('mobile.common.loading') }}</p>
 
@@ -27,7 +27,7 @@
         <span v-else class="mm-hero__meta">{{ t('mobile.membership.freeHint') }}</span>
       </section>
 
-      <div class="m2-card mm-stats">
+      <div class="ios-card mm-stats">
         <div class="mm-stat">
           <span class="mm-stat__label">{{ t('mobile.membership.permanentLabel') }}</span>
           <span class="mm-stat__value">{{ permanentCredits }}</span>
@@ -43,11 +43,16 @@
       </div>
 
       <!-- 会员套餐 -->
-      <div class="m-sectitle">{{ t('mobile.membership.plansTitle') }}</div>
-      <div v-if="!memberPlans.length" class="m2-card mm-empty">
+      <div class="m-sectitle mm-sectitle">
+        <span>{{ t('mobile.membership.plansTitle') }}</span>
+        <span class="mm-sectitle__balance">
+          {{ t('mobile.membership.balanceLabel') }} {{ balanceText }}
+        </span>
+      </div>
+      <div v-if="!memberPlans.length" class="ios-card mm-empty">
         {{ t('mobile.membership.emptyPlans') }}
       </div>
-      <div v-else class="m2-card">
+      <div v-else class="ios-card">
         <button
           v-for="plan in memberPlans"
           :key="plan.id"
@@ -80,19 +85,31 @@
         </div>
         <button
           type="button"
-          class="m2-btn m2-btn--primary m2-btn--block"
+          class="ios-btn ios-btn--filled ios-btn--block"
           :disabled="!canBuy"
           @click="buy"
         >
           {{ orderLoading ? t('mobile.membership.processing') : t('mobile.membership.buyNow') }}
         </button>
-        <p v-if="insufficient" class="mm-hint">{{ t('mobile.membership.insufficient') }}</p>
+        <p v-if="insufficient" class="mm-hint">
+          {{
+            t('mobile.membership.insufficient', {
+              balance: balanceText,
+              price: selectedPlan ? `¥${selectedPlan.price}` : '',
+            })
+          }}
+        </p>
       </div>
 
       <!-- 算力充值 -->
       <template v-if="balancePlans.length">
-        <div class="m-sectitle">{{ t('mobile.membership.topupTitle') }}</div>
-        <div class="m2-card">
+        <div class="m-sectitle mm-sectitle">
+          <span>{{ t('mobile.membership.topupTitle') }}</span>
+          <span class="mm-sectitle__balance">
+            {{ t('mobile.membership.balanceLabel') }} {{ balanceText }}
+          </span>
+        </div>
+        <div class="ios-card">
           <button
             v-for="plan in balancePlans"
             :key="plan.id"
@@ -124,7 +141,7 @@
           </div>
           <button
             type="button"
-            class="m2-btn m2-btn--block"
+            class="ios-btn ios-btn--gray ios-btn--block"
             :disabled="!canTopup"
             @click="topup"
           >
@@ -135,7 +152,7 @@
 
       <!-- 兑换码 -->
       <div class="m-sectitle">{{ t('mobile.membership.redeemTitle') }}</div>
-      <div class="m2-card mm-redeem">
+      <div class="ios-card mm-redeem">
         <input
           v-model="redeemDraft"
           class="mm-input"
@@ -145,7 +162,7 @@
         />
         <button
           type="button"
-          class="m2-btn m2-btn--primary"
+          class="ios-btn ios-btn--filled"
           :disabled="!redeemDraft.trim() || redeeming"
           @click="redeem"
         >
@@ -155,7 +172,7 @@
 
       <!-- 算力流水 -->
       <div class="m-sectitle">{{ t('mobile.membership.creditFlowTitle') }}</div>
-      <div class="m2-card">
+      <div class="ios-card">
         <p v-if="!creditList.length" class="mm-empty">{{ t('mobile.membership.creditFlowEmpty') }}</p>
         <div v-for="item in creditList" :key="item.id" class="m2-row">
           <span class="mm-plan__main">
@@ -181,7 +198,7 @@
 
       <!-- 最近订单 -->
       <div class="m-sectitle">{{ t('mobile.membership.ordersTitle') }}</div>
-      <div class="m2-card">
+      <div class="ios-card">
         <p v-if="!orders.length" class="mm-empty">{{ t('mobile.membership.ordersEmpty') }}</p>
         <div v-for="order in orders" :key="order.order_no" class="m2-row">
           <span class="mm-plan__main">
@@ -242,7 +259,7 @@ import type {
 import PaymentCheckoutModal from '@/shared/components/PaymentCheckoutModal.vue'
 import type { CreditTransaction, MembershipSummary } from '@/shared/models/billing'
 import { getErrorMessage } from '@/shared/utils/error'
-import MobileTopBar from './components/MobileTopBar.vue'
+import { IosNavBar } from './components/ios'
 
 const { t } = useI18n()
 
@@ -308,6 +325,8 @@ const formatNum = (value: number | null | undefined) =>
   Number(value || 0).toLocaleString()
 
 const creditBalance = computed(() => formatNum(summary.value?.credit_account?.balance))
+/** 账户余额（余额支付用的钱，单位元）——此前只参与「余额不足」判断但页面不展示 */
+const balanceText = computed(() => `¥${Number(profile.value?.balance || 0).toFixed(2)}`)
 const permanentCredits = computed(() => formatNum(profile.value?.permanent_credit ?? 0))
 const grantedCredits = computed(() => formatNum(summary.value?.credit_account?.total_granted ?? 0))
 const consumedCredits = computed(() => formatNum(summary.value?.credit_account?.total_consumed ?? 0))
@@ -481,11 +500,38 @@ onMounted(load)
 </script>
 
 <style scoped>
+/* 分组标题行：标题 + 右侧账户余额（与 iOS 分组标题同一行，可直接看到余额） */
+.mm-sectitle {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mm-sectitle__balance {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ios-label-2, var(--aicss-muted));
+  white-space: nowrap;
+}
+/* 内容区块统一左右 16 边距（iOS inset 留白；此前卡片/按钮极限贴边） */
+.ios-page > .mm-hero,
+.ios-page > .mm-stats,
+.ios-page > .ios-card,
+.ios-page > .mm-buy,
+.ios-page > .mm-hint,
+.ios-page > .mm-flow,
+.ios-page > .mm-more,
+.ios-page > .m-note,
+.ios-page > .m-state {
+  margin-left: 16px;
+  margin-right: 16px;
+}
+
 /* 会员状态卡：主题强调色渐变，与首页语音按钮同一色系 */
 .mm-hero {
   margin-top: 10px;
   padding: 18px 16px;
-  border-radius: var(--aicss-radius);
+  border-radius: 14px;
   background: linear-gradient(
     135deg,
     var(--aicss-accent),

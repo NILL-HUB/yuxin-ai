@@ -1,10 +1,5 @@
 <template>
-  <AppModal
-    v-model:visible="visibleModel"
-    :title="t('mobile.schedules.detailTitle')"
-    hide-footer
-    width="92vw"
-  >
+  <IosSheet v-model:visible="visibleModel" :title="t('mobile.schedules.detailTitle')">
     <div class="m-schedule">
       <div v-if="group" class="m-schedule__head">
         <span class="m-schedule__name">{{ group.task_name }}</span>
@@ -32,7 +27,7 @@
         </button>
       </template>
     </div>
-  </AppModal>
+  </IosSheet>
 </template>
 
 <script setup lang="ts">
@@ -45,7 +40,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AppModal from '@/shared/components/AppModal.vue'
+import { IosSheet } from './components/ios'
 import { getScheduleGroupRuns } from '@/shared/services/conversation'
 import type { ScheduleGroup, ScheduleGroupRun } from '@/shared/models/conversation'
 

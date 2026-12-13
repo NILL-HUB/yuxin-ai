@@ -1,5 +1,5 @@
 <template>
-  <div class="m-shell">
+  <div class="m-shell ios">
     <main class="m-shell__content">
       <router-view />
     </main>
@@ -61,8 +61,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   height: 100dvh;
-  background: var(--aicss-bg);
-  color: var(--aicss-text);
+  background: var(--ios-bg);
+  color: var(--ios-label);
 }
 
 .m-shell__content {

@@ -1,17 +1,17 @@
 <template>
-  <div class="m-page">
-    <MobileTopBar :title="t('mobile.approvals.title')">
+  <div class="ios-page">
+    <IosNavBar :title="t('mobile.approvals.title')">
       <template #right>
         <button
           type="button"
-          class="m-iconbtn"
+          class="ios-nav__iconbtn"
           :aria-label="t('mobile.common.refresh')"
           @click="load"
         >
           <icon-refresh />
         </button>
       </template>
-    </MobileTopBar>
+    </IosNavBar>
 
     <!-- 待处理 / 小钰动态：移动端用分段控件，避免 Arco Tabs 在小屏的换行与 change 时序问题 -->
     <div class="m-seg" role="tablist">
@@ -305,7 +305,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
-import MobileTopBar from './components/MobileTopBar.vue'
+import { IosNavBar } from './components/ios'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import AppButton from '@/shared/components/AppButton.vue'
@@ -674,7 +674,7 @@ onUnmounted(() => {
   padding: 12px;
   border: 1px solid var(--aicss-border);
   background: var(--aicss-surface);
-  border-radius: var(--aicss-radius);
+  border-radius: 14px;
 }
 .m-card--action {
   border-color: color-mix(in srgb, var(--aicss-warning) 45%, var(--aicss-border));
@@ -725,7 +725,7 @@ onUnmounted(() => {
   gap: 6px;
   padding: 8px;
   border: 1px solid var(--aicss-border);
-  border-radius: var(--aicss-radius-sm);
+  border-radius: 12px;
   background: var(--aicss-surface-2);
 }
 .m-card__detailrow {

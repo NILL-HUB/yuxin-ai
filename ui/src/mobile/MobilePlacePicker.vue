@@ -1,7 +1,7 @@
 <template>
   <Teleport to="body">
     <Transition name="pk-fade">
-      <div v-if="visible" class="pk">
+      <div v-if="visible" class="pk ios">
         <div class="pk__mask" @click="close" />
         <div class="pk__sheet" role="dialog" :aria-label="t('mobile.picker.title')">
           <h3 class="pk__title">{{ t('mobile.picker.title') }}</h3>
@@ -116,11 +116,14 @@ watch(
   background: var(--color-mask-bg);
 }
 .pk__sheet {
+  background: var(--ios-card);
+  border-radius: 16px 16px 0 0;
+  box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.16);
   position: relative;
   width: 100%;
   background: var(--aicss-surface);
-  border-top-left-radius: var(--aicss-radius-lg);
-  border-top-right-radius: var(--aicss-radius-lg);
+  border-top-left-radius: 20px;
+  border-top-right-radius: 20px;
   border-top: 1px solid var(--aicss-border);
   padding: 16px 12px calc(14px + env(safe-area-inset-bottom, 0));
   display: flex;
@@ -143,6 +146,8 @@ watch(
   color: var(--aicss-muted);
 }
 .pk__item {
+  border-radius: 12px;
+  transition: background-color 0.15s ease, transform 0.15s var(--ios-ease-spring);
   appearance: none;
   font: inherit;
   text-align: left;
@@ -152,7 +157,7 @@ watch(
   padding: 11px 12px;
   border: 1px solid var(--aicss-border);
   background: var(--aicss-bg);
-  border-radius: var(--aicss-radius);
+  border-radius: 14px;
   color: var(--aicss-text-2);
   cursor: pointer;
   width: 100%;

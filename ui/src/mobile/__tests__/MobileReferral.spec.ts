@@ -30,12 +30,17 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn() }),
 }))
 
+// 二维码在前端生成（qrcode 为 CJS 包，组件用动态 import）；测试里替换为固定 dataURL
+vi.mock('qrcode', () => ({
+  default: { toDataURL: vi.fn(async () => 'data:image/png;base64,QR-DEMO') },
+}))
+
 const stubs = {
   'icon-refresh': { template: '<i />' },
   'icon-copy': { template: '<i />' },
 }
 
-const mountPage = async (qr?: { qrcode_url: string; share_url: string }) => {
+const mountPage = async (opts?: { shareUrl?: string }) => {
   mocks.getBalanceProfile.mockResolvedValue({
     balance: 325.5,
     recharge_balance: 0,
@@ -48,15 +53,16 @@ const mountPage = async (qr?: { qrcode_url: string; share_url: string }) => {
   })
   mocks.getMyDistribution.mockResolvedValue({
     referral_code: 'NILL88',
-    share_url: 'https://example.com/register?ref=NILL88',
+    share_url:
+      opts?.shareUrl === undefined
+        ? 'https://example.com/register?ref=NILL88'
+        : opts.shareUrl,
     superior: null,
     subordinate_count: 3,
     high_rate_locked: false,
     commission_rate: '0.1',
   })
-  mocks.getDistributionQrcode.mockResolvedValue(
-    qr || { qrcode_url: '', share_url: '' },
-  )
+  mocks.getDistributionQrcode.mockResolvedValue({ qrcode_url: '', share_url: '' })
   mocks.listWithdrawals.mockResolvedValue({ list: [] })
   mocks.listSubordinates.mockResolvedValue({
     list: [{ id: 's1', name: '小明', email: null, bound_at: 1790000000, source: 'link' }],
@@ -101,21 +107,21 @@ describe('MobileReferral', () => {
   it('submits a withdrawal request', async () => {
     const wrapper = await mountPage()
     await wrapper.find('.mm-input').setValue('10')
-    await wrapper.find('.mr-withdraw .m2-btn').trigger('click')
+    await wrapper.find('.mr-withdraw .ios-btn').trigger('click')
     await flushPromises()
     expect(mocks.createWithdrawal).toHaveBeenCalledWith(10)
   })
 
-  it('blocks withdrawals above the commission balance', async () => {
+  it('blocks withdrawals above the available balance', async () => {
     const wrapper = await mountPage()
     await wrapper.find('.mm-input').setValue('999')
-    const button = wrapper.find('.mr-withdraw .m2-btn')
+    const button = wrapper.find('.mr-withdraw .ios-btn')
     expect(button.attributes('disabled')).toBeDefined()
   })
 
-  it('renders the scan-to-register QR block with a disabled save button when QR missing', async () => {
-    const wrapper = await mountPage()
-    // 二维码不可用时展示降级文案，保存按钮禁用（不误导用户）
+  it('renders the scan-to-register QR block with a disabled save button when share url missing', async () => {
+    const wrapper = await mountPage({ shareUrl: '' })
+    // 分享链接缺失时无法生成二维码：展示降级文案，保存按钮禁用（不误导用户）
     expect(wrapper.text()).toContain('二维码暂不可用')
     const save = wrapper.find('[data-test="referral-save-qr"]')
     expect(save.exists()).toBe(true)
@@ -123,12 +129,12 @@ describe('MobileReferral', () => {
     expect(wrapper.find('[data-test="referral-qrcode"]').exists()).toBe(false)
   })
 
-  it('renders the QR image when available', async () => {
-    // 注意：mountPage 内部会设置 mock，覆盖必须在调用时传入（否则被覆盖）
-    const wrapper = await mountPage({ qrcode_url: 'blob:qr-demo', share_url: '' })
+  it('renders the QR image generated from the share url', async () => {
+    const wrapper = await mountPage()
+    await flushPromises()
     const img = wrapper.find('[data-test="referral-qrcode"]')
     expect(img.exists()).toBe(true)
-    expect(img.attributes('src')).toBe('blob:qr-demo')
+    expect(img.attributes('src')).toBe('data:image/png;base64,QR-DEMO')
     expect(wrapper.find('[data-test="referral-save-qr"]').attributes('disabled')).toBeUndefined()
   })
 })

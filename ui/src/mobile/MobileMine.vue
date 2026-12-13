@@ -1,6 +1,6 @@
 <template>
   <div class="m2-page">
-    <MobileTopBar :title="t('mobile.mine.title')" back-to="/m/home" />
+    <IosNavBar :title="t('mobile.mine.title')" back-to="/m/home" />
 
     <div class="m2-body">
       <button type="button" class="m2-card mm-user" @click="goSettings">
@@ -14,97 +14,82 @@
         <icon-right class="m2-row__chev" />
       </button>
 
-      <section class="m2-section">
-        <div class="m2-section__head">
-          <span class="m2-section__title">{{ t('mobile.mine.sessionsSection') }}</span>
-        </div>
-        <div class="m2-card">
-          <button
-            v-for="item in placements"
-            :key="item.device_id || 'cloud'"
-            type="button"
-            class="m2-row m2-row--button"
-            @click="openPlace(item)"
-          >
+      <IosList :header="t('mobile.mine.sessionsSection')" :footer="t('mobile.mine.sessionsRule')">
+        <IosListRow
+          v-for="item in placements"
+          :key="item.device_id || 'cloud'"
+          clickable
+          :label="placeLabel(item)"
+          :value="t('mobile.mine.sessionCount', { count: item.count })"
+          chevron
+          @click="openPlace(item)"
+        >
+          <template #icon>
             <component
               :is="item.type === 'cloud' ? 'icon-message' : 'icon-computer'"
-              class="m2-row__icon"
-              :class="{ 'is-brand': item.type === 'cloud' }"
+              class="ios-row__icon"
             />
-            <span class="m2-row__label">{{ placeLabel(item) }}</span>
-            <span class="m2-row__value">
-              {{ t('mobile.mine.sessionCount', { count: item.count }) }}
-            </span>
-            <icon-right class="m2-row__chev" />
-          </button>
-          <div v-if="!placements.length" class="m2-empty m2-empty--sm">
-            <icon-message class="m2-empty__icon" />
-            <p class="m2-empty__title">{{ t('mobile.mine.sessionsEmpty') }}</p>
-            <p class="m2-empty__hint">{{ t('mobile.mine.sessionsEmptyHint') }}</p>
-          </div>
-        </div>
-        <p class="m2-note">{{ t('mobile.mine.sessionsRule') }}</p>
-      </section>
+          </template>
+        </IosListRow>
+        <IosListRow v-if="!placements.length" label="" description="">
+          <template #icon><icon-message class="ios-row__icon" /></template>
+          <span class="ios-row__desc">{{ t('mobile.mine.sessionsEmpty') }}</span>
+        </IosListRow>
+      </IosList>
 
       <!-- 设置：设备 / 外观 / 新手引导 -->
-      <section class="m2-section">
-        <div class="m2-section__head">
-          <span class="m2-section__title">{{ t('mobile.mine.settingsSection') }}</span>
-        </div>
-        <div class="m2-card">
-          <button type="button" class="m2-row m2-row--button" @click="goDevices">
-            <icon-computer class="m2-row__icon" />
-            <span class="m2-row__label">{{ t('mobile.mine.deviceManage') }}</span>
-            <icon-right class="m2-row__chev" />
-          </button>
-          <button type="button" class="m2-row m2-row--button" @click="goSettings">
-            <icon-sun class="m2-row__icon" />
-            <span class="m2-row__label">{{ t('mobile.mine.appearance') }}</span>
-            <span class="m2-row__value">{{ themeLabel }}</span>
-            <icon-right class="m2-row__chev" />
-          </button>
-          <button
-            v-if="isApp"
-            type="button"
-            class="m2-row m2-row--button"
-            data-test="mobile-check-update"
-            @click="handleCheckUpdate"
-          >
-            <icon-refresh class="m2-row__icon" />
-            <span class="m2-row__label">{{ t('mobile.mine.checkUpdate') }}</span>
-            <span v-if="appVersion" class="m2-row__value">v{{ appVersion }}</span>
-            <icon-right class="m2-row__chev" />
-          </button>
-          <button type="button" class="m2-row m2-row--button" @click="restartOnboarding">
-            <icon-question-circle class="m2-row__icon" />
-            <span class="m2-row__label">{{ t('mobile.mine.replayOnboarding') }}</span>
-            <icon-right class="m2-row__chev" />
-          </button>
-        </div>
-      </section>
+      <IosList :header="t('mobile.mine.settingsSection')">
+        <IosListRow clickable :label="t('mobile.mine.deviceManage')" chevron @click="goDevices">
+          <template #icon><icon-computer class="ios-row__icon" /></template>
+        </IosListRow>
+        <IosListRow
+          clickable
+          :label="t('mobile.mine.appearance')"
+          :value="themeLabel"
+          chevron
+          @click="goSettings"
+        >
+          <template #icon><icon-sun class="ios-row__icon" /></template>
+        </IosListRow>
+        <IosListRow
+          v-if="isApp"
+          data-test="mobile-check-update"
+          clickable
+          :label="t('mobile.mine.checkUpdate')"
+          :value="appVersion ? `v${appVersion}` : ''"
+          chevron
+          @click="handleCheckUpdate"
+        >
+          <template #icon><icon-refresh class="ios-row__icon" /></template>
+        </IosListRow>
+        <IosListRow
+          clickable
+          :label="t('mobile.mine.replayOnboarding')"
+          chevron
+          @click="restartOnboarding"
+        >
+          <template #icon><icon-question-circle class="ios-row__icon" /></template>
+        </IosListRow>
+      </IosList>
 
       <!-- 服务：会员中心 / 分享赚钱 -->
-      <section class="m2-section">
-        <div class="m2-section__head">
-          <span class="m2-section__title">{{ t('mobile.mine.servicesSection') }}</span>
-        </div>
-        <div class="m2-card">
-          <button type="button" class="m2-row m2-row--button" @click="goMembership">
-            <icon-star class="m2-row__icon" />
-            <span class="m2-row__label">{{ t('mobile.mine.membershipCenter') }}</span>
-            <icon-right class="m2-row__chev" />
-          </button>
-          <button type="button" class="m2-row m2-row--button" @click="goReferral">
-            <icon-share-alt class="m2-row__icon" />
-            <span class="m2-row__label">{{ t('mobile.mine.referral') }}</span>
-            <icon-right class="m2-row__chev" />
-          </button>
-        </div>
-      </section>
+      <IosList :header="t('mobile.mine.servicesSection')">
+        <IosListRow
+          clickable
+          :label="t('mobile.mine.membershipCenter')"
+          chevron
+          @click="goMembership"
+        >
+          <template #icon><icon-star class="ios-row__icon" /></template>
+        </IosListRow>
+        <IosListRow clickable :label="t('mobile.mine.referral')" chevron @click="goReferral">
+          <template #icon><icon-share-alt class="ios-row__icon" /></template>
+        </IosListRow>
+      </IosList>
 
       <button
         type="button"
-        class="m2-btn m2-btn--danger m2-btn--block"
+        class="ios-btn ios-btn--destructive ios-btn--block"
         :disabled="loggingOut"
         @click="confirmLogout"
       >
@@ -144,7 +129,7 @@ import { useCredentialStore } from '@/shared/stores/credential'
 import type { ConversationPlacement } from '@/shared/services/conversation'
 import { THEME_OPTIONS, useTheme } from '@/shared/theme'
 import { useMobileShell } from './use-mobile-shell'
-import MobileTopBar from './components/MobileTopBar.vue'
+import { IosList, IosListRow, IosNavBar } from './components/ios'
 
 const { t } = useI18n()
 const router = useRouter()

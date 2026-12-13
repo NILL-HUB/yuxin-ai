@@ -144,15 +144,15 @@ describe('MobileMembership', () => {
 
   it('disables balance purchase when the balance is too low', async () => {
     const wrapper = await mountPage()
-    const buyButton = wrapper.find('.mm-buy .m2-btn')
+    const buyButton = wrapper.find('.mm-buy .ios-btn')
     expect(buyButton.attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('余额不足')
+    expect(wrapper.text()).toContain('不足以支付')
   })
 
   it('creates an order with the selected plan and payment method', async () => {
     const wrapper = await mountPage(100)
 
-    await wrapper.find('.mm-buy .m2-btn').trigger('click')
+    await wrapper.find('.mm-buy .ios-btn').trigger('click')
     await flushPromises()
 
     expect(mocks.createOrder).toHaveBeenCalledWith('p1', 'balance')
@@ -162,7 +162,7 @@ describe('MobileMembership', () => {
     const wrapper = await mountPage()
     const input = wrapper.find('.mm-input')
     await input.setValue('CODE-123')
-    await wrapper.find('.mm-redeem .m2-btn').trigger('click')
+    await wrapper.find('.mm-redeem .ios-btn').trigger('click')
     await flushPromises()
 
     expect(mocks.redeemCode).toHaveBeenCalledWith('CODE-123')

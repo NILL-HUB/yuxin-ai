@@ -69,10 +69,19 @@
           </span>
         </button>
 
-        <div class="mh__wave">
-          <i v-for="bar in 9" :key="bar" :style="{ height: `${10 + ((bar * 7) % 34)}px` }" />
+        <div class="mh__wave" aria-hidden="true">
+          <i
+            v-for="bar in 9"
+            :key="bar"
+            :style="{
+              height: `${12 + ((bar * 7) % 34)}px`,
+              '--wave-dur': `${0.62 + ((bar * 3) % 5) * 0.12}s`,
+              '--wave-delay': `${(bar % 5) * 0.09}s`,
+            }"
+          />
         </div>
         <p v-if="voiceMode === 'locked'" class="mh__lock-hint">
+          <span class="mh__lock-dot" aria-hidden="true" />
           {{ t('mobile.home.lockHint') }}
         </p>
         <p v-else>{{ t('mobile.home.listening') }}</p>
@@ -103,6 +112,7 @@
           class="mh__mic"
           :disabled="routing"
           @pointerdown.prevent="onPressStart"
+          @contextmenu.prevent
         >
           <svg
             viewBox="0 0 24 24"
@@ -288,8 +298,11 @@ const voiceMode = ref<VoiceMode>('idle')
 const gesture = ref<'none' | 'lock' | 'live' | 'cancel'>('none')
 /** 取消胶囊 DOM：指针命中它的矩形热区才取消（而不是上滑距离）。 */
 const cancelPillEl = ref<HTMLButtonElement | null>(null)
+// 当前按住的手势指针：只跟随这一根手指（真机多指/滑动时忽略其它指针）
+let activePointerId: number | null = null
 const resetDrag = () => {
   gesture.value = 'none'
+  activePointerId = null
 }
 const candidates = ref<HomeRouteCandidate[]>([])
 const pickerVisible = ref(false)
@@ -394,7 +407,10 @@ const onPlaceSelected = (payload: { type: 'cloud' | 'device'; deviceId: string }
 }
 
 const attachPressListeners = () => {
-  window.addEventListener('pointermove', onPressMove, { passive: true })
+  // 非被动监听 + preventDefault：真机上手指横滑会触发页面滚动/下拉手势，
+  // 浏览器随即派发 pointercancel 直接把录音掐断（2026-12-12 真机反馈）。
+  // 配合按钮上的 touch-action:none 一起兜底，确保 move/up 始终收得到。
+  window.addEventListener('pointermove', onPressMove, { passive: false })
   window.addEventListener('pointerup', onPressEnd)
   window.addEventListener('pointercancel', onPressCancel)
 }
@@ -441,9 +457,18 @@ const promptMicPermissionSettings = () => {
 
 const onPressStart = async (event: PointerEvent) => {
   if (routing.value || voiceMode.value !== 'idle') return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  activePointerId = event.pointerId
   pressStartX = event.clientX
   pressStartY = event.clientY
   gesture.value = 'none'
+  // 指针捕获：手指滑出按钮范围（左右滑/上滑取消）时仍持续收到 move/up，
+  // 不会因为离开元素而“断开”。
+  try {
+    ;(event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId)
+  } catch {
+    /* 部分旧 WebView 不支持，忽略 */
+  }
   recorder = new AudioRecorder() as unknown as RecorderLike
   try {
     voiceMode.value = 'recording'
@@ -486,7 +511,9 @@ const isOverCancelPill = (event: PointerEvent) => {
  * 拖动过程只点亮落点/取消胶囊做反馈——2026-11-17 反馈“容易误触”后的收敛。
  */
 const onPressMove = (event: PointerEvent) => {
+  if (activePointerId !== null && event.pointerId !== activePointerId) return
   if (voiceMode.value !== 'recording') return
+  if (event.cancelable) event.preventDefault()
   const dx = event.clientX - pressStartX
   const dy = event.clientY - pressStartY
   gesture.value = resolveVoiceGesture(dx, dy, isOverCancelPill(event))
@@ -531,8 +558,10 @@ const finishRecording = async (send = true) => {
   }
 }
 
-const onPressEnd = async () => {
+const onPressEnd = async (event: PointerEvent) => {
+  if (activePointerId !== null && event.pointerId !== activePointerId) return
   detachPressListeners()
+  activePointerId = null
   if (voiceMode.value !== 'recording') return
   const decided = gesture.value
   resetDrag()
@@ -553,7 +582,8 @@ const onPressEnd = async () => {
   await finishRecording(true)
 }
 
-const onPressCancel = async () => {
+const onPressCancel = async (event: PointerEvent) => {
+  if (activePointerId !== null && event.pointerId !== activePointerId) return
   detachPressListeners()
   resetDrag()
   if (voiceMode.value !== 'recording') return
@@ -620,7 +650,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 4px;
+  padding: calc(6px + env(safe-area-inset-top, 0px)) 16px 0;
 }
 .mh__brand {
   display: flex;
@@ -629,8 +659,8 @@ onUnmounted(() => {
   min-width: 0;
 }
 .mh__mark {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 8px;
   background: var(--aicss-accent);
   color: var(--color-white);
@@ -641,15 +671,16 @@ onUnmounted(() => {
   justify-content: center;
 }
 .mh__name {
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
   color: var(--aicss-text);
 }
 .mh__actions {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 .mh__pill {
   appearance: none;
@@ -657,32 +688,44 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 30px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
+  border: 1px solid var(--ios-card-border, color-mix(in srgb, var(--aicss-border) 90%, transparent));
+  background: color-mix(in srgb, var(--aicss-surface) 58%, transparent);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
   color: var(--aicss-text-2);
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
+  transition: transform 0.16s var(--m-ease-spring), background-color 0.16s ease;
+}
+.mh__pill:active {
+  transform: scale(0.96);
+  background: var(--aicss-surface-3);
 }
 .mh__count {
-  color: var(--aicss-subtle);
+  color: var(--aicss-muted);
   font-weight: 600;
 }
 .mh__bell {
   appearance: none;
   cursor: pointer;
   position: relative;
-  width: 30px;
-  height: 30px;
-  border-radius: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
   border: 0;
   background: transparent;
-  color: var(--aicss-muted);
+  color: var(--aicss-text-2);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: background-color 0.16s ease, transform 0.16s var(--m-ease-spring);
+}
+.mh__bell:active {
+  background: var(--aicss-surface-2);
+  transform: scale(0.94);
 }
 .mh__badge {
   position: absolute;
@@ -704,14 +747,19 @@ onUnmounted(() => {
 .mh__avatar {
   appearance: none;
   cursor: pointer;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
+  margin-left: 2px;
   border-radius: 50%;
   border: 0;
   background: var(--aicss-accent);
   color: var(--color-white);
-  font-size: 11.5px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
+  transition: transform 0.16s var(--m-ease-spring);
+}
+.mh__avatar:active {
+  transform: scale(0.94);
 }
 .mh__body {
   flex: 1;
@@ -720,22 +768,28 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 0 24px 42px;
+  padding: 0 24px calc(20px + env(safe-area-inset-bottom, 0px));
   text-align: center;
 }
+/* iOS 大标题（Large Title）：问候语小字 + 34px 标题 + 灰色副句 */
 .mh__hello {
-  margin: 0 0 8px;
-  font-size: 12px;
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 400;
+  letter-spacing: -0.1px;
   color: var(--aicss-muted);
 }
 .mh__title {
-  margin: 0 0 24px;
-  font-size: 25px;
+  margin: 0 0 28px;
+  font-size: 34px;
   font-weight: 700;
-  letter-spacing: -0.4px;
+  letter-spacing: -0.8px;
+  line-height: 1.12;
   color: var(--aicss-text);
 }
 .mh__title span {
+  display: inline-block;
+  margin-top: 2px;
   color: var(--aicss-muted);
   font-weight: 600;
 }
@@ -747,43 +801,86 @@ onUnmounted(() => {
 .mh__mic {
   appearance: none;
   cursor: pointer;
+  position: relative;
   margin-top: 72px;
   width: 92px;
   height: 92px;
   border-radius: 50%;
-  border: 0;
-  background: var(--aicss-accent);
-  color: var(--color-white);
+  border: 1.5px solid color-mix(in srgb, var(--aicss-accent) 52%, transparent);
+  /* 非实心：淡 accent 内芯 + 清晰描边，浅色背景上轮廓与图标都看得清
+     （之前的实心渐变 + 白色高光在浅色下反而糊成一团） */
+  background: color-mix(in srgb, var(--aicss-accent) 9%, var(--aicss-surface));
+  color: var(--aicss-accent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   box-shadow:
-    0 0 0 12px color-mix(in srgb, var(--aicss-accent) 10%, transparent),
-    0 0 0 26px color-mix(in srgb, var(--aicss-accent) 5%, transparent),
-    0 16px 38px color-mix(in srgb, var(--aicss-accent) 34%, transparent);
+    0 0 0 12px color-mix(in srgb, var(--aicss-accent) 4%, transparent),
+    0 6px 18px color-mix(in srgb, var(--aicss-accent) 14%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--aicss-accent) 7%, transparent);
+  /* 真机按住录音：禁止浏览器把横滑/长按解释成滚动、文字选中或系统菜单，
+     否则会派发 pointercancel 把录音直接掐断（2026-12-12 真机反馈） */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.18s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+/* 待机脉冲：两层「实心渐变圆盘」从按钮内部中心向外扩散（内 → 外），错峰 1.2s。
+   圆盘中心稍实、边缘渐隐，像水波一圈圈扩出去；起点在按钮内部（scale .5），
+   视觉上明确是「从里面涌出来」而不是外面套环 */
+.mh__mic::before,
+.mh__mic::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--aicss-accent) 40%, transparent) 0%,
+    color-mix(in srgb, var(--aicss-accent) 20%, transparent) 48%,
+    transparent 70%
+  );
+  opacity: 0;
+  transform: scale(0.45);
+  animation: mh-mic-ripple 2.2s cubic-bezier(0.25, 0.6, 0.3, 1) infinite;
+  pointer-events: none;
+}
+.mh__mic::after {
+  animation-delay: 1.1s;
+}
+@keyframes mh-mic-ripple {
+  0% {
+    transform: scale(0.45);
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 0.3;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+.mh__mic:active {
+  transform: scale(0.95);
+  border-color: color-mix(in srgb, var(--aicss-accent) 78%, transparent);
+  background: color-mix(in srgb, var(--aicss-accent) 16%, var(--aicss-surface));
 }
 .mh__mic:disabled {
   opacity: 0.6;
+}
+.mh__mic:disabled::before,
+.mh__mic:disabled::after {
   animation: none;
 }
-
-/* 语音按钮呼吸（待机提示可按住；录音/禁用/减少动效时停止） */
-@keyframes mh-breathe {
-  0%,
-  100% {
-    transform: scale(1);
-  }
-  50% {
-    transform: scale(1.045);
-  }
-}
-.mh__mic {
-  animation: mh-breathe 3.6s ease-in-out infinite;
-  will-change: transform;
-}
 @media (prefers-reduced-motion: reduce) {
-  .mh__mic {
+  .mh__mic::before,
+  .mh__mic::after {
     animation: none;
+    opacity: 0.16;
+    transform: scale(1.45);
   }
 }
 .mh__mic-hint {
@@ -795,8 +892,58 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
-  margin-top: 72px;
+  gap: 16px;
+  width: min(88vw, 340px);
+  margin-top: 56px;
+  padding: 20px 18px 18px;
+  border-radius: 28px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+  box-shadow: var(--aicss-shadow-elevated);
+  /* 录音态同样禁止滚动接管（拖动高亮/取消胶囊命中需要连续的 pointermove） */
+  touch-action: none;
+  animation: mh-rec-in 0.24s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+@keyframes mh-rec-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.mh__lock-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.mh__lock-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--aicss-accent);
+  animation: mh-lock-dot 1.6s ease-in-out infinite;
+}
+@keyframes mh-lock-dot {
+  0%,
+  100% {
+    transform: scale(0.8);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.15);
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mh__rec {
+    animation: none;
+  }
+  .mh__lock-dot {
+    animation: none;
+  }
 }
 @media (max-height: 720px) {
   .mh__mic,
@@ -889,8 +1036,8 @@ onUnmounted(() => {
   font-weight: 700;
   background: var(--aicss-accent);
   border-color: var(--aicss-accent);
-  transform: scale(1.1);
-  animation: mh-side-pulse 1.1s ease-in-out infinite;
+  transform: scale(1.05);
+  animation: mh-side-pulse 1.6s ease-in-out infinite;
 }
 .mh__side.is-on .mh__side-arrow {
   opacity: 1;
@@ -921,10 +1068,10 @@ onUnmounted(() => {
 @keyframes mh-side-pulse {
   0%,
   100% {
-    box-shadow: 0 8px 22px color-mix(in srgb, var(--aicss-accent) 40%, transparent);
+    box-shadow: 0 8px 20px color-mix(in srgb, var(--aicss-accent) 26%, transparent);
   }
   50% {
-    box-shadow: 0 8px 30px color-mix(in srgb, var(--aicss-accent) 62%, transparent);
+    box-shadow: 0 10px 26px color-mix(in srgb, var(--aicss-accent) 40%, transparent);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1023,36 +1170,74 @@ onUnmounted(() => {
     var(--aicss-accent)
   );
   display: block;
+  transform-origin: center;
+  animation: mh-wave-bounce var(--wave-dur, 0.8s) ease-in-out infinite;
+  animation-delay: var(--wave-delay, 0s);
 }
+@keyframes mh-wave-bounce {
+  0%,
+  100% {
+    transform: scaleY(0.42);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mh__wave i {
+    animation: none;
+  }
+}
+/* iOS 表单输入条：灰底胶囊，聚焦时强调色描边 */
 .mh__kb {
   appearance: none;
   cursor: pointer;
-  margin-top: 14px;
+  margin-top: 16px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 13px;
+  height: 36px;
+  padding: 0 16px;
   border-radius: 999px;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface);
-  color: var(--aicss-subtle);
-  font-size: 11.5px;
+  border: 1px solid var(--ios-card-border, color-mix(in srgb, var(--aicss-border) 90%, transparent));
+  background: color-mix(in srgb, var(--aicss-surface) 60%, transparent);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  color: var(--aicss-muted);
+  font-size: 14px;
+  transition: transform 0.16s var(--m-ease-spring), background-color 0.16s ease;
+}
+.mh__kb:active {
+  transform: scale(0.96);
+  background: var(--aicss-surface-3);
 }
 .mh__composer {
-  margin-top: 14px;
+  margin-top: 16px;
   width: 100%;
-  max-width: 320px;
+  max-width: 340px;
   display: flex;
-  /* 多行时发送按钮贴底（单行时与文字基线视觉一致） */
   align-items: flex-end;
   gap: 8px;
-  padding: 8px 8px 8px 14px;
+  padding: 8px 8px 8px 16px;
   background: var(--aicss-surface);
-  border: 1px solid var(--aicss-border);
-  /* 单行呈胶囊；多行随高度收成圆角矩形（999px 在高度 120 时会变成怪形） */
+  border: 0;
+  /* iOS 输入框：22 圆角 + hairline 外框 + 极轻投影 */
   border-radius: 22px;
-  box-shadow: var(--aicss-shadow-card);
+  border: 1px solid var(--ios-card-border, color-mix(in srgb, var(--aicss-border) 90%, transparent));
+  background: color-mix(in srgb, var(--aicss-surface) 78%, transparent);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 8px 24px color-mix(in srgb, var(--aicss-accent) 8%, transparent);
+  transition: box-shadow 0.18s ease;
+}
+.mh__composer:focus-within {
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--aicss-accent) 55%, transparent),
+    0 8px 24px color-mix(in srgb, var(--aicss-accent) 8%, transparent);
 }
 .mh__composer textarea {
   flex: 1;
@@ -1063,8 +1248,8 @@ onUnmounted(() => {
   border: 0;
   outline: none;
   background: transparent;
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 16px;
+  line-height: 1.5;
   color: var(--aicss-text);
   font-family: inherit;
   /* 禁用手动拖拽；高度由内容驱动 */
@@ -1087,10 +1272,15 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
+  transition: transform 0.16s var(--m-ease-spring), opacity 0.16s ease;
+}
+.mh__send:active {
+  transform: scale(0.92);
 }
 .mh__send:disabled {
-  opacity: 0.5;
+  opacity: 0.35;
   cursor: default;
+  transform: none;
 }
 .mh__hint {
   margin: 18px 0 0;
