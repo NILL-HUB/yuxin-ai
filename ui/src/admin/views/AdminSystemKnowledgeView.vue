@@ -671,6 +671,7 @@ const promptCategoryOptions = computed(() => [
   { value: 'agent_evolution', label: t('admin.systemKnowledge.prompt.categories.agent_evolution') },
   { value: 'assistant', label: t('admin.systemKnowledge.prompt.categories.assistant') },
   { value: 'memory', label: t('admin.systemKnowledge.prompt.categories.memory') },
+  { value: 'persona', label: t('admin.systemKnowledge.prompt.categories.persona') },
   { value: 'general', label: t('admin.systemKnowledge.prompt.categories.general') },
   { value: 'proactive', label: t('admin.systemKnowledge.prompt.categories.proactive') },
 ])

@@ -97,6 +97,7 @@ const categories = computed(() => [
   { value: 'conversation', label: t('admin.publicAIFeature.categories.conversation') },
   { value: 'chat', label: t('admin.publicAIFeature.categories.chat') },
   { value: 'tool', label: t('admin.publicAIFeature.categories.tool') },
+  { value: 'generation', label: t('admin.publicAIFeature.categories.generation') },
   { value: 'general', label: t('admin.publicAIFeature.categories.general') },
 ])
 

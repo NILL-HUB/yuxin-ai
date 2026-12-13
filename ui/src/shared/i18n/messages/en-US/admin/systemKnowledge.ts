@@ -187,6 +187,7 @@ export default  {
           agent_evolution: 'Agent Evolution',
           assistant: 'Assistant',
           memory: 'Memory & Summary',
+          persona: 'Persona',
           general: 'General',
           proactive: 'Proactive Events',
         },

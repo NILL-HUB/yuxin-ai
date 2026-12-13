@@ -182,6 +182,7 @@ export default  {
           agent_evolution: 'Agent 进化',
           assistant: '首页助手',
           memory: '记忆与摘要',
+          persona: '分身',
           general: '通用',
           proactive: '主动事件',
         },
