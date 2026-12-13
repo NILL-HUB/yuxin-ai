@@ -102,6 +102,48 @@ vi.mock('@/shared/hooks/use-chat-query-input', () => ({
   }),
 }))
 
+// 消息/分页/发送全部走 use-app 的 hook；不 mock 会打真实接口（404），
+// 且本地 messages 永远为空，虚拟滚动用例拿不到任何条目。
+// 2026-12-10 附件改造时误删了这段 mock，此后这三个用例一直失败。
+vi.mock('@/admin/hooks/use-app', async () => {
+  const { ref } = await import('vue')
+  mocks.messages = ref<Record<string, unknown>[]>([])
+
+  return {
+    useDebugChat: () => ({
+      loading: mocks.debugChatLoading,
+      handleDebugChat: mocks.handleDebugChat,
+    }),
+    useDeleteDebugConversation: () => ({
+      loading: mocks.deleteDebugConversationLoading,
+      handleDeleteDebugConversation: mocks.handleDeleteDebugConversation,
+    }),
+    useGetDebugConversationMessagesWithPage: () => ({
+      loading: mocks.getDebugConversationMessagesWithPageLoading,
+      messages: mocks.messages,
+      paginator: mocks.paginator,
+      loadDebugConversationMessages: mocks.loadDebugConversationMessages,
+    }),
+    useStopDebugChat: () => ({
+      handleStopDebugChat: mocks.handleStopDebugChat,
+    }),
+  }
+})
+
+// 外部 run 探测会打真实接口且不会在 flushPromises 内结算，
+// 会让 onMounted 的历史加载一直挂在 refreshProbe；本文件只测历史与滚动定位。
+vi.mock('@/shared/hooks/use-external-run-stream', async () => {
+  const { ref } = await import('vue')
+  return {
+    useExternalRunStream: () => ({
+      attachedRunId: ref(''),
+      attachedMessageId: ref(''),
+      detach: vi.fn(),
+      refreshProbe: vi.fn().mockResolvedValue(undefined),
+    }),
+  }
+})
+
 vi.mock('@/shared/stores/account', () => ({
   useAccountStore: () => ({
     account: {

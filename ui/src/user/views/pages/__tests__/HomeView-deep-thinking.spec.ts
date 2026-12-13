@@ -302,7 +302,8 @@ describe('HomeView deep thinking submit', () => {
 
     // 请求不携带任何用户深度思考开关：是否深度思考由入口指挥官自动决策；
     // 第 5 个参数是停止用的 AbortSignal，第 6 个是执行位置 override（未切换时 undefined），
-    // 第 7 个是「本轮是否新建会话」（URL 无 conversation_id 时为 true，后端据此不复用旧会话）。
+    // 第 7 个是「本轮是否新建会话」（URL 无 conversation_id 时为 true，后端据此不复用旧会话），
+    // 第 8 个是音频/视频/文档附件快照（本轮为空）。
     expect(mocks.handleAssistantAgentChat).toHaveBeenCalledWith(
       '帮我整理需求',
       [],
@@ -311,6 +312,7 @@ describe('HomeView deep thinking submit', () => {
       expect.any(AbortSignal),
       undefined,
       true,
+      { audio_urls: [], video_urls: [], file_urls: [] },
     )
   })
 

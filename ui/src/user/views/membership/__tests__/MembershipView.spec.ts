@@ -111,7 +111,17 @@ const renderView = async (
   mocks.listMyCommissions.mockResolvedValue({ list: [], paginator: { total_record: 0 } })
   mocks.getDistributionQrcode.mockResolvedValue({ share_url: '', qrcode_url: null })
   const wrapper = mount(MembershipView, {
-    global: { stubs: { 'a-modal': { template: '<div><slot /></div>' } } },
+    global: {
+      stubs: {
+        // 与真实 Arco 一致：不可见的弹窗不渲染内容。否则隐藏的支付收银台
+        // （默认渠道文案为支付宝）会混进 wrapper.text()，让「充值区只有微信」
+        // 这类断言永远失败。
+        'a-modal': {
+          props: ['visible'],
+          template: '<div v-if="visible"><slot /></div>',
+        },
+      },
+    },
   })
   await flushPromises()
   return wrapper

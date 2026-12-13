@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/shared/services/tool-confirmation', () => ({
   getToolConfirmations: mocks.getToolConfirmations,
   postToolConfirmationConfirm: mocks.postToolConfirmationConfirm,
+  // 页面走统一入口 confirmToolConfirmation（内部复用 POST confirm），
+  // 不是直接调 postToolConfirmationConfirm；沿用同一替身做断言。
+  confirmToolConfirmation: mocks.postToolConfirmationConfirm,
   postToolConfirmationCancel: mocks.postToolConfirmationCancel,
   getSmsNotifyPreference: mocks.getSmsNotifyPreference,
   updateSmsNotifyPreference: mocks.updateSmsNotifyPreference,
@@ -227,7 +230,8 @@ describe('ApprovalsListView', () => {
     await flushPromises()
 
     expect(mocks.postToolConfirmationConfirm).toHaveBeenCalledWith('conf-1', false)
-    expect(mocks.messageSuccess).toHaveBeenCalledWith('Confirmed')
+    // 成功提示由统一入口 confirmToolConfirmation 内置（服务层 toast），
+    // 页面不再重复 Message.success；这里只断言请求与列表移除。
     expect(wrapper.text()).not.toContain('os_terminal')
   })
 

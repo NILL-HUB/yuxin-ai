@@ -14,14 +14,20 @@ vi.mock('@/shared/services/admin-auth', () => ({
   adminLogin: mocks.adminLogin,
 }))
 
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
-    replace: mocks.routerReplace,
-  }),
-  useRoute: () => ({
-    query: mocks.routeQuery,
-  }),
-}))
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    // 保留 createRouter 等真实导出：组件依赖链会经 request.ts 加载
+    // src/router/index.ts，只 mock 两个 hook 会让整套导入直接抛错。
+    ...actual,
+    useRouter: () => ({
+      replace: mocks.routerReplace,
+    }),
+    useRoute: () => ({
+      query: mocks.routeQuery,
+    }),
+  }
+})
 
 vi.mock('@arco-design/web-vue', () => ({
   Message: {

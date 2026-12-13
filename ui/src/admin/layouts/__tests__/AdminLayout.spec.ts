@@ -17,14 +17,20 @@ vi.mock('@/shared/services/admin-auth', () => ({
   adminLogout: mocks.adminLogout,
 }))
 
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
-    replace: mocks.routerReplace,
-  }),
-  useRoute: () => ({ meta: {} }),
-  RouterLink: RouterLinkStub,
-  RouterView: { template: '<section data-test="router-view">管理内容</section>' },
-}))
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    // 其余导出（createRouter/createWebHashHistory 等）必须保留：AdminLayout 的
+    // 依赖链会经 request.ts 加载 src/router/index.ts，缺导出会直接整套失败。
+    ...actual,
+    useRouter: () => ({
+      replace: mocks.routerReplace,
+    }),
+    useRoute: () => ({ meta: {} }),
+    RouterLink: RouterLinkStub,
+    RouterView: { template: '<section data-test="router-view">管理内容</section>' },
+  }
+})
 
 const buttonStub = {
   emits: ['click'],
