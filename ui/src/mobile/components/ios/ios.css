@@ -415,6 +415,21 @@
   padding: 16px;
 }
 
+/* ---------- Inset 留白（iOS Inset Grouped） ----------
+   页面直接子卡片/列表统一左右 16px；卡片嵌在业务容器（sheet、m2-body 等）内时由
+   容器负责留白，不重复加边距。此前只有 m2-body 页面有留白，直接用 .ios-page 的页面
+   （分享赚钱/设置/会话管理等）卡片全部贴边（2026-12-13 修）。 */
+.ios-page > .ios-card,
+.ios-page > .ios-list,
+.ios-page > .ios-empty,
+.ios-page > .ios-group,
+.ios-page > .m2-section > .ios-card,
+.ios-page > .m2-section > .ios-list,
+.ios-page > .m2-section > .ios-empty {
+  margin-left: 16px;
+  margin-right: 16px;
+}
+
 /* ---------- 输入框 ---------- */
 .ios-field {
   display: flex;

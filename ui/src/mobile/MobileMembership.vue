@@ -513,10 +513,9 @@ onMounted(load)
   color: var(--ios-label-2, var(--aicss-muted));
   white-space: nowrap;
 }
-/* 内容区块统一左右 16 边距（iOS inset 留白；此前卡片/按钮极限贴边） */
+/* 业务区块留白（.ios-card 已由 ios.css 的页面级 inset 规则统一处理） */
 .ios-page > .mm-hero,
 .ios-page > .mm-stats,
-.ios-page > .ios-card,
 .ios-page > .mm-buy,
 .ios-page > .mm-hint,
 .ios-page > .mm-flow,

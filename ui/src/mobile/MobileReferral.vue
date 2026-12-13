@@ -397,7 +397,7 @@ onMounted(load)
 }
 
 .mr-hero {
-  margin-top: 10px;
+  margin: 10px 16px 0;
   padding: 18px 16px;
   border-radius: 14px;
   background: linear-gradient(
