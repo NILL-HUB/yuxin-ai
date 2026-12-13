@@ -105,6 +105,11 @@
   -webkit-backdrop-filter: none;
   box-shadow: none;
 }
+/* 导航栏与首个内容块之间留白：所有用 IosNavBar 的页面统一下移
+   （此前首卡/首块直接贴住导航栏，2026-12-13 修） */
+.ios-nav-wrap {
+  margin-bottom: 12px;
+}
 .ios-nav__back {
   appearance: none;
   width: 44px;

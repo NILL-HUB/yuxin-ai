@@ -528,7 +528,7 @@ onMounted(load)
 
 /* 会员状态卡：主题强调色渐变，与首页语音按钮同一色系 */
 .mm-hero {
-  margin-top: 10px;
+  margin-top: 0;
   padding: 18px 16px;
   border-radius: 14px;
   background: linear-gradient(
