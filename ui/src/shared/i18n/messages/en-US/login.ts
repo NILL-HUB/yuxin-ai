@@ -101,6 +101,8 @@ export default  {
     inviterName: 'Inviter: {name}',
     challengeNewIpHint:
       'A login from a new IP environment was detected. Please enter the verification code sent to {email} to confirm it is you.',
+    challengeNewDeviceHint:
+      'A sign-in from a new device was detected. Enter the verification code sent to {email}; after verification this device can sign in directly next time.',
     challengeDefaultHint:
       'Please enter the verification code sent to {email} to complete this sign-in verification.',
     registerEntryHint: 'Register with your email. We will send a verification code to {email}.',

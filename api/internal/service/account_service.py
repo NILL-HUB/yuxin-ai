@@ -216,12 +216,16 @@ class AccountService(BaseService):
     def _resolve_client_type(cls) -> str:
         """解析本次请求的**客户端类型**（web / desktop / mobile），用于登录会话隔离。
 
-        优先级：显式请求头 `X-Client-Type`（桌面客户端由主进程注入；见 desktop/main.js）
-        > User-Agent 推断（Electron→desktop；Android/iPhone/iPad→mobile）> `web`。
+        优先级：显式请求头 `X-Client-Type`（桌面主进程 / 手机 App 注入）> User-Agent 兜底。
 
-        为什么需要它：登录吊销此前是「一次登录吊销全部会话」，导致网页登录把桌面端顶下线
-        （桌面端随后 `设备注册失败: http_401`，本机能力整条不可用）。按客户端类型隔离后，
-        同一账号在网页 / 桌面 / 手机各自登录互不影响，**同一环境内**仍保持单会话。
+        UA 兜底**只认本产品**（2026-12-13 事故修复）：
+        - `yujianwo-desktop` → desktop；
+        - `yujianwo-mobile` / Capacitor / Android WebView（`; wv`）→ mobile；
+        - 其它一律 `web` —— 包括 ZCode / VSCode / Slack 等 **其它 Electron 壳的内嵌浏览器**。
+          历史实现「UA 含 electron 即 desktop」会把这类浏览器误判成桌面客户端，与真实
+          桌面端同池互顶（实测 ZCode 内嵌浏览器登录后吊销了 yujianwo-desktop 会话）。
+        - 手机浏览器（Android Chrome / iPhone Safari）也归 `web`：环境维度上它就是浏览器，
+          与桌面浏览器靠 device_id 区分；只有 App 内置 WebView 才算 mobile。
         """
         raw = ""
         if has_request_context():
@@ -229,9 +233,9 @@ class AccountService(BaseService):
         if raw in cls.CLIENT_TYPES:
             return raw
         ua = cls._resolve_user_agent().lower()
-        if "electron" in ua:
+        if "yujianwo-desktop" in ua:
             return "desktop"
-        if any(token in ua for token in ("android", "iphone", "ipad", "mobile")):
+        if "yujianwo-mobile" in ua or "capacitor" in ua or "; wv" in ua:
             return "mobile"
         return "web"
 
@@ -480,6 +484,35 @@ class AccountService(BaseService):
             self._rollback_session()
             self._log_session_storage_warning("读取列表", e)
             return []
+
+    def _is_new_login_device(self, account: Account, device_id: str) -> bool:
+        """本次 device_id 是否**从未来过**（历史会话里没有，含已吊销会话）。
+
+        登录挑战的「新设备」维度（2026-12-13 用户口径）：新设备登录必须二次验证，
+        验证通过后会话会记录该 device_id，后续同设备登录不再触发。
+        device_id 为空（旧客户端/未上报）时无法判定，返回 False（不因设备因素拦截）。
+        """
+        normalized = str(device_id or "").strip()
+        if not normalized:
+            return False
+        for session in self._list_account_sessions_for_read(account.id):
+            if str(getattr(session, "device_id", "") or "").strip() == normalized:
+                return False
+        return True
+
+    def _login_challenge_risk_reason(self, account: Account, client_ip: str) -> str | None:
+        """登录二次验证的**唯一判定入口**：返回风险原因，None 表示无需验证。
+
+        - `new_device`：本次设备从未来过（仅对有过登录历史的账号生效，首次登录不拦）；
+        - `new_ip`：沿用既有「异地/新 IP」判定（见 `_should_require_login_challenge`）。
+        """
+        if getattr(account, "last_login_at", None) and self._is_new_login_device(
+            account, self._resolve_device_id()
+        ):
+            return "new_device"
+        if self._should_require_login_challenge(account, client_ip):
+            return "new_ip"
+        return None
 
     def _should_require_login_challenge(self, account: Account, client_ip: str) -> bool:
         """根据登录风险决定是否需要额外邮箱验证码验证。"""
@@ -980,9 +1013,15 @@ class AccountService(BaseService):
             except SQLAlchemyError as e:
                 self._log_session_storage_warning("刷新", e)
                 session = None
-            if session is not None and revoke_previous_sessions:
+            if (
+                session is not None
+                and revoke_previous_sessions
+                and str(device_id or "").strip()
+            ):
                 # 双层隔离吊销：同 client_type **且** 同 device_id 才算「同一环境」。
-                # 家里电脑 / 公司电脑各自独立会话互不顶掉；同机器多标签页共享 token 无影响。
+                # device_id 为空（旧客户端 / 请求头被 CORS 拦掉）时**不吊销任何会话**：
+                # 否则一次登录会把同类型的所有设备全部踢下线（2026-12-13 实测）。
+                # 「退出其它设备」是显式全量吊销，走 revoke-others 路由，不受此限。
                 self.revoke_other_account_sessions(
                     account, session.id, client_type=client_type, device_id=device_id
                 )
@@ -1429,14 +1468,18 @@ class AccountService(BaseService):
         switches = get_auth_switches()
         if not switches.get("AUTH_LOGIN_CHALLENGE_ENABLED"):
             return self._complete_login(account, challenge_policy="skip")
-        if not self._should_require_login_challenge(account, client_ip):
+        risk_reason = self._login_challenge_risk_reason(account, client_ip)
+        if not risk_reason:
             return self.issue_credential(account, revoke_previous_sessions=True)
 
         channels = self._collect_challenge_channels(account)
         if not channels:
+            # 没绑已验证的邮箱/手机：不验证直接放行（否则用户会被卡死在登录页）
             self._log_challenge_skipped(account, client_ip)
             return self._complete_login(account, challenge_policy="skip")
-        return self._create_login_challenge(account, risk_reason="new_ip", channels=channels)
+        return self._create_login_challenge(
+            account, risk_reason=risk_reason, channels=channels
+        )
 
     def send_login_challenge_code(self, challenge_id: str, *, channel: str) -> dict[str, Any]:
         """按指定通道发送登录挑战验证码，并将实际目标写入 challenge payload。"""

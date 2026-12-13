@@ -1170,7 +1170,7 @@ api/internal/core/prompts/
 4. 查询失败时调用方使用兜底 prompt（如 `_FALLBACK_CONDUCTOR_PROMPT`）
 
 
-## 25A. 登录会话策略：按客户端类型隔离（2026-10-13）
+## 25A. 登录会话策略：按客户端类型 + 设备隔离（2026-10-13 建立，2026-12-13 修复）
 
 **问题**：登录签发此前是「一次登录吊销该账号全部会话」——网页端登录会把桌面端顶下线，桌面端随即
 `设备注册失败: http_401`，本机能力（文件/终端/浏览器/视频出片）整条不可用，而客户端界面看不出异常。
@@ -1179,11 +1179,13 @@ api/internal/core/prompts/
 
 | 项 | 规则 |
 | --- | --- |
-| 类型来源（单一权威） | `AccountService._resolve_client_type()`：显式头 `X-Client-Type`（白名单）> User-Agent 推断（Electron→desktop；Android/iPhone/iPad→mobile）> `web`。与 `_resolve_client_ip/_resolve_user_agent` 同处实现 |
-| 登录吊销 | 按类型收窄：只顶掉**同类型**的旧会话；同环境内仍是单会话（网页重登顶掉网页、桌面重登顶掉桌面） |
+| 类型来源（单一权威） | `AccountService._resolve_client_type()`：显式头 `X-Client-Type`（白名单）> UA 兜底，且 UA **只认本产品**：`yujianwo-desktop`→desktop；`yujianwo-mobile` / Capacitor / Android WebView（`; wv`）→mobile；其它一律 `web`。**ZCode/VSCode 等其它 Electron 壳的内嵌浏览器归 web**（2026-12-13 事故：UA 含 electron 一律判 desktop，导致内嵌浏览器登录吊销真实桌面端会话） |
+| 登录吊销 | 双层隔离：只吊销**同 `client_type` 且同 `device_id`** 的旧会话（同设备重登换 token）；跨类型/跨设备互不影响。**`device_id` 为空时不再自动吊销任何会话**（旧客户端或头被拦掉时避免一次登录踢掉全部同类设备，2026-12-13 实测修复） |
+| 设备标识 | 前端 `request.ts` 在 `buildRequestOptions` 单点给**所有请求**（含登录）带 `X-Device-Id`：桌面用主进程注入的稳定 deviceId，Web 用 localStorage 稳定 UUID；App 另带 `X-Client-Type: mobile` |
+| 新设备二次验证 | `AccountService._login_challenge_risk_reason()` 为唯一判定入口：①新设备（该账号历史会话中从未出现此 device_id，且账号有过登录历史）→ `new_device`；②既有异地/新 IP 判定 → `new_ip`。命中后按已绑定且已验证的邮箱/短信发码（`begin_login`）；**两者都没绑定时直接放行**（`challenge_skipped_no_channel` 日志），否则用户会被卡死在登录页 |
 | 设备管理页「退出其它设备」 | 不传 `client_type` → 保持吊销**全部**会话的显式语义 |
-| 桌面端注入 | Electron 主进程 `webRequest.onBeforeSendHeaders` 单点注入 `X-Client-Type: desktop`（前端与网页共用同一份 UI，无需改造）；CORS 允许头同步放行 |
-| 手机端 | Capacitor WebView 的 UA 命中 Android/iPhone → 推断为 `mobile`，无需改造 |
+| 桌面端注入 | Electron 主进程 `webRequest.onBeforeSendHeaders` 单点注入 `X-Client-Type: desktop`；CORS `Access-Control-Allow-Headers` 必须同时放行 `X-Client-Type` 与 **`X-Device-Id`**（缺后者会让预检拦掉设备头，device_id 恒空） |
+| 手机端 | App（Capacitor WebView，`; wv`）→ `mobile`；手机浏览器归 `web`（浏览器环境，与桌面浏览器靠 device_id 区分） |
 
 迁移 `b91ffaac5f5a`（新增列 + 复合索引 + 按 UA 回填存量：含 Electron 判为 desktop，其余 web）。
 

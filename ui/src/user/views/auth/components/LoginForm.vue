@@ -230,6 +230,9 @@ const hasOauthOnlyProviders = computed(() => oauthOnlyProviders.value.length > 0
 const loginModeDescription = computed(() => t('login.loginSubtitle'))
 const challengeDescription = computed(() => {
   const target = loginChallenge.value.masked_email || t('login.boundEmail')
+  if (loginChallenge.value.risk_reason === 'new_device') {
+    return t('login.challengeNewDeviceHint', { email: target })
+  }
   if (loginChallenge.value.risk_reason === 'new_ip') {
     return t('login.challengeNewIpHint', { email: target })
   }

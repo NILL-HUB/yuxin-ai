@@ -96,6 +96,8 @@ export default  {
     inviterName: '邀请人：{name}',
     challengeNewIpHint:
       '检测到本次登录来自新的 IP 环境。请输入发送到 {email} 的验证码，确认是你本人操作。',
+    challengeNewDeviceHint:
+      '检测到新设备登录。请输入发送到 {email} 的验证码，验证通过后这台设备下次可直接登录。',
     challengeDefaultHint: '请输入发送到 {email} 的验证码，完成本次登录验证。',
     registerEntryHint: '使用邮箱完成注册，我们会向 {email} 发送验证码。',
     registerEntryHintInvite: '注册需要一个邀请码，可向邀请你的朋友获取。',

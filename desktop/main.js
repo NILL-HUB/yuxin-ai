@@ -2353,7 +2353,7 @@ app.whenReady().then(async () => {
       responseHeaders['Access-Control-Allow-Origin'] = [requestOrigin]
       responseHeaders['Access-Control-Allow-Credentials'] = ['true']
       responseHeaders['Access-Control-Allow-Headers'] = [
-        'Content-Type, Authorization, X-Account-Id, X-Client-Type',
+        'Content-Type, Authorization, X-Account-Id, X-Client-Type, X-Device-Id',
       ]
       responseHeaders['Access-Control-Allow-Methods'] = ['GET, POST, PUT, PATCH, DELETE, OPTIONS']
     }

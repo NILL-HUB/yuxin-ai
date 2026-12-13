@@ -685,11 +685,19 @@ class TestAccountService:
             ),
         )
 
-        result = service.issue_credential(
-            account,
-            skip_login_alert=True,
-            revoke_previous_sessions=True,
-        )
+        # 有 device_id 的同一设备重复登录：仍按「同 client_type + 同设备」吊销旧会话。
+        # （无 device_id 时不吊销——见 test_issue_credential_should_not_revoke_without_device_id）
+        app = TestApp(__name__)
+        with app.test_request_context(
+            "/",
+            headers={"X-Client-Type": "web", "X-Device-Id": "dev-office-01"},
+            environ_base={"REMOTE_ADDR": "10.0.0.5"},
+        ):
+            result = service.issue_credential(
+                account,
+                skip_login_alert=True,
+                revoke_previous_sessions=True,
+            )
 
         assert result["access_token"] == "jwt-token"
         assert jwt_payload["jti"] == str(new_session.id)
@@ -3444,9 +3452,17 @@ class TestClientTypeResolution:
     def test_infers_from_user_agent_when_header_absent(self):
         app = TestApp(__name__)
         cases = {
-            "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Electron/32.0.0": "desktop",
-            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36": "mobile",
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)": "mobile",
+            # 本产品桌面客户端 → desktop
+            "Mozilla/5.0 (Windows NT 10.0) yujianwo-desktop-dev/0.1.56 Chrome/150 Electron/43.7.3": "desktop",
+            # 其它 Electron 壳的内嵌浏览器必须归 web（2026-12-13 事故：
+            # ZCode 内嵌浏览器登录被误判 desktop，把真实桌面端会话吊销）
+            "Mozilla/5.0 (Windows NT 10.0) ZCode/4.2.0 Chrome/152 Electron/44.7.0": "web",
+            "Mozilla/5.0 (Windows NT 10.0) Code/1.100 Chrome/128 Electron/32.0": "web",
+            # App（Capacitor/Android WebView，带 ; wv）→ mobile
+            "Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36": "mobile",
+            # 手机浏览器（无 wv / Capacitor）→ web：浏览器环境归 web，与 App 隔离
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36": "web",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)": "web",
             "Mozilla/5.0 (Windows NT 10.0) Chrome/130.0": "web",
         }
         for ua, expected in cases.items():
@@ -3513,6 +3529,142 @@ class TestSessionIsolationByClientType:
 
         assert service.revoke_other_account_sessions(account, current.id, client_type="web") == 0
         assert revoked == []
+
+
+class TestNewDeviceLoginChallenge:
+    """新设备登录二次验证（2026-12-13）：新设备必须验证；无可用通道时不拦截。"""
+
+    def _service(self, sessions, monkeypatch):
+        service = _new_account_service(
+            db=_DBStub(_SessionStub({})),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+        monkeypatch.setattr(
+            service, "get_account_sessions_by_account_id", lambda _account_id: sessions
+        )
+        # 挑战开关走内存字典（默认开启）；邮箱/手机通道由用例单独 patch
+        monkeypatch.setattr(
+            "internal.service.auth_switch_service.get_auth_switches",
+            lambda **kwargs: {
+                "AUTH_LOGIN_CHALLENGE_ENABLED": True,
+                "AUTH_EMAIL_ENABLED": True,
+                "AUTH_PHONE_ENABLED": True,
+            },
+        )
+        return service
+
+    @staticmethod
+    def _account():
+        return SimpleNamespace(
+            id=uuid4(),
+            status="active",
+            email="demo@example.com",
+            email_verified_at=datetime.now(UTC),
+            phone="",
+            phone_verified_at=None,
+            last_login_at=datetime.now(UTC).replace(tzinfo=None),
+            last_login_ip="10.0.0.4",
+        )
+
+    def test_new_device_requires_challenge_when_channel_available(self, monkeypatch):
+        sessions = [
+            SimpleNamespace(
+                id=uuid4(), device_id="old-device", client_type="web",
+                revoked_at=None, expires_at=None,
+            )
+        ]
+        service = self._service(sessions, monkeypatch)
+        account = self._account()
+        monkeypatch.setattr(
+            service,
+            "_collect_challenge_channels",
+            lambda _account: [
+                {"type": "email", "masked": "d***@example.com", "email": "demo@example.com"}
+            ],
+        )
+        monkeypatch.setattr(
+            service,
+            "issue_credential",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                AssertionError("新设备必须先通过二次验证")
+            ),
+        )
+
+        app = TestApp(__name__)
+        with app.test_request_context(
+            headers={"X-Client-Type": "web", "X-Device-Id": "brand-new-device"},
+            environ_base={"REMOTE_ADDR": "10.0.0.4"},
+        ):
+            result = service.begin_login(account)
+
+        assert result["challenge_required"] is True
+        assert result["risk_reason"] == "new_device"
+
+    def test_new_device_without_verified_channel_skips_challenge(self, monkeypatch):
+        """没绑已验证的邮箱/手机：直接放行，不能把用户卡在登录页。"""
+        service = self._service([], monkeypatch)
+        account = self._account()
+        account.email_verified_at = None
+        monkeypatch.setattr(service, "_collect_challenge_channels", lambda _account: [])
+        monkeypatch.setattr(
+            service, "issue_credential", lambda _account, **_kwargs: {"access_token": "t"}
+        )
+
+        app = TestApp(__name__)
+        with app.test_request_context(
+            headers={"X-Client-Type": "web", "X-Device-Id": "brand-new-device"},
+            environ_base={"REMOTE_ADDR": "10.0.0.4"},
+        ):
+            result = service.begin_login(account)
+
+        assert result == {"access_token": "t"}
+
+    def test_known_device_does_not_trigger_device_challenge(self, monkeypatch):
+        sessions = [
+            SimpleNamespace(
+                id=uuid4(), device_id="known-device", client_type="web",
+                revoked_at=None, expires_at=None,
+            )
+        ]
+        service = self._service(sessions, monkeypatch)
+        account = self._account()
+        # 同设备 + 同 IP → 不触发任何挑战
+        monkeypatch.setattr(
+            service, "issue_credential", lambda _account, **_kwargs: {"access_token": "t"}
+        )
+
+        app = TestApp(__name__)
+        with app.test_request_context(
+            headers={"X-Client-Type": "web", "X-Device-Id": "known-device"},
+            environ_base={"REMOTE_ADDR": "10.0.0.4"},
+        ):
+            result = service.begin_login(account)
+
+        assert result == {"access_token": "t"}
+
+
+def test_issue_credential_should_not_revoke_without_device_id(monkeypatch):
+    """没有 device_id 时登录不得自动吊销旧会话（避免把其它设备全踢下线）。"""
+    session_row = SimpleNamespace(id=uuid4(), account_id=uuid4())
+    service = _new_account_service(
+        db=_DBStub(_SessionStub({})),
+        jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+    )
+    account = SimpleNamespace(id=session_row.account_id)
+    revoked_calls = []
+    monkeypatch.setattr(service, "create_account_session", lambda _account, **_kwargs: session_row)
+    monkeypatch.setattr(
+        service,
+        "revoke_other_account_sessions",
+        lambda *args, **kwargs: revoked_calls.append(1) or 0,
+    )
+    monkeypatch.setattr(service, "update", lambda target, **kwargs: target)
+
+    app = TestApp(__name__)
+    with app.test_request_context(headers={"X-Client-Type": "web"}):
+        service.issue_credential(account, skip_login_alert=True, revoke_previous_sessions=True)
+
+    assert revoked_calls == []
 
 
 def test_issue_credential_writes_client_type_and_scopes_revocation(monkeypatch):

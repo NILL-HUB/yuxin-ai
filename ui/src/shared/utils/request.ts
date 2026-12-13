@@ -14,6 +14,7 @@ import {
   getStoredAdminCredential,
 } from '@/shared/utils/admin-auth'
 import { createRequestError, getErrorMessage, isRequestError } from '@/shared/utils/error'
+import { isNativeApp } from '@/shared/utils/native-bridge'
 import { i18n } from '@/shared/i18n'
 
 const t = i18n.global.t
@@ -189,6 +190,15 @@ const buildRequestOptions = (
   forceMethod?: string,
 ): RequestOptions => {
   const headers = mergeHeaders(fetchOptions.headers)
+  // 设备标识与 App 类型必须**所有请求**都带（含登录这类还没有 token 的请求）：
+  // 服务端创建 account_session 时据此记录 device_id / client_type。只在带 token 的
+  // 请求上带会让会话的 device_id 永久为空 → 登录退化为「同类型单会话」，多设备互顶
+  // （2026-12-13 实测：桌面端 CORS 预检也不允许该头，两处叠加导致 device_id 恒空）。
+  const deviceId = getStableDeviceId()
+  if (deviceId) headers.set('X-Device-Id', deviceId)
+  // 仅 App（Capacitor 原生壳）显式声明 mobile；Web/桌面不设——
+  // 桌面由主进程统一注入 desktop，浏览器由服务端 UA 兜底归 web。
+  if (isNativeApp()) headers.set('X-Client-Type', 'mobile')
   const options = Object.assign({}, createBaseFetchOptions(), fetchOptions, {
     headers,
   }) as RequestOptions
@@ -277,11 +287,6 @@ const baseFetch = async <T>(url: string, fetchOptions: FetchOptionType): Promise
 
   if (accessToken) {
     options.headers.set('Authorization', `Bearer ${accessToken}`)
-    {
-      // 本机设备身份：本地知识库=设备私有可见性（桌面端专属；web/手机无此头）
-      const deviceId = getStableDeviceId()
-      if (deviceId) options.headers.set('X-Device-Id', deviceId)
-    }
   }
 
   const method = String(options.method || 'GET').toUpperCase()
@@ -529,11 +534,6 @@ export const ssePost = async <TData = unknown, TResponse = unknown>(
   const { accessToken, clearCredential } = resolveCredentialContext(url)
   if (accessToken) {
     options.headers.set('Authorization', `Bearer ${accessToken}`)
-    {
-      // 本机设备身份：本地知识库=设备私有可见性（桌面端专属；web/手机无此头）
-      const deviceId = getStableDeviceId()
-      if (deviceId) options.headers.set('X-Device-Id', deviceId)
-    }
   }
 
   const requestUrl = resolveApiUrl(url)
@@ -729,11 +729,6 @@ export const upload = <T>(url: string, options: UploadOptions = {}): Promise<T> 
   const { accessToken, clearCredential } = resolveCredentialContext(url)
   if (accessToken) {
     mergedOptions.headers.Authorization = `Bearer ${accessToken}`
-    {
-      // 本机设备身份：本地知识库=设备私有可见性（桌面端专属）
-      const deviceId = getStableDeviceId()
-      if (deviceId) mergedOptions.headers['X-Device-Id'] = deviceId
-    }
   }
 
   return new Promise((resolve, reject) => {
