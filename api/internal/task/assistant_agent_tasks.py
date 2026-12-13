@@ -253,6 +253,68 @@ def _finish_work_item(work_item_id: str, status: str, error: str = "") -> None:
         logger.warning("同步对话工作项失败 work_item=%s status=%s", work_item_id, status, exc_info=True)
 
 
+
+def _ensure_message_for_failed_run(*, req, account, error: str = "") -> str:
+    """message 尚未落库就失败的兜底：补建一条只含 query 的 message 并返回 id。
+
+    为什么需要（2026-12-14 AB 实测 P0）：设备校验（`_resolve_conversation_device`）
+    等前置步骤跑在 message 创建之前，失败时 `run.message_id` 为空，
+    `finalize_interrupted_message` 对空 id 直接跳过 → 前端拿到 failed run 却**没有
+    任何 message 可渲染**（界面空白）。补建后统一由 `finalize_interrupted_message`
+    写失败文案与终态，不另造一套话术。
+
+    失败安全：本函数任何异常都吞掉并返回空串（不能让兜底本身把 run 再搞挂）。
+    """
+    try:
+        from uuid import UUID
+
+        from internal.entity.conversation_entity import InvokeFrom, MessageStatus
+        from internal.extension.database_extension import db
+        from internal.model import Conversation, Message
+
+        conversation_id = str(
+            getattr(getattr(req, "conversation_id", None), "data", "") or ""
+        ).strip()
+        if not conversation_id:
+            return ""
+        conv = (
+            db.session.query(Conversation)
+            .filter(Conversation.id == UUID(conversation_id))
+            .one_or_none()
+        )
+        if conv is None:
+            return ""
+        query = str(getattr(getattr(req, "query", None), "data", "") or "")
+        image_urls = getattr(getattr(req, "image_urls", None), "data", None) or []
+        message = Message(
+            app_id=conv.app_id,
+            conversation_id=conv.id,
+            invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
+            created_by=account.id,
+            query=query,
+            image_urls=image_urls,
+            status=MessageStatus.NORMAL.value,
+        )
+        db.session.add(message)
+        db.session.commit()
+        logger.info(
+            "失败补建 message conversation=%s message=%s error=%s",
+            conversation_id,
+            getattr(message, "id", ""),
+            str(error or "")[:120],
+        )
+        return str(getattr(message, "id", "") or "")
+    except Exception:  # noqa: BLE001 - 兜底失败不影响 run 终态
+        try:
+            from internal.extension.database_extension import db as _db
+
+            _db.session.rollback()
+        except Exception:
+            pass
+        logger.warning("失败补建 message 出错（忽略）", exc_info=True)
+        return ""
+
+
 def _execute_chat_run(
     *,
     run_service,
@@ -584,11 +646,31 @@ def _execute_chat_run(
     except Exception as exc:
         logger.exception("对话 run 执行失败 run_id=%s", run_id)
         run_service.append_frame(run_id, run_service.error_frame(f"任务执行失败：{exc}"))
+        # P0（2026-12-14 AB 实测）：设备校验等**前置步骤在 message 落库之前**执行，
+        # 失败时 run.message_id 为空 → finalize_interrupted_message 直接 return False
+        # → 用户界面整条消息缺失（空白），而 run.error 里其实有可读原因
+        #（「指定的设备不存在或已解绑…」）。这里先按会话补建一条 message，
+        # 再走统一终态写入，保证**任何失败都有用户可见的答复**。
+        # 注意：局部 conversation_id 要到生成器第一帧才赋值（517 行）；设备校验这类
+        # **早于首帧**的失败它仍是空串 → 必须用 req 上装配的会话 id 兜底（req 由
+        # payload 直接填充，不依赖生成器）。否则补建条件不成立，P0 依旧空白。
+        # new_conversation 场景下 payload/req 都没有 conversation_id（后端新建），
+        # 会话 id 早已由路由层写入 run 状态（_create_chat_run）——从 run 取才是权威。
+        _run_state_for_conv = run_service.get(run_id) or {}
+        effective_conversation_id = (
+            conversation_id
+            or str(getattr(getattr(req, "conversation_id", None), "data", "") or "")
+            or str(_run_state_for_conv.get("conversation_id") or "")
+        )
+        if not message_id and effective_conversation_id:
+            message_id = _ensure_message_for_failed_run(
+                req=req, account=account, error=str(exc)
+            )
         run_service.finish(
             run_id,
             "failed",
             error=str(exc),
-            conversation_id=conversation_id,
+            conversation_id=effective_conversation_id,
             message_id=message_id,
             failure_kind="runtime",
             retryable=False,
