@@ -39,6 +39,7 @@ export default  {
       attachmentKindVideo: '视频',
       attachmentKindDocument: '文档',
       uploadFailedNamed: '{name} 上传失败',
+      attachmentOnlyQuery: '请查看我上传的附件',
       voiceEntry: '语音',
       voiceInteractive: '互动式对话',
       voiceTranscribe: '语音转文字',

@@ -132,11 +132,103 @@
         <p class="mh__mic-hint">{{ t('mobile.home.holdToTalk') }}</p>
       </template>
 
+      <div
+        v-if="typing && voiceMode === 'idle' && attachmentCount > 0"
+        class="mh__attachments"
+      >
+        <span v-if="imageUrls.length" class="mh__attach-chip">
+          {{ t('chat.composer.attachmentKindImage') }} ×{{ imageUrls.length }}
+          <button
+            type="button"
+            class="mh__attach-x"
+            :aria-label="t('chat.composer.removeImage')"
+            @click="clearImages"
+          >×</button>
+        </span>
+        <span v-if="audioUrls.length" class="mh__attach-chip">
+          {{ t('chat.composer.attachmentKindAudio') }} ×{{ audioUrls.length }}
+          <button
+            type="button"
+            class="mh__attach-x"
+            :aria-label="t('chat.composer.removeAudio')"
+            @click="clearAudio"
+          >×</button>
+        </span>
+        <span v-if="videoUrls.length" class="mh__attach-chip">
+          {{ t('chat.composer.attachmentKindVideo') }} ×{{ videoUrls.length }}
+          <button
+            type="button"
+            class="mh__attach-x"
+            :aria-label="t('chat.composer.removeVideo')"
+            @click="clearVideo"
+          >×</button>
+        </span>
+        <span
+          v-for="(name, index) in documentNames"
+          :key="`${name}-${index}`"
+          class="mh__attach-chip"
+        >
+          <span class="mh__attach-name">{{ name }}</span>
+          <button
+            type="button"
+            class="mh__attach-x"
+            :aria-label="t('chat.composer.removeDocument')"
+            @click="removeDocument(index)"
+          >×</button>
+        </span>
+      </div>
+
       <form
         v-if="typing && voiceMode === 'idle'"
         class="mh__composer"
         @submit.prevent="submitText"
       >
+        <button
+          type="button"
+          class="mh__attach"
+          :aria-label="t('chat.composer.uploadAttachment')"
+          :disabled="routing || uploadLoading"
+          @click="triggerFileInput"
+        >
+          <svg
+            v-if="!uploadLoading"
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <svg
+            v-else
+            class="animate-spin"
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" opacity="0.25" />
+            <path
+              d="M21 12a9 9 0 0 0-9-9"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              opacity="0.9"
+            />
+          </svg>
+        </button>
+        <input
+          ref="fileInput"
+          type="file"
+          multiple
+          class="m-hidden"
+          @change="onAttachmentChange"
+        />
         <textarea
           ref="composerEl"
           v-model="draft"
@@ -150,7 +242,7 @@
         <button
           type="submit"
           class="mh__send"
-          :disabled="!draft.trim() || routing"
+          :disabled="(!draft.trim() && attachmentCount === 0) || routing || uploadLoading"
           :aria-label="t('mobile.home.send')"
         >
           <svg
@@ -258,6 +350,11 @@ import { useAccountStore } from '@/shared/stores/account'
 import { homeRoute } from '@/shared/services/assistant-agent'
 import { getConversationPlacements } from '@/shared/services/conversation'
 import { useAudioToText } from '@/shared/hooks/use-audio'
+import { useChatAttachments } from '@/shared/hooks/use-chat-attachments'
+import {
+  clearMobileAttachments,
+  stageMobileAttachments,
+} from './pending-mobile-attachments'
 
 import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
 import { resolveVoiceGesture } from './voice-gesture'
@@ -309,6 +406,33 @@ const pickerVisible = ref(false)
 const pendingText = ref('')
 const conversationCount = ref(0)
 
+// 首页「+」附件：上传执行复用 useChatAttachments（与对话页同一实现），
+// 首页只负责选文件、展示已选附件和把结果交接给对话页。
+const imageUrls = ref<string[]>([])
+const audioUrls = ref<string[]>([])
+const videoUrls = ref<string[]>([])
+const documentKeys = ref<string[]>([])
+const documentNames = ref<string[]>([])
+const fileInput = ref<HTMLInputElement | null>(null)
+const { uploadLoading, handleFiles: uploadAttachmentFiles } = useChatAttachments({
+  imageUrls,
+  audioUrls,
+  videoUrls,
+  documentKeys,
+  documentNames,
+  chunkedLargeDocuments: true,
+  onUploadFailed: (file) => {
+    Message.error(t('chat.composer.uploadFailedNamed', { name: file.name }))
+  },
+})
+const attachmentCount = computed(
+  () =>
+    imageUrls.value.length +
+    audioUrls.value.length +
+    videoUrls.value.length +
+    documentKeys.value.length,
+)
+
 let recorder: RecorderLike | null = null
 let pressStartX = 0
 let pressStartY = 0
@@ -320,6 +444,71 @@ const displayName = computed(
 
 const go = (path: string) => {
   void router.push(path)
+}
+
+const triggerFileInput = () => {
+  if (routing.value || uploadLoading.value) return
+  fileInput.value?.click()
+}
+
+const onAttachmentChange = async (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  if (!files.length) return
+  const { rejections } = await uploadAttachmentFiles(files)
+  for (const reason of rejections) {
+    if (reason.code === 'too_large') {
+      Message.warning(
+        t('chat.composer.fileTooLarge', { name: reason.name, limit: reason.limitMb }),
+      )
+      continue
+    }
+    if (reason.code === 'too_many') {
+      const kindLabel = t(
+        `chat.composer.attachmentKind${reason.kind.charAt(0).toUpperCase()}${reason.kind.slice(1)}`,
+      )
+      Message.warning(
+        t('chat.composer.fileCountLimit', { kind: kindLabel, limit: reason.limit }),
+      )
+      continue
+    }
+    Message.warning(
+      t('chat.composer.unsupportedType', {
+        extension: reason.extension || t('common.status.unknown'),
+      }),
+    )
+  }
+}
+
+const removeDocument = (index: number) => {
+  documentKeys.value.splice(index, 1)
+  documentNames.value.splice(index, 1)
+}
+const clearImages = () => {
+  imageUrls.value = []
+}
+const clearAudio = () => {
+  audioUrls.value = []
+}
+const clearVideo = () => {
+  videoUrls.value = []
+}
+
+/** 只在实际跳转前交接附件；取消选位置时保留当前已选附件。 */
+const stageAttachments = () => {
+  if (attachmentCount.value === 0) {
+    // 文本消息不应带上一次未消费的残留附件。
+    clearMobileAttachments()
+    return
+  }
+  stageMobileAttachments({
+    imageUrls: imageUrls.value,
+    audioUrls: audioUrls.value,
+    videoUrls: videoUrls.value,
+    documentKeys: documentKeys.value,
+    documentNames: documentNames.value,
+  })
 }
 
 /**
@@ -346,10 +535,23 @@ const focusTyping = async () => {
 
 const submitText = () => {
   const text = draft.value.trim()
-  if (!text || routing.value) return
+  if (
+    (!text && attachmentCount.value === 0) ||
+    routing.value ||
+    uploadLoading.value
+  ) {
+    return
+  }
   draft.value = ''
-  typing.value = false
   void nextTick(autoResizeComposer)
+  if (!text) {
+    // 只发了附件：不调用 home-route（没有可路由文本），直接选执行位置。
+    // 保留输入区（typing=true）：取消选择后附件 chips 仍可见、可继续操作。
+    pendingText.value = ''
+    pickerVisible.value = true
+    return
+  }
+  typing.value = false
   void routeAndSend(text)
 }
 
@@ -359,6 +561,7 @@ const routeAndSend = async (text: string) => {
     const response = await homeRoute(text)
     const data = response.data
     if (data.decision === 'resume' && data.conversation_id) {
+      stageAttachments()
       void router.push({
         path: `/m/session/${data.conversation_id}`,
         query: { draft: text },
@@ -386,6 +589,7 @@ const pickCandidate = (item: HomeRouteCandidate) => {
   const text = pendingText.value
   candidates.value = []
   pendingText.value = ''
+  stageAttachments()
   void router.push({
     path: `/m/session/${item.conversation_id}`,
     query: text ? { draft: text } : {},
@@ -403,6 +607,7 @@ const onPlaceSelected = (payload: { type: 'cloud' | 'device'; deviceId: string }
   const query: Record<string, string> = {}
   if (text) query.draft = text
   if (payload.type === 'device' && payload.deviceId) query.device_id = payload.deviceId
+  stageAttachments()
   void router.push({ path: '/m/session/new', query })
 }
 
@@ -1212,6 +1417,68 @@ onUnmounted(() => {
 .mh__kb:active {
   transform: scale(0.96);
   background: var(--aicss-surface-3);
+}
+.m-hidden {
+  display: none;
+}
+.mh__attachments {
+  width: 100%;
+  max-width: 340px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.mh__attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+  color: var(--aicss-text-2);
+  font-size: 11.5px;
+}
+/* 文档名可截断，但移除按钮永远保留在可见区。 */
+.mh__attach-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mh__attach-x {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--aicss-muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.mh__attach {
+  appearance: none;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--aicss-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.mh__attach:active {
+  background: var(--aicss-surface-3);
+}
+.mh__attach:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .mh__composer {
   margin-top: 16px;

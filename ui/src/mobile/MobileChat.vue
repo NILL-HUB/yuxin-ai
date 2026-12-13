@@ -212,6 +212,7 @@ import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
 import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
 import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatAttachments } from '@/shared/hooks/use-chat-attachments'
+import { takeMobileAttachments } from './pending-mobile-attachments'
 import { getConversationName, getConversationPlacements } from '@/shared/services/conversation'
 import MobileArtifactPreview, { type MobileArtifact } from './MobileArtifactPreview.vue'
 import MobilePlacePicker from './MobilePlacePicker.vue'
@@ -509,16 +510,25 @@ const startRunPolling = () => {
   runPoller.start()
 }
 
+const hasAnyAttachment = () =>
+  imageUrls.value.length > 0 ||
+  audioUrls.value.length > 0 ||
+  videoUrls.value.length > 0 ||
+  documentKeys.value.length > 0
+
 /** 发送（流式处理与桌面同源：applyChatStreamEvent）。 */
 const send = async () => {
   const text = query.value.trim()
-  if (!text && imageUrls.value.length === 0) return
+  if (!text && !hasAnyAttachment()) return
+  // 后端 query 必填（DataRequired）：只发附件时补一句默认提问，
+  // 否则请求会在校验阶段被拒（桌面端则直接禁止空文本发送）。
+  const outgoingText = text || t('chat.composer.attachmentOnlyQuery')
   // 记住这一问：机密记忆确认卡「允许」后要重发它（授权后同一批记忆才注入）。
   // 在 send 入口统一记录，覆盖手动输入与澄清卡回填两种来源。
   if (text) pendingClarifyQuery.value = text
   if (busy.value) {
     // 运行中提交：不直接丢弃，弹「立即发送（打断）/ 排队等待」。
-    chatQueue.openChoice({ query: text, imageUrls: [...imageUrls.value] })
+    chatQueue.openChoice({ query: outgoingText, imageUrls: [...imageUrls.value] })
     return
   }
   const sendingImages = [...imageUrls.value]
@@ -536,7 +546,7 @@ const send = async () => {
   const streaming = {
     id: '',
     conversation_id: conversationId.value,
-    query: text,
+    query: outgoingText,
     image_urls: sendingImages,
     audio_urls: sendingAttachments.audio_urls,
     video_urls: sendingAttachments.video_urls,
@@ -629,7 +639,7 @@ const send = async () => {
 
   try {
     await handleAssistantAgentChat(
-      text,
+      outgoingText,
       sendingImages,
       conversationId.value,
       handleStreamEvent,
@@ -815,8 +825,21 @@ const goBack = () => {
  * 避免刷新/返回时重复发送。进入新会话（/m/session/new）时同样适用。
  */
 const consumeDraft = () => {
+  // 首页「+」上传的附件走一次性交接槽（附件不是字符串，塞不进 query）。
+  // 先取后判空：只发附件、不带文本时同样要发出，不能因 `raw` 为空就丢弃。
+  const staged = takeMobileAttachments()
+  if (staged) {
+    imageUrls.value = [...staged.imageUrls]
+    audioUrls.value = [...staged.audioUrls]
+    videoUrls.value = [...staged.videoUrls]
+    documentKeys.value = [...staged.documentKeys]
+    documentNames.value = [...staged.documentNames]
+  }
   const raw = String(route.query.draft || '').trim()
-  if (!raw) return
+  if (!raw) {
+    if (staged) void send()
+    return
+  }
   let text = raw
   try {
     text = decodeURIComponent(raw)
@@ -995,7 +1018,9 @@ const onAttachmentChange = async (event: Event) => {
       continue
     }
     Message.warning(
-      t('chat.composer.unsupportedType', { extension: reason.extension || '未知' }),
+      t('chat.composer.unsupportedType', {
+        extension: reason.extension || t('common.status.unknown'),
+      }),
     )
   }
 }

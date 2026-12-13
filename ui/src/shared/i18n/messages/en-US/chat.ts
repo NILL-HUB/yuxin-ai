@@ -39,6 +39,7 @@ export default  {
       attachmentKindVideo: 'videos',
       attachmentKindDocument: 'documents',
       uploadFailedNamed: 'Failed to upload {name}',
+      attachmentOnlyQuery: 'Please review the attachment(s) I uploaded',
       voiceEntry: 'Voice',
       voiceInteractive: 'Interactive voice',
       voiceTranscribe: 'Voice to text',
