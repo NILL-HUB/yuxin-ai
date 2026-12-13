@@ -5,13 +5,18 @@ import moment from 'moment'
 import type { MemoryDetail, RelatedNode } from '@/shared/models/memory-graph'
 import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
-const props = defineProps<{
-  detail: MemoryDetail | null
-  loading?: boolean
-  decaySaving?: boolean
-  /** 管理端只读视图关闭编辑/删除入口（降权仍可用） */
-  showLifecycleActions?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    detail: MemoryDetail | null
+    loading?: boolean
+    decaySaving?: boolean
+    /** 管理端只读视图关闭编辑/删除入口（降权仍可用）；缺省为可编辑 */
+    showLifecycleActions?: boolean
+  }>(),
+  // 布尔 prop 缺省会被 Vue 归一成 false，必须显式给默认值：
+  // 否则用户端详情页的「编辑/删除」三个入口全部消失（2026-12-13 回归）。
+  { showLifecycleActions: true },
+)
 
 const emit = defineEmits<{
   (e: 'edit'): void
