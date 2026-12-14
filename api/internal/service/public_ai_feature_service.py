@@ -113,7 +113,9 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "LLM 指挥官：任务规划、Agent 派发、模型档位匹配",
         "model_type": "chat",
         "fallback_tier": "3",  # 指挥官需要强模型，默认档位 3
-        "billable": False,     # 系统治理功能，系统承担成本（平台路由决策，用户不直接受益）
+        # 用户口径（2026-12-14）：指挥官成本计入用户账单——「本来就是用户发起请求才触发的」。
+        # 用量经 LLM 层统一记账（source_type='conductor'）；管理员仍可在 admin 改为系统承担。
+        "billable": True,
     },
     # ---- 仍需保留的路由辅助能力 ----
     # 迁移 m8b9c0d1e2f3 曾以「指挥官已完全替代 orchestrator」为由删除这三条记录，

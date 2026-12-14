@@ -111,7 +111,12 @@
 >
 > **当前配置**：10 个 memory_* feature_key 绑定到模型池中的高推理模型，fallback_tier 使用模型池数字档位（内部异步任务应取"质量刚好过关"的较低档以控成本）。具体绑定的模型由 admin 在后台「池治理 → 公共 AI 配置」中按需选择，文档不硬编码推荐任何具体模型版本。
 
-### 24.3.3 路由类（10 个，全部 billable=false，model_type=chat）
+### 24.3.3 路由类（10 个；9 个 billable=false + `conductor` 由配置决定，model_type=chat）
+
+> **`conductor` 计费口径（2026-12-14 用户确认）**：指挥官的成本**计入用户账单**
+> （用户发起请求才触发规划）——本地 `public_ai_feature_config.conductor.billable=true`，
+> 用量经 LLM 层统一记账进 `billing_usage_event`（`source_type='conductor'`）。
+> 是否计费仍由该开关决定，代码不硬编码。
 
 > **v5.2 变更（已被 2026-09-27 修正）**：原判断「4 个路由类 feature_key（pool_intent_resolution / task_classification / task_decomposition / tool_selection）已被指挥官 `ConductorService` 一体化替代，不再作为独立调用点」**部分不成立**：
 > - `task_decomposition` 确属死代码（`_stream_multi_agent` 已降级为 single_agent，`TaskDecomposer` 无调用点），保持删除，仍标记 `deprecated`。
@@ -201,13 +206,13 @@
 |---|---|---|---|
 | 图标 `icon` | 2 | 0 | 2 |
 | 记忆 `memory` | 11 | 0 | 11 |
-| 路由 `routing` | 10 | 0 | 10 |
+| 路由 `routing` | 10 | 1 | 9 |
 | 助手 `assistant` | 6 | 4 | 2 |
 | 会话 `conversation` | 6 | 2 | 4 |
 | 对话 `chat` | 6 | 1 | 5 |
 | 工具 `tool` | 4 | 4 | 0 |
 | 生成 `generation` | 5 | 5 | 0 |
-| **合计** | **50** | **16** | **34** |
+| **合计** | **50** | **17** | **33** |
 
 **计费原则**：
 - `billable=true`（16 个）：用户**直接受益**的 AI 能力，扣用户配额（`CreditService.consume_for_feature` / `charge_api_tool` / 按次计价）
