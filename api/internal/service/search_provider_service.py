@@ -314,6 +314,30 @@ def _as_uuid(value: Any) -> UUID:
     return UUID(str(value))
 
 
+def unit_price_of(resource_id: str) -> str:
+    """该搜索端点对用户的**单次售价**（元/次，字符串）；查不到返回空串。
+
+    价格唯一来源是资源池行（`resource_pool_config.price_per_call`，pricing_mode='per_call'）。
+    工具把它放进返回体，模型才能向用户解释「搜索为什么扣钱、一次多少钱」——
+    AB 实测（2026-12-14）用户问「搜资料扣了多少」时模型只让用户自己查账单。
+    """
+    from uuid import UUID
+
+    from internal.model.model_pool_entity import ResourcePoolConfig
+
+    normalized = str(resource_id or "").strip()
+    if not normalized:
+        return ""
+    try:
+        row = _session().get(ResourcePoolConfig, UUID(normalized))
+        if row is None:
+            return ""
+        return str(row.price_per_call or "")
+    except Exception:  # noqa: BLE001 - 展示用价格，失败不影响搜索
+        logger.info("读取搜索单价失败 resource=%s", normalized, exc_info=True)
+        return ""
+
+
 def feature_billable() -> bool:
     """搜索特性是否计费（PublicAIFeatureConfig.billable）；缺行时默认不计费。"""
     from internal.service.resource_billing_service import feature_billable as _feature_billable

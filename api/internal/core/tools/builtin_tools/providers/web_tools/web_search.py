@@ -399,6 +399,12 @@ class WebSearchTool(BaseTool):
                         "charged": bool(billing.get("amount")),
                         "skipped_reason": billing.get("reason") if billing.get("skipped") else None,
                         "insufficient": bool(billing.get("insufficient")),
+                        # 单次售价（元/次，来自资源行）：让模型能直接回答「一次多少钱」，
+                        # 而不是把用户推去查账单（2026-12-14 AB 实测缺陷）
+                        "unit_price": search_provider_service.unit_price_of(
+                            item["resource_id"]
+                        ),
+                        "billing_unit": "call",
                     },
                 },
                 ensure_ascii=False,
