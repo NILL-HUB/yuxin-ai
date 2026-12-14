@@ -200,7 +200,23 @@ def _update_public_ai_feature(feature_key, payload):
         if record is None:
             raise NotFoundException(f"功能配置不存在: {feature_key}")
 
+        # 工具计费开关（feature_category=tool）不是 AI 功能：只允许改 billable。
+        # 模型/档位写入一律拒绝，避免公共 AI 页的旧入口再次污染计费行。
+        is_tool_billing_switch = getattr(record, "feature_category", "") == "tool"
         model_config_id = str(payload.get("model_config_id") or "").strip()
+        if is_tool_billing_switch:
+            if model_config_id:
+                message = "工具计费开关不支持绑定模型"
+                raise ValidateErrorException(
+                    message, data={"model_config_id": [message]}
+                )
+            if payload.get("fallback_tier"):
+                message = "工具计费开关不支持回退档位"
+                raise ValidateErrorException(
+                    message, data={"fallback_tier": [message]}
+                )
+            record.model_config_id = None
+
         if model_config_id:
             try:
                 UUID(model_config_id)
@@ -227,11 +243,11 @@ def _update_public_ai_feature(feature_key, payload):
         else:
             record.model_config_id = None
 
-        # BooleanField("enabled", default=True)：未显式传 enabled 时视为 True
+        # 未显式传 enabled 时保持原值：工具计费页只改 billable，不应把
+        # 一个已停用/停用的记录悄悄重新启用。
         enabled_value = payload.get("enabled")
-        if enabled_value is None:
-            enabled_value = True
-        record.enabled = bool(enabled_value)
+        if enabled_value is not None:
+            record.enabled = bool(enabled_value)
         if payload.get("fallback_tier"):
             record.fallback_tier = payload["fallback_tier"]
         billable_value = payload.get("billable")
@@ -248,6 +264,14 @@ def _update_public_ai_feature(feature_key, payload):
 
         db.session.commit()
         db.session.refresh(record)
+        if billable_value is not None:
+            # 计费闸门唯一判据带 60s 进程缓存：保存后立即失效，避免「改了开关
+            # 还要等一分钟才生效」的错觉（其他 worker 进程仍受 60s TTL 约束）。
+            from internal.service.resource_billing_service import (
+                clear_feature_billable_cache,
+            )
+
+            clear_feature_billable_cache()
         return record
 
 
@@ -323,6 +347,9 @@ def _batch_bind_feature_model(_model_type, model_config_id, fallback_tier=""):
         records = (
             db.session.query(PublicAIFeatureConfig)
             .filter(PublicAIFeatureConfig.enabled.is_(True))
+            # 工具计费开关不是 AI 功能：一键配置绝不绑定它们（model_type=billing
+            # 已天然不匹配，这里再用分类过滤一层，防止未来误改 model_type）。
+            .filter(PublicAIFeatureConfig.feature_category != "tool")
             .order_by(
                 PublicAIFeatureConfig.feature_category.asc(),
                 PublicAIFeatureConfig.feature_key.asc(),
@@ -375,6 +402,9 @@ def _preview_batch_bind_feature_model(_model_type, model_config_id):
         records = (
             db.session.query(PublicAIFeatureConfig)
             .filter(PublicAIFeatureConfig.enabled.is_(True))
+            # 工具计费开关不是 AI 功能：一键配置绝不绑定它们（model_type=billing
+            # 已天然不匹配，这里再用分类过滤一层，防止未来误改 model_type）。
+            .filter(PublicAIFeatureConfig.feature_category != "tool")
             .order_by(
                 PublicAIFeatureConfig.feature_category.asc(),
                 PublicAIFeatureConfig.feature_key.asc(),
@@ -766,6 +796,27 @@ def register_routes(quart_app):
             items = [item for item in items if bool(item.billable) == (billable == "true")]
         if deprecated in ("true", "false"):
             items = [item for item in items if bool(item.deprecated) == (deprecated == "true")]
+        return a._ok(PublicAIFeatureListSchema().dump({"items": items, "total": len(items)}))
+
+    @quart_app.get("/admin/tool-billing-switches")
+    async def admin_tool_billing_switch_list():
+        """工具计费开关（不是公共 AI 功能）。
+
+        唯一用途：驱动「工具管理 → 凭证与计费 → 谁来付钱」。它们与公共 AI 配置
+        共用 `feature_billable` 闸门，但不出现在模型绑定目录/一键配置中。
+        """
+        from app.http import asgi_app as a
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        from internal.schema.admin_public_ai_feature_schema import PublicAIFeatureListSchema
+        from internal.service.public_ai_feature_service import PublicAIFeatureService
+
+        items = await a._to_thread(
+            a._get_service(PublicAIFeatureService).list_tool_billing_switches
+        )
         return a._ok(PublicAIFeatureListSchema().dump({"items": items, "total": len(items)}))
 
     @quart_app.get("/admin/public-ai-features/models")

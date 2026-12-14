@@ -250,10 +250,11 @@ class AdminBillingCenterService:
 
     @staticmethod
     def _feature_key_for_kind(kind: str) -> str:
-        """资源类型 → billable 开关的 feature_key。模型统一走 assistant_agent 之外的
-        资源开关时，只有明确接入公共 AI 配置的类型才可关；其余按同 key 兜底。"""
+        """资源类型 → billable 开关的 feature_key（工具类读工具计费开关）。"""
         mapping = {
-            "web_search": "web_search",
+            # 联网搜索已迁入工具域：实际扣费走 charge_api_tool(feature_key='api_tool')，
+            # 定价页必须读同一个开关，不能映射到已下线的 web_search 行。
+            "web_search": "api_tool",
             "api_tool": "api_tool",
             "digital_human": "digital_human",
             "mcp": "mcp_tool",

@@ -770,6 +770,10 @@ def _admin_route_permission(method: str, path: str) -> str | None:
         return "builtin_tool:read" if method == "GET" else "builtin_tool:update"
     if _admin_match(segments, ("admin", "public-ai-features")):
         return "public_ai_feature:read" if method == "GET" else "public_ai_feature:update"
+    # 工具计费开关：只读入口，供「工具管理 → 凭证与计费」使用；与公共 AI
+    # 共用同一套存储/闸门，因此复用同一权限点，不新增 RBAC 资源。
+    if _admin_match(segments, ("admin", "tool-billing-switches")):
+        return "public_ai_feature:read" if method == "GET" else "public_ai_feature:update"
 
     # 路由质量：动作粒度权限。
     if _admin_match(segments, ("admin", "routing-quality")):

@@ -44,17 +44,29 @@ class TestResourceTypeCoverage:
         )
 
     def test_every_tool_pricing_kind_has_a_billable_feature(self):
-        """每种工具计费 kind 都要有对应 feature 行，否则 feature_billable() 恒 False。"""
-        builtin_keys = {item["feature_key"] for item in feature_service._BUILTIN_FEATURES}
+        """每种工具计费 kind 都要有对应开关行，否则 feature_billable() 恒 False。
+
+        这些行不是 AI 功能：必须在 `TOOL_BILLING_SWITCHES`（启动补齐的计费清单），
+        且**不在** `_BUILTIN_FEATURES`（公共 AI 模型绑定目录）。
+        """
+        from internal.service.tool_billing_switches import TOOL_BILLING_SWITCHES
+
+        ai_keys = {item["feature_key"] for item in feature_service._BUILTIN_FEATURES}
+        billing_by_key = {item["feature_key"]: item for item in TOOL_BILLING_SWITCHES}
         required = {
             "builtin": "builtin_tool",
             "mcp": "mcp_tool",
             "skill": "skill_run",
         }
         missing = {
-            kind: key for kind, key in required.items() if key not in builtin_keys
+            kind: key for kind, key in required.items() if key not in billing_by_key
         }
-        assert not missing, f"缺少工具计费 feature 行：{missing}"
+        assert not missing, f"缺少工具计费开关：{missing}"
+        leaked = set(billing_by_key) & ai_keys
+        assert not leaked, f"工具计费开关不得出现在公共 AI 目录：{sorted(leaked)}"
+        for key in billing_by_key:
+            assert billing_by_key[key]["model_type"] == "billing", key
+            assert billing_by_key[key]["billable"] is True, key
 
     @pytest.mark.parametrize(
         "feature_key",

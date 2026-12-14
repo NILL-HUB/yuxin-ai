@@ -281,6 +281,14 @@ class _FakePublicAIFeatureService:
         self.calls.append(("list",))
         return [_feature_record("feature_routing"), _feature_record("feature_memory")]
 
+    def list_tool_billing_switches(self):
+        self.calls.append(("list_tool_billing_switches",))
+        record = _feature_record("api_tool")
+        record.feature_category = "tool"
+        record.model_type = "billing"
+        record.model_config_id = None
+        return [record]
+
     def get_feature_config(self, feature_key):
         self.calls.append(("get", feature_key))
         if feature_key == "feature_missing":
@@ -821,6 +829,23 @@ class TestAdminPublicAIFeature:
         assert payload["data"]["items"][0]["feature_key"] == "feature_routing"
         assert svc.calls[0] == ("list",)
 
+    def test_list_tool_billing_switches(self, monkeypatch):
+        """工具计费开关有独立读取入口，供工具管理页使用。"""
+        svc = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(
+                    f"/admin/tool-billing-switches?account_id={uuid4()}"
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert payload["data"]["total"] == 1
+        assert payload["data"]["items"][0]["feature_key"] == "api_tool"
+        assert svc.calls[0] == ("list_tool_billing_switches",)
+
     def test_models(self, monkeypatch):
         self._setup(monkeypatch)
         monkeypatch.setattr(
@@ -966,6 +991,98 @@ class TestAdminPublicAIFeature:
             {"enabled": True, "extra_config": "not-a-dict"},
         )
         assert result.extra_config == {"max_bytes_fallback": 1073741824}
+
+    def test_update_tool_billing_switch_rejects_model_binding(self, monkeypatch):
+        """工具计费开关不是 AI 功能：拒绝绑定模型/回退档位。"""
+        from contextlib import contextmanager
+        from internal.exception import ValidateErrorException
+        from internal.extension import database_extension
+        from internal.lib import runtime_context
+
+        record = SimpleNamespace(
+            feature_category="tool",
+            model_config_id=None,
+            enabled=True,
+            fallback_tier="1",
+            billable=True,
+            extra_config={},
+        )
+        query = SimpleNamespace(
+            filter_by=lambda **kwargs: SimpleNamespace(first=lambda: record)
+        )
+        fake_db = SimpleNamespace(
+            session=SimpleNamespace(
+                query=lambda cls: query,
+                commit=lambda: None,
+                refresh=lambda r: None,
+            )
+        )
+
+        @contextmanager
+        def _scope():
+            yield
+
+        monkeypatch.setattr(runtime_context, "app_session_scope", _scope)
+        monkeypatch.setattr(database_extension, "db", fake_db)
+
+        with pytest.raises(ValidateErrorException):
+            admin_routes_8._update_public_ai_feature(
+                "api_tool", {"model_config_id": str(uuid4())}
+            )
+        with pytest.raises(ValidateErrorException):
+            admin_routes_8._update_public_ai_feature(
+                "api_tool", {"fallback_tier": "3"}
+            )
+
+    def test_update_tool_billing_switch_only_writes_billable_and_clears_cache(
+        self, monkeypatch
+    ):
+        """只允许改 billable；写入后清 feature_billable 缓存，立即生效。"""
+        from contextlib import contextmanager
+        from internal.extension import database_extension
+        from internal.lib import runtime_context
+        from internal.service import resource_billing_service
+
+        record = SimpleNamespace(
+            feature_category="tool",
+            model_config_id="stale-model-id",
+            enabled=False,
+            fallback_tier="1",
+            billable=True,
+            extra_config={},
+        )
+        query = SimpleNamespace(
+            filter_by=lambda **kwargs: SimpleNamespace(first=lambda: record)
+        )
+        fake_db = SimpleNamespace(
+            session=SimpleNamespace(
+                query=lambda cls: query,
+                commit=lambda: None,
+                refresh=lambda r: None,
+            )
+        )
+        cleared = []
+        monkeypatch.setattr(
+            resource_billing_service,
+            "clear_feature_billable_cache",
+            lambda: cleared.append(True),
+        )
+
+        @contextmanager
+        def _scope():
+            yield
+
+        monkeypatch.setattr(runtime_context, "app_session_scope", _scope)
+        monkeypatch.setattr(database_extension, "db", fake_db)
+
+        result = admin_routes_8._update_public_ai_feature(
+            "api_tool", {"billable": False}
+        )
+        assert result.billable is False
+        assert result.model_config_id is None
+        # 只改 billable 不得顺手重新启用记录
+        assert result.enabled is False
+        assert cleared == [True]
 
     def _patch_public_ai_db(self, monkeypatch, record, model):
         """把 _update_public_ai_feature 的 DB 依赖替换为按模型类分派的内存实现。"""

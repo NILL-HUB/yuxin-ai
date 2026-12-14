@@ -17964,6 +17964,37 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/tool-billing-switches:
+    get:
+      tags:
+      - admin_routes_8
+      operationId: admin_tool_billing_switch_list
+      summary: 工具计费开关（不是公共 AI 功能）
+      x-auth: admin
+      x-handler: admin_tool_billing_switch_list
+      x-source: app/http/admin_routes_8.py
+      x-permission-source: global-rbac
+      description: 管理端权限由全局 RBAC 门禁按路径映射（app/http/support.py::_admin_route_permission）统一校验。
+      security:
+      - adminBearerAuth: []
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      $ref: '#/components/schemas/PublicAIFeatureListSchema'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /admin/tool-catalog:
     get:
       tags:

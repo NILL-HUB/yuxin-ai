@@ -201,6 +201,7 @@ export type ApiRoute =
   | 'GET /admin/system-knowledge/{knowledge_base_id}/documents'
   | 'GET /admin/system-knowledge/{knowledge_base_id}/documents/{document_id}'
   | 'GET /admin/system-knowledge/{knowledge_base_id}/documents/{document_id}/segments'
+  | 'GET /admin/tool-billing-switches'
   | 'GET /admin/tool-catalog'
   | 'GET /admin/tool-catalog/stats'
   | 'GET /admin/tool-governance'
@@ -5022,6 +5023,7 @@ export interface ApiResponseMap {
   'GET /admin/system-knowledge/{knowledge_base_id}': SystemKnowledgeResp;
   'POST /admin/system-knowledge/{knowledge_base_id}': SystemKnowledgeResp;
   'GET /admin/system-knowledge/{knowledge_base_id}/documents/{document_id}': GetKnowledgeDocumentResp;
+  'GET /admin/tool-billing-switches': PublicAIFeatureListSchema;
   'GET /admin/tool-governance': AdminToolGovernancePolicyPageResp;
   'POST /admin/tool-governance': AdminToolGovernancePolicyResp;
   'POST /admin/tool-governance/batch-risk': AdminToolGovernanceBatchRiskResp;

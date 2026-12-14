@@ -2484,6 +2484,10 @@ class LanguageModelService(BaseService):
             from internal.service.public_ai_feature_service import PublicAIFeatureService
 
             svc = injector.get(PublicAIFeatureService)
+            if getattr(svc, "is_tool_billing_switch", lambda _key: False)(feature_key):
+                # 工具计费开关不是模型绑定项：计费只走 feature_billable，
+                # 绝不允许误调用 get_feature_model 后凭空发起一次 LLM 调用。
+                raise FailException(f"工具计费开关不是公共 AI 功能: {feature_key}")
             if not svc.is_feature_enabled(feature_key):
                 raise FailException(f"公共 AI 功能已关闭: {feature_key}")
 

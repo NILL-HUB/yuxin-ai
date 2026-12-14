@@ -17,6 +17,10 @@ from internal.service.runtime_model_pool_service import (
     canonical_tier_code,
     is_tier_code,
 )
+from internal.service.tool_billing_switches import (
+    TOOL_BILLING_SWITCHES,
+    TOOL_BILLING_SWITCH_KEYS,
+)
 from pkg.sqlalchemy import SQLAlchemy
 
 logger = logging.getLogger(__name__)
@@ -261,38 +265,9 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "fallback_tier": "2",
         "billable": True,
     },
-    {
-        # 内置/MCP/CLI/技能 四类工具计费的 billable 开关。
-        # 2026-12-03 核查：这四个 feature 行此前**全都不存在**，而
-        # `feature_billable()` 缺行即返回 False —— 即使管理员在资源定价页
-        # 给工具配了价，`charge_resource` 也一律判为「系统承担」，一次都没扣过。
-        # 缺行 + 无资源行是双重断链，两者都必须补。
-        "feature_key": "builtin_tool",
-        "feature_name": "内置工具调用",
-        "feature_category": "tool",
-        "feature_description": "平台内置工具按次计费（需在资源定价页为具体工具配置价格）",
-        "model_type": "chat",
-        "fallback_tier": "1",
-        "billable": True,
-    },
-    {
-        "feature_key": "mcp_tool",
-        "feature_name": "MCP 工具调用",
-        "feature_category": "tool",
-        "feature_description": "MCP 工具按次计费（需在资源定价页为具体 provider 配置价格）",
-        "model_type": "chat",
-        "fallback_tier": "1",
-        "billable": True,
-    },
-    {
-        "feature_key": "skill_run",
-        "feature_name": "技能执行",
-        "feature_category": "tool",
-        "feature_description": "技能按次计费（需在资源定价页为具体技能配置价格）",
-        "model_type": "chat",
-        "fallback_tier": "1",
-        "billable": True,
-    },
+    # 内置/MCP/CLI/技能/API 工具计费开关**不在此清单**：
+    # 它们不是 AI 功能（不调用 get_feature_model，只被 feature_billable 读取），
+    # 见 `internal/service/tool_billing_switches.py`，由工具计费页管理。
     # ---- 2026-10-24 补登记：以下键在 DB 与运行时已存在，但不在内置清单 ----
     # 这些键由历史迁移/运维创建，`ensure_builtin_features` 不会自愈缺失行；
     # 补登记后，全新环境启动可自动补齐，管理端也能按统一分类展示。
@@ -518,17 +493,6 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "billable": False,
     },
     {
-        # API 工具按次计费开关：billable=True 时由用户承担；
-        # 凭证在模型池 KEY 池（额度/熔断/轮换复用），价格在 api_tool 资源行。
-        "feature_key": "api_tool",
-        "feature_name": "API 工具调用",
-        "feature_category": "tool",
-        "feature_description": "自定义 API 工具按次计费；凭证在模型池 KEY 池，价格在 api_tool 资源行",
-        "model_type": "api_tool",
-        "fallback_tier": "1",
-        "billable": True,
-    },
-    {
         # 数字人口播按秒计费：提交预扣、完成结算；售价/成本在资源行（billing_unit=second）。
         "feature_key": "digital_human",
         "feature_name": "数字人口播（按秒）",
@@ -561,6 +525,10 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
     },
 ]
 
+# 启动补齐清单 = AI 功能 + 工具计费开关。
+# 工具计费开关只被 feature_billable 读取，不属于公共 AI 目录（列表默认不返回）。
+ALL_FEATURE_SEEDS: list[dict[str, Any]] = [*_BUILTIN_FEATURES, *TOOL_BILLING_SWITCHES]
+
 
 @inject
 @dataclass
@@ -572,11 +540,12 @@ class PublicAIFeatureService:
     def ensure_builtin_features(self) -> int:
         """启动时补齐系统预置的 feature_key 记录。
 
-        已存在的 feature_key 不覆盖（保留管理员配置）。
-        返回新插入的记录数。
+        清单 = 公共 AI 功能（_BUILTIN_FEATURES）+ 工具计费开关（TOOL_BILLING_SWITCHES，
+        只被 feature_billable 读取，不出现在公共 AI 目录）。已存在的 feature_key
+        不覆盖（保留管理员配置）。返回新插入的记录数。
         """
         inserted = 0
-        for feat in _BUILTIN_FEATURES:
+        for feat in ALL_FEATURE_SEEDS:
             existing = self.get_feature_config(feat["feature_key"])
             if existing is not None:
                 continue
@@ -622,7 +591,14 @@ class PublicAIFeatureService:
         （调用方应根据 fallback_tier 自动降级）。
         """
         cfg = self.get_feature_config(feature_key)
-        if cfg is None or not cfg.enabled or cfg.model_config_id is None:
+        # 工具计费开关不是 AI 功能：即使历史上误绑过模型也绝不返回，
+        # 防止 `get_feature_model` 把计费开关当成 LLM 配置使用。
+        if (
+            cfg is None
+            or getattr(cfg, "feature_category", "") == "tool"
+            or not cfg.enabled
+            or cfg.model_config_id is None
+        ):
             return None
         try:
             model = self.db.session.query(ResourcePoolConfig).filter_by(
@@ -709,9 +685,32 @@ class PublicAIFeatureService:
             return True
         return bool(cfg.enabled)
 
+    def is_tool_billing_switch(self, feature_key: str) -> bool:
+        """该 feature_key 是否只是工具计费开关（不属于公共 AI 模型绑定目录）。
+
+        用启动清单做零 DB 判断：`get_feature_model()` 是记忆/路由热路径，
+        不能为一次防护多打一条 SQL。
+        """
+        return str(feature_key or "") in TOOL_BILLING_SWITCH_KEYS
+
     def list_all_features(self) -> list[PublicAIFeatureConfig]:
-        """列出所有配置记录，用于管理后台展示。"""
-        return self.db.session.query(PublicAIFeatureConfig).order_by(
-            PublicAIFeatureConfig.feature_category.asc(),
-            PublicAIFeatureConfig.feature_key.asc(),
-        ).all()
+        """列出公共 AI 功能（不含工具计费开关），用于管理后台模型绑定页。"""
+        return (
+            self.db.session.query(PublicAIFeatureConfig)
+            .filter(PublicAIFeatureConfig.feature_category != "tool")
+            .order_by(
+                PublicAIFeatureConfig.feature_category.asc(),
+                PublicAIFeatureConfig.feature_key.asc(),
+            )
+            .all()
+        )
+
+    def list_tool_billing_switches(self) -> list[PublicAIFeatureConfig]:
+        """列出工具计费开关（唯一一套：「工具管理 → 凭证与计费」使用）。"""
+        return (
+            self.db.session.query(PublicAIFeatureConfig)
+            .filter(PublicAIFeatureConfig.feature_category == "tool")
+            .order_by(PublicAIFeatureConfig.feature_key.asc())
+            .all()
+        )
+

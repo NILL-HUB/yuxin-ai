@@ -80,6 +80,20 @@ def test_builtin_features_use_numeric_tiers_only():
     assert tiers <= {"0", "1", "2", "3", "4", "5"}, tiers
 
 
+def test_tool_billing_switches_are_not_in_public_ai_catalog():
+    """工具计费开关只被 feature_billable 读取，不得进入公共 AI 模型绑定目录。"""
+    from internal.service.public_ai_feature_service import (
+        ALL_FEATURE_SEEDS,
+        _BUILTIN_FEATURES,
+    )
+
+    tool_keys = {"builtin_tool", "mcp_tool", "skill_run", "api_tool"}
+    ai_keys = {f["feature_key"] for f in _BUILTIN_FEATURES}
+    assert not (tool_keys & ai_keys), f"工具计费开关泄漏进 AI 目录: {tool_keys & ai_keys}"
+    seeded = {f["feature_key"] for f in ALL_FEATURE_SEEDS}
+    assert tool_keys <= seeded, f"工具计费开关缺少启动补齐: {tool_keys - seeded}"
+
+
 def _binding_service(config, model):
     from internal.service.public_ai_feature_service import PublicAIFeatureService
 
@@ -100,6 +114,16 @@ def _binding_service(config, model):
             )
 
     return PublicAIFeatureService(db=_Db())
+
+
+def test_tool_billing_switch_never_returns_model():
+    """工具计费开关即使历史上有 model_config_id，也不得被当成 AI 模型返回。"""
+    config = SimpleNamespace(
+        enabled=True, model_config_id="m-dead", feature_category="tool"
+    )
+    svc = _binding_service(config, SimpleNamespace(status="active"))
+    assert svc.is_tool_billing_switch("api_tool") is True
+    assert svc.get_feature_model_config("api_tool") is None
 
 
 def test_disabled_binding_is_not_returned_and_is_logged(caplog):

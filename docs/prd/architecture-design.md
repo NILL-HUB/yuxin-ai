@@ -989,7 +989,7 @@ Agent 不应只依赖名称和描述被路由。每个可调度 Agent 需要结�
 子节索引：
 - 24.1 背景与定位（含 24.1.1 问题定义 / 24.1.2 设计目标 / 24.1.3 设计原则）
 - 24.2 数据模型（含 24.2.1 `public_ai_feature_config` 表 / 24.2.2 索引与约束 / 24.2.3 Alembic 迁移）
-- 24.3 50 个预置功能清单（24.3.1 图标 2 个 / 24.3.2 记忆 11 个 / 24.3.3 路由 10 个 / 24.3.4 助手 6 个 / 24.3.5 会话 6 个 / 24.3.6 对话 6 个 / 24.3.7 工具 4 个 / 24.3.8 生成 5 个 / 计费汇总 16 billable + 34 非 billable）
+- 24.3 46 个预置 AI 功能清单（24.3.1 图标 2 个 / 24.3.2 记忆 11 个 / 24.3.3 路由 10 个 / 24.3.4 助手 6 个 / 24.3.5 会话 6 个 / 24.3.6 对话 6 个 / 24.3.8 生成 5 个 / 计费汇总 13 billable + 33 非 billable；24.3.7 为已移出的 4 个工具计费开关，不属于模型绑定目录）
 - 24.4 模型取用策略（含 24.4.1 `get_feature_model` 两级回退与绑定失效告警 / 24.4.2 `model_type` 过滤防类型错配 / 24.4.3 40 处调用点改造）
 - 24.5 计费集成（含 24.5.1 `CreditService.consume_for_feature` / 24.5.2 billable 调用点集成 / 24.5.3 失败处理）
 - 24.6 架构理念与最佳实践（含 24.6.1 记忆系统精准度优先异步执行 / 24.6.2 模型选择原则 / 24.6.3 降级策略层级 / 24.6.4 异步精准架构）
@@ -1246,7 +1246,7 @@ api/internal/core/prompts/
 | 能力 | 资源类型 | 计量方式 | 计费入口 | feature_key |
 |---|---|---|---|---|
 | 对话/编排（token） | chat/multimodal | input+output token | `charge_for_message` / `BillingUsageAggregator` | `assistant_agent` / `direct_answer` 等 |
-| 网页搜索 | web_search | 1 次 | `search_provider_service.charge_search` | `web_search` |
+| 网页搜索 | web_search | 1 次 | `search_provider_service` → `charge_api_tool` | `api_tool`（`engine=search`） |
 | API 工具 | api_tool | 1 次 | `api_provider_manager` → `charge_api_tool` | `api_tool` |
 | 图片生成 | image_generation | **张数 × 单张百万像素分档** | `image_generate._charge_generated_images` | `image_generation` |
 | 视频生成 | video_generation | **出片成功后的实际秒数**（幂等标记 `ai_video_job.billing_charged`） | `bailian_video_tasks._charge_video_job` | `video_generation` |
@@ -1256,7 +1256,7 @@ api/internal/core/prompts/
 | 重排兜底 / 标签 / 摘要 | chat | token | `charge_for_feature` | `rerank_fallback` / `tag_assignment` / `conversation_summary` |
 | 数字人 | digital_human | 秒（预扣+结算） | `talking_video_billing_service` | `digital_human` |
 | 分身调用 | persona | 固定算力/次 | `charge_resource(fixed_sell_credits=…)` | `persona_call` |
-| 内置工具 / MCP / Skill | builtin/mcp/skill | 1 次（**需管理员在资源定价页为具体工具建行配价**；未配价保持免费） | `tool_billing_wrapper.resolve_tool_resource` → `charge_resource` | `builtin_tool` / `mcp_tool` / `skill_run` |
+| 内置工具 / MCP / Skill | builtin/mcp/skill | 1 次（**需管理员在资源定价页为具体工具建行配价**；未配价保持免费） | `tool_billing_wrapper.resolve_tool_resource` → `charge_resource` | `builtin_tool` / `mcp_tool` / `skill_run`（**计费开关，不属于公共 AI 模型绑定**） |
 
 规则：
 

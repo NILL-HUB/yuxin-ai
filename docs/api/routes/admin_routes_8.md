@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/admin_routes_8.py`
-- 路由数：78
-- 鉴权分布：admin(rbac) 58、admin(system_config:manage) 17、admin(tool_governance:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1
+- 路由数：79
+- 鉴权分布：admin(rbac) 59、admin(system_config:manage) 17、admin(tool_governance:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -89,5 +89,6 @@
 | GET | `/admin/store/skills` | admin(rbac) | query(current_page:int, page_size:int, search_word:?, category:?) | {list, paginator} | — |
 | GET | `/admin/store/skills/categories` | admin(rbac) | — | GetSkillsCategoriesResp | — |
 | GET | `/admin/store/skills/{skill_id}` | admin(rbac) | path(skill_id:str!) | SkillPackageResp | — |
+| GET | `/admin/tool-billing-switches` | admin(rbac) | — | PublicAIFeatureListSchema | 工具计费开关（不是公共 AI 功能） |
 | GET | `/admin/tools` | admin(rbac) | — | unknown | — |
 | POST | `/admin/upload-files/image` | admin(rbac) | — | {image_url} | — |
