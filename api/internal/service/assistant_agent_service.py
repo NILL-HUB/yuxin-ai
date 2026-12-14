@@ -3953,6 +3953,38 @@ class AssistantAgentService(BaseService):
     def chat(self, req: AssistantAgentChat, account: Account, invoke_from: str | None = None,
              checkpoint_thread_id: str = "", pre_authorized_tools: list[str] | None = None,
              resume: bool = False) -> Generator:
+        """对话入口：注入记账上下文后执行 `_chat_impl`。
+
+        记账归属（2026-12-14「记账上移到 LLM 层」）：本方法把发起人账号写进
+        `model_failover_context`，LLM 层记账（language_model_service）据此把
+        conductor / 摘要 / 标签等非 entry 级 LLM 用量归属到真实发起人，
+        无需每个调用点自己传 account_id。退出（含生成器被关闭）时恢复原上下文。
+        """
+        from internal.service.model_failover_context import (
+            reset_model_failover_context,
+            set_model_failover_context,
+        )
+
+        _billing_ctx_token = set_model_failover_context(
+            account_id=account.id,
+            invoke_from=invoke_from or "",
+            entrypoint="assistant_agent",
+        )
+        try:
+            yield from self._chat_impl(
+                req,
+                account,
+                invoke_from=invoke_from,
+                checkpoint_thread_id=checkpoint_thread_id,
+                pre_authorized_tools=pre_authorized_tools,
+                resume=resume,
+            )
+        finally:
+            reset_model_failover_context(_billing_ctx_token)
+
+    def _chat_impl(self, req: AssistantAgentChat, account: Account, invoke_from: str | None = None,
+                   checkpoint_thread_id: str = "", pre_authorized_tools: list[str] | None = None,
+                   resume: bool = False) -> Generator:
         """传递query与账号实现与辅助Agent进行会话
 
         Args:
@@ -4113,6 +4145,22 @@ class AssistantAgentService(BaseService):
             image_urls=req.image_urls.data,
             status=MessageStatus.NORMAL.value,
         )
+        # 记账归属补全（2026-12-14）：LLM 层记账以 message_id 作为账单聚合键，
+        # 让功能级消耗计入「本条消息 / 会话累计」；不 reset（外层 chat 统一恢复）。
+        try:
+            from internal.service.model_failover_context import (
+                set_model_failover_context,
+            )
+
+            set_model_failover_context(
+                account_id=account.id,
+                message_id=message.id,
+                conversation_id=conversation.id,
+                invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
+                entrypoint="assistant_agent",
+            )
+        except Exception:
+            logger.debug("记账上下文补全失败（忽略）", exc_info=True)
         # 计数器自增（长会话 COUNT(*) 的替代）；失败由读取侧回退 COUNT。
         try:
             self.conversation_service.bump_message_seq(conversation.id)

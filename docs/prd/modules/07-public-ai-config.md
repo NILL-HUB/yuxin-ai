@@ -215,6 +215,36 @@
 
 > **口径说明**：上表按 `feature_category` 列统计，与 `_BUILTIN_FEATURES` 同源；不再沿用历史上「视觉单列」的叙事拆分。
 
+### 24.3.10 LLM 层记账（2026-12-14，唯一记账入口）
+
+**背景**：feature 级扣费此前散落在各调用点（`ai_service` / `tag_assignment_service` /
+`rerank_service` / `conversation_service` / `vision_invoke` …），且多数调用点带
+`if account_id is not None` 守卫——调用方不传账号就**永远不记账**（审计实测：
+`conductor` / `thought_summary` / `tag_assignment` / `rerank_fallback` 等
+「LLM 有调用但账单为 0」）。同时 `charge_for_feature` 只扣算力不写用量事件，
+前端「本次/会话消耗」看不到——即「显示 < 扣费」。
+
+**现口径（配置驱动，零硬编码计费名单）**：
+
+| 环节 | 唯一权威 | 说明 |
+|---|---|---|
+| feature 打标 | `LanguageModelService.get_feature_model()` | 返回的 LLM 代理带 `_feature_key`；`bind_tools` / `with_structured_output` 产生的新代理在 `from_model` / `_with_transform` 继承标签 |
+| 记账出口 | `RuntimeFallbackLanguageModelProxy` 的 `invoke` / `stream` / `astream` | 出口统一调 `_record_llm_feature_usage`：`invoke` 从返回消息、`stream`/`astream` 从最后一个带 `usage_metadata` 的 chunk 提取真实用量 |
+| 归属 | `model_failover_context`（`AssistantAgentService.chat()` 注入 account/message） | 记账按**真实发起人**归属，不依赖每个调用点传 account_id；无账号的系统内部调用不归属用户账单 |
+| 计费闸门 | `resource_billing_service.feature_billable(feature_key)` | 读 `public_ai_feature_config.billable`：true → 扣费 + 写 `billing_usage_event`（`source_type=<feature_key>`，计入消息/会话消耗）；false → 不扣不记（完全不进计费列表）。60s 进程缓存，改配置最多 1 分钟全量生效 |
+| 扣费+账单 | `usage_utils.charge_for_feature` | 唯一扣费入口：扣算力（`consume_for_feature`）并同步写用量事件，保证「扣了多少账单就查到多少」 |
+
+**技术性排除清单**（`_LLM_LAYER_BILLING_EXCLUDED`，不是计费名单）：这些 feature 的用量已由
+其他入口结算，LLM 层跳过以防重复扣费——`assistant_agent` / `multi_agent` / `voice_s2s`
+（`BillingUsageAggregator` 在 run 级结算）、`direct_answer`（aggregator + 显式 charge）、
+`assistant_agent_intro` / `prompt_optimization` / `code_assistant` / `schema_assistant` /
+`conversation_summary` / `tag_assignment` / `rerank_fallback` / `vision_analyze`
+（调用点已有显式 `charge_for_feature`）。
+
+**换模型决策依据**：指挥官的用量现在与 `single_agent` / `multi_agent` / `direct_answer`
+在**同一张 `billing_usage_event`** 上按 `source_type` 可聚合（`conductor` 是否扣费仍由
+billable 决定），可直接算「规划/统筹 vs 执行」的 token 占比。
+
 ---
 
 ## 24.4 模型取用策略

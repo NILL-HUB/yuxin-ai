@@ -604,6 +604,114 @@ def _build_soft_timeout_model(model: Any, timeout_seconds: float) -> Any:
         return model
 
 
+# =========================================================================
+# LLM 层统一记账（2026-12-14「记账上移到 LLM 层」）
+# =========================================================================
+# 口径（用户确认）：
+# - 公共 AI 功能只要 billable=True（用户承担），**真实发生的 LLM 用量就必须进账单**，
+#   不论调用方是否记得传 account_id；
+# - billable=False（系统承担）→ 不扣费、不写用量事件（完全不进计费列表）；
+# - 计费与否的唯一判据在 `charge_for_feature` 内部（resource_billing_service.feature_billable
+#   读 public_ai_feature_config，改配置即时生效）——**本模块不维护计费名单**。
+#
+# 这里只做两件事：拿到用量 → 交给唯一扣费入口。account 归属从
+# `model_failover_context`（由对话主流程 `AssistantAgentService.chat` 注入）读取。
+
+# 技术性排除清单（**不是计费名单**）：这些 feature 的用量已由其他入口结算，
+# 若 LLM 层再记一次会重复扣费/产生重复账单。
+_LLM_LAYER_BILLING_EXCLUDED: frozenset[str] = frozenset({
+    # entry 级：BillingUsageAggregator 在 run 级结算（含消息级聚合与前端「本次消耗」）
+    "assistant_agent",
+    "multi_agent",
+    "direct_answer",       # 同时有显式 charge（executors/direct_answer_executor.py）
+    "voice_s2s",
+    # 已有显式 charge_for_feature 调用点（双轨期由调用点结算；见各文件同名 feature_key）
+    "assistant_agent_intro",   # assistant_agent_service.py
+    "prompt_optimization",     # ai_service.py
+    "code_assistant",          # ai_service.py
+    "schema_assistant",        # ai_service.py
+    "conversation_summary",    # conversation_service.py / context_segment_service.py
+    "tag_assignment",          # tag_assignment_service.py
+    "rerank_fallback",         # rerank_service.py
+    "vision_analyze",          # core/vision/vision_invoke.py
+})
+
+
+def _mark_feature_key(llm: Any, feature_key: str) -> None:
+    """给 get_feature_model 返回的 LLM 实例打 feature 标签（记账归属用）。
+
+    用 object.__setattr__ 绕过 pydantic 字段校验（与代理内部对 PrivateAttr 的写法一致）；
+    bind_tools / with_structured_output 产生的新代理会继承该标签（见 from_model 与
+    _with_transform）。
+    """
+    if llm is None or not feature_key:
+        return
+    try:
+        object.__setattr__(llm, "_feature_key", str(feature_key))
+    except Exception:  # noqa: BLE001 - 打标失败不影响模型使用
+        logger.debug("LLM feature 标签写入失败 feature=%s", feature_key, exc_info=True)
+
+
+def _model_id_of(llm: Any) -> str:
+    """取 llm 的模型标识（记账的 model_id 列）。"""
+    for attr in ("model_name", "model", "_pool_model_id"):
+        value = getattr(llm, attr, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    ref = getattr(llm, "_requested_model_ref", None)
+    if isinstance(ref, dict):
+        for key in ("model", "model_name", "model_id"):
+            value = ref.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
+def _record_llm_feature_usage(llm: Any, usage: Any) -> None:
+    """LLM 层统一记账：把一次真实调用的用量交给唯一扣费入口。
+
+    - feature_key 为空（非公共 AI 功能，如 agent 主循环模型）或属于排除清单 → 跳过；
+    - 无 account_id（系统内部调用、后台任务）→ 跳过（用户账单只归属真实发起人）；
+    - 扣费/事件写入失败绝不影响 LLM 调用结果。
+    """
+    feature_key = str(getattr(llm, "_feature_key", "") or "")
+    if not feature_key or feature_key in _LLM_LAYER_BILLING_EXCLUDED:
+        return
+    try:
+        from internal.core.agent.usage_utils import (
+            charge_for_feature,
+            extract_token_usage,
+        )
+        from internal.service.credit_service import CreditService
+        from internal.service.model_failover_context import get_model_failover_context
+
+        # extract_token_usage 兼容三种形状：AIMessage（response_metadata/usage_metadata）、
+        # 原生 Usage 对象、usage dict（stream chunk 的 usage_metadata）。
+        normalized = extract_token_usage(usage)
+        if not normalized:
+            return
+        tokens = int(normalized.get("total_tokens") or 0)
+        input_tokens = int(normalized.get("prompt_tokens") or 0)
+        output_tokens = int(normalized.get("completion_tokens") or 0)
+        if tokens <= 0 and (input_tokens + output_tokens) <= 0:
+            return
+        ctx = get_model_failover_context()
+        account_id = getattr(ctx, "account_id", None) if ctx is not None else None
+        if not account_id:
+            return
+        charge_for_feature(
+            CreditService(),
+            account_id,
+            feature_key,
+            tokens,
+            model_id=_model_id_of(llm),
+            input_tokens=input_tokens or None,
+            output_tokens=output_tokens or None,
+        )
+    except Exception:  # noqa: BLE001 - 记账失败不得影响 LLM 调用
+        logger.warning("LLM 层记账失败 feature=%s", feature_key, exc_info=True)
+
+
 class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
     """给文本模型调用加一层运行时兜底代理（运行时故障转移的**唯一权威入口**）。
 
@@ -656,6 +764,9 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
             metadata=deepcopy(getattr(model, "metadata", None) or metadata_source or {}),
         )
         object.__setattr__(instance, "_model", model)
+        # LLM 层记账归属（2026-12-14）：克隆/包装时继承 feature 标签，
+        # 否则 bind_tools / with_structured_output 后的代理会丢失记账归属。
+        object.__setattr__(instance, "_feature_key", str(getattr(model, "_feature_key", "") or ""))
         # 仅在启用运行时兜底时才应用软超时（快速失败以触发兜底切换）。
         # 当 runtime_fallback_enabled=False 时保留原始模型超时（如 LLM_REQUEST_TIMEOUT=300s），
         # 避免 30s 软超时误杀深度思考模型（探针 60s 检测间隔 > 30s 软超时，探针尚未触发 httpx 已超时）。
@@ -970,7 +1081,7 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
             # 候选/Key 变体代理不承担兜底，保持原类型语义（只做变换，不再包装）。
             return getattr(self._primary_model, method_name)(*args, **kwargs)
         transformed_primary = getattr(self._primary_model, method_name)(*args, **kwargs)
-        return RuntimeFallbackLanguageModelProxy.from_model(
+        wrapped = RuntimeFallbackLanguageModelProxy.from_model(
             transformed_primary,
             fallback_loader=self._fallback_loader,
             requested_model_config=self._requested_model_config,
@@ -988,6 +1099,10 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
             pool_model_id=self._pool_model_id,
             retry_attempts=self._retry_attempts,
         )
+        # 记账归属继承（2026-12-14）：bind_tools / with_structured_output 的产物
+        # 是 Runnable，不带 _feature_key，必须从当前代理显式传递。
+        _mark_feature_key(wrapped, str(getattr(self, "_feature_key", "") or ""))
+        return wrapped
 
     def apply_temperature(self, value: float) -> None:
         """把 temperature 应用到**被包装的主模型**（代理自身不持有该字段）。
@@ -1012,6 +1127,17 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
             return
 
     def _call_method_with_fallback(self, method_name: str, *args, **kwargs):
+        """invoke/generate_prompt 类调用的唯一入口：执行兜底链并统一记账。
+
+        记账在**出口统一做一次**（2026-12-14「记账上移到 LLM 层」）：
+        只要 llm 来自 get_feature_model()（带 _feature_key）且 billable=True，
+        真实用量就进账单；调用方无需再逐个记得传 account_id。
+        """
+        result = self._call_method_with_fallback_impl(method_name, *args, **kwargs)
+        _record_llm_feature_usage(self, result)
+        return result
+
+    def _call_method_with_fallback_impl(self, method_name: str, *args, **kwargs):
         input_value = args[0] if args else kwargs.get("input")
         attempts: list[dict[str, Any]] = []
         started_at = _time.perf_counter()
@@ -1121,6 +1247,12 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
         return result
 
     async def _acall_method_with_fallback(self, method_name: str, *args, **kwargs):
+        """async 版 invoke 类调用的唯一入口：执行兜底链并统一记账。"""
+        result = await self._acall_method_with_fallback_impl(method_name, *args, **kwargs)
+        _record_llm_feature_usage(self, result)
+        return result
+
+    async def _acall_method_with_fallback_impl(self, method_name: str, *args, **kwargs):
         input_value = args[0] if args else kwargs.get("input")
         attempts: list[dict[str, Any]] = []
         started_at = _time.perf_counter()
@@ -1233,6 +1365,23 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
         return self._call_method_with_fallback("invoke", *args, **kwargs)
 
     def stream(self, *args, **kwargs):
+        """流式调用的唯一入口：透传 chunk，旁路采集真实 usage 并统一记账。
+
+        usage 通常只出现在最后一个 chunk（LangChain 约定）；这里记录最近一次出现的
+        usage，流结束（或生成器被关闭）时交给 charge_for_feature（动态闸门在其内部）。
+        """
+        pending_usage = None
+        try:
+            for chunk in self._stream_impl(*args, **kwargs):
+                usage_meta = getattr(chunk, "usage_metadata", None)
+                if usage_meta:
+                    pending_usage = usage_meta
+                yield chunk
+        finally:
+            if pending_usage is not None:
+                _record_llm_feature_usage(self, pending_usage)
+
+    def _stream_impl(self, *args, **kwargs):
         input_value = args[0] if args else kwargs.get("input")
         attempts: list[dict[str, Any]] = []
         started_at = _time.perf_counter()
@@ -1373,6 +1522,19 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
         return await self._acall_method_with_fallback("ainvoke", *args, **kwargs)
 
     async def astream(self, *args, **kwargs):
+        """async 流式调用的唯一入口：透传 chunk，旁路采集真实 usage 并统一记账。"""
+        pending_usage = None
+        try:
+            async for chunk in self._astream_impl(*args, **kwargs):
+                usage_meta = getattr(chunk, "usage_metadata", None)
+                if usage_meta:
+                    pending_usage = usage_meta
+                yield chunk
+        finally:
+            if pending_usage is not None:
+                _record_llm_feature_usage(self, pending_usage)
+
+    async def _astream_impl(self, *args, **kwargs):
         """async 流式调用（带运行时兜底）。"""
         input_value = args[0] if args else kwargs.get("input")
         attempts: list[dict[str, Any]] = []
@@ -2326,6 +2488,7 @@ class LanguageModelService(BaseService):
                 llm = cls._instantiate_model_from_pool_config(model_config)
                 if llm is not None:
                     svc.touch_last_called(feature_key)
+                    _mark_feature_key(llm, feature_key)
                     return llm
                 logger.warning("get_feature_model: 绑定模型实例化失败 feature_key=%s model=%s", feature_key, model_config.model_name)
 
@@ -2335,6 +2498,7 @@ class LanguageModelService(BaseService):
             llm = cls._get_runtime_chat_model_by_tier(fallback_tier, model_type)
             if llm is not None:
                 svc.touch_last_called(feature_key)
+                _mark_feature_key(llm, feature_key)
             return llm
 
     @classmethod

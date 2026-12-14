@@ -429,7 +429,7 @@ class TestSocialQuerySkipsToolSelectionLlm:
             "backup_tools": [],
             "filtered_out_tools": [],
         }
-        service._attach_tool_awareness = lambda subset, candidates, near_miss: subset
+        service._attach_tool_awareness = lambda subset, candidates, near_miss, **_kwargs: subset
         return service
 
     def test_greeting_does_not_call_tool_selector(self):

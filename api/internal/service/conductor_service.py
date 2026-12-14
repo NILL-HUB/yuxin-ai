@@ -824,11 +824,11 @@ class ConductorService:
             raise
         except Exception:
             raise
-        # 指挥官 LLM 计费：conductor 是 billable=false 的 feature_key（见
-        # public_ai_feature_config 表），不扣用户额度。charge_for_feature 的实际签名为
-        # (credit_service, account_id, feature_key, token_count)，需要 credit_service 与
-        # account_id，而 _invoke_llm 上下文中不可得，故此处仅记录 token usage 到日志，
-        # 供成本统计与对账使用。
+        # 指挥官 LLM 计费（2026-12-14 起）：记账已**上移到 LLM 层**——llm 来自
+        # get_feature_model("conductor") 并带 _feature_key，代理在 stream/invoke
+        # 出口按真实 usage 调 charge_for_feature（动态闸门读
+        # public_ai_feature_config.billable：用户承担则扣费+记账单，系统承担则完全不进
+        # 计费列表）。此处不再单独记账，只保留日志便于排障。
         try:
             usage = getattr(response, "usage_metadata", None) or {}
             input_tokens = usage.get("input_tokens", 0) if isinstance(usage, dict) else 0

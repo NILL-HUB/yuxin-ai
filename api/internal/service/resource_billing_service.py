@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from decimal import Decimal
+import time
 from typing import Any
 from uuid import NAMESPACE_DNS, UUID, uuid4, uuid5
 
@@ -50,21 +51,46 @@ def _session():
     return db.session
 
 
+# feature_billable 的进程内缓存：LLM 层记账在每次真实调用后都会查一次开关，
+# 热路径（agent 每轮 LLM）不能每轮打一次 DB。60s TTL 保证「配置改了就生效」
+# （管理员改 billable 后最多 1 分钟内全量生效），也避免多 worker 之间的长延迟。
+_FEATURE_BILLABLE_CACHE: dict[str, tuple[float, bool]] = {}
+_FEATURE_BILLABLE_TTL_SECONDS = 60.0
+
+
+def clear_feature_billable_cache() -> None:
+    """清空 billable 缓存（测试/管理员改配置后需要立即生效时调用）。"""
+    _FEATURE_BILLABLE_CACHE.clear()
+
+
 def feature_billable(feature_key: str) -> bool:
-    """特性是否向用户计费（admin 公共 AI 配置的 billable 开关）；缺行默认不计费。"""
+    """特性是否向用户计费（admin 公共 AI 配置的 billable 开关）；缺行默认不计费。
+
+    唯一判据（2026-12-14「记账上移到 LLM 层」）：所有记账入口都只问这里，
+    不维护第二份计费名单。结果带 60s 进程缓存（见上方说明）。
+    """
     from internal.model.public_ai_feature_config import PublicAIFeatureConfig
+
+    key = str(feature_key or "")
+    now = time.monotonic()
+    cached = _FEATURE_BILLABLE_CACHE.get(key)
+    if cached is not None and now - cached[0] < _FEATURE_BILLABLE_TTL_SECONDS:
+        return cached[1]
 
     try:
         row = (
             _session()
             .query(PublicAIFeatureConfig)
-            .filter(PublicAIFeatureConfig.feature_key == feature_key)
+            .filter(PublicAIFeatureConfig.feature_key == key)
             .one_or_none()
         )
     except Exception:
         logger.warning("读取公共 AI 特性开关失败 feature=%s", feature_key, exc_info=True)
+        # 读取失败不进缓存：下次调用重试，避免把瞬时故障固化成 60s 的「不计费」
         return False
-    return bool(row.billable) if row is not None else False
+    billable = bool(row.billable) if row is not None else False
+    _FEATURE_BILLABLE_CACHE[key] = (now, billable)
+    return billable
 
 
 def _resolve_account_uuid(account_id: UUID | str | None) -> UUID | None:
