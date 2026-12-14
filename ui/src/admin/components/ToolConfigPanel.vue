@@ -19,7 +19,6 @@ import { useI18n } from 'vue-i18n'
 import AppButton from '@/shared/components/AppButton.vue'
 import AppCard from '@/shared/components/AppCard.vue'
 import AppEmpty from '@/shared/components/AppEmpty.vue'
-import AppTag from '@/shared/components/AppTag.vue'
 import ApiToolCredentialPanel from '@/admin/components/ApiToolCredentialPanel.vue'
 import ToolBillingPanel from '@/admin/components/ToolBillingPanel.vue'
 import CredentialFieldRow from '@/admin/components/CredentialFieldRow.vue'
@@ -29,7 +28,7 @@ import {
   type BuiltinCredentialProvider,
 } from '@/shared/services/admin-tools'
 import {
-  getPublicAIFeature,
+  listToolBillingSwitches,
   updatePublicAIFeature,
 } from '@/admin/services/admin-public-ai-feature'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -106,39 +105,42 @@ const saveBuiltin = async (provider: string) => {
   }
 }
 
-/* ---------------- API 工具「谁付钱」开关（billable） ----------------
- * 该开关的权威存储仍是 public_ai_feature_config.feature_key='api_tool'，
- * 但它的**唯一作用**就是决定 API 工具调用由用户付费还是平台承担，
- * 因此从「公共 AI 配置」页挪到此处的计费分段内联展示（用户 2026-11-30 反馈
- * 「为什么计费开关跑到公共AI配置里」）。
+/* ---------------- 工具计费「谁付钱」开关（billable） ----------------
+ * 唯一一套开关实现：公共 AI 配置只负责 AI 功能的模型绑定，不再展示工具计费行。
+ * 权威存储仍是 feature_billable 读取的 billable 字段；此处按工具类别维护。
  */
-const apiToolBillable = ref(true)
+type BillingSwitch = { feature_key: string; billable: boolean }
+const billingSwitches = ref<BillingSwitch[]>([])
 const billableLoading = ref(false)
-const billableSaving = ref(false)
+const billableSaving = ref<Set<string>>(new Set())
 
 const loadBillable = async () => {
   billableLoading.value = true
   try {
-    const feature = await getPublicAIFeature('api_tool')
-    apiToolBillable.value = Boolean(feature?.billable ?? true)
+    const response = await listToolBillingSwitches()
+    billingSwitches.value = response.items.map((item) => ({
+      feature_key: item.feature_key,
+      billable: Boolean(item.billable),
+    }))
   } catch {
-    // 读失败保留默认（true），不阻塞凭证/计费面板
+    // 读失败保留空列表，不阻塞凭证/计费面板
   } finally {
     billableLoading.value = false
   }
 }
 
-const saveBillable = async (value: boolean) => {
-  billableSaving.value = true
+const saveBillable = async (item: BillingSwitch, value: boolean) => {
+  billableSaving.value.add(item.feature_key)
+  billableSaving.value = new Set(billableSaving.value)
   try {
-    await updatePublicAIFeature('api_tool', { billable: value })
-    apiToolBillable.value = value
+    await updatePublicAIFeature(item.feature_key, { billable: value })
+    item.billable = value
     Message.success(t('admin.toolsAdmin.billableSaved'))
   } catch (error) {
-    apiToolBillable.value = !value
     Message.error(getErrorMessage(error, t('admin.toolsAdmin.billableSaveFailed')))
   } finally {
-    billableSaving.value = false
+    billableSaving.value.delete(item.feature_key)
+    billableSaving.value = new Set(billableSaving.value)
   }
 }
 
@@ -257,19 +259,30 @@ watch(section, (value) => {
             <div class="cp-head__title">{{ t('admin.toolsAdmin.billableTitle') }}</div>
             <p class="cp-billable__hint">{{ t('admin.toolsAdmin.billableHint') }}</p>
           </div>
-          <div class="cp-billable__toggle">
-            <a-switch
-              :model-value="apiToolBillable"
-              :loading="billableSaving || billableLoading"
-              @change="(value: unknown) => saveBillable(Boolean(value))"
-            />
-            <span class="cp-billable__state">
-              {{
-                apiToolBillable
-                  ? t('admin.toolsAdmin.billableUser')
-                  : t('admin.toolsAdmin.billablePlatform')
-              }}
+        </div>
+        <div class="cp-billable__list">
+          <div
+            v-for="item in billingSwitches"
+            :key="item.feature_key"
+            class="cp-billable__row"
+          >
+            <span class="cp-billable__name">
+              {{ t(`admin.toolsAdmin.billingSwitches.${item.feature_key}`) }}
             </span>
+            <div class="cp-billable__toggle">
+              <a-switch
+                :model-value="item.billable"
+                :loading="billableLoading || billableSaving.has(item.feature_key)"
+                @change="(value: unknown) => saveBillable(item, Boolean(value))"
+              />
+              <span class="cp-billable__state">
+                {{
+                  item.billable
+                    ? t('admin.toolsAdmin.billableUser')
+                    : t('admin.toolsAdmin.billablePlatform')
+                }}
+              </span>
+            </div>
           </div>
         </div>
       </AppCard>
@@ -393,5 +406,24 @@ watch(section, (value) => {
   font-weight: 600;
   color: var(--aicss-text);
   white-space: nowrap;
+}
+.cp-billable__list {
+  margin-top: 14px;
+  border-top: 1px solid var(--aicss-border);
+}
+.cp-billable__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--aicss-border);
+}
+.cp-billable__row:last-child {
+  border-bottom: 0;
+}
+.cp-billable__name {
+  font-size: 13px;
+  color: var(--aicss-text);
 }
 </style>

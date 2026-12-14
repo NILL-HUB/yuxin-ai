@@ -39,7 +39,6 @@ export default  {
         assistant: '辅助助手',
         conversation: '会话辅助',
         chat: '对话',
-        tool: '工具',
         generation: '内容生成',
         general: '通用',
       },

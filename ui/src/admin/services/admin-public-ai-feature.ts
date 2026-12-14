@@ -45,6 +45,17 @@ export async function listPublicAIFeatures(params?: {
   return res.data
 }
 
+/**
+ * 工具计费开关（不是公共 AI 功能）。
+ *
+ * 与公共 AI 配置共用 `feature_billable` 闸门，但模型绑定目录不展示、一键配置不绑定。
+ * 唯一消费方：「工具管理 → 凭证与计费 → 谁来付钱」。
+ */
+export async function listToolBillingSwitches(): Promise<PublicAIFeatureListResponse> {
+  const res = await get<Envelope<PublicAIFeatureListResponse>>('/admin/tool-billing-switches')
+  return res.data
+}
+
 export async function getPublicAIFeature(featureKey: string): Promise<PublicAIFeature> {
   const res = await get<Envelope<PublicAIFeature>>(`/admin/public-ai-features/${featureKey}`)
   return res.data

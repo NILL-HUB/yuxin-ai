@@ -19,11 +19,17 @@ export default  {
       billingTitle: 'API 工具计费',
       billingHint: '按次单价（售价 / 成本）与开关；「谁付钱」也在本页维护',
       billableTitle: '谁来付钱',
-      billableHint: '开启后用户调用 API 工具会扣自己的算力；关闭则由平台承担（成本仍记账，用于核算补贴）',
+      billableHint: '开启后用户调用对应工具会扣自己的算力；关闭则由平台承担（成本仍记账，用于核算补贴）',
       billableUser: '用户付费',
       billablePlatform: '平台承担',
       billableSaved: '计费归属已更新',
       billableSaveFailed: '更新计费归属失败',
+      billingSwitches: {
+        builtin_tool: '内置工具',
+        mcp_tool: 'MCP 工具',
+        skill_run: '技能 / CLI 执行',
+        api_tool: 'API 工具 / 联网搜索',
+      },
       apiBillingHint: 'API 工具计费：只统计 API 工具调用；凭证在「凭证配置 → API 工具凭证」。',
       credentialHint:
         '为内置工具配置第三方密钥（如搜索类）。已配置的值加密存储、仅显示掩码；留空并保存表示清除该键。运行时读取优先级：此处配置 > 环境变量。',

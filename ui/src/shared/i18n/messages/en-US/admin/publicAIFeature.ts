@@ -43,7 +43,6 @@ export default  {
         assistant: 'Assistants',
         conversation: 'Conversation',
         chat: 'Chat',
-        tool: 'Tools',
         generation: 'Content Generation',
         general: 'General',
       },
