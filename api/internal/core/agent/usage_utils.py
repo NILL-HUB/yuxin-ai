@@ -393,6 +393,7 @@ def charge_for_feature(
     model_id: str = "",
     input_tokens: int | None = None,
     output_tokens: int | None = None,
+    message_id: str | None = None,
 ) -> bool:
     """公共 AI 功能 LLM 调用后扣减用户额度，并**同步写一条用量事件**。
 
@@ -402,6 +403,8 @@ def charge_for_feature(
         feature_key: 公共 AI 功能标识
         token_count: 总 token 数
         model_id/input_tokens/output_tokens: 可选精确计价信息（传给 consume_for_feature）
+        message_id: 当前对话消息 ID（有则扣费流水以它为 source_id、用量事件以它为
+            task_id——「单条消息消耗 / 会话累计消耗」才能把功能级消耗累加进去）
 
     Returns:
         True 表示已扣费，False 表示未扣费（credit_service 为 None 或 token_count <= 0）
@@ -436,6 +439,16 @@ def charge_for_feature(
         )
         return False
 
+    # message_id 统一转 UUID（credit_transaction.source_id 是 UUID 列）
+    message_uuid = None
+    if message_id:
+        from uuid import UUID as _UUID
+
+        try:
+            message_uuid = _UUID(str(message_id))
+        except (ValueError, AttributeError, TypeError):
+            message_uuid = None
+
     try:
         from internal.service.credit_service import CreditService
         if isinstance(credit_service, CreditService):
@@ -446,6 +459,7 @@ def charge_for_feature(
                 model_id=model_id or None,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
+                message_id=message_uuid,
             )
             _record_feature_usage_event(
                 credit_service=credit_service,
@@ -456,6 +470,7 @@ def charge_for_feature(
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 result=result,
+                message_id=message_id,
             )
             return True
     except Exception:
@@ -478,11 +493,14 @@ def _record_feature_usage_event(
     input_tokens: int | None,
     output_tokens: int | None,
     result: dict | None,
+    message_id: str | None = None,
 ) -> None:
     """把一次 feature 扣费写成 `billing_usage_event`（best-effort，失败不影响扣费）。
 
     与 `BillingUsageAggregator` 同一张表：`source_type=feature_key`，
     `actual_credits` 取扣费返回值（扣了多少就记多少），代价/成本列留空由对账侧补。
+    `task_id` 填当前消息 ID（无则空串）——计费中心按 task_id 聚合「本条消息消耗」，
+    会话累计消耗才能把功能级消耗累加进去（2026-12-14 用户口径）。
     """
     try:
         from internal.model.billing import BillingUsageEvent
@@ -502,7 +520,7 @@ def _record_feature_usage_event(
         out_tok = int(output_tokens if output_tokens is not None else 0)
         session.add(
             BillingUsageEvent(
-                task_id="",
+                task_id=str(message_id or "")[:128],
                 model_id=str(model_id or "")[:64] or None,
                 source_type=str(feature_key)[:64],
                 input_tokens=max(in_tok, 0),

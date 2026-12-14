@@ -235,7 +235,7 @@
 |---|---|---|
 | feature 打标 | `LanguageModelService.get_feature_model()` | 返回的 LLM 代理带 `_feature_key`；`bind_tools` / `with_structured_output` 产生的新代理在 `from_model` / `_with_transform` 继承标签 |
 | 记账出口 | `RuntimeFallbackLanguageModelProxy` 的 `invoke` / `stream` / `astream` | 出口统一调 `_record_llm_feature_usage`：`invoke` 从返回消息、`stream`/`astream` 从最后一个带 `usage_metadata` 的 chunk 提取真实用量 |
-| 归属 | `model_failover_context`（`AssistantAgentService.chat()` 注入 account/message） | 记账按**真实发起人**归属，不依赖每个调用点传 account_id；无账号的系统内部调用不归属用户账单 |
+| 归属 | `model_failover_context`（`AssistantAgentService.chat()` 注入 account/message） | 记账按**真实发起人**归属（不依赖每个调用点传 account_id）；`message_id` 同时写入扣费流水 `credit_transaction.source_id` 与用量事件 `task_id` —— `summarize_conversation_credits` 按消息聚合，功能级消耗计入「单条消息 / 会话累计消耗」；无账号的系统内部调用不归属用户账单 |
 | 计费闸门 | `resource_billing_service.feature_billable(feature_key)` | 读 `public_ai_feature_config.billable`：true → 扣费 + 写 `billing_usage_event`（`source_type=<feature_key>`，计入消息/会话消耗）；false → 不扣不记（完全不进计费列表）。60s 进程缓存，改配置最多 1 分钟全量生效 |
 | 扣费+账单 | `usage_utils.charge_for_feature` | 唯一扣费入口：扣算力（`consume_for_feature`）并同步写用量事件，保证「扣了多少账单就查到多少」 |
 

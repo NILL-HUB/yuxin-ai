@@ -699,6 +699,10 @@ def _record_llm_feature_usage(llm: Any, usage: Any) -> None:
         account_id = getattr(ctx, "account_id", None) if ctx is not None else None
         if not account_id:
             return
+        # message_id 让扣费流水/用量事件挂到当前消息：前端「单条消息消耗 / 会话累计消耗」
+        # 按 message 聚合（conversation_service.summarize_conversation_credits 读
+        # credit_transaction.source_id），功能级消耗必须累加进会话才有意义。
+        message_id = getattr(ctx, "message_id", None) if ctx is not None else None
         charge_for_feature(
             CreditService(),
             account_id,
@@ -707,6 +711,7 @@ def _record_llm_feature_usage(llm: Any, usage: Any) -> None:
             model_id=_model_id_of(llm),
             input_tokens=input_tokens or None,
             output_tokens=output_tokens or None,
+            message_id=str(message_id) if message_id else None,
         )
     except Exception:  # noqa: BLE001 - 记账失败不得影响 LLM 调用
         logger.warning("LLM 层记账失败 feature=%s", feature_key, exc_info=True)

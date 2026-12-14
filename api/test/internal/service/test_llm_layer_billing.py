@@ -213,3 +213,59 @@ def test_record_reads_usage_from_aimessage(monkeypatch):
     assert recorder.calls[0]["token_count"] == 10
     assert recorder.calls[0]["input_tokens"] == 7
     assert recorder.calls[0]["output_tokens"] == 3
+
+
+def test_record_passes_message_id_from_context(monkeypatch):
+    """记账归属补全：上下文有 message_id 时透传给扣费（会话累计消耗按消息聚合）。"""
+    account_id = uuid4()
+    message_id = uuid4()
+    recorder = _ChargeRecorder()
+    monkeypatch.setattr(
+        "internal.service.model_failover_context.get_model_failover_context",
+        lambda: SimpleNamespace(account_id=account_id, message_id=message_id),
+    )
+    monkeypatch.setattr("internal.core.agent.usage_utils.charge_for_feature", recorder)
+    monkeypatch.setattr("internal.service.credit_service.CreditService", lambda: object())
+
+    llm = SimpleNamespace(_feature_key="conductor", model_name="glm-5")
+    lms._record_llm_feature_usage(llm, _USAGE)
+    assert len(recorder.calls) == 1
+    assert recorder.calls[0]["message_id"] == str(message_id)
+
+
+def test_charge_for_feature_attaches_message_id(monkeypatch):
+    """扣费流水 source_id 与用量事件 task_id 都挂到当前消息。"""
+    from internal.core.agent import usage_utils as uu
+
+    recorded: dict = {}
+
+    class _FakeCreditService:
+        def __init__(self):
+            self.session = SimpleNamespace(
+                add=lambda ev: recorded.setdefault("event", ev), commit=lambda: None
+            )
+
+        def consume_for_feature(self, account_id, feature_key, token_count, **kwargs):
+            recorded["consume"] = kwargs
+            return {"amount": 1}
+
+    monkeypatch.setattr(
+        "internal.service.resource_billing_service.feature_billable", lambda _key: True
+    )
+    monkeypatch.setattr("internal.service.credit_service.CreditService", _FakeCreditService)
+
+    message_id = uuid4()
+    ok = uu.charge_for_feature(
+        _FakeCreditService(),
+        uuid4(),
+        "conductor",
+        12,
+        model_id="glm-5",
+        input_tokens=8,
+        output_tokens=4,
+        message_id=str(message_id),
+    )
+    assert ok is True
+    assert recorded["consume"]["message_id"] == message_id
+    assert str(recorded["event"].task_id) == str(message_id)
+    assert recorded["event"].source_type == "conductor"
