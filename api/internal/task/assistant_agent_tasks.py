@@ -254,7 +254,7 @@ def _finish_work_item(work_item_id: str, status: str, error: str = "") -> None:
 
 
 
-def _ensure_message_for_failed_run(*, req, account, error: str = "") -> str:
+def _ensure_message_for_failed_run(*, req, account, conversation_id: str = "", error: str = "") -> str:
     """message 尚未落库就失败的兜底：补建一条只含 query 的 message 并返回 id。
 
     为什么需要（2026-12-14 AB 实测 P0）：设备校验（`_resolve_conversation_device`）
@@ -272,9 +272,12 @@ def _ensure_message_for_failed_run(*, req, account, error: str = "") -> str:
         from internal.extension.database_extension import db
         from internal.model import Conversation, Message
 
-        conversation_id = str(
-            getattr(getattr(req, "conversation_id", None), "data", "") or ""
-        ).strip()
+        # 优先用调用方算好的权威会话 id；req 在 new_conversation 场景下为空
+        #（会话由后端新建，id 只在 run 状态里），只作次选。
+        conversation_id = (
+            str(conversation_id or "").strip()
+            or str(getattr(getattr(req, "conversation_id", None), "data", "") or "").strip()
+        )
         if not conversation_id:
             return ""
         conv = (
@@ -664,7 +667,10 @@ def _execute_chat_run(
         )
         if not message_id and effective_conversation_id:
             message_id = _ensure_message_for_failed_run(
-                req=req, account=account, error=str(exc)
+                req=req,
+                account=account,
+                conversation_id=effective_conversation_id,
+                error=str(exc),
             )
         run_service.finish(
             run_id,
