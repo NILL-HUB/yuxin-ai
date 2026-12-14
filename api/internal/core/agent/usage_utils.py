@@ -384,25 +384,79 @@ def extract_token_usage_from_stream(chunks: list) -> dict | None:
 
 
 
-def charge_for_feature(credit_service, account_id, feature_key: str, token_count: int) -> bool:
-    """公共 AI 功能 LLM 调用后扣减用户额度。
+def charge_for_feature(
+    credit_service,
+    account_id,
+    feature_key: str,
+    token_count: int,
+    *,
+    model_id: str = "",
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+) -> bool:
+    """公共 AI 功能 LLM 调用后扣减用户额度，并**同步写一条用量事件**。
 
     Args:
         credit_service: CreditService 实例（可为 None，None 时不扣费）
         account_id: 用户账户 ID
         feature_key: 公共 AI 功能标识
         token_count: 总 token 数
+        model_id/input_tokens/output_tokens: 可选精确计价信息（传给 consume_for_feature）
 
     Returns:
         True 表示已扣费，False 表示未扣费（credit_service 为 None 或 token_count <= 0）
+
+    **为什么同时写 billing_usage_event（2026-12-14）**：此前 `consume_for_feature`
+    只扣 `credit_account`，**不写 `billing_usage_event`**；而前端「本次/会话消耗」
+    读的是用量事件 —— 于是 `vision_analyze` / `conversation_summary` /
+    `prompt_optimization` 这类**标了 billable=true、确实扣了用户算力**的功能，
+    在账单/消耗显示里完全看不到，出现「显示 < 扣费」。这里补一条
+    `source_type=<feature_key>` 的事件，与 single_agent / direct_answer 同一本账，
+    保证「扣了多少 → 账单就能查到多少」。
     """
     if credit_service is None or token_count <= 0:
+        return False
+
+    # **动态计费闸门（2026-12-14，用户口径）**：是否计费由公共 AI 配置决定，不在代码里
+    # 硬编码 feature 名单——管理员把某 feature 改成「系统承担」（billable=false）→ 立刻
+    # 不扣费、也不进账单；改回「用户承担」→ 立刻恢复。唯一判据是
+    # `resource_billing_service.feature_billable(feature_key)`（读 public_ai_feature_config）。
+    # 因此这里**不再**无条件扣费：billable=false 时连用量事件都不写，保持「账单只反映
+    # 用户实际承担的部分」。
+    try:
+        from internal.service.resource_billing_service import feature_billable as _feature_billable
+
+        if not _feature_billable(feature_key):
+            return False
+    except Exception:  # noqa: BLE001 - 开关读取失败按不计费处理（保守，不误扣）
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "读取 billable 开关失败，按不计费处理 feature=%s", feature_key, exc_info=True
+        )
         return False
 
     try:
         from internal.service.credit_service import CreditService
         if isinstance(credit_service, CreditService):
-            credit_service.consume_for_feature(account_id, feature_key, token_count=token_count)
+            result = credit_service.consume_for_feature(
+                account_id,
+                feature_key,
+                token_count=token_count,
+                model_id=model_id or None,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+            )
+            _record_feature_usage_event(
+                credit_service=credit_service,
+                account_id=account_id,
+                feature_key=feature_key,
+                model_id=model_id,
+                token_count=token_count,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                result=result,
+            )
             return True
     except Exception:
         # 计费失败不应影响主流程
@@ -412,6 +466,61 @@ def charge_for_feature(credit_service, account_id, feature_key: str, token_count
             feature_key, token_count, exc_info=True
         )
     return False
+
+
+def _record_feature_usage_event(
+    *,
+    credit_service,
+    account_id,
+    feature_key: str,
+    model_id: str,
+    token_count: int,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    result: dict | None,
+) -> None:
+    """把一次 feature 扣费写成 `billing_usage_event`（best-effort，失败不影响扣费）。
+
+    与 `BillingUsageAggregator` 同一张表：`source_type=feature_key`，
+    `actual_credits` 取扣费返回值（扣了多少就记多少），代价/成本列留空由对账侧补。
+    """
+    try:
+        from internal.model.billing import BillingUsageEvent
+
+        session = getattr(credit_service, "session", None)
+        if session is None:
+            return
+        actual = 0
+        if isinstance(result, dict):
+            actual = int(
+                result.get("amount")
+                or result.get("compute_units")
+                or result.get("credits")
+                or 0
+            )
+        in_tok = int(input_tokens if input_tokens is not None else token_count or 0)
+        out_tok = int(output_tokens if output_tokens is not None else 0)
+        session.add(
+            BillingUsageEvent(
+                task_id="",
+                model_id=str(model_id or "")[:64] or None,
+                source_type=str(feature_key)[:64],
+                input_tokens=max(in_tok, 0),
+                output_tokens=max(out_tok, 0),
+                billing_basis="provider_usage",
+                actual_credits=abs(actual),
+                account_id=account_id,
+                resource_kind=str(feature_key)[:32],
+                tool_name="",
+            )
+        )
+        session.commit()
+    except Exception:  # noqa: BLE001 - 账单事件失败不阻断扣费
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "feature 用量事件写入失败 feature=%s", feature_key, exc_info=True
+        )
 
 
 # ---------------------------------------------------------------------------
