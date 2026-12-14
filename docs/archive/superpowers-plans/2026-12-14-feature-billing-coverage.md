@@ -1,6 +1,14 @@
 # 公共 AI 计费覆盖：把记账上移到 LLM 层（配置驱动，零硬编码）
 
-- 状态：**待实现**（2026-12-14 提出）
+- 状态：**已落地（2026-12-14，提交 `73912e73`）**
+- 落地结果：`_feature_key` 打标（get_feature_model + from_model/_with_transform 继承）；
+  proxy 出口统一记账（invoke 从 AIMessage、stream/astream 旁路末 chunk usage）；
+  `chat()` 注入 model_failover_context（account+message）；`feature_billable` 60s 缓存；
+  排除清单防重复扣费；conductor 走统一记账。
+- 动态验收：conductor billable=true → 事件+扣 1 算力（账单一致）；改 false → 不记不扣；
+  改回 true → 立即恢复；thought_summary 流式记账生效；排除清单三 feature 零重复事件。
+- 遗留（非本计划范围）：`tag_assignment`/`rerank_fallback`（admin 建档/检索链路）
+  仍靠显式记账，调用方未传 account_id 时漏账 → 属接线死链，后续单独修。
 - 背景：用户口径「不要硬编码当前计费条目，要动态——配置里改成系统承担就不进计费列表，
   改成用户承担就进」。当前 `billing_usage_event` 只覆盖**主动调用 `charge_for_feature`
   的 feature**，其余 `billable=true` 的 feature（`thought_summary` / `tag_assignment` /
