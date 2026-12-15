@@ -152,7 +152,7 @@ def test_dispatch_next_from_queue_creates_run_and_pops(monkeypatch, redis_client
     assert ChatQueueService(redis_client=redis_client).list_items("conv-1") == []
 
 
-@pytest.mark.parametrize("entry_kind", ["app_debug", "web_app", "admin_debug"])
+@pytest.mark.parametrize("entry_kind", ["app_debug", "web_app", "admin_debug", "admin_agent"])
 def test_dispatch_next_dispatches_external_entry_kinds(monkeypatch, redis_client, entry_kind):
     calls = _mock_send_task(monkeypatch)
     item = _enqueue(redis_client, entry_kind=entry_kind)

@@ -12,6 +12,20 @@ from app.http.support import _int_arg
 _registered = False
 
 
+def _admin_run_owned_by(admin, status) -> bool:
+    """管理端 run 属主校验。
+
+    用户域 run 的 account_id 是账号 UUID（历史行为：管理员可排障任意 run）；
+    管理端 Agent 对话 run 的 account_id 形如 ``admin:<admin_user_id>``，必须只允许
+    发起该 run 的管理员读取状态/订阅帧/停止（与 `admin_agent` 会话的属主边界一致）。
+    """
+    account_id = str((status or {}).get("account_id") or "")
+    if not account_id.startswith("admin:"):
+        return True
+    admin_id = str(getattr(admin, "id", "") or "")
+    return account_id == f"admin:{admin_id}"
+
+
 def register_routes(quart_app):
     global _registered
     if _registered:
@@ -737,6 +751,10 @@ def register_routes(quart_app):
             return a._json_resp(
                 code="not_found", message="任务不存在或已过期", data={}, status=404
             )
+        if not _admin_run_owned_by(_admin, status):
+            return a._json_resp(
+                code="forbidden", message="无权访问该管理端运行任务", data={}, status=403
+            )
         return a._ok(status)
 
     @quart_app.get("/admin/chat-runs/<uuid:run_id>/stream")
@@ -752,6 +770,10 @@ def register_routes(quart_app):
         if status is None:
             return a._json_resp(
                 code="not_found", message="任务不存在或已过期", data={}, status=404
+            )
+        if not _admin_run_owned_by(_admin, status):
+            return a._json_resp(
+                code="forbidden", message="无权访问该管理端运行任务", data={}, status=403
             )
         after = a._int_arg("after", 0)
         return a._sse_response(run_service.iter_frames(str(run_id), after=after))
@@ -772,10 +794,16 @@ def register_routes(quart_app):
             return a._json_resp(
                 code="not_found", message="任务不存在或已过期", data={}, status=404
             )
+        if not _admin_run_owned_by(_admin, status):
+            return a._json_resp(
+                code="forbidden", message="无权访问该管理端运行任务", data={}, status=403
+            )
         await a._to_thread(run_service.request_cancel, str(run_id))
         message_id = str(status.get("message_id") or "").strip()
         account_id = str(status.get("account_id") or "").strip()
-        if message_id and account_id:
+        # 管理端 Agent run 的 account_id 是 `admin:<id>`（无用户 Account/消息 id）；
+        # 其取消由 worker 的 cancel_check 收口，不调用用户端 stop_chat。
+        if message_id and account_id and not account_id.startswith("admin:"):
             from internal.service import AssistantAgentService
 
             def _stop():

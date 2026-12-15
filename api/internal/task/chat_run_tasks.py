@@ -1,8 +1,8 @@
-"""外部对话入口的 run 化执行器（我的应用 / Web App / 管理端调试）。
+"""外部对话入口的 run 化执行器（我的应用 / Web App / 管理端调试 / 管理端 Agent）。
 
 背景
 ----
-这三个入口此前是「HTTP 请求内直接跑同步 SSE 生成器」：请求断开执行即消失，
+这几个入口此前是「HTTP 请求内直接跑同步 SSE 生成器」：请求断开执行即消失，
 没有 run 状态/帧日志，服务端无法为它们自动派发队列下一条。本任务把它们统一到
 run 执行底座：
 
@@ -55,7 +55,36 @@ def _build_req(payload: dict) -> SimpleNamespace:
     )
 
 
-def _build_stream(payload: dict, account) -> Generator:
+def _get_admin_agent_chat_service():
+    """测试接缝：管理端 Agent 对话服务（injector 解析）。"""
+    from app.http.module import injector
+    from internal.service.admin_agent_chat_service import AdminAgentChatService
+
+    return injector.get(AdminAgentChatService)
+
+
+def _resolve_admin_permissions(admin_user_id):
+    """按管理员 id 实时校验账号仍启用并重算权限点（worker 侧）。
+
+    不能在派发时缓存 `admin_permissions` 一直用到执行：管理员在排队/重连期间被
+    禁用或降权，旧权限会越权。校验与重算复用 `AdminUserService` 同一套角色→
+    权限点解析。
+    """
+    from internal.extension.database_extension import db
+    from internal.model.admin import AdminUser
+    from internal.service.admin_user_service import AdminUserService
+
+    admin_user = (
+        db.session.query(AdminUser)
+        .filter(AdminUser.id == admin_user_id)
+        .one_or_none()
+    )
+    if admin_user is None or not admin_user.is_active:
+        raise PermissionError("管理员账号不存在或已禁用")
+    return AdminUserService(session=db.session).get_permission_codes_for(admin_user_id)
+
+
+def _build_stream(payload: dict, account, *, cancel_check=None) -> Generator:
     """按入口类型构造既有的 SSE 生成器。"""
     from app.http.module import injector
 
@@ -63,6 +92,22 @@ def _build_stream(payload: dict, account) -> Generator:
     entry_payload = dict(payload.get("entry_payload") or {})
     req = _build_req(payload)
 
+    if entry_kind == "admin_agent":
+        agent_id = UUID(str(entry_payload.get("agent_id") or ""))
+        admin_user_id = UUID(str(entry_payload.get("admin_user_id") or ""))
+        permissions = _resolve_admin_permissions(admin_user_id)
+        raw_conversation = str(
+            entry_payload.get("conversation_id") or payload.get("conversation_id") or ""
+        ).strip()
+        conversation_id = UUID(raw_conversation) if raw_conversation else None
+        return _get_admin_agent_chat_service().chat(
+            agent_id=agent_id,
+            admin_user_id=admin_user_id,
+            admin_permissions=permissions,
+            query=str(payload.get("query") or ""),
+            conversation_id=conversation_id,
+            cancel_check=cancel_check,
+        )
     if entry_kind == "app_debug":
         from internal.service.app_debug_service import AppDebugService
 
@@ -123,24 +168,29 @@ def _consume_stream(run_service, run_id: str, chat_stream, entry_kind: str) -> d
             event, data = _parse_frame(frame)
             run_service.append_frame(run_id, frame)
 
-            # 外部入口不一定发 agent_start（debug/web_app 首帧是 orchestrator_routing），
-            # 因此会话/消息 id 从任意帧里首次出现时捕获。
-            if not message_id:
-                candidate_conv = str(data.get("conversation_id") or "")
-                candidate_msg = str(
-                    data.get("message_id") or data.get("task_id") or ""
+            # 外部入口不一定发 agent_start（debug/web_app 首帧是 orchestrator_routing；
+            # 管理端 Agent 首帧只带 conversation_id），因此会话/消息 id 从任意帧
+            # 首次出现时分别捕获（两者都到齐时更新一次即可）。
+            candidate_conv = str(data.get("conversation_id") or "").strip()
+            candidate_msg = str(
+                data.get("message_id") or data.get("task_id") or ""
+            ).strip()
+            identity_changed = False
+            if candidate_conv and candidate_conv != conversation_id:
+                conversation_id = candidate_conv
+                identity_changed = True
+            if candidate_msg and candidate_msg != message_id:
+                message_id = candidate_msg
+                identity_changed = True
+            if identity_changed and conversation_id:
+                run_service.mark_running(
+                    run_id,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
                 )
-                if candidate_conv and candidate_msg:
-                    conversation_id = candidate_conv
-                    message_id = candidate_msg
-                    run_service.mark_running(
-                        run_id,
-                        conversation_id=conversation_id,
-                        message_id=message_id,
-                    )
-                    mark_conversation_running(conversation_id)
+                mark_conversation_running(conversation_id)
 
-            if event == "agent_message":
+            if event in ("agent_message", "answer"):
                 chunk = str(data.get("answer") or data.get("thought") or "")
                 if chunk:
                     answer_preview = f"{answer_preview}{chunk}"
@@ -241,7 +291,7 @@ def _consume_stream(run_service, run_id: str, chat_stream, entry_kind: str) -> d
     acks_late=False,
 )
 def run_external_chat(self, run_id: str, account_id: str, payload: dict) -> dict:
-    """执行一次外部入口 run（我的应用 / Web App / 管理端调试）。"""
+    """执行一次外部入口 run（我的应用 / Web App / 管理端调试 / 管理端 Agent）。"""
     from app.http.module import injector
     from internal.extension.database_extension import db
     from internal.model import Account
@@ -257,19 +307,27 @@ def run_external_chat(self, run_id: str, account_id: str, payload: dict) -> dict
         run_service.finish(run_id, "cancelled", error="任务在开始前被取消")
         return {"executed": False, "reason": "cancelled_before_start"}
 
-    try:
-        account_uuid = UUID(str(account_id))
-    except Exception:
-        run_service.finish(run_id, "failed", error="账号 id 非法")
-        return {"executed": False, "reason": "invalid_account"}
+    account = None
+    if entry_kind != "admin_agent":
+        # 管理端 Agent run 的 account_id 是 `admin:<id>` 标识（管理域无 Account），
+        # 不查用户账号；权限在 worker 侧按管理员实时重算（见 _resolve_admin_permissions）。
+        try:
+            account_uuid = UUID(str(account_id))
+        except Exception:
+            run_service.finish(run_id, "failed", error="账号 id 非法")
+            return {"executed": False, "reason": "invalid_account"}
 
-    account = db.session.query(Account).filter(Account.id == account_uuid).one_or_none()
-    if account is None:
-        run_service.finish(run_id, "failed", error="账号不存在")
-        return {"executed": False, "reason": "account_not_found"}
+        account = db.session.query(Account).filter(Account.id == account_uuid).one_or_none()
+        if account is None:
+            run_service.finish(run_id, "failed", error="账号不存在")
+            return {"executed": False, "reason": "account_not_found"}
 
     try:
-        chat_stream = _build_stream(payload or {}, account)
+        chat_stream = _build_stream(
+            payload or {},
+            account,
+            cancel_check=lambda: run_service.is_cancel_requested(run_id),
+        )
     except Exception as exc:
         run_service.append_frame(
             run_id, run_service.error_frame(f"执行器不可用：{exc}")

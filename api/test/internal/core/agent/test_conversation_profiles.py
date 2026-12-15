@@ -81,7 +81,7 @@ def test_profile_rejects_persona_outside_user_assistant_surface():
 
 def test_dispatchable_entry_kinds_covers_all_run_managed_entries():
     kinds = dispatchable_entry_kinds()
-    assert {"assistant_agent", "app_debug", "web_app", "admin_debug"} <= kinds
+    assert {"assistant_agent", "app_debug", "web_app", "admin_debug", "admin_agent"} <= kinds
     # 非 run 化入口不得出现在服务端自动派发白名单
     assert "prompt_compare" not in kinds
     assert "wechat" not in kinds

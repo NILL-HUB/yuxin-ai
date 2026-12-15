@@ -202,7 +202,7 @@ _PROFILES: tuple[ConversationProfile, ...] = (
         event_vocabulary=EventVocabulary.ADMIN_AGENT_EVENT,
         allows_user_persona=False,
         run_managed=True,
-        dispatchable=False,  # Phase 2 run 化后开启
+        dispatchable=True,
     ),
 )
 

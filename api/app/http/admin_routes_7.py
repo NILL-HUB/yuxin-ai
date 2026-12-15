@@ -1313,11 +1313,13 @@ def register_routes(quart_app):
 
     @quart_app.post("/admin/agents/<uuid:agent_id>/chat")
     async def admin_agent_chat(agent_id):
-        """与某个管理端 Agent 对话（SSE 流式）。
+        """与某个管理端 Agent 对话（SSE 流式，run 化底座）。
 
-        路由只做接线：把当前管理员的**实时权限**与查询交给
-        `AdminAgentChatService.chat`，由它完成 principal → 会话 → 提示词
-        → 工具循环 → 落库，并逐帧 yield SSE。
+        路由只做接线：创建 run（`entry_kind=admin_agent`）并订阅 run 帧。
+        执行在 Celery worker 内由 `AdminAgentChatService.chat` 完成（principal →
+        会话 → 提示词 → 工具循环 → 落库），**权限在 worker 侧按管理员实时重算**
+        （不在提交时缓存权限快照）；断线后可用 `/admin/chat-runs/<run_id>/stream`
+        重放、用 `/stop` 取消。SSE 事件名仍是 `AdminAgentChatEvent`（管理端前端契约不变）。
         """
         from app.http import asgi_app as a
 
@@ -1326,7 +1328,10 @@ def register_routes(quart_app):
             return err
 
         from internal.schema.admin_agent_chat_schema import AdminAgentChatReq
-        from internal.service.admin_agent_chat_service import AdminAgentChatService
+        from internal.service.chat_run_dispatch_service import (
+            ChatRunDispatchService,
+        )
+        from internal.service.chat_run_service import ChatRunService
         from uuid import UUID
 
         body = await request.get_json(force=True, silent=True) or {}
@@ -1340,7 +1345,6 @@ def register_routes(quart_app):
 
         # 同 invoke/drafts：服务契约是 UUID，传字符串会让属主比较恒不相等
         admin_user_id = UUID(str(admin.get("id")))
-        admin_permissions = list(admin.get("permissions") or [])
         # conversation_id 同为服务契约里的 UUID：schema 只保证它是字符串，
         # 直接透传会让会话查询拿字符串与 UUID 列比较（SQLite 方言下走 UUID
         # 绑定处理，直接 AttributeError），故在此归一化；非法值 400。
@@ -1356,14 +1360,39 @@ def register_routes(quart_app):
                     status=400,
                 )
 
-        generator = a._get_service(AdminAgentChatService).chat(
-            agent_id=agent_id,
-            admin_user_id=admin_user_id,
-            admin_permissions=admin_permissions,
-            query=req["query"],
-            conversation_id=conversation_id,
-        )
-        return a._sse_response(generator)
+        dispatcher = a._get_service(ChatRunDispatchService)
+        run_service = a._get_service(ChatRunService)
+        try:
+            run_id = await a._to_thread(
+                dispatcher.dispatch,
+                account_id=f"admin:{admin_user_id}",
+                conversation_id=str(conversation_id) if conversation_id else "",
+                query=req["query"],
+                entry_kind="admin_agent",
+                entry_payload={
+                    "agent_id": str(agent_id),
+                    "admin_user_id": str(admin_user_id),
+                    **(
+                        {"conversation_id": str(conversation_id)}
+                        if conversation_id
+                        else {}
+                    ),
+                },
+                dispatch_source="admin_agent_chat",
+            )
+        except Exception as exc:
+            import logging
+
+            logging.getLogger(__name__).exception(
+                "创建管理端 Agent 对话 run 失败 agent_id=%s", agent_id
+            )
+            return a._json_resp(
+                code="service_unavailable",
+                message=f"任务队列不可用，请稍后重试：{exc}",
+                data={},
+                status=503,
+            )
+        return a._sse_response(run_service.iter_frames(run_id))
 
     @quart_app.get("/admin/agents/<uuid:agent_id>/conversations")
     async def admin_agent_conversations(agent_id):

@@ -2,10 +2,9 @@
 
 只验证接线：
 - 权限映射（chat POST → agent_pool:manage；会话/消息 GET → agent_pool:read）；
-- `admin["id"]` 与 body 里的 `conversation_id` 都必须归一化为 UUID 后交给服务；
-- chat 端点的失败语义：**HTTP 层恒为 200 + text/event-stream**，失败信息在 SSE
-  帧内（服务层已把可预期异常统一转 `event: error`）；唯一例外是 body 参数
-  本身非法（`conversation_id` 非 UUID）时路由直接 400。
+- `/admin/agents/<id>/chat` 提交 `admin_agent` run（entry_payload 带 agent/admin 标识，
+  conversation_id 归一化为 UUID 字符串，account_id 为 `admin:<id>`）并返回 run 帧流；
+- 非法 body 参数（conversation_id 非 UUID）在路由直接 400，不创建 run。
 """
 import asyncio
 from datetime import datetime
@@ -26,26 +25,26 @@ def _admin_ctx(admin_id, permissions):
     return _fake
 
 
-class _StubChatService:
-    def __init__(self, frames=None, error=None):
+class _StubRunDispatcher:
+    def __init__(self, error=None):
         self.calls = []
-        self._frames = frames or ['event: end\ndata:{}\n\n']
         self._error = error
 
-    def chat(self, **kwargs):
+    def dispatch(self, **kwargs):
         self.calls.append(kwargs)
         if self._error is not None:
             raise self._error
-        for frame in self._frames:
-            yield frame
+        return "run-1"
 
-    def list_conversations(self, **kwargs):
-        self.calls.append(kwargs)
-        return []
 
-    def list_messages(self, **kwargs):
-        self.calls.append(kwargs)
-        return []
+class _StubRunService:
+    def __init__(self, frames=None):
+        self.calls = []
+        self._frames = frames or ['event: end\ndata:{}\n\n']
+
+    def iter_frames(self, run_id, after=0):
+        self.calls.append(("iter_frames", run_id, after))
+        return iter(self._frames)
 
 
 class _StubAgentService:
@@ -134,32 +133,58 @@ class TestPermissionMapping:
 
 
 class TestChatEndpoint:
-    def test_chat_passes_uuid_admin_user_id(self, monkeypatch):
+    def test_chat_dispatches_admin_agent_run(self, monkeypatch):
         admin_id = uuid4()
-        svc = _wire(monkeypatch, admin_id, ["agent_pool:manage"], _StubChatService())
+        agent_id = uuid4()
+        dispatcher = _StubRunDispatcher()
+        run_service = _StubRunService()
+        _wire_multi(
+            monkeypatch,
+            admin_id,
+            ["agent_pool:manage"],
+            {
+                "ChatRunDispatchService": dispatcher,
+                "ChatRunService": run_service,
+            },
+        )
 
         async def _go():
             client = asgi_app.quart_app.test_client()
             return await client.post(
-                f"/admin/agents/{uuid4()}/chat", json={"query": "看看现状"}
+                f"/admin/agents/{agent_id}/chat", json={"query": "看看现状"}
             )
 
         resp = _run(_go())
 
         assert resp.status_code == 200
         assert resp.mimetype == "text/event-stream"
-        assert isinstance(svc.calls[0]["admin_user_id"], UUID)
-        assert svc.calls[0]["admin_user_id"] == admin_id
-        assert svc.calls[0]["query"] == "看看现状"
+        assert len(dispatcher.calls) == 1
+        call = dispatcher.calls[0]
+        assert call["entry_kind"] == "admin_agent"
+        assert call["account_id"] == f"admin:{admin_id}"
+        assert call["query"] == "看看现状"
+        assert call["dispatch_source"] == "admin_agent_chat"
+        assert call["entry_payload"]["agent_id"] == str(agent_id)
+        assert call["entry_payload"]["admin_user_id"] == str(admin_id)
+        assert run_service.calls == [("iter_frames", "run-1", 0)]
 
-    def test_chat_normalizes_conversation_id_to_uuid(self, monkeypatch):
-        """续聊时 body 的 conversation_id 必须归一化为 UUID 交给服务。
+    def test_chat_normalizes_conversation_id_to_uuid_string(self, monkeypatch):
+        """续聊时 body 的 conversation_id 必须归一化为 UUID 字符串交给 run。
 
-        服务契约是 UUID；直接透传字符串在 SQLite 方言下会
-        `AttributeError: 'str' object has no attribute 'hex'`。
+        worker 侧再转 UUID（`_build_stream`），避免直接透传脏串。
         """
         conversation_id = uuid4()
-        svc = _wire(monkeypatch, uuid4(), ["agent_pool:manage"], _StubChatService())
+        dispatcher = _StubRunDispatcher()
+        run_service = _StubRunService()
+        _wire_multi(
+            monkeypatch,
+            uuid4(),
+            ["agent_pool:manage"],
+            {
+                "ChatRunDispatchService": dispatcher,
+                "ChatRunService": run_service,
+            },
+        )
 
         async def _go():
             client = asgi_app.quart_app.test_client()
@@ -171,12 +196,22 @@ class TestChatEndpoint:
         resp = _run(_go())
 
         assert resp.status_code == 200
-        passed = svc.calls[0]["conversation_id"]
-        assert isinstance(passed, UUID)
-        assert passed == conversation_id
+        call = dispatcher.calls[0]
+        assert call["conversation_id"] == str(conversation_id)
+        assert call["entry_payload"]["conversation_id"] == str(conversation_id)
 
     def test_chat_rejects_illegal_conversation_id_with_400(self, monkeypatch):
-        svc = _wire(monkeypatch, uuid4(), ["agent_pool:manage"], _StubChatService())
+        dispatcher = _StubRunDispatcher()
+        run_service = _StubRunService()
+        _wire_multi(
+            monkeypatch,
+            uuid4(),
+            ["agent_pool:manage"],
+            {
+                "ChatRunDispatchService": dispatcher,
+                "ChatRunService": run_service,
+            },
+        )
 
         async def _go():
             client = asgi_app.quart_app.test_client()
@@ -188,7 +223,32 @@ class TestChatEndpoint:
         resp = _run(_go())
 
         assert resp.status_code == 400
-        assert svc.calls == [], "非法参数不得进入服务层"
+        assert dispatcher.calls == [], "非法参数不得创建 run"
+
+    def test_chat_returns_503_when_dispatch_fails(self, monkeypatch):
+        dispatcher = _StubRunDispatcher(error=RuntimeError("broker down"))
+        run_service = _StubRunService()
+        _wire_multi(
+            monkeypatch,
+            uuid4(),
+            ["agent_pool:manage"],
+            {
+                "ChatRunDispatchService": dispatcher,
+                "ChatRunService": run_service,
+            },
+        )
+
+        async def _go():
+            client = asgi_app.quart_app.test_client()
+            return await client.post(
+                f"/admin/agents/{uuid4()}/chat", json={"query": "看看现状"}
+            )
+
+        resp = _run(_go())
+
+        assert resp.status_code == 503
+        body = _run(resp.get_json())
+        assert body["code"] == "service_unavailable"
 
 
 class TestConversationsEndpoint:

@@ -808,6 +808,11 @@ def _admin_route_permission(method: str, path: str) -> str | None:
         segments, ("admin", "approval-insights")
     ):
         return "audit_log:read"
+    # 管理端 run 状态/帧订阅/停止（应用调试流与管理端 Agent 对话共用）：
+    # 进入管理后台即可；admin_agent run 的属主校验在路由内（非属主 403），
+    # 不在此用单一权限放大到某一资源域。
+    if _admin_match(segments, ("admin", "chat-runs")):
+        return "admin:access"
     if _admin_match(segments, ("admin", "orchestration-release-check")):
         return "orchestration_release:read"
     if _admin_match(segments, ("admin", "orchestration-flags")):

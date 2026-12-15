@@ -168,3 +168,133 @@ def test_consume_stream_finalizes_message_on_failure(monkeypatch):
 
     assert result["status"] == "failed"
     assert calls == [{"message_id": "m1", "status_code": "failed", "error": "模型不可用"}]
+
+
+def test_consume_stream_admin_agent_captures_conversation_without_message_id():
+    """管理端 Agent 帧只带 conversation_id（无 message_id），run 仍须记住会话。"""
+    service = _FakeRunService()
+    stream = iter(
+        [
+            _frame("message", {"conversation_id": "c-admin"}),
+            _frame("answer", {"answer": "已查看现状"}),
+            _frame("end", {}),
+        ]
+    )
+
+    result = chat_run_tasks._consume_stream(service, "run-admin", stream, "admin_agent")
+
+    assert service.marked == {"conversation_id": "c-admin", "message_id": ""}
+    assert service.progress["conversation_id"] == "c-admin"
+    assert service.progress["answer_preview"] == "已查看现状"
+    assert result["status"] == "completed"
+    assert service.finish_args[1]["conversation_id"] == "c-admin"
+
+
+def test_build_stream_admin_agent_uses_live_permissions(monkeypatch):
+    from uuid import uuid4
+
+    admin_id = uuid4()
+    agent_id = uuid4()
+    conversation_id = uuid4()
+    recorded = {}
+
+    class _AdminChatStub:
+        def chat(self, **kwargs):
+            recorded.update(kwargs)
+            yield "event: end\ndata:{}\n\n"
+
+    captured_permissions = {}
+
+    def _fake_resolve(uid):
+        captured_permissions["uid"] = uid
+        return ["agent_pool:manage"]
+
+    monkeypatch.setattr(chat_run_tasks, "_resolve_admin_permissions", _fake_resolve)
+    stub = _AdminChatStub()
+    monkeypatch.setattr(
+        chat_run_tasks, "_get_admin_agent_chat_service", lambda: stub
+    )
+
+    cancel_check = lambda: False
+    stream = chat_run_tasks._build_stream(
+        {
+            "entry_kind": "admin_agent",
+            "query": "看看现状",
+            "conversation_id": str(conversation_id),
+            "entry_payload": {
+                "agent_id": str(agent_id),
+                "admin_user_id": str(admin_id),
+            },
+        },
+        None,
+        cancel_check=cancel_check,
+    )
+
+    assert list(stream) == ["event: end\ndata:{}\n\n"]
+    assert captured_permissions["uid"] == admin_id
+    assert recorded["agent_id"] == agent_id
+    assert recorded["admin_user_id"] == admin_id
+    assert recorded["admin_permissions"] == ["agent_pool:manage"]
+    assert recorded["query"] == "看看现状"
+    assert recorded["conversation_id"] == conversation_id
+    assert recorded["cancel_check"] is cancel_check
+
+
+def test_resolve_admin_permissions_rejects_inactive_admin(monkeypatch):
+    from uuid import uuid4
+
+    import internal.extension.database_extension as db_ext
+
+    class _InactiveAdmin:
+        is_active = False
+
+    class _Query:
+        def filter(self, *args, **kwargs):
+            return self
+
+        def one_or_none(self):
+            return _InactiveAdmin()
+
+    fake_db = SimpleNamespace(session=SimpleNamespace(query=lambda *a, **k: _Query()))
+    monkeypatch.setattr(db_ext, "db", fake_db, raising=False)
+
+    with pytest.raises(PermissionError):
+        chat_run_tasks._resolve_admin_permissions(uuid4())
+
+
+def test_resolve_admin_permissions_recomputes_role_codes(monkeypatch):
+    from uuid import uuid4
+
+    import internal.extension.database_extension as db_ext
+    import internal.service.admin_user_service as admin_user_mod
+
+    admin_id = uuid4()
+    captured = {}
+
+    class _ActiveAdmin:
+        is_active = True
+
+    class _Query:
+        def filter(self, *args, **kwargs):
+            return self
+
+        def one_or_none(self):
+            return _ActiveAdmin()
+
+    fake_session = SimpleNamespace(query=lambda *a, **k: _Query())
+    fake_db = SimpleNamespace(session=fake_session)
+    monkeypatch.setattr(db_ext, "db", fake_db, raising=False)
+
+    class _FakeAdminUserService:
+        def __init__(self, session=None):
+            captured["session"] = session
+
+        def get_permission_codes_for(self, admin_user_id):
+            captured["admin_user_id"] = admin_user_id
+            return ["agent_pool:manage"]
+
+    monkeypatch.setattr(admin_user_mod, "AdminUserService", _FakeAdminUserService)
+
+    assert chat_run_tasks._resolve_admin_permissions(admin_id) == ["agent_pool:manage"]
+    assert captured["admin_user_id"] == admin_id
+    assert captured["session"] is fake_session

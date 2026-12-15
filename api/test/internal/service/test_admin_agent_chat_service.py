@@ -985,3 +985,24 @@ def test_build_tools_skips_mcp_binding_without_principal_verification(monkeypatc
 
     assert calls == [], "未验证 principal 的 MCP 必须跳过装配"
     assert all(not getattr(tool, "name", "").startswith("mcp__") for tool in tools)
+
+
+def test_chat_cancel_check_stops_before_model_call():
+    """run 底座停止联动：cancel_check 命中时立即结束，不校验身份/不调模型。"""
+    llm = _FakeLLM([])
+    service = _service(None, llm, [])
+
+    frames = list(
+        service.chat(
+            agent_id=uuid4(),
+            admin_user_id=uuid4(),
+            admin_permissions=["agent_pool:manage"],
+            query="看看现状",
+            cancel_check=lambda: True,
+        )
+    )
+
+    body = "".join(frames)
+    assert "event: error" in body
+    assert "对话已取消" in body
+    assert llm.invocations == []

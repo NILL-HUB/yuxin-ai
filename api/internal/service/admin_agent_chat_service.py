@@ -59,6 +59,7 @@ class AdminAgentChatService:
         conversation_id=None,
         trigger: str = "chat",
         schedule_run_id=None,
+        cancel_check=None,
     ) -> Generator[str, None, None]:
         """执行一轮对话，逐帧 yield SSE 字符串。
 
@@ -70,6 +71,9 @@ class AdminAgentChatService:
         text = str(query or "").strip()
         if not text:
             yield self._frame(AdminAgentChatEvent.ERROR, {"error": "消息不能为空"})
+            return
+        if cancel_check is not None and cancel_check():
+            yield self._frame(AdminAgentChatEvent.ERROR, {"error": "对话已取消"})
             return
 
         # 预初始化：`except Exception` 分支要记录 agent_id，若身份解析阶段就抛错，
@@ -199,6 +203,7 @@ class AdminAgentChatService:
                     tools=tools,
                     usage_state=usage_state,
                     per_run_limit=per_run_limit,
+                    cancel_check=cancel_check,
                     on_tool=lambda event: self.append_message(
                         conversation_id=conversation.id,
                         role=AdminAgentMessageRole.TOOL.value,
@@ -346,6 +351,7 @@ class AdminAgentChatService:
         on_tool,
         usage_state: dict,
         per_run_limit: int = 0,
+        cancel_check=None,
     ) -> Generator[tuple[str, Any], None, None]:
         """驱动「LLM ⇄ 板块工具」循环（**生成器**）。
 
@@ -371,6 +377,8 @@ class AdminAgentChatService:
         bound = llm.bind_tools(tools) if tools else llm
 
         for _ in range(MAX_TOOL_ITERATIONS):
+            if cancel_check is not None and cancel_check():
+                raise FailException("对话已取消")
             ai = bound.invoke(messages)
             usage = extract_token_usage(ai)
             if usage:
