@@ -375,6 +375,7 @@ class SystemPromptLibraryService:
             "source": _SOURCE_CATALOG,
             "version": 1,
             "enabled": True,
+            "deletable": True,
             "updated_at": 0,
         }
         if detail:

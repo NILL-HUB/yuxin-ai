@@ -28,17 +28,25 @@ class _Q:
         return self._rows
 
 
+class _QJoin(_Q):
+    def join(self, *_a, **_kw):
+        return self
+
+
 class _Session:
-    def __init__(self, bases, partitions):
+    def __init__(self, bases, partitions, tags=None):
         self._bases = bases
         self._partitions = partitions
+        self._tags = tags or []
         self.calls = 0
 
     def query(self, *_a, **_kw):
         self.calls += 1
         if self.calls == 1:
             return _Q(self._bases)
-        return _Q(self._partitions)
+        if self.calls == 2:
+            return _Q(self._partitions)
+        return _QJoin(self._tags)
 
 
 def test_list_knowledge_bases_returns_bases_and_partitions(monkeypatch):
@@ -59,7 +67,8 @@ def test_list_knowledge_bases_returns_bases_and_partitions(monkeypatch):
         parent_id=None,
         knowledge_base_id=kb.id,
     )
-    session = _Session([kb], [part])
+    tag = SimpleNamespace(id=uuid4(), name="重点库")
+    session = _Session([kb], [part], [(kb.id, tag)])
     monkeypatch.setattr(list_module, "_load_account", lambda _aid: SimpleNamespace(id=account_id))
     monkeypatch.setattr(database_extension, "db", SimpleNamespace(session=session))
 
@@ -73,6 +82,7 @@ def test_list_knowledge_bases_returns_bases_and_partitions(monkeypatch):
     assert item["id"] == str(kb.id)
     assert item["name"] == "视频素材库"
     assert item["partitions"][0]["partition_key"] == "2026-12"
+    assert item["tags"] == [{"id": str(tag.id), "name": "重点库"}]
 
 
 def test_list_knowledge_bases_requires_account(monkeypatch):

@@ -45,7 +45,7 @@ class ListKnowledgeBasesTool(BaseTool):
             return json.dumps({"ok": False, "error": "账号不可用"}, ensure_ascii=False)
         try:
             from internal.extension.database_extension import db
-            from internal.model import KnowledgeBase, KnowledgePartition
+            from internal.model import KnowledgeBase, KnowledgeBaseTag, KnowledgePartition, Tag
             from sqlalchemy import or_
 
             conditions = [
@@ -69,6 +69,7 @@ class ListKnowledgeBasesTool(BaseTool):
                 .all()
             )
             partitions_by_base: dict[str, list[dict[str, Any]]] = {}
+            tags_by_base: dict[str, list[dict[str, str]]] = {}
             if bases:
                 rows = (
                     db.session.query(KnowledgePartition)
@@ -85,6 +86,21 @@ class ListKnowledgeBasesTool(BaseTool):
                             "parent_id": str(part.parent_id) if part.parent_id else "",
                         }
                     )
+                try:
+                    tag_rows = (
+                        db.session.query(KnowledgeBaseTag.knowledge_base_id, Tag)
+                        .join(Tag, Tag.id == KnowledgeBaseTag.tag_id)
+                        .filter(KnowledgeBaseTag.knowledge_base_id.in_([b.id for b in bases]))
+                        .all()
+                    )
+                    for base_id, tag in tag_rows:
+                        if tag is None:
+                            continue
+                        tags_by_base.setdefault(str(base_id), []).append(
+                            {"id": str(tag.id), "name": str(tag.name or "")}
+                        )
+                except Exception:
+                    logger.debug("列库工具补充标签失败，忽略", exc_info=True)
             items = [
                 {
                     "id": str(base.id),
@@ -95,6 +111,7 @@ class ListKnowledgeBasesTool(BaseTool):
                     "partition_mode": base.partition_mode,
                     "storage_location": base.storage_location,
                     "partitions": partitions_by_base.get(str(base.id), []),
+                    "tags": tags_by_base.get(str(base.id), []),
                 }
                 for base in bases
             ]

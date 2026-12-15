@@ -22,6 +22,18 @@ class KnowledgeTagService(BaseService):
 
     db: SQLAlchemy
 
+    def get_owned_active_tag(self, account_id: UUID, tag_id: UUID) -> Tag | None:
+        """取当前账号名下的启用标签；不存在或不属于该账号返回 None。"""
+        return (
+            self.db.session.query(Tag)
+            .filter(
+                Tag.id == tag_id,
+                Tag.account_id == account_id,
+                Tag.status == "active",
+            )
+            .one_or_none()
+        )
+
     def attach_base_tag(self, account_id: UUID, knowledge_base_id: UUID, tag_id: UUID) -> KnowledgeBaseTag:
         """为板块打标签（幂等）。"""
         existing = (
@@ -37,6 +49,30 @@ class KnowledgeTagService(BaseService):
             knowledge_base_id=knowledge_base_id,
             tag_id=tag_id,
         )
+
+    def detach_base_tag(self, knowledge_base_id: UUID, tag_id: UUID) -> bool:
+        """移除板块标签，返回是否确有移除。"""
+        link = (
+            self.db.session.query(KnowledgeBaseTag)
+            .filter_by(knowledge_base_id=knowledge_base_id, tag_id=tag_id)
+            .one_or_none()
+        )
+        if link is None:
+            return False
+        self.delete(link)
+        return True
+
+    def list_base_tags(self, knowledge_base_id: UUID) -> list[Tag]:
+        """列出某板块的全部标签。"""
+        rows = (
+            self.db.session.query(KnowledgeBaseTag)
+            .filter_by(knowledge_base_id=knowledge_base_id)
+            .all()
+        )
+        tag_ids = [row.tag_id for row in rows]
+        if not tag_ids:
+            return []
+        return self.db.session.query(Tag).filter(Tag.id.in_(tag_ids)).all()
 
     def attach_document_tag(
         self,

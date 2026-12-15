@@ -369,6 +369,7 @@ export type ApiRoute =
   | 'GET /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/segments'
   | 'GET /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags'
   | 'GET /space/knowledge-bases/{knowledge_base_id}/partitions'
+  | 'GET /space/knowledge-bases/{knowledge_base_id}/tags'
   | 'GET /space/recycle-bin'
   | 'GET /space/recycle-bin/overview'
   | 'GET /space/recycle-bin/{item_id}'
@@ -795,6 +796,8 @@ export type ApiRoute =
   | 'POST /space/knowledge-bases/{knowledge_base_id}/partitions'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/partitions/{partition_id}/delete'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/regenerate-icon'
+  | 'POST /space/knowledge-bases/{knowledge_base_id}/tags'
+  | 'POST /space/knowledge-bases/{knowledge_base_id}/tags/{tag_id}/delete'
   | 'POST /space/recycle-bin/{item_id}/restore'
   | 'POST /subtasks/{request_id}/cancel'
   | 'POST /subtasks/{request_id}/redirect'
@@ -2696,6 +2699,7 @@ export interface GetKnowledgeBaseResp {
   document_count: number;
   character_count: number;
   embedding_model_id: string;
+  tags: Array<Record<string, unknown>>;
   updated_at: number;
   created_at: number;
 }
@@ -2725,6 +2729,7 @@ export interface GetKnowledgeBasesWithPageResp {
   creator_name: string;
   creator_avatar: string;
   embedding_model_id: string;
+  tags: Array<Record<string, unknown>>;
   updated_at: number;
   created_at: number;
 }
@@ -2756,6 +2761,10 @@ export interface GetKnowledgeDocumentsWithPageReq {
   page_size?: number;
   /** search_word */
   search_word?: string;
+  /** status */
+  status?: string;
+  /** media_type */
+  media_type?: string;
 }
 
 /** 来源：internal/schema/knowledge_base_schema.py（schema） */
@@ -3625,6 +3634,7 @@ export interface PromptTemplateItemSchema {
   source: string;
   version: number;
   enabled: boolean | null;
+  deletable: boolean;
   updated_at: number | null;
 }
 

@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from internal.exception import ForbiddenException
+from internal.exception import ForbiddenException, ValidateErrorException
 from internal.model import KnowledgeBase
 from internal.service.scoped_knowledge_service import (
     SystemKnowledgeService,
@@ -139,3 +139,97 @@ def test_user_content_service_should_list_authorized_system_and_current_user_bas
     result = service.list_authorized_bases(SimpleNamespace(id=account_id))
 
     assert [base.name for base in result] == ["系统", "我的资料"]
+
+
+def _system_service_with_kb(kb):
+    service = SystemKnowledgeService(
+        db=_fake_db(_SessionStub()),
+        retrieval_service=SimpleNamespace(),
+        icon_generator_service=SimpleNamespace(),
+    )
+    service.get_system_knowledge = lambda _kb_id: kb
+    return service
+
+
+def test_admin_upload_document_rejects_empty_file():
+    from io import BytesIO
+    from werkzeug.datastructures import FileStorage
+
+    kb = SimpleNamespace(id=uuid4(), base_type="mixed")
+    service = _system_service_with_kb(kb)
+    called = []
+    service._get_cos_service = lambda: SimpleNamespace(
+        upload_file=lambda **kw: called.append(kw)
+    )
+
+    with pytest.raises(ValidateErrorException):
+        service.upload_document_for_admin(
+            kb.id, FileStorage(stream=BytesIO(b""), filename="empty.md")
+        )
+
+    assert called == []
+
+
+def test_admin_upload_document_rejects_disallowed_extension():
+    from io import BytesIO
+    from werkzeug.datastructures import FileStorage
+
+    kb = SimpleNamespace(id=uuid4(), base_type="mixed")
+    service = _system_service_with_kb(kb)
+    called = []
+    service._get_cos_service = lambda: SimpleNamespace(
+        upload_file=lambda **kw: called.append(kw)
+    )
+
+    with pytest.raises(ValidateErrorException):
+        service.upload_document_for_admin(
+            kb.id, FileStorage(stream=BytesIO(b"data"), filename="tool.exe")
+        )
+
+    assert called == []
+
+
+def test_admin_upload_document_uses_platform_upload_without_account(monkeypatch):
+    from io import BytesIO
+    from werkzeug.datastructures import FileStorage
+    from internal.model import KnowledgeDocument
+
+    kb = SimpleNamespace(id=uuid4(), base_type="mixed")
+    service = _system_service_with_kb(kb)
+    captured = {}
+    upload_file = SimpleNamespace(id=uuid4(), name="rule.md")
+
+    service._get_cos_service = lambda: SimpleNamespace(
+        upload_file=lambda **kw: captured.update(kw) or upload_file
+    )
+    created = []
+    monkeypatch.setattr(
+        service,
+        "create",
+        lambda model, **kwargs: created.append((model, kwargs))
+        or SimpleNamespace(id=uuid4(), knowledge_base_id=kb.id),
+    )
+    dispatched = []
+    monkeypatch.setattr(
+        service, "_dispatch_document_indexing", lambda doc_id: dispatched.append(doc_id)
+    )
+
+    document = service.upload_document_for_admin(
+        kb.id, FileStorage(stream=BytesIO(b"# rule"), filename="rule.md")
+    )
+
+    assert captured["account"] is None
+    assert captured["only_image"] is False
+    assert created[0][0] is KnowledgeDocument
+    assert created[0][1]["owner_account_id"] is None
+    assert dispatched == [document.id]
+
+
+def test_admin_text_document_rejects_blank_content():
+    kb = SimpleNamespace(id=uuid4(), base_type="mixed")
+    service = _system_service_with_kb(kb)
+
+    with pytest.raises(ValidateErrorException):
+        service.create_text_document_for_admin(kb.id, name="规则", content="   ")
+    with pytest.raises(ValidateErrorException):
+        service.create_text_document_for_admin(kb.id, name=" ", content="内容")

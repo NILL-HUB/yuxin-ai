@@ -17555,6 +17555,11 @@ paths:
           type: integer
           x-inferred-type: true
         x-required: unknown
+      - name: media_type
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: page_size
         in: query
         schema:
@@ -17562,6 +17567,11 @@ paths:
           x-inferred-type: true
         x-required: unknown
       - name: search_word
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: status
         in: query
         schema:
           x-type: unknown
@@ -38396,6 +38406,11 @@ paths:
           type: integer
           x-inferred-type: true
         x-required: unknown
+      - name: media_type
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: page_size
         in: query
         schema:
@@ -38408,6 +38423,11 @@ paths:
           x-type: unknown
         x-required: unknown
       - name: search_word
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: status
         in: query
         schema:
           x-type: unknown
@@ -39670,6 +39690,178 @@ paths:
                       type: object
                       properties:
                         icon: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/{knowledge_base_id}/tags:
+    get:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_list_knowledge_base_tags
+      summary: 列出知识库板块级标签
+      x-auth: user
+      x-handler: async_list_knowledge_base_tags
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    post:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_attach_knowledge_base_tag
+      summary: 为知识库板块打标签（仅允许当前账号自己的标签）
+      x-auth: user
+      x-handler: async_attach_knowledge_base_tag
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      - name: tag_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tag_id:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        id: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/{knowledge_base_id}/tags/{tag_id}/delete:
+    post:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_detach_knowledge_base_tag
+      summary: 移除知识库板块标签
+      x-auth: user
+      x-handler: async_detach_knowledge_base_tag
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: tag_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      nullable: true
+                      description: data 为 null
         default:
           description: 业务错误（HTTP 200，code != success）
           content:
@@ -45483,6 +45675,10 @@ components:
           type: integer
         embedding_model_id:
           type: string
+        tags:
+          type: array
+          items:
+            type: object
         updated_at:
           type: integer
         created_at:
@@ -45535,6 +45731,10 @@ components:
           type: string
         embedding_model_id:
           type: string
+        tags:
+          type: array
+          items:
+            type: object
         updated_at:
           type: integer
         created_at:
@@ -45594,6 +45794,12 @@ components:
         search_word:
           type: string
           description: search_word
+        status:
+          type: string
+          description: status
+        media_type:
+          type: string
+          description: media_type
       x-source: internal/schema/knowledge_base_schema.py
       x-kind: form
     GetKnowledgeDocumentsWithPageResp:
@@ -47225,6 +47431,8 @@ components:
         enabled:
           type: boolean
           nullable: true
+        deletable:
+          type: boolean
         updated_at:
           type: integer
           nullable: true

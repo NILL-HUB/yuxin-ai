@@ -205,3 +205,39 @@ class TestAccountTags:
         svc = _service([_QueryStub(all_result=[tag])])
 
         assert svc.list_account_tags(uuid4()) == [tag]
+
+
+class TestBaseTagsAndOwnedTag:
+    def test_get_owned_active_tag_returns_none_when_absent(self):
+        svc = _service([_QueryStub(one_or_none=None)])
+        assert svc.get_owned_active_tag(uuid4(), uuid4()) is None
+
+    def test_get_owned_active_tag_returns_tag(self):
+        tag = SimpleNamespace(id=uuid4(), name="产品A")
+        svc = _service([_QueryStub(one_or_none=tag)])
+        assert svc.get_owned_active_tag(uuid4(), tag.id) is tag
+
+    def test_list_base_tags_returns_tags(self):
+        tag = SimpleNamespace(id=uuid4(), name="重点库")
+        svc = _service([
+            _QueryStub(all_result=[SimpleNamespace(tag_id=tag.id)]),
+            _QueryStub(all_result=[tag]),
+        ])
+        assert svc.list_base_tags(uuid4()) == [tag]
+
+    def test_list_base_tags_returns_empty_without_links(self):
+        svc = _service([_QueryStub(all_result=[])])
+        assert svc.list_base_tags(uuid4()) == []
+
+    def test_detach_base_tag_deletes_link(self, monkeypatch):
+        link = SimpleNamespace(id=uuid4())
+        svc = _service([_QueryStub(one_or_none=link)])
+        deleted = []
+        monkeypatch.setattr(svc, "delete", lambda instance: deleted.append(instance))
+
+        assert svc.detach_base_tag(uuid4(), uuid4()) is True
+        assert deleted == [link]
+
+    def test_detach_base_tag_returns_false_when_absent(self):
+        svc = _service([_QueryStub(one_or_none=None)])
+        assert svc.detach_base_tag(uuid4(), uuid4()) is False

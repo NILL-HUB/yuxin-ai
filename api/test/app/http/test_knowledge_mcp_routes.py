@@ -194,6 +194,71 @@ class TestDocumentMediaFields:
         assert resp.status_code == 200
         assert received["partition_id"] == target_partition
 
+    def test_documents_with_page_passes_status_and_media_type_filters(self, monkeypatch):
+        """GET .../documents?status=&media_type= 应透传筛选参数，非法值返回 400。"""
+        from dataclasses import dataclass
+        from datetime import UTC, datetime
+
+        from internal.service import KnowledgeBaseService
+
+        fake_doc = _FakeDocModel(
+            id=uuid4(),
+            name="a.txt",
+            media_type="document",
+            content_type="document",
+            parse_profile={},
+            character_count=10,
+            status="completed",
+            error="",
+            updated_at=datetime.now(UTC),
+            created_at=datetime.now(UTC),
+        )
+
+        @dataclass
+        class Paginator:
+            current_page: int = 1
+            page_size: int = 20
+            total_page: int = 1
+            total_record: int = 1
+
+        received = {}
+
+        class _FakeKb:
+            @staticmethod
+            def get_documents_with_page(knowledge_base_id, req, account):
+                received["status"] = req.status.data
+                received["media_type"] = req.media_type.data
+                return [fake_doc], Paginator()
+
+        _setup(monkeypatch, service=None)
+        monkeypatch.setattr(
+            support,
+            "_get_service",
+            lambda cls: _FakeKb() if cls is KnowledgeBaseService else None,
+        )
+
+        async def _run_ok():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(
+                    f"/space/knowledge-bases/{uuid4()}/documents?status=completed&media_type=document"
+                )
+                return resp, await resp.json
+
+        resp, _ = asyncio.run(_run_ok())
+        assert resp.status_code == 200
+        assert received == {"status": "completed", "media_type": "document"}
+
+        async def _run_bad_status():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(
+                    f"/space/knowledge-bases/{uuid4()}/documents?status=unknown"
+                )
+                return resp, await resp.json
+
+        bad_resp, bad_payload = asyncio.run(_run_bad_status())
+        assert bad_resp.status_code == 400
+        assert bad_payload["code"] == "validate_error"
+
     def test_document_detail_includes_media_fields(self, monkeypatch):
         """文档详情响应应带媒体字段。"""
         from datetime import UTC, datetime

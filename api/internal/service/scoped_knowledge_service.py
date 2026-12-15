@@ -237,6 +237,14 @@ class SystemKnowledgeService(KnowledgeBaseService):
             filters.append(
                 KnowledgeDocument.name.ilike(f"%{escape_like_pattern(req.search_word.data)}%")
             )
+        status_value = str(getattr(getattr(req, "status", None), "data", "") or "").strip()
+        if status_value:
+            filters.append(KnowledgeDocument.status == status_value)
+        media_type_value = str(
+            getattr(getattr(req, "media_type", None), "data", "") or ""
+        ).strip()
+        if media_type_value:
+            filters.append(KnowledgeDocument.media_type == media_type_value)
 
         documents = paginator.paginate(
             self.db.session.query(KnowledgeDocument).filter(*filters).order_by(desc("created_at"))
@@ -297,14 +305,21 @@ class SystemKnowledgeService(KnowledgeBaseService):
 
     def create_text_document_for_admin(self, knowledge_base_id, name, content) -> KnowledgeDocument:
         """admin 以纯文本新建系统知识库文档（内容按 txt 走完整索引链路，可被检索）"""
-        knowledge_base = self.get_system_knowledge(knowledge_base_id)
+        from internal.exception import ValidateErrorException
 
-        upload_file = self._upload_text_as_file(name, content)
+        knowledge_base = self.get_system_knowledge(knowledge_base_id)
+        normalized_name = str(name or "").strip()
+        if not normalized_name:
+            raise ValidateErrorException("文档名称不能为空")
+        if not str(content or "").strip():
+            raise ValidateErrorException("文档内容不能为空")
+
+        upload_file = self._upload_text_as_file(normalized_name, content)
         document = self.create(
             KnowledgeDocument,
             knowledge_base_id=knowledge_base.id,
             owner_account_id=None,
-            name=name,
+            name=normalized_name,
             content_type="document",
             source_type=KnowledgeCreatedFrom.MANUAL_UPLOAD.value,
             source_id=str(upload_file.id),
@@ -328,20 +343,27 @@ class SystemKnowledgeService(KnowledgeBaseService):
         content,
     ) -> KnowledgeDocument:
         """admin 编辑系统知识库文档（重建内容索引，保持文档 id 不变）"""
+        from internal.exception import ValidateErrorException
+
         self.get_system_knowledge(knowledge_base_id)
+        normalized_name = str(name or "").strip()
+        if not normalized_name:
+            raise ValidateErrorException("文档名称不能为空")
+        if not str(content or "").strip():
+            raise ValidateErrorException("文档内容不能为空")
 
         document = self.get(KnowledgeDocument, document_id)
         if document is None or str(document.knowledge_base_id) != str(knowledge_base_id):
             raise NotFoundException("该文档不存在，请核实后重试")
 
         # 1. 将新内容作为 txt 文件上传
-        upload_file = self._upload_text_as_file(name, content)
+        upload_file = self._upload_text_as_file(normalized_name, content)
         # 2. 清理旧分段与向量数据
         self._clear_document_segments(document)
         # 3. 更新文档指向新内容并重建索引
         self.update(
             document,
-            name=name,
+            name=normalized_name,
             upload_file_id=upload_file.id,
             source_id=str(upload_file.id),
             metadata_={
@@ -392,8 +414,23 @@ class SystemKnowledgeService(KnowledgeBaseService):
             ).delete(synchronize_session=False)
 
     def upload_document_for_admin(self, knowledge_base_id, file) -> KnowledgeDocument:
-        """admin 上传文档到系统知识库并触发索引构建（owner 置空，不校验账号归属）"""
+        """admin 上传文档到系统知识库并触发索引构建（owner 置空，不校验账号归属）。
+
+        校验口径与用户端上传对齐：拒绝空文件、按系统库板块类型校验扩展名；
+        对象存储读流统一做大小上限校验。系统知识库为平台资产（account=None），
+        不计入任何用户账号配额，占用统一计入管理端平台存储用量。
+        """
+        from internal.exception import ValidateErrorException
+
         knowledge_base = self.get_system_knowledge(knowledge_base_id)
+        filename = str(getattr(file, "filename", "") or "")
+        extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+        self._assert_media_type_allowed(knowledge_base, extension)
+        if self._upload_stream_size(file) == 0:
+            raise ValidateErrorException(
+                "上传文件内容为空，请选择有内容的文件后再上传",
+                {"file": ["文件内容为空"]},
+            )
 
         cos_service = self._get_cos_service()
         upload_file = cos_service.upload_file(file=file, only_image=False, account=None)

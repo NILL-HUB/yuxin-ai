@@ -36,9 +36,11 @@ from internal.model import (
     AdminUser,
     FileCenterEntry,
     KnowledgeBase,
+    KnowledgeBaseTag,
     KnowledgeDocument,
     KnowledgePartition,
     KnowledgeSegment,
+    Tag,
     UploadFile,
 )
 from internal.model.knowledge import KNOWLEDGE_BASE_NAME_MAX_LENGTH
@@ -1346,6 +1348,7 @@ class KnowledgeBaseService(BaseService):
         # 4.为每条知识库补充 document_count 和 character_count 动态字段
         for kb in knowledge_bases:
             self._fill_base_stats(kb)
+        self._fill_base_tags(knowledge_bases)
 
         return knowledge_bases, paginator
 
@@ -1353,7 +1356,37 @@ class KnowledgeBaseService(BaseService):
         """获取知识库详情（含动态统计字段）"""
         knowledge_base = self.get_user_content_base(knowledge_base_id, account)
         self._fill_base_stats(knowledge_base)
+        self._fill_base_tags([knowledge_base])
         return knowledge_base
+
+    def _fill_base_tags(self, knowledge_bases: list[KnowledgeBase]) -> None:
+        """批量补充知识库板块级标签（供列表/详情展示与编辑）。"""
+        bases = [kb for kb in knowledge_bases if getattr(kb, "id", None) is not None]
+        if not bases:
+            return
+        try:
+            base_ids = [kb.id for kb in bases]
+            rows = (
+                self.db.session.query(KnowledgeBaseTag.knowledge_base_id, Tag)
+                .join(Tag, Tag.id == KnowledgeBaseTag.tag_id)
+                .filter(KnowledgeBaseTag.knowledge_base_id.in_(base_ids))
+                .order_by(KnowledgeBaseTag.created_at.asc())
+                .all()
+            )
+        except Exception:
+            logger.debug("补充知识库标签失败，忽略", exc_info=True)
+            for kb in bases:
+                setattr(kb, "tags", [])
+            return
+        tags_by_base: dict[str, list[dict[str, str]]] = {}
+        for base_id, tag in rows:
+            if tag is None:
+                continue
+            tags_by_base.setdefault(str(base_id), []).append(
+                {"id": str(tag.id), "name": str(tag.name or "")}
+            )
+        for kb in bases:
+            setattr(kb, "tags", tags_by_base.get(str(kb.id), []))
 
     def update_user_content_base(
             self,
@@ -1569,6 +1602,14 @@ class KnowledgeBaseService(BaseService):
         partition_id = getattr(getattr(req, "partition_id", None), "data", None)
         if partition_id:
             filters.append(KnowledgeDocument.partition_id == partition_id)
+        status_value = str(getattr(getattr(req, "status", None), "data", "") or "").strip()
+        if status_value:
+            filters.append(KnowledgeDocument.status == status_value)
+        media_type_value = str(
+            getattr(getattr(req, "media_type", None), "data", "") or ""
+        ).strip()
+        if media_type_value:
+            filters.append(KnowledgeDocument.media_type == media_type_value)
 
         # 4.执行分页查询
         documents = paginator.paginate(

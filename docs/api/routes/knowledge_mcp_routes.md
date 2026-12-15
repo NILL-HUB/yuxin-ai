@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/knowledge_mcp_routes.py`
-- 路由数：48
-- 鉴权分布：user 42、public 6
+- 路由数：51
+- 鉴权分布：user 45、public 6
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -30,7 +30,7 @@
 | GET | `/space/knowledge-bases/{knowledge_base_id}` | user | path(knowledge_base_id:str!) | GetKnowledgeBaseResp | async 获取知识库详情 |
 | POST | `/space/knowledge-bases/{knowledge_base_id}` | user | path(knowledge_base_id:str!); body(name:str, description:str, icon:str, storage_location:str) | null | async 更新知识库 |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/delete` | user | path(knowledge_base_id:str!); body(retention_days:?, agent_id:?) | unknown | async 删除知识库（进入回收站，可指定留存天数；agent 代删默认 7 天） |
-| GET | `/space/knowledge-bases/{knowledge_base_id}/documents` | user | path(knowledge_base_id:str!); query(current_page:int, page_size:int, search_word:?, partition_id:?) | {list, paginator} | async 获取知识库文档分页列表 |
+| GET | `/space/knowledge-bases/{knowledge_base_id}/documents` | user | path(knowledge_base_id:str!); query(current_page:int, page_size:int, search_word:?, partition_id:?, status:?, media_type:?) | {list, paginator} | async 获取知识库文档分页列表 |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/documents/local-import` | user | path(knowledge_base_id:str!); body(paths:?) | {count, documents} | 桌面端本机导入：登记已复制到库根目录的文件（不上传云端、不计配额） |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/documents/upload` | user | path(knowledge_base_id:str!) | null | async 上传文档到知识库 |
 | GET | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}` | user | path(knowledge_base_id:str!, document_id:str!) | GetKnowledgeDocumentResp | async 获取文档详情 |
@@ -49,6 +49,9 @@
 | POST | `/space/knowledge-bases/{knowledge_base_id}/partitions` | user | path(knowledge_base_id:str!); body(sort_order:?, name:?, parent_id:?, partition_key:?, description:?) | {id, name} | async 创建知识库分区（最多两级） |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/partitions/{partition_id}/delete` | user | path(knowledge_base_id:str!, partition_id:str!) | null | async 删除分区（分区非空时拒绝） |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/regenerate-icon` | user | path(knowledge_base_id:str!) | {icon} | async 重新生成知识库图标 |
+| GET | `/space/knowledge-bases/{knowledge_base_id}/tags` | user | path(knowledge_base_id:str!) | unknown | 列出知识库板块级标签 |
+| POST | `/space/knowledge-bases/{knowledge_base_id}/tags` | user | path(knowledge_base_id:str!); body(tag_id:?) | {id} | 为知识库板块打标签（仅允许当前账号自己的标签） |
+| POST | `/space/knowledge-bases/{knowledge_base_id}/tags/{tag_id}/delete` | user | path(knowledge_base_id:str!, tag_id:str!) | null | 移除知识库板块标签 |
 | GET | `/space/storage/knowledge-bases` | user | query(page:int, page_size:int, search_word:?) | unknown | async 按知识库拆分存储占用（用量卡片 drill-down） |
 | GET | `/space/storage/usage` | user | — | unknown | async 获取用户端存储用量概览（供用量面板） |
 | GET | `/space/system-knowledge-bases` | user | — | {list} | async 列出对 Agent 可读的系统知识库 |

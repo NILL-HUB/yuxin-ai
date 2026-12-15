@@ -509,6 +509,8 @@ def register_routes(quart_app):
     @quart_app.get("/admin/system-knowledge/<uuid:knowledge_base_id>/documents")
     async def async_admin_system_knowledge_get_documents(knowledge_base_id):
         from app.http import asgi_app as a
+        from internal.entity.dataset_entity import DocumentStatus
+        from internal.entity.knowledge_entity import DocumentMediaType
         from internal.schema.knowledge_base_schema import GetKnowledgeDocumentsWithPageResp
         from internal.service.scoped_knowledge_service import SystemKnowledgeService
         from pkg.paginator import PageModel
@@ -520,10 +522,28 @@ def register_routes(quart_app):
             except ValueError:
                 return default
 
+        status_value = str(request.args.get("status") or "").strip().lower()
+        if status_value and status_value not in {item.value for item in DocumentStatus}:
+            return a._json_resp(
+                code="validate_error",
+                message="处理状态取值不合法",
+                data={"status": ["处理状态取值不合法"]},
+                status=400,
+            )
+        media_type_value = str(request.args.get("media_type") or "").strip().lower()
+        if media_type_value and media_type_value not in {item.value for item in DocumentMediaType}:
+            return a._json_resp(
+                code="validate_error",
+                message="媒体类型取值不合法",
+                data={"media_type": ["媒体类型取值不合法"]},
+                status=400,
+            )
         req = a.SimpleNamespace(
             current_page=a._field(_int_arg("current_page", 1), 1),
             page_size=a._field(_int_arg("page_size", 20), 20),
             search_word=a._field(request.args.get("search_word"), None),
+            status=a._field(status_value),
+            media_type=a._field(media_type_value),
         )
         documents, paginator = await a._to_thread(
             a._get_service(SystemKnowledgeService).list_documents_for_admin,

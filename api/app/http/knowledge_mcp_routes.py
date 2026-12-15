@@ -888,6 +888,103 @@ def register_routes(quart_app):
             return _err("validate_error", str(exc), 400)
         return _ok({"id": str(tag.id), "name": tag.name})
 
+    @quart_app.get("/space/knowledge-bases/<uuid:knowledge_base_id>/tags")
+    async def async_list_knowledge_base_tags(knowledge_base_id) -> Response:
+        """列出知识库板块级标签。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_tag_service import KnowledgeTagService
+
+        await _to_thread(
+            _get_service(KnowledgeBaseService).get_accessible_base,
+            knowledge_base_id,
+            account,
+        )
+        tags = await _to_thread(
+            _get_service(KnowledgeTagService).list_base_tags,
+            knowledge_base_id,
+        )
+        return _ok([{"id": str(tag.id), "name": tag.name} for tag in tags])
+
+    @quart_app.post("/space/knowledge-bases/<uuid:knowledge_base_id>/tags")
+    async def async_attach_knowledge_base_tag(knowledge_base_id) -> Response:
+        """为知识库板块打标签（仅允许当前账号自己的标签）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_tag_service import KnowledgeTagService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        tag_id_raw = str(payload.get("tag_id") or "").strip()
+        if not tag_id_raw:
+            return _json_resp(
+                code="validate_error",
+                message="标签标识不能为空",
+                data={"tag_id": ["标签标识不能为空"]},
+                status=400,
+            )
+        try:
+            tag_id = UUID(tag_id_raw)
+        except (TypeError, ValueError):
+            return _json_resp(
+                code="validate_error",
+                message="标签标识非法",
+                data={"tag_id": ["标签标识非法"]},
+                status=400,
+            )
+        await _to_thread(
+            _get_service(KnowledgeBaseService).get_accessible_base,
+            knowledge_base_id,
+            account,
+        )
+        owned_tag = await _to_thread(
+            _get_service(KnowledgeTagService).get_owned_active_tag,
+            account.id,
+            tag_id,
+        )
+        if owned_tag is None:
+            return _json_resp(
+                code="not_found",
+                message="标签不存在或不属于当前账号",
+                status=404,
+            )
+        link = await _to_thread(
+            _get_service(KnowledgeTagService).attach_base_tag,
+            account.id,
+            knowledge_base_id,
+            tag_id,
+        )
+        return _ok({"id": str(link.id)})
+
+    @quart_app.post(
+        "/space/knowledge-bases/<uuid:knowledge_base_id>/tags/<uuid:tag_id>/delete"
+    )
+    async def async_detach_knowledge_base_tag(knowledge_base_id, tag_id) -> Response:
+        """移除知识库板块标签。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_tag_service import KnowledgeTagService
+
+        await _to_thread(
+            _get_service(KnowledgeBaseService).get_accessible_base,
+            knowledge_base_id,
+            account,
+        )
+        await _to_thread(
+            _get_service(KnowledgeTagService).detach_base_tag,
+            knowledge_base_id,
+            tag_id,
+        )
+        return _ok_msg("移除标签成功")
+
     @quart_app.get(
         "/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>/tags"
     )
@@ -951,6 +1048,17 @@ def register_routes(quart_app):
             document_id,
             account,
         )
+        owned_tag = await _to_thread(
+            _get_service(KnowledgeTagService).get_owned_active_tag,
+            account.id,
+            tag_id,
+        )
+        if owned_tag is None:
+            return _json_resp(
+                code="not_found",
+                message="标签不存在或不属于当前账号",
+                status=404,
+            )
         link = await _to_thread(
             _get_service(KnowledgeTagService).attach_document_tag,
             account.id,
@@ -1050,14 +1158,34 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
+        from internal.entity.dataset_entity import DocumentStatus
+        from internal.entity.knowledge_entity import DocumentMediaType
         from internal.schema.knowledge_base_schema import GetKnowledgeDocumentsWithPageResp
         from internal.service import KnowledgeBaseService
 
+        status_value = str(request.args.get("status") or "").strip().lower()
+        if status_value and status_value not in {item.value for item in DocumentStatus}:
+            return _json_resp(
+                code="validate_error",
+                message="处理状态取值不合法",
+                data={"status": ["处理状态取值不合法"]},
+                status=400,
+            )
+        media_type_value = str(request.args.get("media_type") or "").strip().lower()
+        if media_type_value and media_type_value not in {item.value for item in DocumentMediaType}:
+            return _json_resp(
+                code="validate_error",
+                message="媒体类型取值不合法",
+                data={"media_type": ["媒体类型取值不合法"]},
+                status=400,
+            )
         req = SimpleNamespace(
             current_page=_field(_int_arg("current_page", 1), 1),
             page_size=_field(_int_arg("page_size", 20), 20),
             search_word=_field(request.args.get("search_word"), None),
             partition_id=_field(_parse_partition_id_arg(request.args.get("partition_id")), None),
+            status=_field(status_value),
+            media_type=_field(media_type_value),
         )
         documents, paginator = await _to_thread(
             _get_service(KnowledgeBaseService).get_documents_with_page,

@@ -230,6 +230,7 @@ class PromptSyncService:
                     "variables": p.variables or {},
                     "source": p.source,
                     "version": p.version,
+                    "deletable": False,
                     "updated_at": _to_timestamp(p.updated_at),
                 }
             )

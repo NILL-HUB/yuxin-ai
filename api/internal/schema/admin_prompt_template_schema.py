@@ -13,6 +13,7 @@ class PromptTemplateItemSchema(Schema):
     source = fields.String()
     version = fields.Integer()
     enabled = fields.Boolean(allow_none=True)
+    deletable = fields.Boolean(dump_default=False)
     updated_at = fields.Integer(allow_none=True)
 
 

@@ -117,6 +117,7 @@ class GetKnowledgeBaseResp(Schema):
     document_count = fields.Integer(dump_default=0)
     character_count = fields.Integer(dump_default=0)
     embedding_model_id = fields.String(dump_default="")
+    tags = fields.List(fields.Dict(), dump_default=list)
     updated_at = fields.Integer(dump_default=0)
     created_at = fields.Integer(dump_default=0)
 
@@ -134,6 +135,7 @@ class GetKnowledgeBaseResp(Schema):
             "document_count": getattr(data, "document_count", 0) or 0,
             "character_count": getattr(data, "character_count", 0) or 0,
             "embedding_model_id": str(getattr(data, "embedding_model_id", "") or "") or "",
+            "tags": getattr(data, "tags", []) or [],
             "updated_at": datetime_to_timestamp(data.updated_at),
             "created_at": datetime_to_timestamp(data.created_at),
         }
@@ -155,6 +157,7 @@ class GetKnowledgeBasesWithPageResp(Schema):
     creator_name = fields.String(dump_default="")
     creator_avatar = fields.String(dump_default="")
     embedding_model_id = fields.String(dump_default="")
+    tags = fields.List(fields.Dict(), dump_default=list)
     updated_at = fields.Integer(dump_default=0)
     created_at = fields.Integer(dump_default=0)
 
@@ -175,6 +178,7 @@ class GetKnowledgeBasesWithPageResp(Schema):
             "creator_name": owner_account.name if owner_account else "",
             "creator_avatar": owner_account.avatar if owner_account else "",
             "embedding_model_id": str(getattr(data, "embedding_model_id", "") or "") or "",
+            "tags": getattr(data, "tags", []) or [],
             "updated_at": datetime_to_timestamp(data.updated_at),
             "created_at": datetime_to_timestamp(data.created_at),
         }
@@ -202,6 +206,12 @@ class HitReq(Form):
 class GetKnowledgeDocumentsWithPageReq(PaginatorReq):
     """获取知识库文档分页列表请求"""
     search_word = StringField("search_word", default="", validators=[
+        Optional(),
+    ])
+    status = StringField("status", default="", validators=[
+        Optional(),
+    ])
+    media_type = StringField("media_type", default="", validators=[
         Optional(),
     ])
 
