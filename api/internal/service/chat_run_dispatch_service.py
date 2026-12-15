@@ -43,8 +43,15 @@ DISPATCH_LOCK_SECONDS = 30
 FAILURE_KEY_PREFIX = "agent:conv-dispatch-failures:"
 MAX_CONSECUTIVE_FAILURES = 3
 
-# 阶段 1 仅派发已 run 化的入口；debugger/web_app 在 run 化完成后加入。
-DISPATCHABLE_ENTRY_KINDS = {"assistant_agent"}
+# 服务端可自动派发的 run 化入口；Phase 1 将收敛到 ConversationProfile 注册表。
+# 2026-12-15：我的应用 / Web App / 管理端调试均已 run 化（见 run_external_chat），
+# 必须在此登记，否则服务端派发会把队首弹回、而前端已禁用客户端认领 → 永久滞留。
+DISPATCHABLE_ENTRY_KINDS = {
+    "assistant_agent",
+    "app_debug",
+    "web_app",
+    "admin_debug",
+}
 
 
 @inject
@@ -118,24 +125,23 @@ class ChatRunDispatchService(BaseService):
             "new_conversation": False,
             "work_item_id": str(work_item_id or ""),
         }
-        if entry_kind == "assistant_agent":
-            from internal.task.assistant_agent_tasks import run_assistant_agent_chat
-
-            run_assistant_agent_chat.delay(
+        try:
+            self._send_run_task(
                 run_id=run_id,
-                account_id=account_text,
-                payload=task_payload,
+                account_text=account_text,
+                task_payload=task_payload,
+                entry_kind=entry_kind,
+                entry_payload=entry_payload,
             )
-        else:
-            from internal.task.chat_run_tasks import run_external_chat
-
-            task_payload["entry_kind"] = entry_kind
-            task_payload["entry_payload"] = dict(entry_payload or {})
-            run_external_chat.delay(
-                run_id=run_id,
-                account_id=account_text,
-                payload=task_payload,
-            )
+        except Exception as exc:
+            # 投递未确认：run 若留在 queued 会变成僵尸任务（HTTP 调用方只看到 503，
+            # 队列派发方会把消息放回队首）。这里统一收口为 failed。
+            logger.exception("投递对话 run 失败 run_id=%s", run_id)
+            try:
+                run_service.finish(run_id, "failed", error="任务队列不可用")
+            except Exception:
+                logger.warning("标记对话 run 失败失败", run_id=run_id, exc_info=True)
+            raise exc
         logger.info(
             "派发对话 run run=%s conversation=%s kind=%s source=%s",
             run_id,
@@ -144,6 +150,36 @@ class ChatRunDispatchService(BaseService):
             dispatch_source,
         )
         return run_id
+
+    @staticmethod
+    def _send_run_task(
+        *,
+        run_id: str,
+        account_text: str,
+        task_payload: dict,
+        entry_kind: str,
+        entry_payload: Optional[dict],
+    ) -> None:
+        """用 `celery_app.send_task` 显式投递并校验 task_id。
+
+        不能用 `@shared_task` 的 `.delay()`：非 worker 进程中 Proxy 未绑定时会
+        静默丢单（2026-12-02 生产实测；`_create_chat_run` 同一根因已改 send_task）。
+        """
+        from app.http.celery_app import celery_app
+
+        if entry_kind == "assistant_agent":
+            task_name = "internal.task.assistant_agent_tasks.run_assistant_agent_chat"
+        else:
+            task_name = "internal.task.chat_run_tasks.run_external_chat"
+            task_payload["entry_kind"] = entry_kind
+            task_payload["entry_payload"] = dict(entry_payload or {})
+        sent = celery_app.send_task(
+            task_name,
+            args=[run_id, account_text, task_payload],
+            queue="celery",
+        )
+        if sent is None or not getattr(sent, "id", None):
+            raise RuntimeError("send_task 未返回 task_id（投递未确认）")
 
     # ------------------------------------------------------------------
     # 队列派发（run 结束后由 worker 触发）

@@ -103,14 +103,19 @@ def redis_client():
     return _FakeRedis()
 
 
-def _mock_delay(monkeypatch):
+def _mock_send_task(monkeypatch):
     calls = []
 
-    def _fake_delay(**kwargs):
-        calls.append(kwargs)
+    class _Sent:
+        id = "task-1"
 
-    tasks = importlib.import_module("internal.task.assistant_agent_tasks")
-    monkeypatch.setattr(tasks.run_assistant_agent_chat, "delay", _fake_delay)
+    def _fake_send_task(task_name, **kwargs):
+        calls.append({"task": task_name, **kwargs})
+        return _Sent()
+
+    from app.http import celery_app as celery_mod
+
+    monkeypatch.setattr(celery_mod.celery_app, "send_task", _fake_send_task)
     return calls
 
 
@@ -127,7 +132,7 @@ def _enqueue(redis_client, conversation_id="conv-1", entry_kind="assistant_agent
 
 
 def test_dispatch_next_from_queue_creates_run_and_pops(monkeypatch, redis_client):
-    calls = _mock_delay(monkeypatch)
+    calls = _mock_send_task(monkeypatch)
     item = _enqueue(redis_client)
     service = ChatRunDispatchService(db=None, redis_client=redis_client)
 
@@ -136,16 +141,41 @@ def test_dispatch_next_from_queue_creates_run_and_pops(monkeypatch, redis_client
     assert result is not None
     assert result["item"]["id"] == item["id"]
     assert len(calls) == 1
-    assert calls[0]["payload"]["conversation_id"] == "conv-1"
-    assert calls[0]["payload"]["device_id"] == "device-1"
+    assert calls[0]["task"] == "internal.task.assistant_agent_tasks.run_assistant_agent_chat"
+    assert calls[0]["queue"] == "celery"
+    payload = calls[0]["args"][2]
+    assert payload["conversation_id"] == "conv-1"
+    assert payload["device_id"] == "device-1"
     run = ChatRunService(redis_client=redis_client).get(result["run_id"])
     assert run["entry_kind"] == "assistant_agent"
     assert run["queue_item_id"] == item["id"]
     assert ChatQueueService(redis_client=redis_client).list_items("conv-1") == []
 
 
+@pytest.mark.parametrize("entry_kind", ["app_debug", "web_app", "admin_debug"])
+def test_dispatch_next_dispatches_external_entry_kinds(monkeypatch, redis_client, entry_kind):
+    calls = _mock_send_task(monkeypatch)
+    item = _enqueue(redis_client, entry_kind=entry_kind)
+    service = ChatRunDispatchService(db=None, redis_client=redis_client)
+
+    result = service.dispatch_next_from_queue("conv-1")
+
+    assert result is not None
+    assert result["item"]["id"] == item["id"]
+    assert len(calls) == 1
+    assert calls[0]["task"] == "internal.task.chat_run_tasks.run_external_chat"
+    assert calls[0]["queue"] == "celery"
+    payload = calls[0]["args"][2]
+    assert payload["entry_kind"] == entry_kind
+    assert payload["entry_payload"] == {"app_id": "app-1"}
+    run = ChatRunService(redis_client=redis_client).get(result["run_id"])
+    assert run["entry_kind"] == entry_kind
+    assert run["queue_item_id"] == item["id"]
+    assert ChatQueueService(redis_client=redis_client).list_items("conv-1") == []
+
+
 def test_dispatch_next_skips_when_paused(monkeypatch, redis_client):
-    calls = _mock_delay(monkeypatch)
+    calls = _mock_send_task(monkeypatch)
     _enqueue(redis_client)
     queue_service = ChatQueueService(redis_client=redis_client)
     queue_service.set_paused("conv-1", True)
@@ -160,7 +190,7 @@ def test_dispatch_next_skips_when_paused(monkeypatch, redis_client):
 
 
 def test_dispatch_next_skips_when_conversation_running(monkeypatch, redis_client):
-    calls = _mock_delay(monkeypatch)
+    calls = _mock_send_task(monkeypatch)
     _enqueue(redis_client)
     redis_client.setex(f"{CONVERSATION_RUNNING_KEY_PREFIX}conv-1", 600, "1")
 
@@ -173,11 +203,12 @@ def test_dispatch_next_skips_when_conversation_running(monkeypatch, redis_client
 
 
 def test_dispatch_failure_restores_item_and_pauses_after_three(monkeypatch, redis_client):
-    def _boom(**kwargs):
+    def _boom(task_name, **kwargs):
         raise RuntimeError("broker down")
 
-    tasks = importlib.import_module("internal.task.assistant_agent_tasks")
-    monkeypatch.setattr(tasks.run_assistant_agent_chat, "delay", _boom)
+    from app.http import celery_app as celery_mod
+
+    monkeypatch.setattr(celery_mod.celery_app, "send_task", _boom)
     _enqueue(redis_client)
     service = ChatRunDispatchService(db=None, redis_client=redis_client)
     queue_service = ChatQueueService(redis_client=redis_client)
@@ -190,9 +221,23 @@ def test_dispatch_failure_restores_item_and_pauses_after_three(monkeypatch, redi
     assert queue_service.is_paused("conv-1") is True
 
 
-def test_dispatch_skips_not_yet_run_migrated_entry(monkeypatch, redis_client):
-    calls = _mock_delay(monkeypatch)
-    _enqueue(redis_client, entry_kind="app_debug")
+def test_dispatch_fails_run_when_send_task_returns_no_id(monkeypatch, redis_client):
+    class _NoId:
+        id = ""
+
+    from app.http import celery_app as celery_mod
+
+    monkeypatch.setattr(celery_mod.celery_app, "send_task", lambda *a, **k: _NoId())
+    item = _enqueue(redis_client)
+    service = ChatRunDispatchService(db=None, redis_client=redis_client)
+
+    assert service.dispatch_next_from_queue("conv-1") is None
+    assert len(ChatQueueService(redis_client=redis_client).list_items("conv-1")) == 1
+
+
+def test_dispatch_skips_unknown_entry_kind(monkeypatch, redis_client):
+    calls = _mock_send_task(monkeypatch)
+    _enqueue(redis_client, entry_kind="unknown_kind")
 
     result = ChatRunDispatchService(db=None, redis_client=redis_client).dispatch_next_from_queue(
         "conv-1"
@@ -200,7 +245,7 @@ def test_dispatch_skips_not_yet_run_migrated_entry(monkeypatch, redis_client):
 
     assert result is None
     assert calls == []
-    # 未 run 化入口的项放回队列，等在线客户端认领
+    # 非 run 化入口的项放回队列，等扩展或在线客户端认领
     assert len(ChatQueueService(redis_client=redis_client).list_items("conv-1")) == 1
 
 

@@ -1285,6 +1285,8 @@ api/internal/core/prompts/
 - **外部入口 run 化（2026-11-17）**：我的应用 / Web App / 管理端调试的同步 SSE 提交改为
   「run + `run_external_chat` 任务 + 帧日志」，按 `entry_kind` 分派到既有 service 生成器；
   会话「执行中」标记收敛到 `conversation_running` 单一权威。管理端 run 订阅/停止走 `/admin/chat-runs/*`。
+  `ChatRunDispatchService` 的服务端队列派发覆盖这四类入口（`assistant_agent` / `app_debug` / `web_app` / `admin_debug`；
+  2026-12-15 补齐外部入口，派发投递统一走 `celery_app.send_task` 并校验 task_id，失败把 run 收口为 failed）。
 - **断点续传（2026-11-17）**：`GET /runs/<id>/stream?after=N` 按原始帧下标回放，引导 ping 帧标记
   `synthetic: true` 不占游标；前端 `connectRunStream` 统一维护游标、指数退避重连（最多 3 次）。
   手动发送（拿到 run_id 后）与自动派发的外部 run 接管共用该能力；发送请求本身失败不自动重发（防重复扣费）。
