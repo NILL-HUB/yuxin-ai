@@ -185,3 +185,38 @@ class TestKnowledgeVectorService:
         results = service.search(_make_knowledge_base(), "查询", top_k=5)
 
         assert results == []
+
+
+def test_search_skips_rerank_when_caller_handles_it(monkeypatch):
+    db = _DbStub()
+    db.session.result_rows = [
+        SimpleNamespace(segment_id=uuid4(), content="内容", knowledge_document_id=uuid4(), score=0.8)
+    ]
+    calls = []
+    rerank = SimpleNamespace(
+        rerank=lambda *_a, **_kw: calls.append("rerank") or [],
+    )
+    service = _build_service(monkeypatch, db=db, rerank_service=rerank)
+
+    results = service.search(_make_knowledge_base(), "查询", top_k=5, apply_rerank=False)
+
+    assert len(results) == 1
+    assert calls == []
+
+
+def test_search_applies_rerank_by_default(monkeypatch):
+    db = _DbStub()
+    db.session.result_rows = [
+        SimpleNamespace(segment_id=uuid4(), content="内容", knowledge_document_id=uuid4(), score=0.8)
+    ]
+    calls = []
+
+    def _rerank(query, results, top_n=5):
+        calls.append((query, len(results), top_n))
+        return results
+
+    service = _build_service(monkeypatch, db=db, rerank_service=SimpleNamespace(rerank=_rerank))
+
+    service.search(_make_knowledge_base(), "查询", top_k=3)
+
+    assert calls == [("查询", 1, 3)]

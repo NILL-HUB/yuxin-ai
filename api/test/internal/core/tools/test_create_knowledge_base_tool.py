@@ -19,14 +19,23 @@ module = importlib.import_module(
 class _FakeKnowledgeBaseService:
     def __init__(self, result=None, error=None):
         self.calls = []
+        self.updates = []
         self._result = result or SimpleNamespace(id=uuid4(), name="视频素材库")
         self._error = error
+        self._embedding_model = SimpleNamespace(id="embedding-model-1")
 
     def create_user_content_base(self, **kwargs):
         self.calls.append(kwargs)
         if self._error is not None:
             raise self._error
         return self._result
+
+    def auto_select_embedding_model(self):
+        return self._embedding_model
+
+    def update(self, knowledge_base, **kwargs):
+        self.updates.append((knowledge_base, kwargs))
+        return knowledge_base
 
 
 def _patch(monkeypatch, *, account=None, service=None):
@@ -62,6 +71,7 @@ def test_create_knowledge_base_calls_service_with_normalized_params(monkeypatch)
     assert captured["description"] == "按月的视频库"
     assert captured["operation_context"] == "user"
     assert captured["account"] is account
+    assert service.updates == [(service._result, {"embedding_model_id": "embedding-model-1"})]
 
 
 def test_create_knowledge_base_defaults_to_mixed_and_none(monkeypatch):

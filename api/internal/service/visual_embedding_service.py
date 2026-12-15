@@ -178,9 +178,8 @@ class VisualEmbeddingService(BaseService):
     ) -> list[dict]:
         """以图搜图：库内视觉向量按余弦相似度排序。
 
-        **愿景设计、未实现（运行时不可达）**：当前知识库检索只接了
-        `search_by_text`（以文搜图），没有任何生产入口调用本方法
-        （2026-11-28 审计）。保留实现供后续接线；接入前不要对外宣称支持以图搜图。
+        已接入 `search_knowledge_base(image_url=...)`（2026-12-15 精确检索增强）：
+        图片经安全下载转 data URI 后编码为视觉向量，按分区/媒体类型/素材范围过滤。
         """
         query_vector = self.embed_image(image_uri)
         if not query_vector:

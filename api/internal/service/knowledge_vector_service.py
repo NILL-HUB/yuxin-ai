@@ -78,6 +78,9 @@ class KnowledgeVectorService:
         except Exception:
             logger.warning("知识库片段向量写入失败 segment_id=%s", node_id, exc_info=True)
             self.db.session.rollback()
+            # 不得静默吞掉：否则文档会以 completed 收尾但向量缺失，检索永久漏召。
+            # 由 KnowledgeIndexingService.build_document 捕获后标记 error 可重解析。
+            raise
         return node_id
 
     def remove_segment(self, segment: KnowledgeSegment) -> None:
@@ -108,6 +111,7 @@ class KnowledgeVectorService:
         media_types: list[str] | None = None,
         document_ids: list[UUID] | None = None,
         score_threshold: float | None = None,
+        apply_rerank: bool = True,
     ) -> list[dict]:
         """在指定知识库中执行向量相似度检索（按维度分表）
 
@@ -195,7 +199,9 @@ class KnowledgeVectorService:
             return []
 
         rerank_service = getattr(self, "rerank_service", None)
-        if rerank_service is not None:
+        # 混合检索由 RetrievalService 在合并全文/编号路后统一重排一次；
+        # 此处跳过可避免同一查询被重排两次（双倍耗时与计费）。
+        if rerank_service is not None and apply_rerank:
             try:
                 results = rerank_service.rerank(query, results, top_n=top_k)
             except Exception:

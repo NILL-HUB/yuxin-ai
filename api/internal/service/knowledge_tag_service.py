@@ -126,3 +126,34 @@ class KnowledgeTagService(BaseService):
             return [row[0] for row in rows]
         required = len(set(tag_ids))
         return [row[0] for row in rows if int(row[1]) >= required]
+
+    def list_account_tags(self, account_id: UUID) -> list[Tag]:
+        """列出当前账号可用的自定义标签（供素材打标选择器）。"""
+        return (
+            self.db.session.query(Tag)
+            .filter(Tag.account_id == account_id, Tag.status == "active")
+            .order_by(Tag.created_at.desc())
+            .all()
+        )
+
+    def create_account_tag(self, account_id: UUID, name: str) -> Tag:
+        """创建账号自定义标签（同名幂等返回既有标签）。"""
+        normalized = str(name or "").strip()
+        if not normalized:
+            raise FailException("标签名称不能为空")
+        if len(normalized) > 50:
+            raise FailException("标签名称不能超过50个字符")
+        existing = (
+            self.db.session.query(Tag)
+            .filter(Tag.account_id == account_id, Tag.name == normalized)
+            .one_or_none()
+        )
+        if existing is not None:
+            return existing
+        return self.create(
+            Tag,
+            account_id=account_id,
+            name=normalized,
+            tag_type="custom",
+            status="active",
+        )

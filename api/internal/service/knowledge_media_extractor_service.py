@@ -19,6 +19,7 @@ from uuid import uuid4
 from injector import inject
 
 from internal.core.ports.storage_port import ObjectStoragePort
+from internal.exception import FailException
 from internal.core.vision.timeline_planning import (
     TimelineAnchor,
     anchor_representative_frame,
@@ -529,6 +530,7 @@ class KnowledgeMediaExtractorService(BaseService):
                 document=document,
                 document_id=document_id,
                 temp_dir=temp_dir,
+                local_root=local_root,
             )
 
             segments: list[MediaSegment] = []
@@ -565,6 +567,8 @@ class KnowledgeMediaExtractorService(BaseService):
         document: KnowledgeDocument | None = None,
         document_id: str | None = None,
         temp_dir: str | None = None,
+        *,
+        local_root: str = "",
     ) -> tuple[str, list[dict], bool]:
         """平台字幕优先，无字幕或解析失败则回退音轨 ASR。
 

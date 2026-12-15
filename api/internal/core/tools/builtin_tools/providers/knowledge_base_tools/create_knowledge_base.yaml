@@ -40,6 +40,16 @@ params:
   label: 板块描述
   type: string
   required: false
+- name: storage_location
+  label: 存储位置
+  type: select
+  default: cloud
+  required: false
+  options:
+  - value: cloud
+    label: 云端
+  - value: local
+    label: 本机（设备私有）
 task_keywords:
 - 建知识库
 - 新建知识库

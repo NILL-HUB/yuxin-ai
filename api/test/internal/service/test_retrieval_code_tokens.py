@@ -28,3 +28,35 @@ def test_year_is_ignored():
 
 def test_plain_text_has_no_codes():
     assert RetrievalService._extract_code_tokens("这个月花了多少钱") == []
+
+def test_code_token_docs_use_canonical_metadata_keys():
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from internal.service.retrieval_service import RetrievalService
+
+    svc = RetrievalService.__new__(RetrievalService)
+    row = SimpleNamespace(
+        id=uuid4(),
+        content="REQ-011 工期 11 个工作日",
+        knowledge_document_id=uuid4(),
+        knowledge_base_id=uuid4(),
+    )
+
+    class _Q:
+        def filter(self, *_a, **_kw):
+            return self
+
+        def limit(self, *_a, **_kw):
+            return self
+
+        def all(self):
+            return [row]
+
+    svc.db = SimpleNamespace(session=SimpleNamespace(query=lambda *_a, **_kw: _Q()))
+
+    docs = svc._code_token_search_knowledge_base([uuid4()], "REQ-011", 5)
+
+    assert docs[0].metadata["knowledge_document_id"] == str(row.knowledge_document_id)
+    assert docs[0].metadata["retrieval"] == "code_token"
+    assert docs[0].metadata["source"] == "knowledge_base"

@@ -251,3 +251,105 @@ class TestFullTextBranchRespectsFilters:
         )
 
         assert seen["document_ids"] == [other_doc]
+
+
+class TestPrecisionFilterEnhancements:
+    def test_document_id_restricts_structural_document_ids(self):
+        base = _base()
+        doc_id = uuid4()
+        svc, _captured = _service([base], docs=[SimpleNamespace(id=doc_id)])
+
+        ids = svc._resolve_structural_document_ids(
+            RetrievalFilter(document_id=doc_id)
+        )
+
+        assert ids == [doc_id]
+
+    def test_document_id_pushed_to_vector_search(self):
+        base = _base()
+        doc_id = uuid4()
+        svc, captured = _service([base])
+
+        svc.search_in_knowledge_base(
+            [base.id], "q", uuid4(), k=3, retrieval_strategy="semantic",
+            retrieval_filter=RetrievalFilter(document_id=doc_id),
+        )
+
+        assert captured["document_ids"] == [doc_id]
+
+    def test_time_range_filter_keeps_only_intersecting_segments(self):
+        def _doc(start, end):
+            meta = {"segment_id": str(uuid4())}
+            if start is not None:
+                meta["start_sec"] = start
+            if end is not None:
+                meta["end_sec"] = end
+            return LCDocument(page_content="x", metadata=meta)
+
+        docs = [
+            _doc(0, 6),      # 与 [5,10] 相交
+            _doc(8, 12),     # 与 [5,10] 相交
+            _doc(20, 30),    # 在区间之后
+            _doc(None, None),  # 无时间字段 → 显式时间过滤下排除
+        ]
+
+        kept = RetrievalService._apply_time_range(
+            docs, RetrievalFilter(time_start=5, time_end=10)
+        )
+
+        assert len(kept) == 2
+        assert kept[0].metadata["start_sec"] == 0
+        assert kept[1].metadata["start_sec"] == 8
+
+    def test_time_filter_open_ended_works(self):
+        d = LCDocument(
+            page_content="x", metadata={"segment_id": "s", "start_sec": 12, "end_sec": 15}
+        )
+        assert RetrievalService._apply_time_range(
+            [d], RetrievalFilter(time_start=10)
+        ) == [d]
+        assert RetrievalService._apply_time_range(
+            [d], RetrievalFilter(time_end=5)
+        ) == []
+
+    def test_enrich_document_metadata_fills_time_and_frame_fields(self):
+        seg_id = uuid4()
+        docs = [
+            LCDocument(
+                page_content="x",
+                metadata={"segment_id": str(seg_id), "retrieval": "hybrid"},
+            )
+        ]
+
+        class _Q:
+            def filter(self, *_a, **_kw):
+                return self
+
+            def all(self):
+                return [(
+                    seg_id,
+                    {
+                        "start_sec": 12.0,
+                        "end_sec": 18.0,
+                        "frame_url": "https://cdn/frame.jpg",
+                        "scene_index": 2,
+                        "media_type": "video",
+                        "speech_text": "你好",
+                    },
+                )]
+
+        svc = RetrievalService.__new__(RetrievalService)
+        svc.db = SimpleNamespace(
+            session=SimpleNamespace(query=lambda *_a, **_kw: _Q())
+        )
+
+        enriched = svc._enrich_document_metadata(docs)
+
+        meta = enriched[0].metadata
+        assert meta["start_sec"] == 12.0
+        assert meta["end_sec"] == 18.0
+        assert meta["frame_url"] == "https://cdn/frame.jpg"
+        assert meta["scene_index"] == 2
+        assert meta["media_type"] == "video"
+        assert meta["speech_text"] == "你好"
+        assert meta["retrieval"] == "hybrid"

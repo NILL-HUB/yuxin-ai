@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/knowledge_mcp_routes.py`
-- 路由数：45
-- 鉴权分布：user 39、public 6
+- 路由数：48
+- 鉴权分布：user 42、public 6
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -25,6 +25,8 @@
 | GET | `/space/knowledge-bases` | user | query(current_page:int, page_size:int, search_word:?) | {list, paginator} | async 获取用户端知识库分页列表 |
 | POST | `/space/knowledge-bases` | user | body(name:?, description:str, icon:str, base_type:str, partition_mode:str, storage_location:?, local_root:str) | null | async 创建用户端知识库 |
 | POST | `/space/knowledge-bases/generate-icon-preview` | user | body(name:?, description:?) | {icon} | async 生成知识库图标预览 |
+| GET | `/space/knowledge-bases/tags` | user | — | unknown | 列出当前账号的标签（知识库素材打标选择器） |
+| POST | `/space/knowledge-bases/tags` | user | body(name:?) | {id, name} | 创建当前账号的自定义标签（同名幂等） |
 | GET | `/space/knowledge-bases/{knowledge_base_id}` | user | path(knowledge_base_id:str!) | GetKnowledgeBaseResp | async 获取知识库详情 |
 | POST | `/space/knowledge-bases/{knowledge_base_id}` | user | path(knowledge_base_id:str!); body(name:str, description:str, icon:str, storage_location:str) | null | async 更新知识库 |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/delete` | user | path(knowledge_base_id:str!); body(retention_days:?, agent_id:?) | unknown | async 删除知识库（进入回收站，可指定留存天数；agent 代删默认 7 天） |
@@ -41,7 +43,8 @@
 | GET | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags` | user | path(knowledge_base_id:str!, document_id:str!) | unknown | async 列出素材标签 |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags` | user | path(knowledge_base_id:str!, document_id:str!); body(tag_id:?) | {id} | async 为素材打标签 |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags/{tag_id}/delete` | user | path(knowledge_base_id:str!, document_id:str!, tag_id:str!) | null | async 移除素材标签 |
-| POST | `/space/knowledge-bases/{knowledge_base_id}/hit` | user | path(knowledge_base_id:str!); body(k:?, query:?, retrieval_strategy:?) | unknown | async 知识库召回测试 |
+| POST | `/space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/update` | user | path(knowledge_base_id:str!, document_id:str!); body(name:?, partition_id:?) | {id, name, partition_id} | 更新素材名称/所属分区 |
+| POST | `/space/knowledge-bases/{knowledge_base_id}/hit` | user | path(knowledge_base_id:str!); body(score:?, k:?, query:?, retrieval_strategy:?) | unknown | async 知识库召回测试 |
 | GET | `/space/knowledge-bases/{knowledge_base_id}/partitions` | user | path(knowledge_base_id:str!) | unknown | async 列出知识库分区（两级树，供前端导航） |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/partitions` | user | path(knowledge_base_id:str!); body(sort_order:?, name:?, parent_id:?, partition_key:?, description:?) | {id, name} | async 创建知识库分区（最多两级） |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/partitions/{partition_id}/delete` | user | path(knowledge_base_id:str!, partition_id:str!) | null | async 删除分区（分区非空时拒绝） |

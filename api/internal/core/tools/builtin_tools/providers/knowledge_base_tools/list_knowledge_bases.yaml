@@ -1,0 +1,9 @@
+name: list_knowledge_bases
+label: 列出知识库
+description: 列出当前账号可用的知识库（名称/ID/板块类型/分区模式/存储位置/分区列表），用于检索前确认目标范围。
+params:
+- name: include_system
+  label: 包含系统知识库
+  type: boolean
+  required: false
+  default: true

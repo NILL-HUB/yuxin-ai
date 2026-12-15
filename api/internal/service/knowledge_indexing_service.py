@@ -16,7 +16,7 @@ from internal.core.vision.frame_sampling import plan_l2_windows
 from internal.core.vision.vision_invoke import path_to_data_uri, probe_duration_sec
 from internal.entity.dataset_entity import DocumentStatus, SegmentStatus
 from internal.entity.knowledge_entity import DocumentMediaType
-from internal.exception import ConflictException, NotFoundException
+from internal.exception import ConflictException, FailException, NotFoundException
 from internal.model import KnowledgeDocument, KnowledgeSegment, UploadFile
 from internal.service.embeddings_service import EmbeddingsService
 from internal.service.jieba_service import JiebaService
@@ -172,6 +172,10 @@ class KnowledgeIndexingService(BaseService):
             else:
                 logger.info("开始解析知识库文档 document_id=%s", document_id)
                 lc_documents = self._parsing(document)
+
+                # 重解析/重试时必须先清掉旧分段（含向量）：否则每轮都会追加一份
+                # 重复分段，并把旧向量留在维度分表里（检索出现重复命中）。
+                self._clear_existing_text_segments(document)
 
                 logger.info("开始分割知识库文档 document_id=%s", document_id)
                 lc_segments = self._splitting(document, lc_documents)
@@ -631,6 +635,26 @@ class KnowledgeIndexingService(BaseService):
             raise NotFoundException("上传文件不存在")
         return upload_file
 
+    def _clear_existing_text_segments(self, document: KnowledgeDocument) -> None:
+        """清理文本素材的既有分段与向量，供重解析/重试前重置。"""
+        session = getattr(getattr(self, "db", None), "session", None)
+        if session is None or not hasattr(session, "query"):
+            return
+        query = session.query(KnowledgeSegment).filter(
+            KnowledgeSegment.knowledge_document_id == document.id,
+        )
+        if not hasattr(query, "all"):
+            return
+        existing_segments = query.all()
+        for existing in existing_segments:
+            try:
+                self.knowledge_vector_service.remove_segment(existing)
+            except Exception:
+                logger.warning(
+                    "清理旧分段向量失败 segment_id=%s", getattr(existing, "id", None), exc_info=True
+                )
+            self.delete(existing)
+
     def _build_media_document(self, document: KnowledgeDocument) -> None:
         """多模态素材：解析产物即片段，跳过文本切分。"""
         upload_file = self._get_upload_file(document)
@@ -869,7 +893,39 @@ class KnowledgeIndexingService(BaseService):
     def _parsing(self, document: KnowledgeDocument) -> list[LCDocument]:
         upload_file = self._get_upload_file(document)
 
-        lc_documents = self.file_extractor.load(upload_file, False, True)
+        backend = str(getattr(upload_file, "storage_backend", "") or "").strip()
+        if backend == "desktop_local":
+            # 本机知识库文本素材：字节只在用户电脑上，必须经桌面 bridge 读取后再
+            # 交给解析器（FileExtractor 默认走对象存储下载，不支持 desktop_local）。
+            from internal.service.local_kb_storage_service import read_local_kb_file
+
+            metadata = document.metadata_ if isinstance(document.metadata_, dict) else {}
+            knowledge_base = getattr(document, "knowledge_base", None)
+            local_root = str(
+                metadata.get("local_root")
+                or getattr(knowledge_base, "local_root", "")
+                or ""
+            ).strip()
+            fetched = read_local_kb_file(
+                account_id=getattr(upload_file, "account_id", None),
+                path=str(getattr(upload_file, "key", "") or ""),
+                device_id=str(getattr(upload_file, "device_id", "") or ""),
+                root=local_root,
+            )
+            if not fetched.get("ok"):
+                raise FailException(
+                    f"本地素材无法读取（{fetched.get('error') or '未知原因'}）："
+                    "该文件保存在你的电脑上，请确认桌面客户端在线且文件未被移动"
+                )
+            with tempfile.TemporaryDirectory() as temp_dir:
+                file_path = os.path.join(
+                    temp_dir, os.path.basename(str(upload_file.key or "")) or "material.bin"
+                )
+                with open(file_path, "wb") as fh:
+                    fh.write(fetched["content"])
+                lc_documents = self.file_extractor.load_from_file(file_path, False, True)
+        else:
+            lc_documents = self.file_extractor.load(upload_file, False, True)
 
         for lc_document in lc_documents:
             lc_document.page_content = self._clean_extra_text(lc_document.page_content)

@@ -22,6 +22,10 @@ class _FakeKnowledgeBaseService:
         self.accessible_calls.append(knowledge_base_id)
         return SimpleNamespace(id=knowledge_base_id)
 
+    def ensure_document_in_base(self, knowledge_base_id, document_id, account):
+        self.accessible_calls.append((knowledge_base_id, document_id))
+        return SimpleNamespace(id=document_id, knowledge_base_id=knowledge_base_id)
+
 
 class _FakeTagService:
     """记录服务调用入参，便于断言路由传参正确。"""
@@ -106,7 +110,7 @@ class TestKnowledgeTagRoutes:
             {"id": str(svc.tags[1].id), "name": "产品B"},
         ]
         assert svc.calls[0] == ("list", document_id)
-        assert kb_svc.accessible_calls == [kb_id]
+        assert kb_svc.accessible_calls == [(kb_id, document_id)]
 
     def test_attach_requires_tag_id(self, monkeypatch):
         _, svc, _ = _setup(monkeypatch)
@@ -166,7 +170,7 @@ class TestKnowledgeTagRoutes:
         assert call[2] == document_id
         assert call[3] == tag_id
         assert call[4] is True
-        assert kb_svc.accessible_calls == [kb_id]
+        assert kb_svc.accessible_calls == [(kb_id, document_id)]
 
     def test_detach_document_tag(self, monkeypatch):
         _, svc, kb_svc = _setup(monkeypatch)
@@ -185,4 +189,4 @@ class TestKnowledgeTagRoutes:
         assert resp.status_code == 200
         assert payload["message"] == "移除标签成功"
         assert svc.calls[0] == ("detach", document_id, tag_id)
-        assert kb_svc.accessible_calls == [kb_id]
+        assert kb_svc.accessible_calls == [(kb_id, document_id)]

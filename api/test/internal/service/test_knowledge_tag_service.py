@@ -23,6 +23,9 @@ class _QueryStub:
     def group_by(self, *_a, **_kw):
         return self
 
+    def order_by(self, *_a, **_kw):
+        return self
+
     def one_or_none(self):
         return self._one_or_none
 
@@ -161,3 +164,44 @@ class TestKnowledgeTagService:
     def test_resolve_tag_ids_by_names_returns_empty_when_no_match(self):
         svc = _service([_QueryStub(all_result=[])])
         assert svc.resolve_tag_ids_by_names(["不存在"]) == []
+class TestAccountTags:
+    def test_create_account_tag_rejects_blank_and_too_long(self):
+        svc = _service([])
+        with pytest.raises(FailException):
+            svc.create_account_tag(uuid4(), "   ")
+        with pytest.raises(FailException):
+            svc.create_account_tag(uuid4(), "x" * 51)
+
+    def test_create_account_tag_is_idempotent_for_same_name(self):
+        existing = SimpleNamespace(id=uuid4(), name="产品A")
+        svc = _service([_QueryStub(one_or_none=existing)])
+        created = []
+        svc.create = lambda *a, **kw: created.append(kw)
+
+        result = svc.create_account_tag(uuid4(), " 产品A ")
+
+        assert result is existing
+        assert created == []
+
+    def test_create_account_tag_creates_custom_active_tag(self):
+        from internal.model import Tag
+
+        account_id = uuid4()
+        svc = _service([_QueryStub(one_or_none=None)])
+        created = []
+        svc.create = lambda model, **kw: created.append((model, kw)) or SimpleNamespace(**kw)
+
+        result = svc.create_account_tag(account_id, " 产品A ")
+
+        assert created[0][0] is Tag
+        assert created[0][1]["account_id"] == account_id
+        assert created[0][1]["name"] == "产品A"
+        assert created[0][1]["tag_type"] == "custom"
+        assert created[0][1]["status"] == "active"
+        assert result.name == "产品A"
+
+    def test_list_account_tags_returns_active_tags_of_account(self):
+        tag = SimpleNamespace(id=uuid4(), name="产品A")
+        svc = _service([_QueryStub(all_result=[tag])])
+
+        assert svc.list_account_tags(uuid4()) == [tag]

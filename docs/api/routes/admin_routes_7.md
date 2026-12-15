@@ -21,7 +21,7 @@
 | DELETE | `/admin/agents/{agent_id}` | admin(agent_pool:manage) | path(agent_id:str!) | null | 删除管理端 Agent（仅创建者） |
 | PATCH | `/admin/agents/{agent_id}` | admin(agent_pool:manage) | path(agent_id:str!); schema=AdminAgentUpdateReq | AdminAgentResp | 更新管理端 Agent；未提供的字段保持原值 |
 | GET | `/admin/agents/{agent_id}/budget/usage` | admin(agent_pool:read) | path(agent_id:str!) | unknown | 查询某 Agent 当前周期的预算用量（执行次数 / token，ADMIN-P4 T2） |
-| POST | `/admin/agents/{agent_id}/chat` | admin(agent_pool:manage) | path(agent_id:str!); schema=AdminAgentChatReq | SSE | 与某个管理端 Agent 对话（SSE 流式） |
+| POST | `/admin/agents/{agent_id}/chat` | admin(agent_pool:manage) | path(agent_id:str!); schema=AdminAgentChatReq | SSE | 与某个管理端 Agent 对话（SSE 流式，run 化底座） |
 | GET | `/admin/agents/{agent_id}/conversations` | admin(agent_pool:read) | path(agent_id:str!) | AdminAgentConversationListResp | 列出某 Agent 的会话（仅创建者可见） |
 | GET | `/admin/agents/{agent_id}/drafts` | admin(agent_pool:read) | path(agent_id:str!) | AdminAgentDraftListResp | 列出某 Agent 产出的待应用变更草稿（供后台「待批准变更」消费） |
 | POST | `/admin/agents/{agent_id}/drafts/{draft_id}/apply` | admin(agent_pool:manage) | path(agent_id:str!, draft_id:str!) | {draft, result} | 应用一条待批准变更草稿：**先记账、再执行板块动作** |

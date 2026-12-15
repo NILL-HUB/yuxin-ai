@@ -2701,8 +2701,12 @@ class _FakeKnowledgeBaseService:
     def get_documents_with_page(self, knowledge_base_id, req, account):
         return [], _Paginator()
 
-    def upload_document(self, knowledge_base_id, file, account):
+    def upload_document(self, knowledge_base_id, file, account, partition_id=None):
         self.calls.append(("upload", knowledge_base_id, file.filename))
+
+    def import_local_documents(self, knowledge_base_id, account, *, paths, device_id="", partition_id=None):
+        self.calls.append(("local_import", knowledge_base_id))
+        return []
 
     def get_document_detail(self, knowledge_base_id, document_id, account):
         return SimpleNamespace(id=document_id, name="文档A")

@@ -144,7 +144,7 @@ class ChunkedUploadService(BaseService):
             "missing_chunks": self.session_service.missing_chunks(session_id),
         }
 
-    def complete(self, *, session_id: str, account, knowledge_base_id: str = "") -> dict:
+    def complete(self, *, session_id: str, account, knowledge_base_id: str = "", partition_id: str = "") -> dict:
         """合并分片、落库并清理暂存。"""
         session = self.session_service.get(session_id)
         if session is None:
@@ -183,6 +183,7 @@ class ChunkedUploadService(BaseService):
                     account=account,
                     knowledge_base_id=knowledge_base_id,
                     knowledge_service=knowledge_service,
+                    partition_id=partition_id,
                 )
             except Exception:
                 if quota_consumed:
@@ -198,7 +199,7 @@ class ChunkedUploadService(BaseService):
             self.session_service.release_claim(session_id)
             raise
 
-    def _materialize(self, *, session, account, knowledge_base_id: str, knowledge_service) -> dict:
+    def _materialize(self, *, session, account, knowledge_base_id: str, knowledge_service, partition_id: str = "") -> dict:
         """合并分片 → 落到激活后端 → 落 UploadFile → （可选）建档 → 收尾。
 
         配额已在此之前预占。分片暂存在本地，产物落到 runtime 激活的后端：
@@ -261,6 +262,7 @@ class ChunkedUploadService(BaseService):
                     knowledge_base_id=knowledge_base_id,
                     upload_file=upload_file,
                     account=account,
+                    partition_id=(str(partition_id).strip() or None),
                 )
             except Exception:
                 logger.exception(
@@ -340,7 +342,13 @@ class ChunkedUploadService(BaseService):
         return target_key, size, active
 
     def instant_upload(
-        self, *, account, upload_file_id: str, fingerprint: str, knowledge_base_id: str = ""
+        self,
+        *,
+        account,
+        upload_file_id: str,
+        fingerprint: str,
+        knowledge_base_id: str = "",
+        partition_id: str = "",
     ) -> dict:
         """秒传：服务端复制既有对象、生成新的 UploadFile 记录并（可选）建档。"""
         try:
@@ -400,6 +408,7 @@ class ChunkedUploadService(BaseService):
                         knowledge_base_id=knowledge_base_id,
                         upload_file=upload_file,
                         account=account,
+                        partition_id=(str(partition_id).strip() or None),
                     )
                 except Exception:
                     logger.exception(

@@ -17,7 +17,7 @@
 | POST | `/admin/system-knowledge` | admin(rbac) | body(name:?, description:?, visibility_scope:?) | SystemKnowledgeResp | — |
 | DELETE | `/admin/system-knowledge/{knowledge_base_id}` | admin(rbac) | path(knowledge_base_id:str!); body(retention_days:?) | {id} | — |
 | GET | `/admin/system-knowledge/{knowledge_base_id}` | admin(rbac) | path(knowledge_base_id:str!) | SystemKnowledgeResp | — |
-| POST | `/admin/system-knowledge/{knowledge_base_id}` | admin(rbac) | path(knowledge_base_id:str!); body(name:?, description:?, enabled:?, visibility_scope:?) | SystemKnowledgeResp | — |
+| POST | `/admin/system-knowledge/{knowledge_base_id}` | admin(rbac) | path(knowledge_base_id:str!); body(name:?, description:?, enabled:?, visibility_scope:?, embedding_model_id:?) | SystemKnowledgeResp | — |
 | GET | `/admin/system-knowledge/{knowledge_base_id}/documents` | admin(rbac) | path(knowledge_base_id:str!); query(current_page:int, page_size:int, search_word:?) | unknown | — |
 | POST | `/admin/system-knowledge/{knowledge_base_id}/documents/text` | admin(rbac) | path(knowledge_base_id:str!); body(content:?, name:?) | {id, name} | — |
 | POST | `/admin/system-knowledge/{knowledge_base_id}/documents/upload` | admin(rbac) | path(knowledge_base_id:str!) | {id, name} | — |

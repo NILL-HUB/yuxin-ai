@@ -212,6 +212,7 @@ class GetKnowledgeDocumentsWithPageResp(Schema):
     name = fields.String(dump_default="")
     media_type = fields.String(dump_default="document")
     content_type = fields.String(dump_default="document")
+    partition_id = fields.String(allow_none=True, dump_default=None)
     parse_profile = fields.Dict(dump_default=dict)
     character_count = fields.Integer(dump_default=0)
     segment_count = fields.Integer(dump_default=0)
@@ -232,6 +233,7 @@ class GetKnowledgeDocumentsWithPageResp(Schema):
             "name": data.name,
             "media_type": getattr(data, "media_type", "document"),
             "content_type": getattr(data, "content_type", "document"),
+            "partition_id": str(getattr(data, "partition_id", "") or "") or None,
             "parse_profile": getattr(data, "parse_profile", None) or {},
             "character_count": data.character_count,
             "segment_count": getattr(data, "segment_count", 0),
@@ -252,6 +254,7 @@ class GetKnowledgeDocumentResp(Schema):
     name = fields.String(dump_default="")
     media_type = fields.String(dump_default="document")
     content_type = fields.String(dump_default="document")
+    partition_id = fields.String(allow_none=True, dump_default=None)
     parse_profile = fields.Dict(dump_default=dict)
     character_count = fields.Integer(dump_default=0)
     segment_count = fields.Integer(dump_default=0)
@@ -270,6 +273,7 @@ class GetKnowledgeDocumentResp(Schema):
             "name": data.name,
             "media_type": getattr(data, "media_type", "document"),
             "content_type": getattr(data, "content_type", "document"),
+            "partition_id": str(getattr(data, "partition_id", "") or "") or None,
             "parse_profile": getattr(data, "parse_profile", None) or {},
             "character_count": data.character_count,
             "segment_count": getattr(data, "segment_count", 0) or 0,

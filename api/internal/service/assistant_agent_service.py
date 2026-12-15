@@ -262,6 +262,7 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("knowledge_base_tools", "create_knowledge_base"),
     ("knowledge_base_tools", "upload_to_knowledge_base"),
     ("knowledge_base_tools", "list_knowledge_base_documents"),
+    ("knowledge_base_tools", "list_knowledge_bases"),
     # 内容平台登录态（小红书等）：读自己作品 / 发布前置
     ("platform_tools", "platform_login"),
     ("platform_tools", "platform_my_works"),
@@ -377,6 +378,10 @@ def _get_markdown_preset_prompt() -> str:
     return SystemPromptLibraryService().get_prompt_or_default("assistant_agent_markdown_preset")
 
 
+# 系统知识库直接注入 system prompt 的最大字符数（避免系统库膨胀挤占对话上下文）
+_SYSTEM_KNOWLEDGE_CONTEXT_MAX_CHARS = 16000
+
+
 def _get_system_knowledge_context(db) -> str:
     """读取启用中的系统级知识库内容，注入助手提示词。
 
@@ -408,7 +413,29 @@ def _get_system_knowledge_context(db) -> str:
             .order_by(KnowledgeDocument.created_at.asc(), KnowledgeSegment.position.asc())
             .all()
         )
-        parts = [str(row.content or "").strip() for row in rows if str(row.content or "").strip()]
+        parts: list[str] = []
+        used_chars = 0
+        truncated = False
+        for row in rows:
+            content = str(row.content or "").strip()
+            if not content:
+                continue
+            remaining = _SYSTEM_KNOWLEDGE_CONTEXT_MAX_CHARS - used_chars
+            if remaining <= 0:
+                truncated = True
+                break
+            if len(content) > remaining:
+                content = content[:remaining]
+                truncated = True
+            parts.append(content)
+            used_chars += len(content) + 2
+            if truncated:
+                break
+        if truncated:
+            logger.warning(
+                "系统知识库上下文超过上限 %d 字符，已截断注入（请精简系统库或调整上限）",
+                _SYSTEM_KNOWLEDGE_CONTEXT_MAX_CHARS,
+            )
         return "\n\n".join(parts)
     except Exception:
         logger.warning("读取系统知识库上下文失败，跳过", exc_info=True)
@@ -2760,6 +2787,7 @@ class AssistantAgentService(BaseService):
                             KnowledgeBase.owner_account_id == account_id,
                             KnowledgeBase.knowledge_scope == "system",
                         ),
+                        KnowledgeBase.name != "系统提示词库",
                     )
                     .all()
                 )

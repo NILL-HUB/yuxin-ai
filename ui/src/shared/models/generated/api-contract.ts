@@ -362,6 +362,7 @@ export type ApiRoute =
   | 'GET /space/files/all'
   | 'GET /space/files/{entry_id}/structure'
   | 'GET /space/knowledge-bases'
+  | 'GET /space/knowledge-bases/tags'
   | 'GET /space/knowledge-bases/{knowledge_base_id}'
   | 'GET /space/knowledge-bases/{knowledge_base_id}/documents'
   | 'GET /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}'
@@ -777,6 +778,7 @@ export type ApiRoute =
   | 'POST /space/files/{entry_id}/restore-original'
   | 'POST /space/knowledge-bases'
   | 'POST /space/knowledge-bases/generate-icon-preview'
+  | 'POST /space/knowledge-bases/tags'
   | 'POST /space/knowledge-bases/{knowledge_base_id}'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/delete'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/local-import'
@@ -788,6 +790,7 @@ export type ApiRoute =
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/segments/{segment_id}'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags/{tag_id}/delete'
+  | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/update'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/hit'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/partitions'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/partitions/{partition_id}/delete'
@@ -2733,6 +2736,7 @@ export interface GetKnowledgeDocumentResp {
   name: string;
   media_type: string;
   content_type: string;
+  partition_id: string | null;
   parse_profile: Record<string, unknown>;
   character_count: number;
   segment_count: number;
@@ -2760,6 +2764,7 @@ export interface GetKnowledgeDocumentsWithPageResp {
   name: string;
   media_type: string;
   content_type: string;
+  partition_id: string | null;
   parse_profile: Record<string, unknown>;
   character_count: number;
   segment_count: number;

@@ -351,6 +351,19 @@ async def _resolve_account(account_id_override: str | None = None):
         return None, _err("unauthorized", "未登录或登录已过期", 401)
     if request.method != "GET":
         return None, _err("unauthorized", "未登录或登录已过期", 401)
+    # 私有用户资源禁止匿名按 account_id 回退读取（知识库曾可凭 ?account_id=
+    # 无凭证读列表/详情/文档/片段/素材预览）。公开端点应使用 account=None。
+    if request.path.startswith(
+        (
+            "/space/",
+            "/external-data-sources",
+            "/documents/",
+            "/tool-confirmations",
+            "/subtasks/",
+            "/storage/local/",
+        )
+    ):
+        return None, _err("unauthorized", "未登录或登录已过期", 401)
     if _is_user_api_blocked(request.path, request.method):
         return None, _err("forbidden", "该接口仅管理员可用", 403)
     try:

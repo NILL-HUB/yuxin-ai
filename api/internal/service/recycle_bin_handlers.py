@@ -47,6 +47,7 @@ from internal.model import (
     KnowledgeBaseTag,
     KnowledgeDocument,
     KnowledgeDocumentTag,
+    KnowledgePartition,
     KnowledgeSegment,
     McpProvider,
     McpTool,
@@ -246,6 +247,19 @@ def snapshot_knowledge_base(resource_id) -> dict[str, Any] | None:
     snapshot: dict[str, Any] = {
         "main": _row_to_dict(base),
         "documents": [],
+        "partitions": [
+            _row_to_dict(row)
+            for row in db.session.query(KnowledgePartition)
+            .filter(KnowledgePartition.knowledge_base_id == resource_id)
+            .order_by(KnowledgePartition.sort_order.asc(), KnowledgePartition.created_at.asc())
+            .all()
+        ],
+        "base_tags": [
+            _row_to_dict(row)
+            for row in db.session.query(KnowledgeBaseTag)
+            .filter(KnowledgeBaseTag.knowledge_base_id == resource_id)
+            .all()
+        ],
     }
     docs = (
         db.session.query(KnowledgeDocument)
@@ -254,6 +268,12 @@ def snapshot_knowledge_base(resource_id) -> dict[str, Any] | None:
     )
     for doc in docs:
         doc_data = _row_to_dict(doc)
+        doc_data["_tags"] = [
+            _row_to_dict(row)
+            for row in db.session.query(KnowledgeDocumentTag)
+            .filter(KnowledgeDocumentTag.knowledge_document_id == doc.id)
+            .all()
+        ]
         segments = (
             db.session.query(KnowledgeSegment)
             .filter(KnowledgeSegment.knowledge_document_id == doc.id)
@@ -299,6 +319,11 @@ def physical_delete_knowledge_base(resource_id) -> None:
     deletable_upload_ids = [
         item for item in upload_file_ids if item not in referenced_ids
     ]
+    frame_ids = [
+        frame.get("id")
+        for frame in _collect_document_frame_files(segments)
+        if frame.get("id") is not None
+    ]
     db.session.query(KnowledgeSegment).filter(
         KnowledgeSegment.knowledge_base_id == resource_id,
     ).delete(synchronize_session=False)
@@ -309,6 +334,22 @@ def physical_delete_knowledge_base(resource_id) -> None:
         db.session.query(UploadFile).filter(
             UploadFile.id.in_(deletable_upload_ids),
         ).delete(synchronize_session=False)
+    if frame_ids:
+        # 帧 UploadFile 记录独立于主文件；不删会成为永久孤儿记录（与单文档删除对齐）
+        db.session.query(UploadFile).filter(
+            UploadFile.id.in_(frame_ids),
+        ).delete(synchronize_session=False)
+    db.session.query(KnowledgePartition).filter(
+        KnowledgePartition.knowledge_base_id == resource_id,
+    ).delete(synchronize_session=False)
+    db.session.query(KnowledgeBaseTag).filter(
+        KnowledgeBaseTag.knowledge_base_id == resource_id,
+    ).delete(synchronize_session=False)
+    db.session.query(KnowledgeDocumentTag).filter(
+        KnowledgeDocumentTag.knowledge_document_id.in_(
+            [doc.id for doc in docs]
+        )
+    ).delete(synchronize_session=False)
     db.session.query(KnowledgeBase).filter(
         KnowledgeBase.id == resource_id,
     ).delete(synchronize_session=False)
@@ -325,8 +366,37 @@ def restore_knowledge_base(snapshot: dict[str, Any]) -> bool:
         _apply_column_value(KnowledgeBase, base, col_name, value)
     db.session.add(base)
     db.session.flush()
+    # 分区必须先于文档恢复（文档 partition_id 外键指向分区）；父分区先于子分区。
+    partitions = sorted(
+        snapshot.get("partitions") or [],
+        key=lambda item: 0 if not item.get("parent_id") else 1,
+    )
+    for part_data in partitions:
+        if part_data.get("id") is None:
+            continue
+        if db.session.query(KnowledgePartition).filter(
+            KnowledgePartition.id == part_data["id"],
+        ).one_or_none() is not None:
+            continue
+        part = KnowledgePartition()
+        for col_name, value in part_data.items():
+            _apply_column_value(KnowledgePartition, part, col_name, value)
+        db.session.add(part)
+        db.session.flush()
+    for tag_data in snapshot.get("base_tags") or []:
+        if tag_data.get("id") is None:
+            continue
+        if db.session.query(KnowledgeBaseTag).filter(
+            KnowledgeBaseTag.id == tag_data["id"],
+        ).one_or_none() is not None:
+            continue
+        link = KnowledgeBaseTag()
+        for col_name, value in tag_data.items():
+            _apply_column_value(KnowledgeBaseTag, link, col_name, value)
+        db.session.add(link)
     for doc_data in snapshot.get("documents") or []:
         segments = doc_data.pop("_segments", [])
+        tags = doc_data.pop("_tags", [])
         upload_file_data = doc_data.pop("_upload_file", None) or {}
         frames = doc_data.pop("_frames", None) or []
         if upload_file_data.get("id") is not None and db.session.query(UploadFile).filter(
@@ -345,6 +415,17 @@ def restore_knowledge_base(snapshot: dict[str, Any]) -> bool:
             _apply_column_value(KnowledgeDocument, doc, col_name, value)
         db.session.add(doc)
         db.session.flush()
+        for tag_data in tags:
+            if tag_data.get("id") is None:
+                continue
+            if db.session.query(KnowledgeDocumentTag).filter(
+                KnowledgeDocumentTag.id == tag_data["id"],
+            ).one_or_none() is not None:
+                continue
+            link = KnowledgeDocumentTag()
+            for col_name, value in tag_data.items():
+                _apply_column_value(KnowledgeDocumentTag, link, col_name, value)
+            db.session.add(link)
         for seg_data in segments:
             seg = KnowledgeSegment()
             for col_name, value in seg_data.items():
@@ -701,7 +782,8 @@ def purge_knowledge_document(snapshot: dict[str, Any]) -> None:
     只删主文件会导致用户删除素材后帧仍占额（配额泄漏）。
     """
     upload_file_data = dict(snapshot.get("upload_file") or {})
-    metadata = (snapshot.get("main") or {}).get("metadata") or {}
+    main_data = snapshot.get("main") or {}
+    metadata = main_data.get("metadata_") or main_data.get("metadata") or {}
     if upload_file_data:
         # 本机库自定义根目录：删除时必须以库根做越界校验，否则必然
         # path_outside_local_kb_root（2026-10-21 修复）
@@ -723,7 +805,12 @@ def purge_knowledge_base(snapshot: dict[str, Any]) -> None:
     targets: list[dict[str, Any]] = []
     for doc_data in snapshot.get("documents") or []:
         upload_file_data = dict(doc_data.get("_upload_file") or {})
-        metadata = (doc_data.get("_main") or doc_data.get("main") or {}).get("metadata") or {}
+        metadata = (
+            doc_data.get("metadata_")
+            or (doc_data.get("_main") or doc_data.get("main") or {}).get("metadata_")
+            or (doc_data.get("_main") or doc_data.get("main") or {}).get("metadata")
+            or {}
+        )
         if upload_file_data:
             upload_file_data["local_root"] = str(metadata.get("local_root") or "")
         if upload_file_data.get("key"):
@@ -1069,12 +1156,20 @@ def _delete_documents_by_source(source_type: str, source_id: str) -> int:
     except Exception as exc:
         logger.warning("获取向量服务失败，跳过向量清理: %s", exc)
 
+    released_by_account: dict[str, int] = {}
     for doc in documents:
         segments = (
             db.session.query(KnowledgeSegment)
             .filter(KnowledgeSegment.knowledge_document_id == doc.id)
             .all()
         )
+        owner_id = getattr(doc, "owner_account_id", None)
+        if owner_id is not None:
+            content_bytes = sum(
+                len(str(seg.content or "").encode("utf-8")) for seg in segments
+            )
+            if content_bytes > 0:
+                released_by_account[str(owner_id)] = released_by_account.get(str(owner_id), 0) + content_bytes
         if vector_service is not None:
             for segment in segments:
                 try:
@@ -1092,6 +1187,13 @@ def _delete_documents_by_source(source_type: str, source_id: str) -> int:
             db.session.query(UploadFile).filter(
                 UploadFile.id == upload_file_id,
             ).delete(synchronize_session=False)
+    if released_by_account:
+        try:
+            quota_service = _get_storage_quota_service()
+            for owner_id, bytes_delta in released_by_account.items():
+                quota_service.release_usage(owner_id, bytes_delta)
+        except Exception:
+            logger.warning("释放外部数据源同步内容配额失败", exc_info=True)
     return len(documents)
 
 

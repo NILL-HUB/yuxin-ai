@@ -3046,3 +3046,33 @@ def test_get_background_task_status_builds_progress_payload(monkeypatch):
     assert progress["exit_code"] == 0
     assert progress["output_preview"] == "hi"
     assert "完成" in progress["summary"]
+    def test_system_knowledge_context_is_truncated_at_max_chars(self):
+        """系统知识库注入必须有字符上限，避免超长内容把 system prompt 撑爆。"""
+        from internal.model import KnowledgeBase, KnowledgeDocument, KnowledgeSegment
+
+        fake_base = SimpleNamespace(id=uuid4(), name="身份认知")
+        first = SimpleNamespace(content="A" * 10000 + "MARK_FIRST")
+        second = SimpleNamespace(content="B" * 20000 + "MARK_SECOND")
+        base_query = SimpleNamespace(
+            filter=lambda *_args, **_kwargs: SimpleNamespace(all=lambda: [fake_base])
+        )
+        segment_query = SimpleNamespace(
+            join=lambda *_args, **_kwargs: SimpleNamespace(
+                filter=lambda *_args, **_kwargs: SimpleNamespace(
+                    order_by=lambda *_args, **_kwargs: SimpleNamespace(
+                        all=lambda: [first, second]
+                    )
+                )
+            )
+        )
+        db = SimpleNamespace(
+            session=SimpleNamespace(
+                query=lambda model: segment_query if model is KnowledgeSegment else base_query
+            )
+        )
+
+        context = _get_system_knowledge_context(db)
+
+        assert len(context) <= 16000
+        assert "MARK_SECOND" not in context
+        assert "MARK_FIRST" in context

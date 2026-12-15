@@ -3557,7 +3557,7 @@ paths:
       tags:
       - admin_routes_7
       operationId: admin_agent_chat
-      summary: 与某个管理端 Agent 对话（SSE 流式）
+      summary: 与某个管理端 Agent 对话（SSE 流式，run 化底座）
       x-auth: admin
       x-handler: admin_agent_chat
       x-source: app/http/admin_routes_7.py
@@ -17423,6 +17423,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: embedding_model_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: enabled
         in: body
         schema:
@@ -17451,6 +17456,8 @@ paths:
                 enabled:
                   x-type: unknown
                 visibility_scope:
+                  x-type: unknown
+                embedding_model_id:
                   x-type: unknown
       responses:
         '200':
@@ -37018,6 +37025,12 @@ paths:
           type: string
           x-inferred-type: true
         x-required: unknown
+      - name: partition_id
+        in: body
+        schema:
+          type: string
+          x-inferred-type: true
+        x-required: unknown
       - name: session_id
         in: body
         schema:
@@ -37032,6 +37045,9 @@ paths:
                 session_id:
                   x-type: unknown
                 knowledge_base_id:
+                  type: string
+                  x-inferred-type: true
+                partition_id:
                   type: string
                   x-inferred-type: true
       responses:
@@ -37174,6 +37190,12 @@ paths:
           type: string
           x-inferred-type: true
         x-required: unknown
+      - name: partition_id
+        in: body
+        schema:
+          type: string
+          x-inferred-type: true
+        x-required: unknown
       - name: upload_file_id
         in: body
         schema:
@@ -37191,6 +37213,9 @@ paths:
                   type: string
                   x-inferred-type: true
                 knowledge_base_id:
+                  type: string
+                  x-inferred-type: true
+                partition_id:
                   type: string
                   x-inferred-type: true
       responses:
@@ -38018,6 +38043,108 @@ paths:
                       type: object
                       properties:
                         icon: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/tags:
+    get:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_list_knowledge_tags
+      summary: 列出当前账号的标签（知识库素材打标选择器）
+      x-auth: user
+      x-handler: async_list_knowledge_tags
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    post:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_create_knowledge_tag
+      summary: 创建当前账号的自定义标签（同名幂等）
+      x-auth: user
+      x-handler: async_create_knowledge_tag
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      - name: name
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        id: {}
+                        name: {}
         default:
           description: 业务错误（HTTP 200，code != success）
           content:
@@ -39131,6 +39258,88 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/update:
+    post:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_update_document
+      summary: 更新素材名称/所属分区
+      x-auth: user
+      x-handler: async_update_document
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: document_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      - name: name
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: partition_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  x-type: unknown
+                partition_id:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        id: {}
+                        name: {}
+                        partition_id: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /space/knowledge-bases/{knowledge_base_id}/hit:
     post:
       tags:
@@ -39180,12 +39389,19 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: score
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       requestBody:
         content:
           application/json:
             schema:
               type: object
               properties:
+                score:
+                  x-type: unknown
                 k:
                   x-type: unknown
                 query:
@@ -45341,6 +45557,9 @@ components:
           type: string
         content_type:
           type: string
+        partition_id:
+          type: string
+          nullable: true
         parse_profile:
           type: object
         character_count:
@@ -45389,6 +45608,9 @@ components:
           type: string
         content_type:
           type: string
+        partition_id:
+          type: string
+          nullable: true
         parse_profile:
           type: object
         character_count:

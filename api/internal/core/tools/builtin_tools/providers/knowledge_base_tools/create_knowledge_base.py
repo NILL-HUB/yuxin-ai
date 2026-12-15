@@ -181,6 +181,10 @@ class CreateKnowledgeBaseTool(BaseTool):
                 partition_mode=normalized_partition_mode,
                 storage_location=normalized_storage_location,
             )
+            # 与用户端创建路由一致：自动选择 embedding 模型，避免新库无可用的向量模型
+            selected_model = service.auto_select_embedding_model()
+            if selected_model is not None and getattr(selected_model, "id", None):
+                service.update(knowledge_base, embedding_model_id=selected_model.id)
         except Exception as exc:
             logger.warning("创建知识库失败 name=%s", normalized_name, exc_info=True)
             return json.dumps(

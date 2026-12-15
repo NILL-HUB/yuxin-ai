@@ -48,9 +48,10 @@ class DatasetRetrievalNode(BaseNode):
             account_id=account_id,
             retrieval_strategy=retrieval_config_payload.get(
                 "retrieval_strategy",
-                RetrievalStrategy.SEMANTIC.value,
+                RetrievalStrategy.HYBRID.value,
             ),
             k=retrieval_config_payload.get("k", 4),
+            default_score_threshold=retrieval_config_payload.get("score"),
         )
 
     def invoke(self, state: WorkflowState, config: Optional[RunnableConfig] = None) -> WorkflowState:

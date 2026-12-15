@@ -73,6 +73,10 @@ class RetrievalFilter:
     tag_ids: list[UUID] | None = None
     match_all_tags: bool = False
     score_threshold: float | None = None
+    # 精确检索增强：限定单个素材、时间范围（视频/音频片段的 start/end 秒）
+    document_id: UUID | None = None
+    time_start: float | None = None
+    time_end: float | None = None
 
     def structured_only(self) -> bool:
         """是否只含可直接下推的结构化条件（不含标签）。"""
@@ -122,7 +126,11 @@ class RetrievalService(BaseService):
         Returns:
             None 表示无结构化过滤；[] 表示无素材命中（调用方须直接返回空）。
         """
-        if retrieval_filter.partition_id is None and not retrieval_filter.media_types:
+        if (
+            retrieval_filter.partition_id is None
+            and not retrieval_filter.media_types
+            and retrieval_filter.document_id is None
+        ):
             return None
 
         from internal.model import KnowledgeDocument
@@ -134,6 +142,8 @@ class RetrievalService(BaseService):
             query = query.filter(KnowledgeDocument.partition_id == retrieval_filter.partition_id)
         if retrieval_filter.media_types:
             query = query.filter(KnowledgeDocument.media_type.in_(retrieval_filter.media_types))
+        if retrieval_filter.document_id is not None:
+            query = query.filter(KnowledgeDocument.id == retrieval_filter.document_id)
         return [row.id for row in query.all()]
 
     def _restricted_document_ids_for_full_text(
@@ -180,6 +190,12 @@ class RetrievalService(BaseService):
         restricted_document_ids: list[UUID] | None = None
         # 标签收敛出的素材范围：视觉补充召回必须复用同一范围，否则等于绕过标签过滤
         tag_document_ids: list[UUID] | None = None
+        # 有素材/时间范围限定时扩大候选，避免先截断 k 再过滤导致结果不足
+        has_time_filter = bool(
+            retrieval_filter is not None
+            and (retrieval_filter.time_start is not None or retrieval_filter.time_end is not None)
+        )
+        fetch_k = max(int(k) * 3, 24) if has_time_filter else int(k)
         if retrieval_filter is not None:
             tag_document_ids = self._resolve_tag_document_ids(retrieval_filter)
             # 标签无命中：直接返回空，**不得**退化为不过滤
@@ -192,8 +208,16 @@ class RetrievalService(BaseService):
                 vector_kwargs["media_types"] = list(retrieval_filter.media_types)
             if retrieval_filter.score_threshold is not None:
                 vector_kwargs["score_threshold"] = float(retrieval_filter.score_threshold)
-            if tag_document_ids:
-                vector_kwargs["document_ids"] = tag_document_ids
+            vector_doc_ids: list[UUID] | None = tag_document_ids
+            if retrieval_filter.document_id is not None:
+                if vector_doc_ids is None:
+                    vector_doc_ids = [retrieval_filter.document_id]
+                else:
+                    vector_doc_ids = [d for d in vector_doc_ids if d == retrieval_filter.document_id]
+                    if not vector_doc_ids:
+                        return []
+            if vector_doc_ids:
+                vector_kwargs["document_ids"] = vector_doc_ids
 
             if retrieval_strategy != RetrievalStrategy.SEMANTIC.value:
                 restricted_document_ids = self._restricted_document_ids_for_full_text(
@@ -203,17 +227,18 @@ class RetrievalService(BaseService):
                     return []
                 self._last_restricted_document_ids = restricted_document_ids
 
+        enabled_kb_ids = [kb.id for kb in knowledge_bases]
         if retrieval_strategy == RetrievalStrategy.SEMANTIC.value:
             documents = self._semantic_search_knowledge_base(
-                knowledge_bases, query, k, knowledge_scope=knowledge_scope, **vector_kwargs
+                knowledge_bases, query, fetch_k, knowledge_scope=knowledge_scope, **vector_kwargs
             )
         elif retrieval_strategy == RetrievalStrategy.FULL_TEXT.value:
             documents = self._full_text_search_knowledge_base(
-                knowledge_base_ids, query, k, document_ids=restricted_document_ids
+                enabled_kb_ids, query, fetch_k, document_ids=restricted_document_ids
             )
         else:
             documents = self._hybrid_search_knowledge_base(
-                knowledge_bases, knowledge_base_ids, query, k,
+                knowledge_bases, enabled_kb_ids, query, fetch_k,
                 knowledge_scope=knowledge_scope, account_id=account_id,
                 restricted_document_ids=restricted_document_ids,
                 vector_kwargs=vector_kwargs,
@@ -222,13 +247,17 @@ class RetrievalService(BaseService):
         # 视觉向量补充召回：仅在语义/混合策略下并行补充（全文是关键词路径，不引入编码调用）
         if retrieval_strategy != RetrievalStrategy.FULL_TEXT.value:
             visual_documents = self._visual_recall_knowledge_base(
-                knowledge_bases, query, k, retrieval_filter, tag_document_ids,
+                knowledge_bases, query, fetch_k, retrieval_filter, tag_document_ids,
             )
-            documents = self._merge_visual_documents(documents, visual_documents, k)
+            documents = self._merge_visual_documents(documents, visual_documents, fetch_k)
 
         # 阈值过滤放在合并之后：视觉命中同样是带真实分数的语义结果，
         # 若只滤文本分支，低分帧会绕过用户设定的相似度下限。
         documents = self._apply_score_threshold(documents, retrieval_filter)
+        # 从片段 metadata 补齐时间/帧等定位字段（向量/全文分支原始结果不带这些字段）
+        documents = self._enrich_document_metadata(documents)
+        # 时间范围过滤（视频/音频片段的 start_sec/end_sec 与查询窗口相交）
+        documents = self._apply_time_range(documents, retrieval_filter)
 
         segment_ids = [
             document.metadata.get("segment_id")
@@ -244,6 +273,86 @@ class RetrievalService(BaseService):
                 })
 
         return documents[:k]
+
+    def _enrich_document_metadata(self, documents: list[LCDocument]) -> list[LCDocument]:
+        """把片段的定位元数据（时间/帧/媒体类型）合并进检索结果 metadata。"""
+        if not documents:
+            return documents
+        segment_ids = []
+        for doc in documents:
+            sid = (getattr(doc, "metadata", None) or {}).get("segment_id")
+            if sid:
+                try:
+                    segment_ids.append(UUID(str(sid)))
+                except (TypeError, ValueError):
+                    continue
+        if not segment_ids:
+            return documents
+        try:
+            rows = (
+                self.db.session.query(KnowledgeSegment.id, KnowledgeSegment.metadata_)
+                .filter(KnowledgeSegment.id.in_(segment_ids))
+                .all()
+            )
+            meta_by_id = {str(row[0]): (row[1] or {}) for row in rows}
+        except Exception:
+            logger.debug("补齐片段定位元数据失败", exc_info=True)
+            return documents
+        for doc in documents:
+            meta = getattr(doc, "metadata", None)
+            if not isinstance(meta, dict):
+                continue
+            seg_meta = meta_by_id.get(str(meta.get("segment_id") or ""), {})
+            if not isinstance(seg_meta, dict):
+                continue
+            for key in (
+                "start_sec",
+                "end_sec",
+                "time_offset",
+                "tier2_window",
+                "anchor_type",
+                "media_type",
+                "speech_text",
+                "frame_url",
+                "scene_index",
+            ):
+                if meta.get(key) in (None, "") and seg_meta.get(key) not in (None, ""):
+                    meta[key] = seg_meta[key]
+        return documents
+
+    @staticmethod
+    def _apply_time_range(
+        documents: list[LCDocument], retrieval_filter: RetrievalFilter | None
+    ) -> list[LCDocument]:
+        """按视频/音频片段的起止秒过滤（无时间范围的素材在显式时间过滤下被排除）。"""
+        if retrieval_filter is None:
+            return documents
+        start = retrieval_filter.time_start
+        end = retrieval_filter.time_end
+        if start is None and end is None:
+            return documents
+        kept: list[LCDocument] = []
+        for document in documents:
+            metadata = getattr(document, "metadata", None) or {}
+            seg_start = metadata.get("start_sec")
+            seg_end = metadata.get("end_sec")
+            try:
+                seg_start_f = float(seg_start) if seg_start is not None else None
+                seg_end_f = float(seg_end) if seg_end is not None else None
+            except (TypeError, ValueError):
+                seg_start_f = seg_end_f = None
+            if seg_start_f is None and seg_end_f is None:
+                continue
+            if seg_start_f is None:
+                seg_start_f = seg_end_f
+            if seg_end_f is None:
+                seg_end_f = seg_start_f
+            if start is not None and seg_end_f < float(start):
+                continue
+            if end is not None and seg_start_f > float(end):
+                continue
+            kept.append(document)
+        return kept
 
     @staticmethod
     def _apply_score_threshold(
@@ -273,13 +382,17 @@ class RetrievalService(BaseService):
             query: str,
             k: int,
             knowledge_scope: str | None = None,
+            apply_rerank: bool = True,
             **vector_kwargs: Any,
     ) -> list[LCDocument]:
         documents: list[LCDocument] = []
         for knowledge_base in knowledge_bases:
+            search_kwargs = dict(vector_kwargs)
+            if not apply_rerank:
+                search_kwargs["apply_rerank"] = False
             hits = self.knowledge_vector_service.search(
                 knowledge_base, query, top_k=k,
-                knowledge_scope=knowledge_scope, **vector_kwargs,
+                knowledge_scope=knowledge_scope, **search_kwargs,
             )
             for hit in hits:
                 documents.append(LCDocument(
@@ -359,6 +472,13 @@ class RetrievalService(BaseService):
         document_ids = restricted_document_ids
         if document_ids == []:
             return []
+        if retrieval_filter is not None and retrieval_filter.document_id is not None:
+            if document_ids is None:
+                document_ids = [retrieval_filter.document_id]
+            else:
+                document_ids = [d for d in document_ids if d == retrieval_filter.document_id]
+                if not document_ids:
+                    return []
 
         try:
             if not service.has_vectors([kb.id for kb in knowledge_bases]):
@@ -482,7 +602,8 @@ class RetrievalService(BaseService):
         docs: list[LCDocument] = []
         try:
             base_query = self.db.session.query(KnowledgeSegment).filter(
-                KnowledgeSegment.knowledge_base_id.in_(knowledge_base_ids)
+                KnowledgeSegment.knowledge_base_id.in_(knowledge_base_ids),
+                KnowledgeSegment.enabled.is_(True),
             )
             if document_ids:
                 base_query = base_query.filter(
@@ -502,8 +623,10 @@ class RetrievalService(BaseService):
                     page_content=row.content,
                     metadata={
                         "segment_id": str(row.id),
-                        "document_id": str(row.knowledge_document_id),
+                        "knowledge_document_id": str(row.knowledge_document_id),
                         "knowledge_base_id": str(row.knowledge_base_id),
+                        "source": "knowledge_base",
+                        "retrieval": "code_token",
                         "score": 1.0,
                         "match_type": "code_token",
                     },
@@ -528,9 +651,10 @@ class RetrievalService(BaseService):
             restricted_document_ids: list[UUID] | None = None,
             vector_kwargs: dict | None = None,
     ) -> list[LCDocument]:
+        # 混合检索统一在合并全文/编号路后执行一次 rerank，向量分支不再重复重排
         semantic_docs = self._semantic_search_knowledge_base(
             knowledge_bases, query, k,
-            knowledge_scope=knowledge_scope, **(vector_kwargs or {}),
+            knowledge_scope=knowledge_scope, apply_rerank=False, **(vector_kwargs or {}),
         )
         full_text_docs = self._full_text_search_knowledge_base(
             knowledge_base_ids, query, k, document_ids=restricted_document_ids
@@ -639,12 +763,23 @@ class RetrievalService(BaseService):
                     "retrieval": metadata.get("retrieval", ""),
                     "source": metadata.get("source", "knowledge_base"),
                 }
-                # 视觉召回命中的帧必须带上帧地址与序号：上游要据此展示缩略图/定位画面
-                # （设计稿 §4.1「返回候选素材（带缩略图 / 时间戳）」），
-                # 只透传 retrieval/source 会让视觉结果退化成一段无图文本。
-                if metadata.get("frame_url"):
-                    carried["frame_url"] = metadata.get("frame_url")
-                    carried["scene_index"] = metadata.get("scene_index", 0)
+                # 透传定位字段：文档/片段/时间/帧/分数，供上层精确取用（此前只留文本）
+                for key in (
+                    "frame_url",
+                    "scene_index",
+                    "start_sec",
+                    "end_sec",
+                    "time_offset",
+                    "tier2_window",
+                    "anchor_type",
+                    "media_type",
+                    "speech_text",
+                    "score",
+                    "retrieval",
+                    "source",
+                ):
+                    if metadata.get(key) not in (None, ""):
+                        carried[key] = metadata.get(key)
                 results.append(SearchResult(
                     content=doc.page_content,
                     score=float(metadata.get("score", 0) or 0),
@@ -665,25 +800,28 @@ class RetrievalService(BaseService):
             retrieval_strategy: str = RetrievalStrategy.HYBRID.value,
             k: int = 4,
             top_k_per_layer: int | None = None,
+            default_score_threshold: float | None = None,
     ) -> BaseTool:
-        """根据传递的参数构建一个新版知识库 LangChain 检索工具
+        """构建结构化知识库检索工具（search_knowledge_base）。
 
-        架构文档 11.4 第 3 点要求工具返回结果中保留来源作用域信息，
-        因此工具内部改为调用 layered_search 进行分层检索，并在返回
-        字符串中为每条片段标注来源作用域（knowledge_scope）。
+        返回 JSON（hits 含 document_id/name、segment_id、score、时间区间、帧地址、
+        retrieval 路线、来源作用域），并支持：
+        - k / retrieval_strategy / document_id / time_start / time_end 精确收窄；
+        - knowledge_base_id 支持 UUID 或名称，且允许已绑定/系统库；
+        - image_url 走视觉向量以图搜图（不再只支持文本 query）。
         """
+        import json as _json
 
         class KnowledgeRetrievalInput(BaseModel):
-            """知识库检索工具接入结构"""
-            query: str = Field(description="知识库搜索query语句,类型为字符串")
+            query: str = Field(
+                default="",
+                description="知识库搜索 query；使用 image_url 做以图搜图时可留空",
+            )
             knowledge_base_id: str | None = Field(
                 default=None,
-                description="可选，限定在某个知识库内检索（传知识库 ID，不是分区 ID）；不传则检索当前已绑定的全部知识库",
+                description="可选，限定在某个知识库内检索（可传知识库名称或 UUID）；不传则检索当前已绑定的全部知识库",
             )
-            partition_id: str | None = Field(
-                default=None,
-                description="可选，限定在某分区内检索，传分区 ID",
-            )
+            partition_id: str | None = Field(default=None, description="可选，限定在某分区内检索，传分区 ID")
             media_types: list[str] | None = Field(
                 default=None,
                 description="可选，限定素材类型，取值 image/video/audio/document",
@@ -693,81 +831,276 @@ class RetrievalService(BaseService):
                 description="可选，限定素材标签名，多个标签取并集",
             )
             score_threshold: float | None = Field(
+                default=None, description="可选，相似度下限（0~1），低于该值的结果不返回"
+            )
+            document_id: str | None = Field(
                 default=None,
-                description="可选，相似度下限（0~1），低于该值的结果不返回",
+                description="可选，限定单个素材（document_id，UUID）；适合已知要查某个文件时使用",
+            )
+            image_url: str | None = Field(
+                default=None,
+                description="可选，图片 URL 或 data:image/...;base64,...；以图搜图匹配库内图片/视频关键帧",
+            )
+            k: int | None = Field(default=None, description="可选，返回条数（1~20），默认沿用工具默认 k")
+            retrieval_strategy: str | None = Field(
+                default=None,
+                description="可选，检索策略：semantic / full_text / hybrid，默认沿用工具默认策略",
+            )
+            time_start: float | None = Field(
+                default=None,
+                description="可选，只返回时间区间与 [time_start, time_end] 相交的音视频片段（秒）",
+            )
+            time_end: float | None = Field(
+                default=None,
+                description="可选，时间范围的结束秒；可与 time_start 单独或用使用",
             )
 
         @tool(KNOWLEDGE_RETRIEVAL_TOOL_NAME, args_schema=KnowledgeRetrievalInput)
         def knowledge_retrieval(
-            query: str,
+            query: str = "",
             knowledge_base_id: str | None = None,
             partition_id: str | None = None,
             media_types: list[str] | None = None,
             tags: list[str] | None = None,
             score_threshold: float | None = None,
+            document_id: str | None = None,
+            image_url: str | None = None,
+            k: int | None = None,
+            retrieval_strategy: str | None = None,
+            time_start: float | None = None,
+            time_end: float | None = None,
         ) -> str:
-            """如果需要搜索用户知识库中的相关内容,当你觉得用户的提问超过你的知识范围时,可以尝试调用工具,输入为检索query语句,返回数据为检索内容字符串"""
-            # 动态创建的知识库（如对话内 create_knowledge_base 新建）不在工具构造时
-            # 绑定的 knowledge_base_ids 里：允许按 ID 显式限定，但必须先校验归属，
-            # 否则等于把任意账号的知识库暴露给当前会话。
-            effective_kb_ids = list(knowledge_base_ids)
-            if knowledge_base_id:
-                try:
-                    candidate = UUID(str(knowledge_base_id))
-                except (TypeError, ValueError):
-                    return "知识库 ID 不合法"
-                owned = (
-                    self.db.session.query(KnowledgeBase.id)
-                    .filter(
-                        KnowledgeBase.id == candidate,
-                        KnowledgeBase.owner_account_id == account_id,
-                        KnowledgeBase.enabled.is_(True),
-                    )
-                    .first()
+            """检索用户知识库。返回结构化命中（文档/片段/时间/分数/帧地址），可按库/分区/类型/标签/单文件/时间/图片精确限定。"""
+            from internal.model import KnowledgeBase, KnowledgeDocument
+            from internal.service.knowledge_tag_service import KnowledgeTagService
+
+            query_text = str(query or "").strip()
+            if not query_text and not str(image_url or "").strip():
+                return _json.dumps(
+                    {"ok": False, "error": "query 与 image_url 至少提供一个"},
+                    ensure_ascii=False,
                 )
-                if owned is None:
-                    return "未找到你名下的该知识库"
-                effective_kb_ids = [candidate]
-            # 非法 partition_id 不能静默忽略——那会退化成「不过滤」并召回全库；
-            # 明确告知模型参数错误，让它改用正确的分区 ID 或 knowledge_base_id。
+
+            effective_kb_ids = [UUID(str(item)) for item in knowledge_base_ids]
+            if knowledge_base_id:
+                ref = str(knowledge_base_id).strip()
+                session = getattr(getattr(self, "db", None), "session", None)
+                try:
+                    ref_uuid = UUID(ref)
+                except (TypeError, ValueError):
+                    ref_uuid = None
+                    if session is None:
+                        return _json.dumps(
+                            {"ok": False, "error": "知识库 ID 不合法"},
+                            ensure_ascii=False,
+                        )
+                if session is None:
+                    return _json.dumps(
+                        {"ok": False, "error": "未找到你名下的该知识库"},
+                        ensure_ascii=False,
+                    )
+                kb_query = session.query(KnowledgeBase).filter(
+                    KnowledgeBase.enabled.is_(True)
+                )
+                candidate = (
+                    kb_query.filter(KnowledgeBase.id == ref_uuid).first()
+                    if ref_uuid is not None
+                    else kb_query.filter(KnowledgeBase.name == ref).first()
+                )
+                allowed = candidate is not None and (
+                    candidate.id in effective_kb_ids
+                    or candidate.owner_account_id == account_id
+                    or candidate.knowledge_scope == KnowledgeScope.SYSTEM.value
+                )
+                if not allowed:
+                    return _json.dumps(
+                        {"ok": False, "error": "未找到你名下的该知识库"},
+                        ensure_ascii=False,
+                    )
+                effective_kb_ids = [candidate.id]
+
             if partition_id:
                 try:
                     UUID(str(partition_id))
                 except (TypeError, ValueError):
-                    return "分区 ID 不合法"
+                    return _json.dumps(
+                        {"ok": False, "error": "分区 ID 不合法"}, ensure_ascii=False
+                    )
+            parsed_document_id = None
+            if document_id:
+                try:
+                    parsed_document_id = UUID(str(document_id))
+                except (TypeError, ValueError):
+                    return _json.dumps(
+                        {"ok": False, "error": "素材 ID 不合法"}, ensure_ascii=False
+                    )
+
+            chosen_strategy = str(retrieval_strategy or retrieval_strategy_default).strip().lower()
+            if chosen_strategy not in {
+                RetrievalStrategy.SEMANTIC.value,
+                RetrievalStrategy.FULL_TEXT.value,
+                RetrievalStrategy.HYBRID.value,
+            }:
+                return _json.dumps(
+                    {"ok": False, "error": "retrieval_strategy 取值不合法"},
+                    ensure_ascii=False,
+                )
+            k_value = max(1, min(int(k if k is not None else k_default), 20))
+            effective_threshold = (
+                score_threshold
+                if score_threshold is not None
+                else default_score_threshold
+            )
             retrieval_filter = self._build_retrieval_filter(
                 partition_id=partition_id,
                 media_types=media_types,
                 tags=tags,
-                score_threshold=score_threshold,
+                score_threshold=effective_threshold,
+                document_id=parsed_document_id,
+                time_start=time_start,
+                time_end=time_end,
             )
-            # app_session_scope：工具可能在 Agent 自建线程内调用，
-            # 退出时归还 session（否则检索事务悬空占用连接）。
+
+            def _enrich_hits(raw_hits: list[dict]) -> str:
+                kb_ids = [h.get("knowledge_base_id") for h in raw_hits if h.get("knowledge_base_id")]
+                doc_ids = [h.get("document_id") for h in raw_hits if h.get("document_id")]
+                kb_names: dict[str, str] = {}
+                doc_names: dict[str, str] = {}
+                if kb_ids:
+                    for row in (
+                        self.db.session.query(KnowledgeBase.id, KnowledgeBase.name)
+                        .filter(KnowledgeBase.id.in_([UUID(str(x)) for x in set(kb_ids)]))
+                        .all()
+                    ):
+                        kb_names[str(row[0])] = row[1] or ""
+                if doc_ids:
+                    for row in (
+                        self.db.session.query(KnowledgeDocument.id, KnowledgeDocument.name)
+                        .filter(KnowledgeDocument.id.in_([UUID(str(x)) for x in set(doc_ids)]))
+                        .all()
+                    ):
+                        doc_names[str(row[0])] = row[1] or ""
+                for hit in raw_hits:
+                    hit["knowledge_base_name"] = kb_names.get(str(hit.get("knowledge_base_id") or ""), "")
+                    hit["document_name"] = doc_names.get(str(hit.get("document_id") or ""), "")
+                return _json.dumps(
+                    {"ok": True, "count": len(raw_hits), "hits": raw_hits},
+                    ensure_ascii=False,
+                )
+
+            image_ref = str(image_url or "").strip()
+            if image_ref:
+                service = getattr(self, "visual_embedding_service", None)
+                if service is None:
+                    return _json.dumps(
+                        {"ok": False, "error": "视觉向量服务未配置"},
+                        ensure_ascii=False,
+                    )
+                try:
+                    from internal.core.tools.builtin_tools.providers.vision_tools.vision_analyze import (
+                        _resolve_image_data_uri,
+                    )
+
+                    data_uri = _resolve_image_data_uri(image_ref)
+                except Exception as exc:
+                    return _json.dumps(
+                        {"ok": False, "error": f"图片读取失败：{exc}"},
+                        ensure_ascii=False,
+                    )
+                with app_session_scope():
+                    kb_rows = (
+                        self.db.session.query(KnowledgeBase)
+                        .filter(
+                            KnowledgeBase.id.in_(effective_kb_ids),
+                            KnowledgeBase.enabled.is_(True),
+                        )
+                        .all()
+                    )
+                    tag_document_ids = self._resolve_tag_document_ids(retrieval_filter) if retrieval_filter else None
+                    if tag_document_ids == []:
+                        return _json.dumps({"ok": True, "count": 0, "hits": []}, ensure_ascii=False)
+                    raw_hits: list[dict] = []
+                    for kb in kb_rows:
+                        doc_ids = tag_document_ids
+                        if retrieval_filter is not None and retrieval_filter.document_id is not None:
+                            if doc_ids is None:
+                                doc_ids = [retrieval_filter.document_id]
+                            else:
+                                doc_ids = [d for d in doc_ids if d == retrieval_filter.document_id]
+                        if doc_ids == []:
+                            continue
+                        hits = service.search_by_image(
+                            image_uri=data_uri,
+                            knowledge_base_id=kb.id,
+                            limit=max(k_value * 3, 24),
+                            document_ids=doc_ids,
+                            partition_id=retrieval_filter.partition_id if retrieval_filter else None,
+                            media_types=retrieval_filter.media_types if retrieval_filter else None,
+                        )
+                        for item in hits:
+                            raw_hits.append(
+                                {
+                                    "content": item.get("content", ""),
+                                    "score": float(item.get("score", 0) or 0),
+                                    "knowledge_scope": kb.knowledge_scope,
+                                    "knowledge_base_id": str(kb.id),
+                                    "document_id": str(item.get("knowledge_document_id") or ""),
+                                    "segment_id": str(item.get("segment_id") or ""),
+                                    "retrieval": "visual_image",
+                                    "frame_url": item.get("frame_url", ""),
+                                    "scene_index": item.get("scene_index", 0),
+                                }
+                            )
+                    raw_hits.sort(key=lambda h: h.get("score", 0), reverse=True)
+                    filtered = []
+                    for hit in raw_hits:
+                        if effective_threshold is not None and hit["score"] < float(effective_threshold):
+                            continue
+                        filtered.append(hit)
+                    return _enrich_hits(filtered[:k_value])
+
             with app_session_scope():
-                # 调用分层检索：按 knowledge_scope 分层独立检索并保留来源作用域
                 search_results = self.layered_search(
                     account_id=account_id,
-                    query=query,
+                    query=query_text,
                     knowledge_base_ids=effective_kb_ids,
                     retrieval_config={
-                        "retrieval_strategy": retrieval_strategy,
-                        "k": k,
+                        "retrieval_strategy": chosen_strategy,
+                        "k": k_value,
                     },
                     top_k_per_layer=top_k_per_layer,
                     retrieval_filter=retrieval_filter,
                 )
+                raw_hits = []
+                for result in search_results:
+                    meta = result.metadata or {}
+                    raw_hits.append(
+                        {
+                            "content": result.content,
+                            "score": float(result.score or 0),
+                            "knowledge_scope": result.knowledge_scope,
+                            "knowledge_base_id": result.knowledge_base_id,
+                            "document_id": result.document_id,
+                            "segment_id": result.segment_id,
+                            "retrieval": meta.get("retrieval", ""),
+                            "start_sec": meta.get("start_sec"),
+                            "end_sec": meta.get("end_sec"),
+                            "frame_url": meta.get("frame_url", ""),
+                            "scene_index": meta.get("scene_index", 0),
+                            "media_type": meta.get("media_type"),
+                            "source": meta.get("source"),
+                        }
+                    )
+                if not raw_hits:
+                    return _json.dumps(
+                        {"ok": True, "count": 0, "hits": [], "message": "知识库内没有检索到对应内容"},
+                        ensure_ascii=False,
+                    )
+                return _enrich_hits(raw_hits)
 
-            if len(search_results) == 0:
-                return "知识库内没有检索到对应内容"
-
-            # 合并结果时显式标注来源作用域，供下游 Agent / ResultSynthesizer 区分
-            # 系统规则（system/tenant）与用户偏好（user_memory/user_content）
-            parts: list[str] = []
-            for result in search_results:
-                scope_tag = f"[来源作用域: {result.knowledge_scope}]"
-                parts.append(f"{scope_tag}\n{result.content}")
-            return "\n\n".join(parts)
-
+        # 工厂参数名被闭包引用；保存为独立局部变量避免被内部参数 k 覆盖
+        retrieval_strategy_default = retrieval_strategy
+        k_default = int(k or 4)
         return knowledge_retrieval
 
     def _build_retrieval_filter(
@@ -777,6 +1110,9 @@ class RetrievalService(BaseService):
         media_types: list[str] | None = None,
         tags: list[str] | None = None,
         score_threshold: float | None = None,
+        document_id=None,
+        time_start: float | None = None,
+        time_end: float | None = None,
     ) -> RetrievalFilter | None:
         """把工具入参组装成 RetrievalFilter；全部为空时返回 None（不过滤）。
 
@@ -793,8 +1129,15 @@ class RetrievalService(BaseService):
         normalized_media_types = [item for item in (media_types or []) if item]
         normalized_tags = [item.strip() for item in (tags or []) if item and item.strip()]
 
-        if not (parsed_partition_id or normalized_media_types or normalized_tags
-                or score_threshold is not None):
+        if not (
+            parsed_partition_id
+            or normalized_media_types
+            or normalized_tags
+            or score_threshold is not None
+            or document_id is not None
+            or time_start is not None
+            or time_end is not None
+        ):
             return None
 
         tag_ids: list[UUID] | None = None
@@ -813,6 +1156,9 @@ class RetrievalService(BaseService):
             media_types=normalized_media_types or None,
             tag_ids=tag_ids,
             score_threshold=score_threshold,
+            document_id=document_id,
+            time_start=time_start,
+            time_end=time_end,
         )
 
 

@@ -37,6 +37,7 @@ from internal.model import (
     FileCenterEntry,
     KnowledgeBase,
     KnowledgeDocument,
+    KnowledgePartition,
     KnowledgeSegment,
     UploadFile,
 )
@@ -402,15 +403,37 @@ class KnowledgeBaseService(BaseService):
         return self.update(knowledge_base, embedding_model_id=selected_model.id)
 
     def get_accessible_base(self, knowledge_base_id, account: Account) -> KnowledgeBase:
+        """用户端可写/可管理入口的归属校验。
+
+        **只允许本人 `user_content`（及历史 `user_memory`）库**：
+        system / tenant / project 库属于平台或租户级资源，用户端不得通过
+        上传/分片/分区/标签/reparse 等入口改写（否则可借泄露的 UUID 向
+        系统知识库注入内容，进而污染所有 Agent 的系统提示词）。
+        """
         knowledge_base = self.get(KnowledgeBase, knowledge_base_id)
         if knowledge_base is None or not getattr(knowledge_base, "enabled", True):
             raise NotFoundException("知识库不存在")
-        if knowledge_base.knowledge_scope in {
+        scope = str(getattr(knowledge_base, "knowledge_scope", "") or "")
+        if scope not in {
             KnowledgeScope.USER_MEMORY.value,
             KnowledgeScope.USER_CONTENT.value,
-        } and knowledge_base.owner_account_id != account.id:
+        } or knowledge_base.owner_account_id != account.id:
             raise NotFoundException("知识库不存在")
         return knowledge_base
+
+    def ensure_document_in_base(
+        self, knowledge_base_id, document_id, account: Account
+    ) -> KnowledgeDocument:
+        """归属校验：素材必须属于当前账号的 user_content 知识库。
+
+        标签等按 document_id 操作的子资源接口必须先经过本方法，避免只会
+        校验知识库归属却对任意 document_id 打/删/查标签（IDOR）。
+        """
+        self.get_user_content_base(knowledge_base_id, account)
+        document = self.get(KnowledgeDocument, document_id)
+        if document is None or str(document.knowledge_base_id) != str(knowledge_base_id):
+            raise NotFoundException("该文档不存在，请核实后重试")
+        return document
 
     def _create_base(
         self,
@@ -484,11 +507,87 @@ class KnowledgeBaseService(BaseService):
         except (AttributeError, OSError, ValueError):
             return None
 
+    def _resolve_document_partition(self, knowledge_base: KnowledgeBase, partition_id=None):
+        """解析/自动创建素材分区（date_month/date_day 模式自动归档）。"""
+        session = getattr(getattr(self, "db", None), "session", None)
+        if partition_id is not None and str(partition_id).strip():
+            try:
+                pid = UUID(str(partition_id).strip())
+            except (TypeError, ValueError):
+                raise ValidateErrorException("分区不存在或不属于该知识库")
+            if session is None:
+                return pid
+            exists = (
+                session.query(KnowledgePartition)
+                .filter(
+                    KnowledgePartition.id == pid,
+                    KnowledgePartition.knowledge_base_id == knowledge_base.id,
+                )
+                .one_or_none()
+            )
+            if exists is None:
+                raise ValidateErrorException("分区不存在或不属于该知识库")
+            return pid
+        mode = str(getattr(knowledge_base, "partition_mode", "") or "").strip().lower()
+        if mode not in {PartitionMode.DATE_MONTH.value, PartitionMode.DATE_DAY.value}:
+            return None
+        if session is None:
+            return None
+        from datetime import UTC, datetime
+
+        now = datetime.now(UTC)
+        key = (
+            now.strftime("%Y-%m")
+            if mode == PartitionMode.DATE_MONTH.value
+            else now.strftime("%Y-%m-%d")
+        )
+        existing = (
+            self.db.session.query(KnowledgePartition)
+            .filter(
+                KnowledgePartition.knowledge_base_id == knowledge_base.id,
+                KnowledgePartition.partition_key == key,
+            )
+            .one_or_none()
+        )
+        if existing is not None:
+            return existing.id
+        part = self.create(
+            KnowledgePartition,
+            knowledge_base_id=knowledge_base.id,
+            name=key,
+            partition_key=key,
+            description="",
+            sort_order=0,
+            enabled=True,
+            visibility_scope=str(getattr(knowledge_base, "visibility_scope", "") or "private"),
+        )
+        return part.id
+
+    def update_document(
+        self, knowledge_base_id, document_id, account: Account, updates: dict
+    ) -> KnowledgeDocument:
+        """更新素材名称/所属分区（用户端）。"""
+        document = self.ensure_document_in_base(knowledge_base_id, document_id, account)
+        knowledge_base = self.get_user_content_base(knowledge_base_id, account)
+        patch: dict = {}
+        if "name" in updates and updates.get("name") is not None:
+            patch["name"] = self.normalize_base_name(updates.get("name"))
+        if "partition_id" in updates:
+            raw = updates.get("partition_id")
+            if raw in (None, ""):
+                patch["partition_id"] = None
+            else:
+                patch["partition_id"] = self._resolve_document_partition(knowledge_base, raw)
+        if patch:
+            self.update(document, **patch)
+        return document
+
     def upload_document(
             self,
             knowledge_base_id,
             file: FileStorage,
             account: Account,
+            partition_id=None,
     ) -> KnowledgeDocument:
         """上传素材到知识库并触发索引构建。
 
@@ -526,6 +625,7 @@ class KnowledgeBaseService(BaseService):
             knowledge_base_id=knowledge_base.id,
             upload_file=upload_file,
             account=account,
+            partition_id=partition_id,
         )
 
     def import_local_documents(
@@ -535,6 +635,7 @@ class KnowledgeBaseService(BaseService):
         *,
         paths: list[str],
         device_id: str = "",
+        partition_id=None,
     ) -> list[KnowledgeDocument]:
         """桌面端本机导入：登记已复制到库根目录的文件，不上传云端、不计配额。
 
@@ -599,6 +700,9 @@ class KnowledgeBaseService(BaseService):
                 storage_backend="desktop_local",
                 device_id=device,
             )
+            resolved_partition_id = self._resolve_document_partition(
+                knowledge_base, partition_id
+            )
             document = self.create(
                 KnowledgeDocument,
                 knowledge_base_id=knowledge_base.id,
@@ -608,7 +712,7 @@ class KnowledgeBaseService(BaseService):
                 source_type=KnowledgeCreatedFrom.MANUAL_UPLOAD.value,
                 source_id=str(upload_file.id),
                 upload_file_id=upload_file.id,
-                partition_id=None,
+                partition_id=resolved_partition_id,
                 media_type=media_type_for_extension(extension),
                 parse_profile={},
                 metadata_={
@@ -622,9 +726,36 @@ class KnowledgeBaseService(BaseService):
                 character_count=0,
                 status=DocumentStatus.WAITING.value,
             )
-            self._get_knowledge_indexing_service().build_document(document.id, account)
+            self._dispatch_document_indexing(document.id, account)
             documents.append(document)
         return documents
+
+    def _dispatch_document_indexing(self, document_id, account=None) -> bool:
+        """异步派发文档索引（Celery 不可用时回退同步），返回是否异步派发成功。
+
+        上传/分片/本机导入/成品入库都应立即返回，避免长视频 L1 解析
+        阻塞 HTTP 请求；前端通过文档状态轮询看到进度。
+        """
+        try:
+            from internal.context import has_app_context
+
+            if getattr(self, "db", None) is None or not has_app_context():
+                raise RuntimeError("缺少运行时上下文，无法派发 Celery")
+            from internal.task.knowledge_indexing_tasks import build_document_task
+
+            build_document_task.delay(
+                str(document_id), str(getattr(account, "id", "") or "") or None
+            )
+            logger.info("文档索引已派发 Celery document_id=%s", document_id)
+            return True
+        except Exception:
+            logger.warning(
+                "文档索引 Celery 派发失败，回退同步执行 document_id=%s",
+                document_id,
+                exc_info=True,
+            )
+            self._get_knowledge_indexing_service().build_document(document_id, account)
+            return False
 
     def create_document_from_upload_file(
             self,
@@ -633,6 +764,7 @@ class KnowledgeBaseService(BaseService):
             upload_file: UploadFile,
             account: Account,
             partition_id=None,
+            extra_metadata: dict | None = None,
     ) -> KnowledgeDocument:
         """由已存在的 UploadFile 创建知识库文档并触发索引。
 
@@ -653,6 +785,9 @@ class KnowledgeBaseService(BaseService):
                 {"file": ["文件内容为空"]},
             )
 
+        resolved_partition_id = self._resolve_document_partition(
+            knowledge_base, partition_id
+        )
         document = self.create(
             KnowledgeDocument,
             knowledge_base_id=knowledge_base.id,
@@ -662,19 +797,19 @@ class KnowledgeBaseService(BaseService):
             source_type=KnowledgeCreatedFrom.MANUAL_UPLOAD.value,
             source_id=str(upload_file.id),
             upload_file_id=upload_file.id,
-            partition_id=partition_id,
+            partition_id=resolved_partition_id,
             media_type=media_type,
             parse_profile={},
             metadata_={
                 "upload_file_id": str(upload_file.id),
                 "operation_context": OperationContext.USER.value,
+                **dict(extra_metadata or {}),
             },
             character_count=0,
             status=DocumentStatus.WAITING.value,
         )
 
-        indexing_service = self._get_knowledge_indexing_service()
-        indexing_service.build_document(document.id, account)
+        self._dispatch_document_indexing(document.id, account)
 
         return document
 
@@ -817,7 +952,7 @@ class KnowledgeBaseService(BaseService):
             status=DocumentStatus.WAITING.value,
         )
 
-        self._get_knowledge_indexing_service().build_document(document.id, account)
+        self._dispatch_document_indexing(document.id, account)
         return document
 
     def build_output_artifact(self, document: KnowledgeDocument) -> dict:
@@ -983,9 +1118,11 @@ class KnowledgeBaseService(BaseService):
           解析中的文档返回 409，避免并发写分段；
         - 重置 status=waiting、清空 error（任务内部会切到 parsing→completed/error）；
         - Celery 不可用时回退同步，保证请求不会静默丢弃。
+        - **归属校验**：必须属于当前账号的 user_content 知识库（此前只校验
+          document 属于该 KB、不校验 KB 归属，且错误地从 knowledge_entity 导入
+          DocumentStatus 导致首行必抛 ImportError）。
         """
-        from internal.entity.knowledge_entity import DocumentStatus
-
+        self.get_user_content_base(knowledge_base_id, account)
         document = self.get(KnowledgeDocument, document_id)
         if document is None or str(document.knowledge_base_id) != str(knowledge_base_id):
             raise NotFoundException("该文档不存在，请核实后重试")
@@ -1299,12 +1436,26 @@ class KnowledgeBaseService(BaseService):
         knowledge_base.recycle_delete_result = deleted
         return knowledge_base
 
+    @staticmethod
+    def _hit_retrieval_filter(req):
+        """把召回测试请求里的 score 转成检索过滤阈值（0/None 视为不限）。"""
+        raw = getattr(getattr(req, "score", None), "data", getattr(req, "score", None))
+        try:
+            threshold = float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            threshold = None
+        if threshold is None or threshold <= 0:
+            return None
+        from internal.service.retrieval_service import RetrievalFilter
+
+        return RetrievalFilter(score_threshold=min(threshold, 0.99))
+
     def hit_test(self, knowledge_base_id: UUID, req: HitReq, account: Account) -> list[dict]:
         """对 user_content 知识库执行召回测试"""
         # 1.校验知识库归属
         knowledge_base = self.get_user_content_base(knowledge_base_id, account)
 
-        # 2.调用检索服务执行检索（限定 user_content scope）
+        # 2.调用检索服务执行检索（限定 user_content scope；score 阈值真实生效）
         lc_documents = self.retrieval_service.search_in_knowledge_base(
             knowledge_base_ids=[knowledge_base.id],
             query=req.query.data,
@@ -1312,6 +1463,7 @@ class KnowledgeBaseService(BaseService):
             k=req.k.data,
             retrieval_strategy=req.retrieval_strategy.data,
             knowledge_scope=KnowledgeScope.USER_CONTENT.value,
+            retrieval_filter=self._hit_retrieval_filter(req),
         )
 
         # 3.组装响应数据
@@ -1774,6 +1926,20 @@ class KnowledgeBaseService(BaseService):
                 )
             update_fields["content"] = content_text
             update_fields["character_count"] = len(content_text)
+            # 内容变了关键词/token 统计必须同步重算，否则全文检索与统计停留在旧值
+            try:
+                from internal.service.jieba_service import JiebaService
+
+                update_fields["keywords"] = JiebaService.extract_keywords(content_text, 10)
+            except Exception:
+                update_fields["keywords"] = []
+            try:
+                update_fields["token_count"] = (
+                    self._get_knowledge_indexing_service()
+                    .embeddings_service.calculate_token_count(content_text)
+                )
+            except Exception:
+                update_fields["token_count"] = 0
 
         if not update_fields:
             return segment
@@ -1792,6 +1958,7 @@ class KnowledgeBaseService(BaseService):
                     "更新片段向量失败 segment_id=%s, 错误: %s",
                     segment_id, str(e),
                 )
+                raise FailException("更新片段向量失败，请稍后重试")
 
         return segment
 

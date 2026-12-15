@@ -12,7 +12,7 @@ from internal.entity.tool_pool_entity import ToolSubPoolRegistry
 from internal.entity.workflow_entity import WorkflowStatus
 from internal.extension.database_extension import db
 from internal.lib.tool_identity import make_tool_id
-from internal.model import ApiTool, ExternalDataSource, KnowledgeBase, McpProvider, McpTool, SkillPackage, UserMemory, Workflow
+from internal.model import ApiTool, KnowledgeBase, McpProvider, McpTool, SkillPackage, UserMemory, Workflow
 from .builtin_tool_service import BuiltinToolService
 from .mcp_runtime_adapter import McpRuntimeAdapter
 
@@ -210,7 +210,6 @@ class ToolCandidateCollector:
         candidates.extend(self._collect_builtin_tools())
         candidates.extend(self._collect_knowledge_tools(account_id))
         candidates.extend(self._collect_user_memory_tools(account_id))
-        candidates.extend(self._collect_external_data_tools(account_id))
         candidates.extend(self._collect_skill_tools(account_id))
         candidates.extend(self._collect_emerged_skills(account_id))
         candidates.extend(self._collect_workflow_tools(account_id))
@@ -468,6 +467,7 @@ class ToolCandidateCollector:
             .filter(
                 KnowledgeBase.enabled.is_(True),
                 (KnowledgeBase.owner_account_id == account_id) | (KnowledgeBase.knowledge_scope == "system"),
+                KnowledgeBase.name != "系统提示词库",
             )
             .all()
         )
@@ -560,51 +560,6 @@ class ToolCandidateCollector:
             "visibility": "private",
             "enabled": True,
         }]
-
-    def _collect_external_data_tools(self, account_id: UUID) -> list[dict[str, object]]:
-        data_sources = (
-            self.session.query(ExternalDataSource)
-            .filter(
-                ExternalDataSource.owner_account_id == account_id,
-                ExternalDataSource.authorization_status == "granted",
-            )
-            .all()
-        )
-        result = []
-        for ds in data_sources:
-            if ds.knowledge_base_id is None:
-                continue
-            metadata = normalize_tool_metadata({
-                "tool_pool": "external_data",
-                "capabilities": [ds.source_type],
-                "risk_level": RiskLevel.LOW.value,
-                "permission_scope": "user",
-                "knowledge_scope": "user_content",
-                "cost_level": "low",
-                "enabled": True,
-            })
-            if not self._is_available(metadata):
-                continue
-            result.append({
-                "id": build_tool_id(ToolSourceType.KNOWLEDGE.value, str(ds.id)),
-                "name": "external_data_retrieval",
-                "description": "检索用户连接的外部数据源内容",
-                "source_type": ToolSourceType.KNOWLEDGE.value,
-                "provider_id": str(ds.id),
-                "provider_name": ds.source_name or ds.source_type,
-                "inputs": [
-                    {
-                        "name": "query",
-                        "type": "str",
-                        "required": True,
-                        "description": "检索问题",
-                    }
-                ],
-                "metadata": metadata,
-                "visibility": "private",
-                "enabled": True,
-            })
-        return result
 
     def _collect_skill_tools(self, account_id: UUID) -> list[dict[str, object]]:
         """收集 skill 工具包作为候选工具。
@@ -944,7 +899,12 @@ class ToolPolicyFilter:
             metadata, account_id
         ):
             return "knowledge_scope_denied"
-        if metadata.get("permission_scope") == "system":
+        # 系统知识库候选属于只读系统规则，允许被工具选择器选中
+        # （其它 system 权限资源仍按 fail-closed 拒绝）。
+        if metadata.get("permission_scope") == "system" and not (
+            metadata.get("tool_pool") in KNOWLEDGE_TOOL_POOLS
+            and metadata.get("knowledge_scope") == KnowledgeScope.SYSTEM.value
+        ):
             return "permission_scope_denied"
         if not self._owner_allowed(metadata, account_id):
             return "user_scope_denied"

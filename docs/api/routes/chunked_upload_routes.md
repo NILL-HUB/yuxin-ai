@@ -15,7 +15,7 @@
 |---|---|---|---|---|---|
 | POST | `/space/chunked-uploads/abort` | user | body(session_id:?) | null | 放弃上传并清理暂存 |
 | POST | `/space/chunked-uploads/chunk` | user | — | unknown | 上传单个分片 |
-| POST | `/space/chunked-uploads/complete` | user | body(session_id:?, knowledge_base_id:str) | unknown | 合并分片并（可选）创建知识库文档 |
+| POST | `/space/chunked-uploads/complete` | user | body(session_id:?, knowledge_base_id:str, partition_id:str) | unknown | 合并分片并（可选）创建知识库文档 |
 | POST | `/space/chunked-uploads/init` | user | body(total_size:?, chunk_size:?, total_chunks:?, fingerprint:str, filename:?); +dynamic | unknown | 初始化分片会话（含秒传判定） |
-| POST | `/space/chunked-uploads/instant` | user | body(upload_file_id:?, fingerprint:str, knowledge_base_id:str) | unknown | 秒传：按既有文件复制一份并（可选）创建知识库文档 |
+| POST | `/space/chunked-uploads/instant` | user | body(upload_file_id:?, fingerprint:str, knowledge_base_id:str, partition_id:str) | unknown | 秒传：按既有文件复制一份并（可选）创建知识库文档 |
 | GET | `/space/chunked-uploads/{session_id}/status` | user | path(session_id:str!) | unknown | 查询会话进度（断点续传） |

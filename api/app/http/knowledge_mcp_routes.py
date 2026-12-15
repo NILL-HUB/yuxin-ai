@@ -846,6 +846,48 @@ def register_routes(quart_app):
         )
         return _ok_msg("删除分区成功")
 
+    @quart_app.get("/space/knowledge-bases/tags")
+    async def async_list_knowledge_tags() -> Response:
+        """列出当前账号的标签（知识库素材打标选择器）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.knowledge_tag_service import KnowledgeTagService
+
+        tags = await _to_thread(
+            _get_service(KnowledgeTagService).list_account_tags, account.id
+        )
+        return _ok([{"id": str(tag.id), "name": tag.name} for tag in tags])
+
+    @quart_app.post("/space/knowledge-bases/tags")
+    async def async_create_knowledge_tag() -> Response:
+        """创建当前账号的自定义标签（同名幂等）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.knowledge_tag_service import KnowledgeTagService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            return _json_resp(
+                code="validate_error",
+                message="标签名称不能为空",
+                data={"name": ["标签名称不能为空"]},
+                status=400,
+            )
+        try:
+            tag = await _to_thread(
+                _get_service(KnowledgeTagService).create_account_tag,
+                account.id,
+                name,
+            )
+        except Exception as exc:
+            return _err("validate_error", str(exc), 400)
+        return _ok({"id": str(tag.id), "name": tag.name})
+
     @quart_app.get(
         "/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>/tags"
     )
@@ -858,10 +900,11 @@ def register_routes(quart_app):
         from internal.service.knowledge_base_service import KnowledgeBaseService
         from internal.service.knowledge_tag_service import KnowledgeTagService
 
-        # 先校验板块归属，避免越权读取他人素材标签
+        # 校验板块归属 + 素材必须属于该板块（防按任意 document_id 读取标签）
         await _to_thread(
-            _get_service(KnowledgeBaseService).get_accessible_base,
+            _get_service(KnowledgeBaseService).ensure_document_in_base,
             knowledge_base_id,
+            document_id,
             account,
         )
         tags = await _to_thread(
@@ -901,10 +944,11 @@ def register_routes(quart_app):
                 status=400,
             )
 
-        # 先校验板块归属，避免越权修改他人素材
+        # 校验板块归属 + 素材必须属于该板块（防 IDOR）
         await _to_thread(
-            _get_service(KnowledgeBaseService).get_accessible_base,
+            _get_service(KnowledgeBaseService).ensure_document_in_base,
             knowledge_base_id,
+            document_id,
             account,
         )
         link = await _to_thread(
@@ -929,10 +973,11 @@ def register_routes(quart_app):
         from internal.service.knowledge_base_service import KnowledgeBaseService
         from internal.service.knowledge_tag_service import KnowledgeTagService
 
-        # 先校验板块归属，避免越权修改他人素材
+        # 校验板块归属 + 素材必须属于该板块（防 IDOR）
         await _to_thread(
-            _get_service(KnowledgeBaseService).get_accessible_base,
+            _get_service(KnowledgeBaseService).ensure_document_in_base,
             knowledge_base_id,
+            document_id,
             account,
         )
         await _to_thread(
@@ -979,10 +1024,16 @@ def register_routes(quart_app):
             k = int(payload.get("k") or 5)
         except (TypeError, ValueError):
             k = 5
+        raw_score = payload.get("score")
+        try:
+            score = float(raw_score) if raw_score is not None else None
+        except (TypeError, ValueError):
+            score = None
         req = SimpleNamespace(
             query=_field(query),
             retrieval_strategy=_field(retrieval_strategy),
             k=_field(max(1, min(10, k))),
+            score=_field(score),
         )
         hit_result = await _to_thread(
             _get_service(KnowledgeBaseService).hit_test,
@@ -1035,11 +1086,14 @@ def register_routes(quart_app):
                 data={"file": ["请选择要上传的文件"]},
                 status=400,
             )
+        form = (await request.form) or {}
+        partition_id = str(form.get("partition_id") or "").strip() or None
         await _to_thread(
             _get_service(KnowledgeBaseService).upload_document,
             knowledge_base_id,
             file,
             account,
+            partition_id=partition_id,
         )
         return _ok_msg("上传文档成功")
 
@@ -1062,12 +1116,14 @@ def register_routes(quart_app):
                 status=400,
             )
         try:
+            partition_id = str((payload or {}).get("partition_id") or "").strip() or None
             documents = await _to_thread(
                 lambda: _get_service(KnowledgeBaseService).import_local_documents(
                     knowledge_base_id,
                     account,
                     paths=paths,
                     device_id=_request_device_id(),
+                    partition_id=partition_id,
                 )
             )
         except NotFoundException as exc:
@@ -1101,6 +1157,44 @@ def register_routes(quart_app):
             account,
         )
         return _ok(GetKnowledgeDocumentResp().dump(document))
+
+    @quart_app.post(
+        "/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>/update"
+    )
+    async def async_update_document(knowledge_base_id, document_id) -> Response:
+        """更新素材名称/所属分区。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import ValidateErrorException
+        from internal.service import KnowledgeBaseService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        updates = {}
+        if "name" in payload:
+            updates["name"] = payload.get("name")
+        if "partition_id" in payload:
+            updates["partition_id"] = payload.get("partition_id")
+        if not updates:
+            return _err("validate_error", "没有可更新的字段", 400)
+        try:
+            document = await _to_thread(
+                _get_service(KnowledgeBaseService).update_document,
+                knowledge_base_id,
+                document_id,
+                account,
+                updates,
+            )
+        except ValidateErrorException as exc:
+            return _json_resp(code="validate_error", message=str(exc), status=400)
+        return _ok(
+            {
+                "id": str(document.id),
+                "name": getattr(document, "name", ""),
+                "partition_id": str(getattr(document, "partition_id", "") or "") or None,
+            }
+        )
 
     @quart_app.post("/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>/delete")
     async def async_delete_document(knowledge_base_id, document_id) -> Response:

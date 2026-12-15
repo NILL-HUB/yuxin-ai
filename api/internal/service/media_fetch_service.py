@@ -260,31 +260,31 @@ class MediaFetchService:
                 storage_backend=backend,
             )
 
+            # 字幕必须在建档触发解析**之前**上传并写入 metadata：此前先建档
+            # （同步解析）再写 subtitle_upload_file_id，L1 解析永远看不到字幕，
+            # 平台字幕优先实际失效。
+            metadata_patch: dict[str, Any] = {}
+            subtitle_path = fetched.get("subtitle_path")
+            if subtitle_path and os.path.exists(subtitle_path):
+                try:
+                    with open(subtitle_path, "rb") as fh:
+                        sub_content = fh.read()
+                    sub_record = self._cos.upload_bytes(
+                        filename=os.path.basename(subtitle_path),
+                        content=sub_content,
+                        account_id=account.id,
+                        mime_type="text/vtt" if subtitle_path.lower().endswith(".vtt") else "text/plain",
+                    )
+                    metadata_patch["subtitle_upload_file_id"] = str(sub_record.id)
+                except Exception:
+                    logger.warning("平台字幕上传失败，继续无字幕入库 url=%s", url, exc_info=True)
+
             document = self._knowledge_base_service.create_document_from_upload_file(
                 knowledge_base_id=knowledge_base.id,
                 upload_file=main_upload,
                 account=account,
+                extra_metadata=metadata_patch,
             )
-
-            metadata_patch: dict[str, Any] = {}
-            subtitle_path = fetched.get("subtitle_path")
-            if subtitle_path and os.path.exists(subtitle_path):
-                with open(subtitle_path, "rb") as fh:
-                    sub_content = fh.read()
-                sub_record = self._cos.upload_bytes(
-                    filename=os.path.basename(subtitle_path),
-                    content=sub_content,
-                    account_id=account.id,
-                    mime_type="text/vtt" if subtitle_path.lower().endswith(".vtt") else "text/plain",
-                )
-                metadata_patch["subtitle_upload_file_id"] = str(sub_record.id)
-
-            if metadata_patch:
-                # 合并字幕关联信息到 document.metadata_ 并持久化。
-                # 复用知识库 service 继承自 BaseService.update 的通用更新方法。
-                merged = dict(getattr(document, "metadata_", None) or {})
-                merged.update(metadata_patch)
-                self._knowledge_base_service.update(document, metadata_=merged)
         except Exception:
             # best-effort 清理已上传的孤儿 COS 对象；UploadFile 行残留待运维回收
             try:

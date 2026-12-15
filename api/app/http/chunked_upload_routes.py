@@ -169,6 +169,7 @@ def register_routes(quart_app) -> None:
             session_id=session_id,
             account=account,
             knowledge_base_id=payload.get("knowledge_base_id", ""),
+            partition_id=payload.get("partition_id", ""),
         )
         return _ok(result)
 
@@ -197,6 +198,7 @@ def register_routes(quart_app) -> None:
             upload_file_id=upload_file_id,
             fingerprint=payload.get("fingerprint", ""),
             knowledge_base_id=payload.get("knowledge_base_id", ""),
+            partition_id=payload.get("partition_id", ""),
         )
         return _ok(result)
 

@@ -423,3 +423,29 @@ def test_markdown_splitter_does_not_duplicate_heading_on_overlap():
     assert chunks[0].count("# H1") == 1
     assert chunks[0].count("## H2") == 1
     assert chunks[0].count("```") % 2 == 0
+
+
+def test_clear_existing_text_segments_removes_old_segments_and_vectors():
+    existing_a = SimpleNamespace(id=uuid4(), knowledge_document_id=uuid4())
+    existing_b = SimpleNamespace(id=uuid4(), knowledge_document_id=existing_a.knowledge_document_id)
+
+    class _Query:
+        def filter(self, *_a, **_kw):
+            return self
+
+        def all(self):
+            return [existing_a, existing_b]
+
+    session = SimpleNamespace(query=lambda *_a, **_kw: _Query())
+    service = _build_service(db=SimpleNamespace(session=session))
+    removed_vectors = []
+    deleted = []
+    service.knowledge_vector_service = SimpleNamespace(
+        remove_segment=lambda seg: removed_vectors.append(seg.id)
+    )
+    service.delete = lambda instance: deleted.append(instance)
+
+    service._clear_existing_text_segments(SimpleNamespace(id=existing_a.knowledge_document_id))
+
+    assert removed_vectors == [existing_a.id, existing_b.id]
+    assert deleted == [existing_a, existing_b]

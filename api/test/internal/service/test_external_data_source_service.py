@@ -10,8 +10,9 @@ from internal.service.external_data_source_service import ExternalDataSourceServ
 
 
 class _QueryStub:
-    def __init__(self, *, one_or_none_result=None):
+    def __init__(self, *, one_or_none_result=None, all_result=None):
         self._one_or_none_result = one_or_none_result
+        self._all_result = all_result
 
     def filter(self, *_args, **_kwargs):
         return self
@@ -19,8 +20,14 @@ class _QueryStub:
     def filter_by(self, **_kwargs):
         return self
 
+    def order_by(self, *_args, **_kwargs):
+        return self
+
     def one_or_none(self):
         return self._one_or_none_result
+
+    def all(self):
+        return list(self._all_result or [])
 
 
 class _SessionStub:
@@ -58,7 +65,7 @@ def test_create_connection_should_bind_current_user_and_user_content_base(monkey
     monkeypatch.setattr(
         service,
         "create",
-        lambda model, **kwargs: created.append((model, kwargs)) or SimpleNamespace(**kwargs),
+        lambda model, **kwargs: created.append((model, kwargs)) or SimpleNamespace(**{"error": "", **kwargs}),
     )
 
     result = service.create_connection(
@@ -108,7 +115,7 @@ def test_manual_sync_should_write_documents_and_update_status(monkeypatch):
     )
     created = []
     def _mock_create(model, **kwargs):
-        obj = SimpleNamespace(**kwargs)
+        obj = SimpleNamespace(**{"error": "", **kwargs})
         if not hasattr(obj, "id"):
             obj.id = uuid4()
         created.append((model, kwargs))
@@ -157,7 +164,7 @@ def test_manual_sync_should_record_failed_status_and_last_error(monkeypatch):
     monkeypatch.setattr(
         service,
         "create",
-        lambda model, **kwargs: created.append((model, kwargs)) or SimpleNamespace(**kwargs),
+        lambda model, **kwargs: created.append((model, kwargs)) or SimpleNamespace(**{"error": "", **kwargs}),
     )
 
     result = service.manual_sync(data_source.id, SimpleNamespace(id=account_id))
@@ -190,7 +197,7 @@ def test_create_connection_should_persist_operation_context_in_config(monkeypatc
     monkeypatch.setattr(
         service,
         "create",
-        lambda model, **kwargs: created.append((model, kwargs)) or SimpleNamespace(**kwargs),
+        lambda model, **kwargs: created.append((model, kwargs)) or SimpleNamespace(**{"error": "", **kwargs}),
     )
 
     service.create_connection(
@@ -226,7 +233,7 @@ def test_manual_sync_should_persist_operation_context_in_document_and_segment_me
     created = []
 
     def _mock_create(model, **kwargs):
-        obj = SimpleNamespace(**kwargs)
+        obj = SimpleNamespace(**{"error": "", **kwargs})
         if not hasattr(obj, "id"):
             obj.id = uuid4()
         created.append((model, kwargs))
@@ -249,7 +256,7 @@ def test_create_connection_should_encrypt_sensitive_config(monkeypatch):
     monkeypatch.setattr(
         service,
         "create",
-        lambda model, **kwargs: created.append((model, kwargs)) or SimpleNamespace(**kwargs),
+        lambda model, **kwargs: created.append((model, kwargs)) or SimpleNamespace(**{"error": "", **kwargs}),
     )
 
     service.create_connection(
@@ -420,7 +427,7 @@ def test_sync_rejects_when_quota_exceeded(monkeypatch):
     created = []
     monkeypatch.setattr(
         service, "create",
-        lambda model, **kwargs: created.append((model, kwargs)) or SimpleNamespace(**kwargs),
+        lambda model, **kwargs: created.append((model, kwargs)) or SimpleNamespace(**{"error": "", **kwargs}),
     )
 
     result = service.manual_sync(data_source.id, SimpleNamespace(id=owner_id))
@@ -446,7 +453,7 @@ def test_sync_pre_reserves_content_bytes(monkeypatch):
     created = []
 
     def _mock_create(model, **kwargs):
-        obj = SimpleNamespace(**kwargs)
+        obj = SimpleNamespace(**{"error": "", **kwargs})
         if not hasattr(obj, "id"):
             obj.id = uuid4()
         created.append((model, kwargs))
@@ -512,3 +519,159 @@ def test_service_should_receive_storage_quota_service_via_injector():
 
     assert service.storage_quota_service is not None
     assert isinstance(service.storage_quota_service, StorageQuotaService)
+
+
+class _SyncUpdateSession(_SessionStub):
+    """外部同步幂等测试用 session：真实保存部分更新所需属性。"""
+
+    def __init__(self, queries=None):
+        super().__init__(queries)
+        self.deleted = []
+
+    def delete(self, value):
+        self.deleted.append(value)
+
+
+def _existing_sync_doc(content="hello", *, status="completed"):
+    import hashlib
+
+    return SimpleNamespace(
+        id=uuid4(),
+        metadata_={
+            "external_data_source_id": "ds",
+            "remote_document_id": "doc-1",
+            "remote_document_name": "doc.md",
+            "sync_hash": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "sync_bytes": len(content.encode("utf-8")),
+        },
+        status=status,
+        name="doc.md",
+        character_count=len(content),
+        error="",
+    )
+
+
+def _sync_service(monkeypatch, data_source, existing_docs, documents, quota=None):
+    session = _SyncUpdateSession([_QueryStub(one_or_none_result=data_source)])
+
+    @contextmanager
+    def _committing_auto_commit():
+        yield
+        session.commit()
+
+    service = ExternalDataSourceService(
+        db=SimpleNamespace(session=session, auto_commit=_committing_auto_commit),
+        connector=MockExternalConnector(documents),
+        storage_quota_service=quota,
+    )
+    removed = []
+    replaced = []
+    monkeypatch.setattr(service, "_delete_doc_segments", lambda doc: removed.append(doc) or 0)
+    monkeypatch.setattr(
+        service,
+        "_replace_sync_segments",
+        lambda **kwargs: replaced.append(kwargs) or 2,
+    )
+    # 查询现有文档时返回夹具
+    original_query = session.query
+
+    def _query(*args, **kwargs):
+        if len(session._queries) == 1:
+            # 第一次 query 是 _get_owned_data_source；第二次起返回已有文档列表
+            return original_query(*args, **kwargs)
+        return _QueryStub(all_result=existing_docs)
+
+    session.query = _query
+    return service, session, removed, replaced
+
+
+def test_manual_sync_is_idempotent_for_unchanged_content(monkeypatch):
+    owner_id = uuid4()
+    data_source = _granted_data_source(owner_id)
+    existing = _existing_sync_doc("hello")
+    quota = _FakeQuota(limit=100_000)
+    service, session, removed, replaced = _sync_service(
+        monkeypatch,
+        data_source,
+        [existing],
+        [{"id": "doc-1", "name": "doc.md", "content": "hello"}],
+        quota,
+    )
+
+    result = service.manual_sync(data_source.id, SimpleNamespace(id=owner_id))
+
+    assert result["sync_status"] == "success"
+    assert result["document_count"] == 1
+    assert result["segment_count"] == 0
+    assert removed == []
+    assert replaced == []
+    assert quota.consume_called is False
+    assert quota.released is False
+    assert session.commits >= 1
+
+
+def test_manual_sync_rebuilds_document_that_was_not_completed(monkeypatch):
+    owner_id = uuid4()
+    data_source = _granted_data_source(owner_id)
+    existing = _existing_sync_doc("hello", status="processing")
+    service, _session, removed, replaced = _sync_service(
+        monkeypatch,
+        data_source,
+        [existing],
+        [{"id": "doc-1", "name": "doc.md", "content": "hello"}],
+    )
+
+    result = service.manual_sync(data_source.id, SimpleNamespace(id=owner_id))
+
+    assert result["sync_status"] == "success"
+    assert removed == [existing]
+    assert len(replaced) == 1
+    assert result["segment_count"] == 2
+    assert existing.status == "completed"
+
+
+def test_manual_sync_replaces_segments_and_releases_quota_when_content_shrinks(monkeypatch):
+    owner_id = uuid4()
+    data_source = _granted_data_source(owner_id)
+    existing = _existing_sync_doc("hello world")
+    quota = _FakeQuota(limit=100_000)
+    service, _session, removed, replaced = _sync_service(
+        monkeypatch,
+        data_source,
+        [existing],
+        [{"id": "doc-1", "name": "doc.md", "content": "hi"}],
+        quota,
+    )
+
+    result = service.manual_sync(data_source.id, SimpleNamespace(id=owner_id))
+
+    assert result["sync_status"] == "success"
+    assert removed == [existing]
+    assert len(replaced) == 1
+    assert quota.consume_called is False
+    assert quota.released is True
+    assert quota.released_bytes == len("hello world".encode("utf-8")) - len("hi".encode("utf-8"))
+
+
+def test_manual_sync_deletes_documents_missing_remotely(monkeypatch):
+    owner_id = uuid4()
+    data_source = _granted_data_source(owner_id)
+    existing = _existing_sync_doc("old")
+    quota = _FakeQuota(limit=100_000)
+    service, session, removed, replaced = _sync_service(
+        monkeypatch,
+        data_source,
+        [existing],
+        [],
+        quota,
+    )
+
+    result = service.manual_sync(data_source.id, SimpleNamespace(id=owner_id))
+
+    assert result["sync_status"] == "success"
+    assert result["document_count"] == 0
+    assert removed == [existing]
+    assert session.deleted == [existing]
+    assert replaced == []
+    assert quota.released is True
+    assert quota.released_bytes == len("old".encode("utf-8"))

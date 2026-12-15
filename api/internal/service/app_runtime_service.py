@@ -629,6 +629,7 @@ class AppRuntimeService(BaseService):
                         "retrieval_strategy", RetrievalStrategy.HYBRID.value
                     ),
                     k=retrieval_config.get("k", 4),
+                    default_score_threshold=retrieval_config.get("score"),
                 )
                 tools.append(knowledge_retrieval)
 

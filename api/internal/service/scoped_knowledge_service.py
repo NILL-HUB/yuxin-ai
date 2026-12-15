@@ -10,6 +10,7 @@ from internal.entity.knowledge_entity import KnowledgeCreatedFrom, KnowledgeScop
 from internal.exception import ForbiddenException, NotFoundException
 from internal.lib.helper import escape_like_pattern
 from internal.model import Account, AdminUser, KnowledgeBase, KnowledgeDocument, KnowledgeSegment
+from internal.service.system_prompt_library_service import SYSTEM_PROMPT_LIBRARY_BASE_NAME
 from pkg.paginator import Paginator
 from pkg.sqlalchemy import SQLAlchemy
 from .knowledge_base_service import KnowledgeBaseService
@@ -70,7 +71,6 @@ class SystemKnowledgeService(KnowledgeBaseService):
         # 规范化分页参数，page 不小于 1，page_size 限制在 1~100（项目硬约束）
         page = max(int(page or 1), 1)
         page_size = max(min(int(page_size or 20), 100), 1)
-        from internal.service.system_prompt_library_service import SYSTEM_PROMPT_LIBRARY_BASE_NAME
         query = (
             self.db.session.query(KnowledgeBase)
             .filter(KnowledgeBase.knowledge_scope == KnowledgeScope.SYSTEM.value)
@@ -477,6 +477,7 @@ class SystemKnowledgeService(KnowledgeBaseService):
             k=req.k.data,
             retrieval_strategy=req.retrieval_strategy.data,
             knowledge_scope=KnowledgeScope.SYSTEM.value,
+            retrieval_filter=self._hit_retrieval_filter(req),
         )
 
         return self._build_hit_result(lc_documents)
@@ -583,6 +584,7 @@ class UserContentKnowledgeService(KnowledgeBaseService):
             .filter(
                 KnowledgeBase.knowledge_scope == KnowledgeScope.SYSTEM.value,
                 KnowledgeBase.enabled.is_(True),
+                KnowledgeBase.name != SYSTEM_PROMPT_LIBRARY_BASE_NAME,
             )
             .order_by(KnowledgeBase.created_at.desc())
             .all()

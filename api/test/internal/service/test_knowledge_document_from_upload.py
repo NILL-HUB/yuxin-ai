@@ -22,6 +22,9 @@ def _service():
     service._get_knowledge_indexing_service = lambda: SimpleNamespace(
         build_document=lambda doc_id, account: indexed.append(doc_id)
     )
+    # 上传建档现在走异步派发（Celery 优先，无上下文回退同步）；单元测试只验证
+    # 建档后调用派发入口，不真正投递 Celery 任务。
+    service._dispatch_document_indexing = lambda doc_id, account=None: indexed.append(doc_id)
     return service, created, indexed
 
 

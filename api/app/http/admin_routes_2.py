@@ -440,7 +440,9 @@ def register_routes(quart_app):
                 data={"name": ["知识库名称不能为空"]},
                 status=400,
             )
-        admin_user = a.SimpleNamespace(id="00000000-0000-0000-0000-000000000000")
+        admin_user, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
         knowledge_base = await a._to_thread(
             a._get_service(SystemKnowledgeService).create_system_knowledge,
             name=name,
@@ -468,7 +470,9 @@ def register_routes(quart_app):
         from internal.service.scoped_knowledge_service import SystemKnowledgeService
 
         payload = await request.get_json(force=True, silent=True) or {}
-        admin_user = a.SimpleNamespace(id="00000000-0000-0000-0000-000000000000")
+        admin_user, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
         knowledge_base = await a._to_thread(
             a._get_service(SystemKnowledgeService).update_system_knowledge,
             knowledge_base_id,
@@ -476,6 +480,11 @@ def register_routes(quart_app):
             description=payload.get("description") if "description" in payload else None,
             enabled=payload.get("enabled") if "enabled" in payload else None,
             visibility_scope=payload.get("visibility_scope") if "visibility_scope" in payload else None,
+            embedding_model_id=(
+                payload.get("embedding_model_id")
+                if "embedding_model_id" in payload
+                else None
+            ),
             admin_user=admin_user,
         )
         return a._ok(SystemKnowledgeResp().dump(knowledge_base))
@@ -486,7 +495,9 @@ def register_routes(quart_app):
         from internal.service.scoped_knowledge_service import SystemKnowledgeService
 
         payload = await request.get_json(force=True, silent=True) or {}
-        admin_user = a.SimpleNamespace(id="00000000-0000-0000-0000-000000000000")
+        admin_user, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
         await a._to_thread(
             a._get_service(SystemKnowledgeService).delete_system_knowledge,
             knowledge_base_id,
@@ -623,7 +634,9 @@ def register_routes(quart_app):
         from internal.service.scoped_knowledge_service import SystemKnowledgeService
 
         payload = await request.get_json(force=True, silent=True) or {}
-        admin_user = a.SimpleNamespace(id="00000000-0000-0000-0000-000000000000")
+        admin_user, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
         await a._to_thread(
             a._get_service(SystemKnowledgeService).delete_document_for_admin,
             knowledge_base_id,

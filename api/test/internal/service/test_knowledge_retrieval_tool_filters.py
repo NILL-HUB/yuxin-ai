@@ -129,16 +129,21 @@ class TestRetrievalToolFilters:
         svc = _service(captured)
         owned_kb_id = uuid4()
         bound_kb_id = uuid4()
+        account_id = uuid4()
 
         class _Query:
             def filter(self, *_args, **_kwargs):
                 return self
 
             def first(self):
-                return (owned_kb_id,)
+                return SimpleNamespace(
+                    id=owned_kb_id,
+                    owner_account_id=account_id,
+                    knowledge_scope="user_content",
+                )
 
         svc.db = SimpleNamespace(session=SimpleNamespace(query=lambda *_a, **_kw: _Query()))
-        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [bound_kb_id], uuid4())
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [bound_kb_id], account_id)
 
         tool.invoke({"query": "q", "knowledge_base_id": str(owned_kb_id)})
 
@@ -221,3 +226,195 @@ class TestLayeredSearchAcceptsFilter:
         svc.layered_search(uuid4(), "q", [base.id], retrieval_filter=spec)
 
         assert seen["retrieval_filter"] is spec
+
+
+class TestPrecisionRetrievalEnhancements:
+    def test_tool_schema_exposes_precision_fields(self):
+        svc = _service({})
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [uuid4()], uuid4())
+        props = tool.args_schema.model_json_schema()["properties"]
+        for field in (
+            "document_id",
+            "image_url",
+            "k",
+            "retrieval_strategy",
+            "time_start",
+            "time_end",
+        ):
+            assert field in props, f"工具入参缺少 {field}"
+
+    def test_tool_requires_query_or_image_url(self):
+        captured = {}
+        svc = _service(captured)
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [uuid4()], uuid4())
+
+        result = tool.invoke({})
+
+        assert "至少提供" in result
+        assert "retrieval_filter" not in captured
+
+    def test_tool_passes_document_time_filter_and_overrides(self):
+        captured = {}
+        svc = _service(captured)
+        doc_id = uuid4()
+        tool = svc.create_knowledge_retrieval_tool(
+            _AppStub(), [uuid4()], uuid4(), retrieval_strategy="semantic", k=4,
+            default_score_threshold=0.25,
+        )
+
+        tool.invoke(
+            {
+                "query": "q",
+                "document_id": str(doc_id),
+                "time_start": 10,
+                "time_end": 25,
+                "k": 9,
+                "retrieval_strategy": "full_text",
+            }
+        )
+
+        spec = captured["retrieval_filter"]
+        assert spec.document_id == doc_id
+        assert spec.time_start == 10
+        assert spec.time_end == 25
+        assert spec.score_threshold == 0.25
+        assert captured["retrieval_config"]["retrieval_strategy"] == "full_text"
+        assert captured["retrieval_config"]["k"] == 9
+
+    def test_tool_rejects_invalid_document_id(self):
+        captured = {}
+        svc = _service(captured)
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [uuid4()], uuid4())
+
+        result = tool.invoke({"query": "q", "document_id": "not-a-uuid"})
+
+        assert "素材 ID 不合法" in result
+        assert "retrieval_filter" not in captured
+
+    def test_tool_rejects_invalid_retrieval_strategy(self):
+        captured = {}
+        svc = _service(captured)
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [uuid4()], uuid4())
+
+        result = tool.invoke({"query": "q", "retrieval_strategy": "magic"})
+
+        assert "retrieval_strategy 取值不合法" in result
+
+    def test_tool_returns_structured_json_with_names_and_metadata(self):
+        import json
+        from internal.service.retrieval_service import SearchResult
+
+        captured = {}
+        kb_id = uuid4()
+        base_id = uuid4()
+        doc_id = uuid4()
+        seg_id = uuid4()
+        svc = _service(captured)
+
+        def _fake_layered_search(**kwargs):
+            return [SearchResult(
+                content="卖点片段",
+                score=0.82,
+                knowledge_base_id=str(base_id),
+                knowledge_scope="user_content",
+                document_id=str(doc_id),
+                segment_id=str(seg_id),
+                metadata={
+                    "retrieval": "hybrid",
+                    "start_sec": 12.0,
+                    "end_sec": 18.5,
+                    "frame_url": "https://cdn/frame.jpg",
+                    "scene_index": 3,
+                    "media_type": "video",
+                },
+            )]
+
+        svc.layered_search = _fake_layered_search
+
+        class _Q:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def filter(self, *_a, **_kw):
+                return self
+
+            def all(self):
+                return self._rows
+
+        rows = [
+            [(base_id, "视频素材库")],
+            [(doc_id, "产品介绍.mp4")],
+        ]
+        svc.db = SimpleNamespace(
+            session=SimpleNamespace(query=lambda *_a, **_kw: _Q(rows.pop(0)))
+        )
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [kb_id], uuid4())
+
+        payload = json.loads(tool.invoke({"query": "卖点"}))
+
+        assert payload["ok"] is True
+        assert payload["count"] == 1
+        hit = payload["hits"][0]
+        assert hit["knowledge_base_name"] == "视频素材库"
+        assert hit["document_name"] == "产品介绍.mp4"
+        assert hit["segment_id"] == str(seg_id)
+        assert hit["start_sec"] == 12.0
+        assert hit["end_sec"] == 18.5
+        assert hit["frame_url"] == "https://cdn/frame.jpg"
+        assert hit["scene_index"] == 3
+        assert hit["retrieval"] == "hybrid"
+
+    def test_tool_routes_image_url_to_visual_search(self):
+        import json
+
+        captured = {}
+        svc = _service(captured)
+        kb_id = uuid4()
+        doc_id = uuid4()
+        seg_id = uuid4()
+        base = SimpleNamespace(id=kb_id, knowledge_scope="user_content")
+        seen = {}
+
+        def _search_by_image(**kwargs):
+            seen.update(kwargs)
+            return [{
+                "content": "画面里有一只猫",
+                "score": 0.91,
+                "knowledge_document_id": str(doc_id),
+                "segment_id": str(seg_id),
+                "frame_url": "https://cdn/cat.jpg",
+                "scene_index": 1,
+            }]
+
+        svc.visual_embedding_service = SimpleNamespace(search_by_image=_search_by_image)
+
+        class _Q:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def filter(self, *_a, **_kw):
+                return self
+
+            def all(self):
+                return self._rows
+
+        rows = [
+            [base],
+            [(kb_id, "图片库")],
+            [(doc_id, "猫.jpg")],
+        ]
+        svc.db = SimpleNamespace(
+            session=SimpleNamespace(query=lambda *_a, **_kw: _Q(rows.pop(0)))
+        )
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [kb_id], uuid4())
+
+        payload = json.loads(
+            tool.invoke({"image_url": "data:image/png;base64,AAAA", "k": 3})
+        )
+
+        assert payload["ok"] is True
+        assert payload["hits"][0]["retrieval"] == "visual_image"
+        assert payload["hits"][0]["frame_url"] == "https://cdn/cat.jpg"
+        assert payload["hits"][0]["document_name"] == "猫.jpg"
+        assert seen["knowledge_base_id"] == kb_id
+        assert seen["limit"] >= 3

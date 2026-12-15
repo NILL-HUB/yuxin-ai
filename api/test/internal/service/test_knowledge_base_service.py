@@ -359,3 +359,84 @@ def test_get_or_create_style_profile_base_creates_when_missing(monkeypatch):
     assert created["kwargs"]["name"] == module.STYLE_PROFILE_BASE_NAME
     assert created["kwargs"]["base_type"] == KnowledgeBaseType.MIXED.value
     assert created["kwargs"]["owner_account_id"] == account.id
+def test_get_accessible_base_rejects_system_scope_even_if_owner_matches():
+    account_id = uuid4()
+    base = SimpleNamespace(
+        id=uuid4(),
+        knowledge_scope="system",
+        owner_account_id=account_id,
+        enabled=True,
+    )
+    service = _new_service()
+    service.get = lambda *_args, **_kwargs: base
+
+    with pytest.raises(NotFoundException):
+        service.get_accessible_base(base.id, SimpleNamespace(id=account_id))
+
+
+def test_ensure_document_in_base_rejects_document_from_other_base():
+    account = SimpleNamespace(id=uuid4())
+    kb_id, other_kb_id, doc_id = uuid4(), uuid4(), uuid4()
+    service = _new_service()
+    service.get_user_content_base = lambda *_a, **_kw: SimpleNamespace(id=kb_id)
+    service.get = lambda *_a, **_kw: SimpleNamespace(
+        id=doc_id, knowledge_base_id=other_kb_id
+    )
+
+    with pytest.raises(NotFoundException):
+        service.ensure_document_in_base(kb_id, doc_id, account)
+
+
+def test_update_document_normalizes_name_and_clears_partition(monkeypatch):
+    from internal.model import KnowledgeDocument
+
+    account = SimpleNamespace(id=uuid4())
+    kb = SimpleNamespace(id=uuid4(), partition_mode="none")
+    doc = SimpleNamespace(id=uuid4(), name="old", partition_id=uuid4())
+    service = _new_service()
+    service.ensure_document_in_base = lambda *_a, **_kw: doc
+    service.get_user_content_base = lambda *_a, **_kw: kb
+    updated = {}
+    monkeypatch.setattr(
+        service,
+        "update",
+        lambda instance, **kwargs: updated.update(kwargs) or instance,
+    )
+
+    service.update_document(kb.id, doc.id, account, {"name": " 新名字 ", "partition_id": None})
+
+    assert updated == {"name": "新名字", "partition_id": None}
+
+
+def test_resolve_document_partition_rejects_foreign_or_invalid_partition():
+    from internal.exception import ValidateErrorException
+
+    kb = SimpleNamespace(id=uuid4(), partition_mode="none", visibility_scope="private")
+    service = _new_service(_SessionStub([_QueryStub(one_or_none_result=None)]))
+
+    with pytest.raises(ValidateErrorException):
+        service._resolve_document_partition(kb, "not-a-uuid")
+
+    with pytest.raises(ValidateErrorException):
+        service._resolve_document_partition(kb, str(uuid4()))
+
+
+def test_resolve_document_partition_auto_creates_current_month_partition(monkeypatch):
+    from internal.model import KnowledgePartition
+
+    kb = SimpleNamespace(id=uuid4(), partition_mode="date_month", visibility_scope="private")
+    service = _new_service(_SessionStub([_QueryStub(one_or_none_result=None)]))
+    created = {}
+    monkeypatch.setattr(
+        service,
+        "create",
+        lambda model, **kwargs: created.update(model=model, kwargs=kwargs)
+        or SimpleNamespace(id=uuid4()),
+    )
+
+    partition_id = service._resolve_document_partition(kb)
+
+    assert partition_id is not None
+    assert created["model"] is KnowledgePartition
+    assert len(created["kwargs"]["partition_key"]) == 7  # YYYY-MM
+    assert created["kwargs"]["knowledge_base_id"] == kb.id
