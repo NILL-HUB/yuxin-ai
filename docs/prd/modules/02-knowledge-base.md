@@ -215,7 +215,7 @@
 | 文档处理 | 支持 automatic / custom 处理规则、分段规则、chunk_size、chunk_overlap |
 | 索引状态 | waiting、parsing、splitting、indexing、completed、error |
 | 检索策略 | semantic、full_text、hybrid |
-| 检索工具 | 运行时名为 `search_knowledge_base`（`KNOWLEDGE_RETRIEVAL_TOOL_NAME`），可被 Agent / Workflow 调用；支持 `knowledge_base_id` / `partition_id` / `media_types` / `tags` / `score_threshold` 可选过滤入参（KB-P3，见 §11.9.3）；`dataset_retrieval` / `recall_dataset` 作为历史别名保留在别名映射中 |
+| 检索工具 | 运行时名为 `search_knowledge_base`（`KNOWLEDGE_RETRIEVAL_TOOL_NAME`），可被 Agent / Workflow 调用；支持 `knowledge_base_id`（UUID 或名称）/ `partition_id` / `media_types` / `tags` / `score_threshold` / `document_id` / `time_start` / `time_end` / `image_url` / `k` / `retrieval_strategy` 可选过滤入参，返回结构化 JSON 命中（KB-P3 + 2026-12-15 精确检索增强，见 §11.9.3 / §11.20）；配套 `list_knowledge_bases` 列出可用库与分区；`dataset_retrieval` / `recall_dataset` 作为历史别名保留在别名映射中 |
 | 召回测试 | `/space/knowledge-bases/<uuid>/hit` 支持召回测试；admin 侧 `/admin/system-knowledge/<uuid>/hit-test` |
 | App 绑定 | `AppConfig.knowledge_base_ids`（JSONB）支持应用绑定知识库 |
 | Workflow 绑定 | `dataset_retrieval` workflow node 支持工作流检索知识库 |
@@ -608,13 +608,15 @@ KB-P3 为检索链路补上四类结构化过滤，使「自翻素材」可按�
 
 #### 11.9.2 RetrievalFilter 与 fail closed 语义
 
-`retrieval_service.py` 新增 dataclass `RetrievalFilter`（`partition_id` / `media_types` / `tag_ids` / `match_all_tags` / `score_threshold`），`search_in_knowledge_base()` 增加 `retrieval_filter` 参数。三个解析方法：
+`retrieval_service.py` 新增 dataclass `RetrievalFilter`（`partition_id` / `media_types` / `tag_ids` / `match_all_tags` / `score_threshold` / `document_id` / `time_start` / `time_end`；后三项为 2026-12-15 精确检索增强），`search_in_knowledge_base()` 增加 `retrieval_filter` 参数。三个解析方法：
 
 | 方法 | 职责 |
 | --- | --- |
 | `_resolve_tag_document_ids(retrieval_filter)` | 标签 → 素材 id；`None` 表示未使用标签过滤，`[]` 表示无命中 |
-| `_resolve_structural_document_ids(retrieval_filter)` | 分区 / 媒体类型 → 素材 id（供全文分支使用） |
+| `_resolve_structural_document_ids(retrieval_filter)` | 分区 / 媒体类型 / 单素材（`document_id`）→ 素材 id（供全文分支使用） |
 | `_restricted_document_ids_for_full_text(retrieval_filter, tag_document_ids)` | 全文分支的「标签 ∩ 结构化」受限素材范围 |
+
+`document_id` 同时下推进向量检索的 `document_ids`、全文分支与视觉补充召回；`time_start` / `time_end` 在有时间过滤时扩大候选（`fetch_k = max(k*3, 24)`），检索结果先经 `_enrich_document_metadata()` 从 `knowledge_segment.metadata_` 补齐 `start_sec/end_sec/frame_url/scene_index/media_type/speech_text` 等定位字段，再由 `_apply_time_range()` 按片段起止秒与查询窗口相交过滤（无时间字段的片段在显式时间过滤下排除）。
 
 > **关键语义：标签无命中必须 fail closed（返回空结果），绝不能退化成"不过滤"**。用户以为已按标签收窄范围，实际却召回全库，是最危险的静默失效模式。实现上必须用 `is None` 而非真假值判断 `tag_ids`——空列表 `[]` 表示「有标签过滤但一个都没匹配上」，属 fail closed 情形；写成 `if not tag_ids` 会让空列表退化成"无标签过滤"。同理，`tag_document_ids == []` 与 `restricted_document_ids == []` 时 `search_in_knowledge_base` 直接 `return []`。
 
@@ -633,13 +635,23 @@ KB-P3 为检索链路补上四类结构化过滤，使「自翻素材」可按�
 
 | 入参 | 类型 | 说明 |
 | --- | --- | --- |
-| `knowledge_base_id` | `str \| None` | 限定在某个知识库内检索，传**知识库 ID**；用于对话内新建、未包含在工具构造时绑定列表里的知识库。必须属于当前账号，否则返回「未找到你名下的该知识库」（2026-11-03） |
-| `partition_id` | `str \| None` | 限定在某分区内检索，传分区 ID；非法 UUID 现在**直接返回参数错误**，不再静默忽略（忽略会退化成全库检索） |
+| `query` | `str`（默认 `""`） | 检索问题；与 `image_url` 至少提供一个（2026-12-15 起 `query` 可省略，用于纯以图搜图） |
+| `knowledge_base_id` | `str \| None` | 限定在某个知识库内检索，支持**知识库 UUID 或名称**；可用于对话内新建库，也允许本人已绑定库与启用中的系统库；非法 UUID 返回「知识库 ID 不合法」，查不到/无权限返回「未找到你名下的该知识库」 |
+| `partition_id` | `str \| None` | 限定在某分区内检索，传分区 ID；非法 UUID **直接返回参数错误**，不再静默忽略（忽略会退化成全库检索） |
 | `media_types` | `list[str] \| None` | 限定素材类型，取值 `image` / `video` / `audio` / `document` |
 | `tags` | `list[str] \| None` | 按标签名过滤，多个标签取**并集**（经 `resolve_tag_ids_by_names` 解析为 tag_id） |
-| `score_threshold` | `float \| None` | 相似度下限（0~1），低于该值不返回 |
+| `score_threshold` | `float \| None` | 相似度下限（0~1），低于该值不返回；未传时沿用工具构造参数 `default_score_threshold`（App retrieval_config / workflow score） |
+| `document_id` | `str \| None` | 限定单个素材（UUID）；非法返回「素材 ID 不合法」 |
+| `time_start` / `time_end` | `float \| None` | 只返回与该时间范围（秒）相交的音视频片段 |
+| `image_url` | `str \| None` | 图片 URL 或 data URI；走 `VisualEmbeddingService.search_by_image` 以图搜图（向量筛选 + 标签/素材/分区/媒体类型过滤），命中标记 `retrieval="visual_image"` |
+| `k` | `int \| None` | 返回条数 1~20；未传沿用工具默认 `k` |
+| `retrieval_strategy` | `str \| None` | `semantic` / `full_text` / `hybrid`；非法取值返回参数错误 |
 
-四个入参全为空时 `_build_retrieval_filter` 返回 `None`（不过滤）；有标签名但解析不到任何标签时返回空 `tag_ids` 的 filter，由检索层 fail closed 处理。
+过滤入参全为空时 `_build_retrieval_filter` 返回 `None`（不过滤）；有标签名但解析不到任何标签时返回空 `tag_ids` 的 filter，由检索层 fail closed 处理。
+
+**返回结构（2026-12-15 起）**：工具返回 JSON `{"ok": true, "count": n, "hits": [...]}`，无结果时带 `message: "知识库内没有检索到对应内容"`；每条命中含 `content`、`score`、`knowledge_base_id`、`knowledge_base_name`、`knowledge_scope`、`document_id`、`document_name`、`segment_id`、`retrieval`（semantic / full_text / code_token / hybrid / visual_image）、`start_sec`、`end_sec`、`frame_url`、`scene_index`、`media_type`、`source` 等定位字段。`layered_search` 的 `SearchResult.metadata` 同步透传时间/帧/分数/路线字段；混合检索的 rerank 统一在合并全文/编号路后执行一次（`apply_rerank=False` 跳过向量服务内部重排，避免双重 rerank）。
+
+配套 `list_knowledge_bases` 工具（provider `knowledge_base_tools`，按需挂载）：入参 `include_system`（默认 true），返回当前账号的启用 `user_content` 库与系统库（排除「系统提示词库」）的 `id/name/description/base_type/partition_mode/storage_location/partitions`，供小钰检索前先确定目标库。
 
 ---
 
@@ -1091,6 +1103,52 @@ cues，transcript Segment 的来源 `source=platform_subtitle`（省 ASR 转写�
 - **全文检索命中**：关键词精确命中但无向量距离，`retrieval_service` 该分支 metadata `score` 恒为 0；此时返回固定基础分 **`FULL_TEXT_HIT_BASE_SCORE = 0.5`**，避免「命中却 0 分」被误读为不相关；
 - 缺失/非法分数按 0，不抛异常（响应组装不得因脏 metadata 中断）。
 
+
+
+### 11.20 2026-12-15 全量修复与精确取用增强（已落地）
+
+本节记录 2026-12-15 知识库系统全量盘点后的修复与精确检索增强，均以代码与真实环境冒烟验证为准。
+
+**权限与边界（P0）**
+
+- 用户端写/管理入口统一走 `KnowledgeBaseService.get_accessible_base()`：只允许本人 `user_content` / `user_memory` 库（system/tenant/project 一律 404），覆盖上传、分片、本机导入、分区、标签、`update_document`、`reparse_document`；标签与素材子资源先用 `ensure_document_in_base()` 校验文档属于该库（防跨库 IDOR）。
+- `support._resolve_account()` 的无 token 回退仅允许公开只读路径：`/space/`、`/external-data-sources`、`/documents/`、`/tool-confirmations`、`/subtasks/`、`/storage/local/` 无 token 即使携带 `account_id` 也返回 401。
+- 系统提示词库（`SYSTEM_PROMPT_LIBRARY_BASE_NAME`）从用户可读系统库列表、工具检索候选、`list_knowledge_bases` 排除；`_get_system_knowledge_context()` 注入上限 16000 字符（超限截断并记 warning）。
+- 管理端系统知识库 4 个路由改用真实管理员身份（移除全零 UUID 假身份）；更新路由透传 `embedding_model_id`；建库工具创建后自动选择一个 embedding 模型（与用户端创建路由一致）。
+
+**解析、上传与索引（P0）**
+
+- 普通上传 / 分片完成 / 秒传 / 本机导入 / 成品入库统一经 `_dispatch_document_indexing()` 异步派发 `build_document_task`（无 Celery/无 app context 时同步回退），上传立即返回，前端文档列表与素材网格在 `waiting/pending/parsing/splitting/indexing` 状态时每 3s 轮询。
+- 解析链修复：`KnowledgeMediaExtractorService` 导入 `FailException`、`_consume_subtitle_first(..., local_root=...)` 透传本机根；`MediaFetchService` 先落字幕 metadata 再建档解析；`KnowledgeIndexingService._parsing` 对 `storage_backend=desktop_local` 走 `read_local_kb_file`（读不到时给可读 FailException）。
+- 向量写入失败显式化：`KnowledgeIndexingService` 异常/`KnowledgeVectorService.index_segment` 失败不再静默吞掉，文档落 `error` 可重试；`reparse_document` 修复错误导入并清理旧文本片段与向量后重建（避免重复片段/重复命中）。
+- 召回测试默认 `hybrid`，请求 `score` 阈值真实转为 `RetrievalFilter(score_threshold)`；工具与工作流的 `default_score_threshold` 分别来自 App `retrieval_config.score` 与 workflow `retrieval_config_payload.score`。
+
+**分区、标签与素材管理（P1）**
+
+- 分区：`_resolve_document_partition` 支持显式 `partition_id` 归属校验与 `date_month`/`date_day` 自动建/取当前分区；上传、分片、秒传、本机导入接收 `partition_id`；新增 `POST /space/knowledge-bases/<kb>/documents/<doc>/update`（重命名 / 移动分区）；前端分区导航支持新建/删除分区（确认弹窗），文档列表上传区选择目标分区。
+- 标签：`KnowledgeTagService.list_account_tags` / `create_account_tag`（同名幂等、名称校验），新增 `GET/POST /space/knowledge-bases/tags`；素材详情抽屉支持展示/添加/创建/移除标签；标签路由统一先校库与文档归属。
+- 素材详情抽屉新增重命名、移动分区、重解析（仅 `error`/`waiting` 状态显示，与后端 `reparse_document` 契约一致），操作后 emit `updated` 刷新网格。
+- 片段更新（`update_segment`）改 content 时重算 `keywords` 与 `token_count`；重建向量失败上抛可读错误。
+
+**精确取用链路（2026-12-15 增强）**
+
+小钰检索范围确认与精确定位链路：
+
+1. `list_knowledge_bases` 确认可用库、类型、分区；`list_knowledge_base_documents`（按需）拿到素材清单。
+2. `search_knowledge_base`：先用 `knowledge_base_id`（名称/UUID）锁定库，按需组合 `partition_id` / `media_types` / `tags` / `score_threshold` / `document_id` / `time_start` / `time_end` / `k` / `retrieval_strategy`；图片可用 `image_url` 以图搜图。
+3. 命中返回结构化 JSON（文档名、片段 ID、分数、路线、起止秒、帧地址、场景序号、来源 scope），上层可按 `document_id` + 时间区间回查 `get_document_detail` / `segments` 精确取段。
+4. 过滤一致性：向量/全文/编号/视觉四条路径共用同一 `RetrievalFilter`；编号 token（`REQ-011` 等）LIKE 路返回 canonical metadata（`knowledge_document_id` / `retrieval=code_token` / `source`），不再出现 `document_id` 丢失；全文分支用实际启用库 id 集合检索；混合检索只重排一次。
+
+**外部同步与回收站（P0）**
+
+- `ExternalDataSourceService.manual_sync` 按远端文档 key 幂等 upsert/删除：内容 hash 未变仅刷新 metadata；变化则先标 `processing`、删除旧段与向量、重建段、完成后写回 `sync_hash/sync_bytes` 与 `completed`（中途失败可自愈）；按净字节差 `consume_quota` / `release_usage`；同步状态显式提交。
+- `recycle_bin_handlers` 知识库快照纳入 `KnowledgePartition`、`KnowledgeBaseTag`、每文档 `KnowledgeDocumentTag`；恢复重建分区/标签/文档；物理删除清理帧 `UploadFile`、分区与标签关联；purge 读取 `metadata_` 优先；删除外部同步文档按 owner 释放内容配额。
+
+**已知边界 / 后续路线**
+
+- tenant/project 知识库仍只有枚举与字段预留，未开放完整创建/管理链路。
+- 视频场景切分、音频说话人分离、图片 OCR 坐标、多图关联、移动端独立知识库页、文件中心×知识库融合、查询改写/HyDE 未实现。
+- 素材列表按处理状态/媒体类型筛选、管理端部分 UI 权限显隐细化未在本次范围内，留作后续。
 
 ## 12. 存储位置（云端 / 本机）标识与切换（2026-10-17 补全用户端）
 

@@ -341,6 +341,8 @@ L2 深度解析（按需 / 后台空闲） → 目标：素材"能被精细修�
 
 **两条链路差异**：自翻素材是**广搜**（召回多候选），改细节是**精确定位**（找到确切片段）。两者都依赖 Segment 的 `metadata` 承载时间轴——这是 §3.2 选择"产物落 Segment"的根本原因。
 
+**2026-12-15 精确取用落地状态**：`search_knowledge_base` 已支持按库（UUID/名称）、分区、媒体类型、标签、素材 `document_id`、时间区间 `time_start/time_end`、`k`、`retrieval_strategy` 收窄范围，并可用 `image_url` 以图搜图；返回结构化 JSON 命中（`document_id/document_name/segment_id/score/start_sec/end_sec/frame_url/retrieval` 等），上层可按片段回查详情精确取段。配套 `list_knowledge_bases` 列出可用库与分区，小钰先确认范围再检索。详见 [modules/02-knowledge-base.md §11.9.3 / §11.20](./modules/02-knowledge-base.md)。
+
 ### 4.3 树状分区对 Agent 检索的价值
 
 分层分区对**人类**是组织便利，对 **Agent 是确定性的导航骨架**：
@@ -489,7 +491,8 @@ L2 深度解析（按需 / 后台空闲） → 目标：素材"能被精细修�
 | 工具 | 用途 | 状态 |
 | --- | --- | --- |
 | `create_knowledge_base` | 参数含 `name` / `base_type` / `partition_mode` / `description`，支持对话内建库 | ✅ **已落地**（builtin provider `knowledge_base_tools`，见下） |
-| 检索工具扩展（改造 `search_knowledge_base`） | 新增 `partition_id` / `media_types` / `tags` / `score_threshold` 四个可选过滤参数 | ✅ **已落地**（KB-P3，见 [modules/02-knowledge-base.md §11.9.3](./modules/02-knowledge-base.md#1193-检索工具的四个可选入参)） |
+| 检索工具扩展（改造 `search_knowledge_base`） | 过滤参数 `partition_id` / `media_types` / `tags` / `score_threshold` + 2026-12-15 精确检索增强：`document_id` / `time_start/time_end` / `image_url`（以图搜图）/ `k` / `retrieval_strategy`，`knowledge_base_id` 支持名称/UUID，返回结构化 JSON | ✅ **已落地**（KB-P3 + 2026-12-15，见 [modules/02-knowledge-base.md §11.9.3](./modules/02-knowledge-base.md#1193-检索工具的可选入参) / §11.20） |
+| `list_knowledge_bases` | 列出当前账号可用知识库（类型/分区/存储位置）与分区，供检索前确认目标库 | ✅ **已落地**（2026-12-15，builtin provider `knowledge_base_tools`，按需挂载） |
 | 视频渲染出片（新增） | `render_video`（builtin provider `video_render_tools`）+ 成品库 | ✅ **已落地**（KB-P3.7）：结构化脚本 → HyperFrames 编译 → 渲染 MP4 → 存入成品库。 |
 | 视频轻量剪辑三件套（新增） | `video_trim` / `video_concat` / `video_subtitle`（builtin provider `video_edit_tools`）+ 成品库 | ✅ **已落地**（KB-P4）：裁剪（流拷贝）/ 拼接（concat demuxer）/ 加字幕（`subtitles` 滤镜），经 Celery 默认队列异步执行，产物走 `store_render_output` 存入成品库。见 [modules/02-knowledge-base.md §11.15](./modules/02-knowledge-base.md#1115-视频轻量剪辑kb-p4-已落地) |
 | 外部媒体下载（新增） | `fetch_media`（builtin provider `media_fetch_tools`，**默认关闭**）：用户给媒体平台链接 → yt-dlp 下载视频 / 纯音频（按板块 base_type 推断）+ 顺带抓平台字幕 → 入库存为素材并触发解析 | ✅ **已落地**（KB-P6，见 [modules/02-knowledge-base.md §11.18](./modules/02-knowledge-base.md#1118-外部素材获取kb-p6已落地)）：`MediaFetchService.import_document` + `media_fetch_task` Celery 任务 + 提取器白名单 `youtube/bilibili/vimeo/dailymotion/twitch` + admin 公共 AI 配置 `media_fetch` 门控默认关闭；L1 字幕优先回退 ASR。**偏离**：封面缩略图（`cover_upload_file_id` / `writethumbnail`）**未接入** |
