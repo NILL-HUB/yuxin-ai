@@ -1,20 +1,12 @@
-import json
 import logging
 from dataclasses import dataclass
 from typing import Generator
 
-from internal.service.tool_policy_resolver import resolve_tool_policy
 from internal.context import current_app, has_app_context
 from injector import inject
 
-from internal.core.agent.agents import FunctionCallAgent, ReACTAgent
-from internal.core.agent.entities.agent_entity import (
-    AgentConfig,
-    resolve_agent_max_iterations,
-)
-from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.context import ContextOrchestrator
-from internal.entity.app_entity import AppStatus, DEFAULT_APP_CONFIG
+from internal.entity.app_entity import AppStatus
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
 from internal.entity.execution_target_entity import ExecutionTarget
 from internal.exception import NotFoundException, ForbiddenException
@@ -33,7 +25,6 @@ from .language_model_service import LanguageModelService
 from .orchestrator_service import OrchestratorService
 from .retrieval_service import RetrievalService
 from .skill_service import SkillService
-from ..core.language_model.entities.model_entity import ModelFeature
 
 
 logger = logging.getLogger(__name__)
@@ -52,52 +43,6 @@ class OpenAPIService(BaseService):
     language_model_service: LanguageModelService
     skill_service: SkillService | None = None
     orchestrator_service: OrchestratorService | None = None
-
-    @staticmethod
-    def _extract_builtin_tools_from_tool_subset(
-        tool_subset: dict,
-        *,
-        existing_tools: list[dict],
-        max_extra: int = 3,
-    ) -> list[dict]:
-        """从 orchestrator 的 tool_subset 中提取 builtin 工具，转换为运行时 tools_config 格式。"""
-        selected = tool_subset.get("selected_tools") or []
-        if not selected:
-            return []
-        existing_keys: set[tuple[str, str]] = set()
-        for t in existing_tools:
-            if not isinstance(t, dict):
-                continue
-            if t.get("type") != "builtin_tool":
-                continue
-            prov = t.get("provider_id") or (t.get("provider") or {}).get("id")
-            name = t.get("tool_id") or (t.get("tool") or {}).get("name")
-            if prov and name:
-                existing_keys.add((prov, name))
-
-        result: list[dict] = []
-        seen_keys: set[tuple[str, str]] = set()
-        for cand in selected:
-            if not isinstance(cand, dict):
-                continue
-            if cand.get("source_type") != "builtin":
-                continue
-            if len(result) >= max_extra:
-                break
-            provider_id = cand.get("provider_id", "")
-            tool_name = cand.get("name", "")
-            if not provider_id or not tool_name:
-                continue
-            key = (provider_id, tool_name)
-            if key in existing_keys or key in seen_keys:
-                continue
-            seen_keys.add(key)
-            result.append({
-                "type": "builtin_tool",
-                "provider": {"id": provider_id, "name": provider_id},
-                "tool": {"name": tool_name, "params": {}},
-            })
-        return result
 
     def chat(self, req: OpenAPIChatReq, account: Account):
         """根据传递的请求+账号信息发起聊天对话，返回数据为块内容或者生成器"""
@@ -199,18 +144,9 @@ class OpenAPIService(BaseService):
         # 11.根据应用配置构建运行时工具
         # 传递 runtime_context 包含 conversation_id 和 message_id，供治理审计写入路由日志
         # 11.1 治理联动：当路由决策 needs_tools=True 时，注入 LLM 选择的 builtin 工具
-        runtime_app_config = app_config
-        if routing_decision and routing_decision.get("needs_tools"):
-            extra_tools_config = self._extract_builtin_tools_from_tool_subset(
-                routing_decision.get("tool_subset") or {},
-                existing_tools=app_config.get("tools", []),
-                max_extra=3,
-            )
-            if extra_tools_config:
-                runtime_app_config = {
-                    **app_config,
-                    "tools": list(app_config.get("tools", [])) + extra_tools_config,
-                }
+        runtime_app_config = AppRuntimeService.apply_governance_tool_subset(
+            app_config, routing_decision, max_extra=3
+        )
         tools = AppRuntimeService.build_runtime_tools_for_config(
             app_config_service=self.app_config_service,
             retrieval_service=self.retrieval_service,
@@ -232,34 +168,16 @@ class OpenAPIService(BaseService):
             execution_target=ExecutionTarget.cloud(),
         )
 
-        # 12.根据LLM是否支持tool_call决定使用不同的Agent
-        agent_class = FunctionCallAgent if ModelFeature.TOOL_CALL.value in llm.features else ReACTAgent
-        agent_binding_prompt_appendix = AppRuntimeService.build_agent_binding_prompt_appendix(
-            app_config.get("agent_bindings", [])
-        )
-        preset_prompt = app_config["preset_prompt"]
-        prompt_parts = [preset_prompt.strip()]
-        if agent_binding_prompt_appendix:
-            prompt_parts.append(agent_binding_prompt_appendix.strip())
-        preset_prompt = "\n\n".join(part for part in prompt_parts if part)
-        # 规范化 review_config：DB 默认可能是 {}，需合并默认值确保结构完整
-        review_config = dict(DEFAULT_APP_CONFIG["review_config"])
-        review_config.update(app_config.get("review_config") or {})
-
-        agent = agent_class(
+        # 12.复用应用运行时统一 Agent 工厂（技能/绑定/MCP 附录、推理强度、执行器选择一致）
+        agent = AppRuntimeService.create_runtime_agent(
             llm=llm,
-            agent_config=AgentConfig(
-                user_id=account.id,
-                invoke_from=InvokeFrom.SERVICE_API.value,
-                max_iteration_count=resolve_agent_max_iterations(),
-                preset_prompt=preset_prompt,
-                enable_long_term_memory=(app_config.get("long_term_memory") or {}).get("enable", False),
-                language_model_service=self.language_model_service,
-                tools=tools,
-                tool_policy=resolve_tool_policy(self.db),
-                review_config=review_config,
-                execution_target=ExecutionTarget.cloud(),
-            ),
+            account=account,
+            draft_app_config=app_config,
+            tools=tools,
+            reasoning_effort="medium",
+            flask_app=current_app._get_current_object() if has_app_context() else None,
+            language_model_service=self.language_model_service,
+            invoke_from=InvokeFrom.SERVICE_API.value,
         )
 
         # 15.定义智能体状态基础数据：摘要/台账统一从分段服务读取
@@ -268,11 +186,15 @@ class OpenAPIService(BaseService):
         long_term_memory = ContextSegmentService(db=self.db).context_text(
             conversation.id, req.query.data, max_tokens=1500
         )
-        agent_state = {
-            "messages": [llm.convert_to_human_message(req.query.data, req.image_urls.data)],
-            "history": history,
-            "long_term_memory": long_term_memory,
-        }
+        query_text = req.query.data
+        image_urls = list(req.image_urls.data or [])
+        agent_state = AppRuntimeService.build_agent_state(
+            llm=llm,
+            query=query_text,
+            image_urls=image_urls,
+            history=history,
+            long_term_memory=long_term_memory,
+        )
 
         # 16.根据stream类型差异执行不同的代码
         if req.stream.data is True:
@@ -286,40 +208,24 @@ class OpenAPIService(BaseService):
             app_id = app.id
 
             def handle_stream() -> Generator:
-                """流式事件处理器，在Python只要在函数内部使用了yield关键字，那么这个函数的返回值类型肯定是生成器"""
+                """流式事件处理器：应用运行时统一帧格式 + 共用累积/落库。"""
                 try:
-                    for agent_thought in agent.stream(agent_state):
-                        # 提取thought以及answer
-                        event_id = str(agent_thought.id)
-
-                        # 将数据填充到agent_thought，便于存储到数据库服务中
-                        if agent_thought.event != QueueEvent.PING.value:
-                            # 除了agent_message数据为叠加，其他均为覆盖
-                            if agent_thought.event == QueueEvent.AGENT_MESSAGE.value:
-                                if event_id not in agent_thoughts_dict:
-                                    # 初始化智能体消息事件
-                                    agent_thoughts_dict[event_id] = agent_thought
-                                else:
-                                    # 叠加智能体消息
-                                    agent_thoughts_dict[event_id] = agent_thoughts_dict[event_id].model_copy(update={
-                                        "thought": agent_thoughts_dict[event_id].thought + agent_thought.thought,
-                                        "answer": agent_thoughts_dict[event_id].answer + agent_thought.answer,
-                                        "latency": agent_thought.latency,
-                                    })
-                            else:
-                                # 处理其他类型事件的消息
-                                agent_thoughts_dict[event_id] = agent_thought
-                        data = {
-                            **agent_thought.model_dump(include={
-                                "event", "thought", "observation", "tool", "tool_input", "answer", "latency",
-                            }),
-                            "id": event_id,
-                            "end_user_id": end_user_id,
-                            "conversation_id": conversation_id,
-                            "message_id": message_id,
-                            "task_id": str(agent_thought.task_id),
-                        }
-                        yield f"event: {agent_thought.event.value}\ndata:{json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+                    for agent_thought in AppRuntimeService.iter_agent_stream(
+                        agent,
+                        llm=llm,
+                        query=query_text,
+                        image_urls=image_urls,
+                        history=history,
+                        long_term_memory=long_term_memory,
+                        agent_thoughts=agent_thoughts_dict,
+                    ):
+                        yield AppRuntimeService.format_agent_event_frame(
+                            agent_thought,
+                            agent_thoughts_dict,
+                            conversation_id=conversation_id,
+                            message_id=message_id,
+                            extra={"end_user_id": end_user_id},
+                        )
                 finally:
                     # 22.将消息以及推理过程添加到数据库
                     # 无论 Agent 流正常完成还是异常终止，都尝试落库已收集的推理过程

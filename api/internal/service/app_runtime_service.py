@@ -61,6 +61,24 @@ SKILL_APPENDIX_MAX_TOTAL_CHARS = 12000
 # 仅靠"调用栈出现重复即停"无法约束 A→B→C→D… 长链。
 APP_BINDING_MAX_DEPTH = 4
 
+# Agent 事件帧序列化字段（应用运行时所有入口共用同一帧契约）。
+AGENT_EVENT_DUMP_FIELDS = (
+    "event",
+    "thought",
+    "observation",
+    "tool",
+    "tool_input",
+    "answer",
+    "confirmation_id",
+    "confirmation_status",
+    "execution_summary",
+    "risk_level",
+    "grantable",
+    "total_token_count",
+    "total_price",
+    "latency",
+)
+
 
 def _clip_text_with_marker(text: str, max_chars: int, *, label: str) -> str:
     """按「头 70% + 尾 30%」截断并注明原始长度；未超限时原样返回。"""
@@ -98,6 +116,207 @@ class AppRuntimeService(BaseService):
     conversation_service: ConversationService
     public_agent_registry_service: PublicAgentRegistryService | None = None
     runtime_tool_governance_gate: RuntimeToolGovernanceGate | None = None
+
+    # ------------------------------------------------------------------
+    # 应用运行时对话公共构造块（多入口统一 runner，禁止各 service 再复制）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def extract_builtin_tools_from_tool_subset(
+        tool_subset: dict,
+        *,
+        existing_tools: list[dict],
+        max_extra: int = 3,
+    ) -> list[dict]:
+        """从 orchestrator 的 tool_subset 提取 builtin 工具为运行时 tools_config 格式。"""
+        selected = (tool_subset or {}).get("selected_tools") or []
+        if not selected:
+            return []
+        existing_keys: set[tuple[str, str]] = set()
+        for t in existing_tools:
+            if not isinstance(t, dict):
+                continue
+            if t.get("type") != "builtin_tool":
+                continue
+            prov = t.get("provider_id") or (t.get("provider") or {}).get("id")
+            name = t.get("tool_id") or (t.get("tool") or {}).get("name")
+            if prov and name:
+                existing_keys.add((prov, name))
+
+        result: list[dict] = []
+        seen_keys: set[tuple[str, str]] = set()
+        for cand in selected:
+            if not isinstance(cand, dict):
+                continue
+            if cand.get("source_type") != "builtin":
+                continue
+            if len(result) >= max_extra:
+                break
+            provider_id = cand.get("provider_id", "")
+            tool_name = cand.get("name", "")
+            if not provider_id or not tool_name:
+                continue
+            key = (provider_id, tool_name)
+            if key in existing_keys or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            result.append({
+                "type": "builtin_tool",
+                "provider": {"id": provider_id, "name": provider_id},
+                "tool": {"name": tool_name, "params": {}},
+            })
+        return result
+
+    @classmethod
+    def apply_governance_tool_subset(
+        cls,
+        app_config: dict[str, Any],
+        routing_decision: dict | None,
+        *,
+        max_extra: int = 3,
+    ) -> dict[str, Any]:
+        """把 orchestrator 治理选中的 builtin 工具合并进应用运行时配置（单一实现）。"""
+        if not isinstance(routing_decision, dict) or not routing_decision.get("needs_tools"):
+            return app_config
+        extra_tools = cls.extract_builtin_tools_from_tool_subset(
+            routing_decision.get("tool_subset") or {},
+            existing_tools=app_config.get("tools", []),
+            max_extra=max_extra,
+        )
+        if not extra_tools:
+            return app_config
+        logger.info(
+            "治理注入 builtin 工具 count=%d tools=%s",
+            len(extra_tools),
+            [item["tool"]["name"] for item in extra_tools],
+        )
+        return {
+            **app_config,
+            "tools": list(app_config.get("tools", [])) + extra_tools,
+        }
+
+    @staticmethod
+    def build_agent_state(
+        *,
+        llm: Any,
+        query: str,
+        image_urls: list[str] | None = None,
+        history: list[Any] | None = None,
+        long_term_memory: str = "",
+        user_memory: str = "",
+    ) -> dict[str, Any]:
+        """应用运行时 AgentState 统一构造（所有入口同一消息/上下文结构）。"""
+        return {
+            "messages": [
+                llm.convert_to_human_message(query, list(image_urls or []))
+            ],
+            "history": list(history or []),
+            "long_term_memory": str(long_term_memory or ""),
+            "user_memory": str(user_memory or ""),
+        }
+
+    @staticmethod
+    def accumulate_agent_thought(
+        agent_thoughts: dict[str, Any], agent_thought: Any
+    ) -> None:
+        """把一条 AgentThought 累积进落库字典（AGENT_MESSAGE 分片叠加，其余覆盖；PING 不入库）。"""
+        event_value = str(getattr(agent_thought.event, "value", agent_thought.event) or "")
+        if event_value == QueueEvent.PING.value:
+            return
+        event_id = str(agent_thought.id)
+        if event_value == QueueEvent.AGENT_MESSAGE.value and event_id in agent_thoughts:
+            previous = agent_thoughts[event_id]
+            agent_thoughts[event_id] = previous.model_copy(update={
+                "thought": previous.thought + agent_thought.thought,
+                "message": agent_thought.message,
+                "message_token_count": agent_thought.message_token_count,
+                "message_unit_price": agent_thought.message_unit_price,
+                "message_price_unit": agent_thought.message_price_unit,
+                "answer": previous.answer + agent_thought.answer,
+                "answer_token_count": agent_thought.answer_token_count,
+                "answer_unit_price": agent_thought.answer_unit_price,
+                "answer_price_unit": agent_thought.answer_price_unit,
+                "total_token_count": agent_thought.total_token_count,
+                "total_price": agent_thought.total_price,
+                "latency": agent_thought.latency,
+            })
+            return
+        agent_thoughts[event_id] = agent_thought
+
+    @classmethod
+    def build_agent_thought_payload(
+        cls,
+        agent_thought: Any,
+        agent_thoughts: dict[str, Any] | None = None,
+        *,
+        conversation_id: str = "",
+        message_id: str = "",
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """AgentThought → SSE data 载荷（聚合用量 + 会话/消息定位 + 入口附加字段）。"""
+        usage_summary = summarize_agent_thoughts((agent_thoughts or {}).values())
+        data = {
+            **agent_thought.model_dump(include=set(AGENT_EVENT_DUMP_FIELDS)),
+            "aggregate_total_token_count": usage_summary.total_token_count,
+            "aggregate_total_price": usage_summary.total_price,
+            "aggregate_latency": usage_summary.latency,
+            "id": str(agent_thought.id),
+            "conversation_id": str(conversation_id or ""),
+            "message_id": str(message_id or ""),
+            "task_id": str(agent_thought.task_id),
+        }
+        if extra:
+            data.update(extra)
+        return data
+
+    @classmethod
+    def format_agent_event_frame(
+        cls,
+        agent_thought: Any,
+        agent_thoughts: dict[str, Any] | None = None,
+        *,
+        conversation_id: str = "",
+        message_id: str = "",
+        extra: dict[str, Any] | None = None,
+    ) -> str:
+        """AgentThought → 原始 SSE 帧（所有应用运行时入口共用）。"""
+        data = cls.build_agent_thought_payload(
+            agent_thought,
+            agent_thoughts,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            extra=extra,
+        )
+        event_value = str(getattr(agent_thought.event, "value", agent_thought.event) or "")
+        return (
+            f"event: {event_value}\n"
+            f"data:{json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+        )
+
+    @staticmethod
+    def iter_agent_stream(
+        agent: Any,
+        *,
+        llm: Any,
+        query: str,
+        image_urls: list[str] | None = None,
+        history: list[Any] | None = None,
+        long_term_memory: str = "",
+        user_memory: str = "",
+        agent_thoughts: dict[str, Any] | None = None,
+    ) -> Generator[Any, None, None]:
+        """消费 agent.stream 并累积落库字典（应用运行时单一流消费入口）。"""
+        thoughts = agent_thoughts if agent_thoughts is not None else {}
+        state = AppRuntimeService.build_agent_state(
+            llm=llm,
+            query=query,
+            image_urls=image_urls,
+            history=history,
+            long_term_memory=long_term_memory,
+            user_memory=user_memory,
+        )
+        for agent_thought in agent.stream(state):
+            AppRuntimeService.accumulate_agent_thought(thoughts, agent_thought)
+            yield agent_thought
 
     def get_skill_service(self) -> SkillService:
         """获取技能服务，兼容测试里传入的简化 app_config_service。"""
@@ -992,55 +1211,24 @@ class AppRuntimeService(BaseService):
             flask_app=flask_app,
             language_model_service=self.language_model_service,
         )
-        agent_thoughts = agent_thoughts if agent_thoughts is not None else {}
+        thoughts = agent_thoughts if agent_thoughts is not None else {}
 
-        for agent_thought in agent.stream({
-            "messages": [llm.convert_to_human_message(query, image_urls)],
-            "history": history,
-            "long_term_memory": long_term_memory,
-            "user_memory": user_memory,
-        }):
-            event_id = str(agent_thought.id)
-
-            if agent_thought.event != QueueEvent.PING.value:
-                if agent_thought.event == QueueEvent.AGENT_MESSAGE.value:
-                    if event_id not in agent_thoughts:
-                        agent_thoughts[event_id] = agent_thought
-                    else:
-                        agent_thoughts[event_id] = agent_thoughts[event_id].model_copy(update={
-                            "thought": agent_thoughts[event_id].thought + agent_thought.thought,
-                            "message": agent_thought.message,
-                            "message_token_count": agent_thought.message_token_count,
-                            "message_unit_price": agent_thought.message_unit_price,
-                            "message_price_unit": agent_thought.message_price_unit,
-                            "answer": agent_thoughts[event_id].answer + agent_thought.answer,
-                            "answer_token_count": agent_thought.answer_token_count,
-                            "answer_unit_price": agent_thought.answer_unit_price,
-                            "answer_price_unit": agent_thought.answer_price_unit,
-                            "total_token_count": agent_thought.total_token_count,
-                            "total_price": agent_thought.total_price,
-                            "latency": agent_thought.latency,
-                        })
-                else:
-                    agent_thoughts[event_id] = agent_thought
-
-            usage_summary = summarize_agent_thoughts(agent_thoughts.values())
-            data = {
-                **agent_thought.model_dump(include={
-                    "event", "thought", "observation", "tool", "tool_input", "answer",
-                    "confirmation_id", "confirmation_status", "execution_summary",
-                    "risk_level", "grantable",
-                    "total_token_count", "total_price", "latency",
-                }),
-                "aggregate_total_token_count": usage_summary.total_token_count,
-                "aggregate_total_price": usage_summary.total_price,
-                "aggregate_latency": usage_summary.latency,
-                "id": event_id,
-                "conversation_id": conversation_id,
-                "message_id": message_id,
-                "task_id": str(agent_thought.task_id),
-            }
-            yield f"event: {agent_thought.event.value}\ndata:{json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+        for agent_thought in self.iter_agent_stream(
+            agent,
+            llm=llm,
+            query=query,
+            image_urls=image_urls,
+            history=history,
+            long_term_memory=long_term_memory,
+            user_memory=user_memory,
+            agent_thoughts=thoughts,
+        ):
+            yield self.format_agent_event_frame(
+                agent_thought,
+                thoughts,
+                conversation_id=conversation_id,
+                message_id=message_id,
+            )
 
     async def stream_agent_events_async(
         self,
@@ -1080,52 +1268,21 @@ class AppRuntimeService(BaseService):
             flask_app=flask_app,
             language_model_service=self.language_model_service,
         )
-        agent_thoughts = agent_thoughts if agent_thoughts is not None else {}
+        thoughts = agent_thoughts if agent_thoughts is not None else {}
+        state = self.build_agent_state(
+            llm=llm,
+            query=query,
+            image_urls=image_urls,
+            history=history,
+            long_term_memory=long_term_memory,
+            user_memory=user_memory,
+        )
 
-        async for agent_thought in agent.astream({
-            "messages": [llm.convert_to_human_message(query, image_urls)],
-            "history": history,
-            "long_term_memory": long_term_memory,
-            "user_memory": user_memory,
-        }):
-            event_id = str(agent_thought.id)
-
-            if agent_thought.event != QueueEvent.PING.value:
-                if agent_thought.event == QueueEvent.AGENT_MESSAGE.value:
-                    if event_id not in agent_thoughts:
-                        agent_thoughts[event_id] = agent_thought
-                    else:
-                        agent_thoughts[event_id] = agent_thoughts[event_id].model_copy(update={
-                            "thought": agent_thoughts[event_id].thought + agent_thought.thought,
-                            "message": agent_thought.message,
-                            "message_token_count": agent_thought.message_token_count,
-                            "message_unit_price": agent_thought.message_unit_price,
-                            "message_price_unit": agent_thought.message_price_unit,
-                            "answer": agent_thoughts[event_id].answer + agent_thought.answer,
-                            "answer_token_count": agent_thought.answer_token_count,
-                            "answer_unit_price": agent_thought.answer_unit_price,
-                            "answer_price_unit": agent_thought.answer_price_unit,
-                            "total_token_count": agent_thought.total_token_count,
-                            "total_price": agent_thought.total_price,
-                            "latency": agent_thought.latency,
-                        })
-                else:
-                    agent_thoughts[event_id] = agent_thought
-
-            usage_summary = summarize_agent_thoughts(agent_thoughts.values())
-            data = {
-                **agent_thought.model_dump(include={
-                    "event", "thought", "observation", "tool", "tool_input", "answer",
-                    "confirmation_id", "confirmation_status", "execution_summary",
-                    "risk_level", "grantable",
-                    "total_token_count", "total_price", "latency",
-                }),
-                "aggregate_total_token_count": usage_summary.total_token_count,
-                "aggregate_total_price": usage_summary.total_price,
-                "aggregate_latency": usage_summary.latency,
-                "id": event_id,
-                "conversation_id": conversation_id,
-                "message_id": message_id,
-                "task_id": str(agent_thought.task_id),
-            }
-            yield f"event: {agent_thought.event.value}\ndata:{json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+        async for agent_thought in agent.astream(state):
+            self.accumulate_agent_thought(thoughts, agent_thought)
+            yield self.format_agent_event_frame(
+                agent_thought,
+                thoughts,
+                conversation_id=conversation_id,
+                message_id=message_id,
+            )

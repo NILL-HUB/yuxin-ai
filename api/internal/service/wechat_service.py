@@ -5,7 +5,6 @@ from typing import Any
 from uuid import UUID
 import logging
 
-from internal.service.tool_policy_resolver import resolve_tool_policy
 from internal.context import current_app
 from injector import inject
 from sqlalchemy import desc
@@ -14,13 +13,7 @@ from wechatpy.exceptions import InvalidSignatureException
 from wechatpy.replies import TextReply
 from wechatpy.utils import check_signature
 
-from internal.core.agent.agents import FunctionCallAgent, ReACTAgent
-from internal.core.agent.entities.agent_entity import (
-    AgentConfig,
-    resolve_agent_max_iterations,
-)
-from internal.core.language_model.entities.model_entity import ModelFeature
-from internal.entity.app_entity import AppStatus, DEFAULT_APP_CONFIG
+from internal.entity.app_entity import AppStatus
 from internal.entity.conversation_entity import MessageStatus, InvokeFrom
 from internal.entity.execution_target_entity import ExecutionTarget
 from internal.entity.platform_entity import WechatConfigStatus
@@ -54,52 +47,6 @@ class WechatService(BaseService):
     skill_service: SkillService | None = None
     orchestrator_service: OrchestratorService | None = None
     im_voice_service: ImVoiceService | None = None
-
-    @staticmethod
-    def _extract_builtin_tools_from_tool_subset(
-        tool_subset: dict,
-        *,
-        existing_tools: list[dict],
-        max_extra: int = 3,
-    ) -> list[dict]:
-        """从 orchestrator 的 tool_subset 中提取 builtin 工具，转换为运行时 tools_config 格式。"""
-        selected = tool_subset.get("selected_tools") or []
-        if not selected:
-            return []
-        existing_keys: set[tuple[str, str]] = set()
-        for t in existing_tools:
-            if not isinstance(t, dict):
-                continue
-            if t.get("type") != "builtin_tool":
-                continue
-            prov = t.get("provider_id") or (t.get("provider") or {}).get("id")
-            name = t.get("tool_id") or (t.get("tool") or {}).get("name")
-            if prov and name:
-                existing_keys.add((prov, name))
-
-        result: list[dict] = []
-        seen_keys: set[tuple[str, str]] = set()
-        for cand in selected:
-            if not isinstance(cand, dict):
-                continue
-            if cand.get("source_type") != "builtin":
-                continue
-            if len(result) >= max_extra:
-                break
-            provider_id = cand.get("provider_id", "")
-            tool_name = cand.get("name", "")
-            if not provider_id or not tool_name:
-                continue
-            key = (provider_id, tool_name)
-            if key in existing_keys or key in seen_keys:
-                continue
-            seen_keys.add(key)
-            result.append({
-                "type": "builtin_tool",
-                "provider": {"id": provider_id, "name": provider_id},
-                "tool": {"name": tool_name, "params": {}},
-            })
-        return result
 
     def wechat(self, app_id: UUID, method: str = "GET", body: bytes | None = None, query: dict | None = None):
         """微信公众号(订阅号/服务号)校验与消息推送, 运行逻辑参考`Agent对接微信公众号思路.drawio`
@@ -345,18 +292,9 @@ class WechatService(BaseService):
             # 3.根据应用配置构建运行时工具
             # 传递 runtime_context 包含 conversation_id 和 message_id，供治理审计写入路由日志
             # 3.1 治理联动：当路由决策 needs_tools=True 时，注入 LLM 选择的 builtin 工具
-            runtime_app_config = app_config
-            if routing_decision and routing_decision.get("needs_tools"):
-                extra_tools_config = self._extract_builtin_tools_from_tool_subset(
-                    routing_decision.get("tool_subset") or {},
-                    existing_tools=app_config.get("tools", []),
-                    max_extra=3,
-                )
-                if extra_tools_config:
-                    runtime_app_config = {
-                        **app_config,
-                        "tools": list(app_config.get("tools", [])) + extra_tools_config,
-                    }
+            runtime_app_config = AppRuntimeService.apply_governance_tool_subset(
+                app_config, routing_decision, max_extra=3
+            )
             tools = AppRuntimeService.build_runtime_tools_for_config(
                 app_config_service=self.app_config_service,
                 retrieval_service=self.retrieval_service,
@@ -380,46 +318,30 @@ class WechatService(BaseService):
                 execution_target=ExecutionTarget.cloud(),
             )
 
-            # 4.根据LLM是否支持tool_call决定使用不同的Agent
-            agent_class = FunctionCallAgent if ModelFeature.TOOL_CALL in llm.features else ReACTAgent
-            agent_binding_prompt_appendix = AppRuntimeService.build_agent_binding_prompt_appendix(
-                app_config.get("agent_bindings", [])
-            )
-            preset_prompt = app_config["preset_prompt"]
-            prompt_parts = [preset_prompt.strip()]
-            if agent_binding_prompt_appendix:
-                prompt_parts.append(agent_binding_prompt_appendix.strip())
-            preset_prompt = "\n\n".join(part for part in prompt_parts if part)
-            # 规范化 review_config：DB 默认可能是 {}，需合并默认值确保结构完整
-            review_config = dict(DEFAULT_APP_CONFIG["review_config"])
-            review_config.update(app_config.get("review_config") or {})
-
-            agent = agent_class(
+            # 4.复用应用运行时统一 Agent 工厂（技能/绑定/MCP 附录、推理强度、执行器选择一致）
+            owner_account = SimpleNamespace(id=app.account_id)
+            agent = AppRuntimeService.create_runtime_agent(
                 llm=llm,
-                agent_config=AgentConfig(
-                    user_id=app.account_id,
-                    invoke_from=InvokeFrom.SERVICE_API.value,
-                    max_iteration_count=resolve_agent_max_iterations(),
-                    preset_prompt=preset_prompt,
-                    enable_long_term_memory=(app_config.get("long_term_memory") or {}).get("enable", False),
-                    language_model_service=self.language_model_service,
-                    tools=tools,
-                    tool_policy=resolve_tool_policy(self.db),
-                    review_config=review_config,
-                    execution_target=ExecutionTarget.cloud(),
-                ),
+                account=owner_account,
+                draft_app_config=app_config,
+                tools=tools,
+                reasoning_effort="medium",
+                flask_app=flask_app,
+                language_model_service=self.language_model_service,
+                invoke_from=InvokeFrom.SERVICE_API.value,
             )
 
-            # 5.定义智能体状态基础数据：摘要/台账统一从分段服务读取
+            # 5.统一 AgentState 构造（摘要/台账统一从分段服务读取）
             from internal.service.context_segment_service import ContextSegmentService
 
-            agent_state = {
-                "messages": [llm.convert_to_human_message(query, [])],
-                "history": history,
-                "long_term_memory": ContextSegmentService(db=self.db).latest_summary(
+            agent_state = AppRuntimeService.build_agent_state(
+                llm=llm,
+                query=query,
+                history=history,
+                long_term_memory=ContextSegmentService(db=self.db).latest_summary(
                     conversation.id
                 ),
-            }
+            )
 
             # 6.调用智能体获取执行结果
             agent_result = agent.invoke(agent_state)

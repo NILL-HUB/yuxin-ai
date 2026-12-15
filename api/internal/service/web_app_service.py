@@ -15,8 +15,6 @@ from internal.model import App, Account, Conversation, Message
 from internal.exception import NotFoundException, ForbiddenException
 from dataclasses import dataclass
 from internal.schema.web_app_schema import WebAppChatReq
-from internal.core.agent.entities.queue_entity import QueueEvent
-from internal.core.agent.usage_utils import summarize_agent_thoughts
 from internal.core.context import ContextOrchestrator
 from internal.core.language_model.entities.model_entity import ModelFeature
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
@@ -49,57 +47,6 @@ class WebAppService(BaseService):
     app_runtime_service: AppRuntimeService | None = None
     skill_service: SkillService | None = None
     orchestrator_service: OrchestratorService | None = None
-
-    @staticmethod
-    def _extract_builtin_tools_from_tool_subset(
-        tool_subset: dict,
-        *,
-        existing_tools: list[dict],
-        max_extra: int = 3,
-    ) -> list[dict]:
-        """从 orchestrator 的 tool_subset 中提取 builtin 工具，转换为运行时 tools_config 格式。
-
-        orchestrator 的 tool_subset 已由 LLM 工具选择器（ToolSelectorService）根据查询语义选出
-        最相关的工具，此处仅做格式转换与去重。跳过应用已绑定的工具，返回运行时格式（带
-        provider/tool 嵌套对象）。
-        """
-        selected = tool_subset.get("selected_tools") or []
-        if not selected:
-            return []
-        existing_keys: set[tuple[str, str]] = set()
-        for t in existing_tools:
-            if not isinstance(t, dict):
-                continue
-            if t.get("type") != "builtin_tool":
-                continue
-            prov = t.get("provider_id") or (t.get("provider") or {}).get("id")
-            name = t.get("tool_id") or (t.get("tool") or {}).get("name")
-            if prov and name:
-                existing_keys.add((prov, name))
-
-        result: list[dict] = []
-        seen_keys: set[tuple[str, str]] = set()
-        for cand in selected:
-            if not isinstance(cand, dict):
-                continue
-            if cand.get("source_type") != "builtin":
-                continue
-            if len(result) >= max_extra:
-                break
-            provider_id = cand.get("provider_id", "")
-            tool_name = cand.get("name", "")
-            if not provider_id or not tool_name:
-                continue
-            key = (provider_id, tool_name)
-            if key in existing_keys or key in seen_keys:
-                continue
-            seen_keys.add(key)
-            result.append({
-                "type": "builtin_tool",
-                "provider": {"id": provider_id, "name": provider_id},
-                "tool": {"name": tool_name, "params": {}},
-            })
-        return result
 
     def get_web_app(self, token: str) -> App:
         """根据传递的token获取WebApp实例"""
@@ -294,23 +241,9 @@ class WebAppService(BaseService):
         # 8.1 治理联动：当路由决策 needs_tools=True 时，把 orchestrator 选出的 builtin 工具
         #     自动注入到运行时工具列表，避免应用未绑定工具时无法调用基础能力（如时间查询）。
         #     仅注入 builtin 工具（最稳定，无需额外凭证），并跳过应用已绑定的工具去重。
-        runtime_app_config = app_config
-        if routing_decision and routing_decision.get("needs_tools"):
-            extra_tools_config = self._extract_builtin_tools_from_tool_subset(
-                routing_decision.get("tool_subset") or {},
-                existing_tools=app_config.get("tools", []),
-                max_extra=3,
-            )
-            if extra_tools_config:
-                runtime_app_config = {
-                    **app_config,
-                    "tools": list(app_config.get("tools", [])) + extra_tools_config,
-                }
-                logger.info(
-                    "WebApp 注入 LLM 选择的 builtin 工具 count=%d tools=%s",
-                    len(extra_tools_config),
-                    [t["tool"]["name"] for t in extra_tools_config],
-                )
+        runtime_app_config = AppRuntimeService.apply_governance_tool_subset(
+            app_config, routing_decision, max_extra=3
+        )
         tools = AppRuntimeService.build_runtime_tools_for_config(
             app_config_service=self.app_config_service,
             retrieval_service=self.retrieval_service,
@@ -393,53 +326,25 @@ class WebAppService(BaseService):
             # scoped_session，否则落库/reload 期间的事务会悬空占用连接。
             with app_ctx, session_scope():
                 try:
-                    for agent_thought in agent.stream({
+                    for agent_thought in AppRuntimeService.iter_agent_stream(
+                        agent,
+                        llm=llm,
                         # effective_query 已含附件文本（prepare_attachment_context 渲染）；
                         # 落库与记忆写入仍用 req.query.data（用户原文），不要混用。
-                        "messages": [llm.convert_to_human_message(effective_query, req.image_urls.data)],
-                        "history": history,
-                        "long_term_memory": long_term_memory,
-                        "user_memory": user_memory_text,
-                    }):
-                        event_id = str(agent_thought.id)
-                        if agent_thought.event != QueueEvent.PING.value:
-                            if agent_thought.event == QueueEvent.AGENT_MESSAGE.value:
-                                if event_id not in agent_thoughts:
-                                    agent_thoughts[event_id] = agent_thought
-                                else:
-                                    agent_thoughts[event_id] = agent_thoughts[event_id].model_copy(update={
-                                        "thought": agent_thoughts[event_id].thought + agent_thought.thought,
-                                        "message": agent_thought.message,
-                                        "message_token_count": agent_thought.message_token_count,
-                                        "message_unit_price": agent_thought.message_unit_price,
-                                        "message_price_unit": agent_thought.message_price_unit,
-                                        "answer": agent_thoughts[event_id].answer + agent_thought.answer,
-                                        "answer_token_count": agent_thought.answer_token_count,
-                                        "answer_unit_price": agent_thought.answer_unit_price,
-                                        "answer_price_unit": agent_thought.answer_price_unit,
-                                        "total_token_count": agent_thought.total_token_count,
-                                        "total_price": agent_thought.total_price,
-                                        "latency": agent_thought.latency,
-                                    })
-                            else:
-                                agent_thoughts[event_id] = agent_thought
-                        usage_summary = summarize_agent_thoughts(agent_thoughts.values())
-                        data = {
-                            **agent_thought.model_dump(include={
-                                "event", "thought", "observation", "tool", "tool_input", "answer",
-                                "total_token_count", "total_price", "latency",
-                            }),
-                            "aggregate_total_token_count": usage_summary.total_token_count,
-                            "aggregate_total_price": usage_summary.total_price,
-                            "aggregate_latency": usage_summary.latency,
-                            "id": event_id,
-                            "conversation_id": str(conversation.id),
-                            "message_id": str(message.id),
-                            "task_id": str(agent_thought.task_id),
-                        }
+                        query=effective_query,
+                        image_urls=req.image_urls.data,
+                        history=history,
+                        long_term_memory=long_term_memory,
+                        user_memory=user_memory_text,
+                        agent_thoughts=agent_thoughts,
+                    ):
                         sse_queue.put(
-                            f"event: {agent_thought.event.value}\n"
-                            f"data:{json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+                            AppRuntimeService.format_agent_event_frame(
+                                agent_thought,
+                                agent_thoughts,
+                                conversation_id=str(conversation.id),
+                                message_id=str(message.id),
+                            )
                         )
                 except Exception:
                     logger.exception(

@@ -745,13 +745,6 @@ class PublicAgentA2AService(BaseService):
             tools,
             flask_app=flask_app,
         )
-        agent = self.app_runtime_service.create_runtime_agent(
-            llm,
-            owner_account,
-            app_config,
-            tools,
-            flask_app=flask_app,
-        )
         conversation = self._resolve_public_conversation(app, context_id)
         message = self.create(
             Message,
@@ -781,50 +774,22 @@ class PublicAgentA2AService(BaseService):
             logger.debug("读取会话摘要失败（A2A 降级为空）", exc_info=True)
             long_term_memory = ""
         try:
-            for agent_thought in agent.stream({
-                "messages": [llm.convert_to_human_message(query, [])],
-                "history": [],
-                "long_term_memory": long_term_memory,
-            }):
-                event_id = str(agent_thought.id)
-
-                if agent_thought.event != QueueEvent.PING.value:
-                    if agent_thought.event == QueueEvent.AGENT_MESSAGE.value:
-                        if event_id not in agent_thoughts:
-                            agent_thoughts[event_id] = agent_thought
-                        else:
-                            agent_thoughts[event_id] = agent_thoughts[event_id].model_copy(update={
-                                "thought": agent_thoughts[event_id].thought + agent_thought.thought,
-                                "message": agent_thought.message,
-                                "message_token_count": agent_thought.message_token_count,
-                                "message_unit_price": agent_thought.message_unit_price,
-                                "message_price_unit": agent_thought.message_price_unit,
-                                "answer": agent_thoughts[event_id].answer + agent_thought.answer,
-                                "answer_token_count": agent_thought.answer_token_count,
-                                "answer_unit_price": agent_thought.answer_unit_price,
-                                "answer_price_unit": agent_thought.answer_price_unit,
-                                "total_token_count": agent_thought.total_token_count,
-                                "total_price": agent_thought.total_price,
-                                "latency": agent_thought.latency,
-                            })
-                    else:
-                        agent_thoughts[event_id] = agent_thought
-
-                usage_summary = summarize_agent_thoughts(agent_thoughts.values())
-                data = {
-                    **agent_thought.model_dump(include={
-                        "event", "thought", "observation", "tool", "tool_input", "answer",
-                        "total_token_count", "total_price", "latency",
-                    }),
-                    "aggregate_total_token_count": usage_summary.total_token_count,
-                    "aggregate_total_price": usage_summary.total_price,
-                    "aggregate_latency": usage_summary.latency,
-                    "id": event_id,
-                    "conversation_id": conversation_id,
-                    "message_id": message_id,
-                    "task_id": task_id,
-                }
-                yield f"event: {agent_thought.event.value}\ndata:{json.dumps(data, ensure_ascii=False)}\n\n"
+            for agent_thought in AppRuntimeService.iter_agent_stream(
+                agent,
+                llm=llm,
+                query=query,
+                image_urls=[],
+                history=[],
+                long_term_memory=long_term_memory,
+                agent_thoughts=agent_thoughts,
+            ):
+                yield AppRuntimeService.format_agent_event_frame(
+                    agent_thought,
+                    agent_thoughts,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    extra={"task_id": task_id},
+                )
                 if cancel_token.is_cancelled():
                     cancelled = True
                     break
@@ -908,19 +873,13 @@ class PublicAgentA2AService(BaseService):
             tools,
             flask_app=flask_app,
         )
-        agent = self.app_runtime_service.create_runtime_agent(
-            llm,
-            owner_account,
-            app_config,
-            tools,
-            flask_app=flask_app,
-        )
         return agent.invoke(
-            {
-                "messages": [llm.convert_to_human_message(query, [])],
-                "history": [],
-                "long_term_memory": "",
-            }
+            AppRuntimeService.build_agent_state(
+                llm=llm,
+                query=query,
+                history=[],
+                long_term_memory="",
+            )
         )
 
     def _resolve_public_conversation(self, app: App, context_id: str) -> Conversation:

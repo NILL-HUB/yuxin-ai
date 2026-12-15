@@ -134,59 +134,6 @@ class AppDebugService(BaseService):
 
         return conversation
 
-    @staticmethod
-    def _extract_builtin_tools_from_tool_subset(
-        tool_subset: dict,
-        *,
-        existing_tools: list[dict],
-        query: str = "",
-        max_extra: int = 3,
-    ) -> list[dict]:
-        """从 orchestrator 的 tool_subset 中提取 builtin 工具，转换为运行时 tools_config 格式。
-
-        orchestrator 的 tool_subset 已由 LLM 工具选择器（ToolSelectorService）根据查询语义选出
-        最相关的工具，此处仅做格式转换与去重。跳过应用已绑定的工具，返回运行时格式（带
-        provider/tool 嵌套对象）。
-        """
-        selected = tool_subset.get("selected_tools") or []
-        if not selected:
-            return []
-        # 应用已绑定的 builtin 工具去重键：(provider_id, tool_name)
-        existing_keys: set[tuple[str, str]] = set()
-        for t in existing_tools:
-            if not isinstance(t, dict):
-                continue
-            if t.get("type") != "builtin_tool":
-                continue
-            prov = t.get("provider_id") or (t.get("provider") or {}).get("id")
-            name = t.get("tool_id") or (t.get("tool") or {}).get("name")
-            if prov and name:
-                existing_keys.add((prov, name))
-
-        result: list[dict] = []
-        seen_keys: set[tuple[str, str]] = set()
-        for cand in selected:
-            if not isinstance(cand, dict):
-                continue
-            if cand.get("source_type") != "builtin":
-                continue
-            if len(result) >= max_extra:
-                break
-            provider_id = cand.get("provider_id", "")
-            tool_name = cand.get("name", "")
-            if not provider_id or not tool_name:
-                continue
-            key = (provider_id, tool_name)
-            if key in existing_keys or key in seen_keys:
-                continue
-            seen_keys.add(key)
-            result.append({
-                "type": "builtin_tool",
-                "provider": {"id": provider_id, "name": provider_id},
-                "tool": {"name": tool_name, "params": {}},
-            })
-        return result
-
     def debug_chat(
         self,
         app_id: UUID,
@@ -382,23 +329,9 @@ class AppDebugService(BaseService):
                 # 治理联动：当路由决策 needs_tools=True 时，把 orchestrator 选出的 builtin 工具
                 # 自动注入到运行时工具列表，避免用户必须手动给应用绑定工具才能调用工具。
                 # 仅注入 builtin 工具（最稳定，无需额外凭证），并跳过应用已绑定的工具去重。
-                runtime_app_config = draft_app_config
-                if routing_decision and routing_decision.get("needs_tools"):
-                    extra_tools_config = self._extract_builtin_tools_from_tool_subset(
-                        routing_decision.get("tool_subset") or {},
-                        existing_tools=draft_app_config.get("tools", []),
-                        query=req.query.data,
-                        max_extra=3,
-                    )
-                    if extra_tools_config:
-                        runtime_app_config = {
-                            **draft_app_config,
-                            "tools": list(draft_app_config.get("tools", [])) + extra_tools_config,
-                        }
-                        logger.warning(
-                            "应用调试注入治理池 builtin 工具 app_id=%s extra_tools=%s",
-                            app_id, [t["tool"]["name"] for t in extra_tools_config],
-                        )
+                runtime_app_config = AppRuntimeService.apply_governance_tool_subset(
+                    draft_app_config, routing_decision, max_extra=3
+                )
                 # 传递 runtime_context 包含 conversation_id 和 message_id，供治理审计写入路由日志
                 tools = self.app_runtime_service.build_runtime_tools(
                     app_id, account, runtime_app_config,

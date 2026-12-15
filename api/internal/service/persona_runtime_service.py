@@ -360,11 +360,12 @@ class PersonaRuntimeService(BaseService):
         )
         memory_text = self._recall_creator_memory(creator, query)
         result = agent.invoke(
-            {
-                "messages": [llm.convert_to_human_message(query, [])],
-                "history": [],
-                "long_term_memory": memory_text,
-            }
+            AppRuntimeService.build_agent_state(
+                llm=llm,
+                query=query,
+                history=[],
+                long_term_memory=memory_text,
+            )
         )
         answer = str(getattr(result, "answer", "") or "").strip()
         status = str(getattr(result, "status", "") or "").strip().lower()

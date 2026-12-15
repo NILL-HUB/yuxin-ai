@@ -388,3 +388,133 @@ def test_mcp_snapshot_prompt_should_include_only_abnormal_snapshots():
     assert "slack" in prompt
     assert "failed" in prompt
     assert "仅异常项" in prompt
+
+
+class TestSharedRunnerHelpers:
+    """Phase 3：应用运行时多入口共用的构造块（单一实现，守卫防复制回退）。"""
+
+    def test_apply_governance_tool_subset_injects_builtin_only_and_dedups(self):
+        app_config = {
+            "tools": [
+                {
+                    "type": "builtin_tool",
+                    "provider": {"id": "p1", "name": "p1"},
+                    "tool": {"name": "t1", "params": {}},
+                }
+            ]
+        }
+        routing_decision = {
+            "needs_tools": True,
+            "tool_subset": {
+                "selected_tools": [
+                    # 应用已绑定 → 去重跳过
+                    {"source_type": "builtin", "provider_id": "p1", "name": "t1"},
+                    # 新增 builtin → 应注入
+                    {"source_type": "builtin", "provider_id": "p2", "name": "t2"},
+                    # 非 builtin → 跳过
+                    {"source_type": "mcp", "provider_id": "p3", "name": "t3"},
+                ]
+            },
+        }
+
+        merged = AppRuntimeService.apply_governance_tool_subset(
+            app_config, routing_decision, max_extra=3
+        )
+
+        injected = [
+            (item["provider"]["id"], item["tool"]["name"])
+            for item in merged["tools"]
+            if item.get("type") == "builtin_tool"
+        ]
+        assert ("p1", "t1") in injected
+        assert ("p2", "t2") in injected
+        assert all("t3" not in str(item) for item in merged["tools"])
+        assert len(merged["tools"]) == 2
+        # 原配置不被原地修改
+        assert len(app_config["tools"]) == 1
+
+    def test_apply_governance_tool_subset_noop_when_no_needs_tools(self):
+        app_config = {"tools": []}
+        assert AppRuntimeService.apply_governance_tool_subset(app_config, None) is app_config
+        assert (
+            AppRuntimeService.apply_governance_tool_subset(
+                app_config, {"needs_tools": False}
+            )
+            is app_config
+        )
+
+    def test_build_agent_state_has_uniform_shape(self):
+        llm = SimpleNamespace(
+            convert_to_human_message=lambda query, images: f"{query}:{len(images)}"
+        )
+        state = AppRuntimeService.build_agent_state(
+            llm=llm,
+            query="hello",
+            image_urls=["u1"],
+            history=["h"],
+            long_term_memory="memory",
+            user_memory="pref",
+        )
+        assert state == {
+            "messages": ["hello:1"],
+            "history": ["h"],
+            "long_term_memory": "memory",
+            "user_memory": "pref",
+        }
+
+    def test_accumulate_and_format_agent_event_frames_share_contract(self):
+        import json
+
+        event_id = uuid4()
+        task_id = uuid4()
+        thoughts = {}
+        first = AgentThought(
+            id=event_id,
+            task_id=task_id,
+            event=QueueEvent.AGENT_MESSAGE,
+            thought="A",
+            answer="A",
+            latency=0.1,
+        )
+        second = AgentThought(
+            id=event_id,
+            task_id=task_id,
+            event=QueueEvent.AGENT_MESSAGE,
+            thought="B",
+            answer="B",
+            latency=0.2,
+        )
+        AppRuntimeService.accumulate_agent_thought(thoughts, first)
+        AppRuntimeService.accumulate_agent_thought(thoughts, second)
+        frame = AppRuntimeService.format_agent_event_frame(
+            second,
+            thoughts,
+            conversation_id="c1",
+            message_id="m1",
+            extra={"end_user_id": "e1"},
+        )
+
+        assert len(thoughts) == 1
+        assert thoughts[str(event_id)].thought == "AB"
+        assert thoughts[str(event_id)].answer == "AB"
+        assert frame.startswith("event: agent_message\ndata:")
+        payload = json.loads(frame.split("data:", 1)[1].strip())
+        assert payload["answer"] == "B"
+        assert payload["conversation_id"] == "c1"
+        assert payload["message_id"] == "m1"
+        assert payload["end_user_id"] == "e1"
+        assert payload["task_id"] == str(task_id)
+        assert payload["aggregate_latency"] == 0.2
+
+    def test_ping_is_not_accumulated(self):
+        ping_id = uuid4()
+        thoughts = {}
+        AppRuntimeService.accumulate_agent_thought(
+            thoughts,
+            AgentThought(
+                id=ping_id,
+                task_id=uuid4(),
+                event=QueueEvent.PING,
+            ),
+        )
+        assert thoughts == {}

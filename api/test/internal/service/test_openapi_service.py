@@ -168,11 +168,7 @@ class TestOpenAPIService:
         )
         captured_state = {}
 
-        class _FakeFunctionCallAgent:
-            def __init__(self, llm, agent_config):
-                self._llm = llm
-                self._agent_config = agent_config
-
+        class _FakeAgent:
             def invoke(self, agent_state):
                 captured_state["agent_state"] = agent_state
                 return SimpleNamespace(
@@ -181,7 +177,10 @@ class TestOpenAPIService:
                     agent_thoughts=[agent_thought],
                 )
 
-        monkeypatch.setattr("internal.service.openapi_service.FunctionCallAgent", _FakeFunctionCallAgent)
+        monkeypatch.setattr(
+            "internal.service.openapi_service.AppRuntimeService.create_runtime_agent",
+            lambda **_kwargs: _FakeAgent(),
+        )
         save_payload = {}
         service.conversation_service = SimpleNamespace(
             save_agent_thoughts=lambda **kwargs: save_payload.update(kwargs)
@@ -309,11 +308,7 @@ class TestOpenAPIService:
             latency=0.1,
         )
 
-        class _FakeFunctionCallAgent:
-            def __init__(self, llm, agent_config):
-                self._llm = llm
-                self._agent_config = agent_config
-
+        class _FakeAgent:
             def invoke(self, agent_state):
                 assert agent_state["messages"] == ["hello:1"]
                 return SimpleNamespace(
@@ -322,7 +317,10 @@ class TestOpenAPIService:
                     agent_thoughts=[agent_thought, artifact_thought],
                 )
 
-        monkeypatch.setattr("internal.service.openapi_service.FunctionCallAgent", _FakeFunctionCallAgent)
+        monkeypatch.setattr(
+            "internal.service.openapi_service.AppRuntimeService.create_runtime_agent",
+            lambda **_kwargs: _FakeAgent(),
+        )
         save_payload = {}
         service.conversation_service = SimpleNamespace(
             save_agent_thoughts=lambda **kwargs: save_payload.update(kwargs)
@@ -473,19 +471,19 @@ class TestOpenAPIService:
         ]
         captured_agent_tools = {}
 
-        class _FakeFunctionCallAgent:
-            def __init__(self, llm, agent_config):
-                captured_agent_tools["tools"] = agent_config.tools
-
+        class _FakeAgent:
             def stream(self, _agent_state):
                 return iter(stream_events)
 
-        # AgentConfig 的 tools 字段要求 BaseTool 实例；这里聚焦服务编排逻辑，因此用轻量对象替代。
+        def _fake_create_runtime_agent(**kwargs):
+            captured_agent_tools["tools"] = kwargs.get("tools") or []
+            captured_agent_tools["invoke_from"] = kwargs.get("invoke_from")
+            return _FakeAgent()
+
         monkeypatch.setattr(
-            "internal.service.openapi_service.AgentConfig",
-            lambda **kwargs: SimpleNamespace(**kwargs),
+            "internal.service.openapi_service.AppRuntimeService.create_runtime_agent",
+            _fake_create_runtime_agent,
         )
-        monkeypatch.setattr("internal.service.openapi_service.FunctionCallAgent", _FakeFunctionCallAgent)
         save_payload = {}
         service.conversation_service = SimpleNamespace(
             save_agent_thoughts=lambda **kwargs: save_payload.update(kwargs)
@@ -496,7 +494,14 @@ class TestOpenAPIService:
 
         assert events[0].startswith("event: ping")
         assert events[1].startswith("event: agent_message")
-        assert len(captured_agent_tools["tools"]) == 3
+        tool_names = [
+            getattr(tool, "name", str(tool)) for tool in captured_agent_tools["tools"]
+        ]
+        assert "builtin-tool" in tool_names
+        assert "dataset-tool" in tool_names
+        assert "workflow-tool" in tool_names
+        assert len(tool_names) >= 3
+        assert captured_agent_tools["invoke_from"] == InvokeFrom.SERVICE_API.value
         assert [str(kb_id) for kb_id in retrieval_call["knowledge_base_ids"]] == [str(kb_dataset_id)]
         assert retrieval_call["account_id"] == account.id
         assert retrieval_call["retrieval_strategy"] == "semantic"
