@@ -96,6 +96,8 @@ export type GetKnowledgeDocumentsWithPageRequest = {
   status?: string
   /** 按媒体类型过滤（可选）：document/image/video/audio */
   media_type?: string
+  /** 按图片组过滤（可选）：传图片组 UUID */
+  image_group_id?: string
 }
 
 // 获取指定知识库文档分页列表响应结构
@@ -192,6 +194,17 @@ export type GetKnowledgeSegmentsWithPageResponse = BasePaginatorResponse<{
   end_sec?: number
   source?: string
   speech_text?: string
+  speaker?: string
+  speaker_index?: number | null
+  ocr_blocks?: Array<{
+    text: string
+    score?: number
+    box?: number[]
+    box_norm?: number[]
+  }>
+  ocr_text?: string
+  image_width?: number
+  image_height?: number
   updated_at: number
   created_at: number
 }>
@@ -213,3 +226,28 @@ export type ReassembleRequest = {
   clips: ReassembleClip[]
   name?: string
 }
+
+// 知识库图片组（多图关联）
+export type KnowledgeImageGroup = {
+  id: string
+  name: string
+  description?: string
+  cover_document_id?: string
+  item_count?: number
+}
+
+export type KnowledgeImageGroupItem = {
+  item_id: string
+  document_id: string
+  name: string
+  caption?: string
+  sort_order?: number
+  is_cover?: boolean
+  media_type?: string
+}
+
+export type GetKnowledgeImageGroupsResponse = BaseResponse<KnowledgeImageGroup[]>
+export type GetDocumentImageGroupsResponse = BaseResponse<
+  Array<{ id: string; name: string; item_count?: number }>
+>
+export type GetKnowledgeImageGroupItemsResponse = BaseResponse<KnowledgeImageGroupItem[]>

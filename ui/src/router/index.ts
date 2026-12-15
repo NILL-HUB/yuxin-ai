@@ -228,6 +228,16 @@ const router = createRouter({
           name: 'mobile-approvals',
           component: () => import('@/mobile/MobileApprovals.vue'),
         },
+        {
+          path: 'knowledge',
+          name: 'mobile-knowledge',
+          component: () => import('@/mobile/MobileKnowledge.vue'),
+        },
+        {
+          path: 'knowledge/:dataset_id',
+          name: 'mobile-knowledge-detail',
+          component: () => import('@/mobile/MobileKnowledgeDetail.vue'),
+        },
         // 旧书签兜底：通知入口已并入审批（待处理 + 小钰动态）
         { path: 'notifications', redirect: '/m/approvals' },
         {

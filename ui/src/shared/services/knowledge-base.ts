@@ -2,7 +2,10 @@ import { get, post } from '@/shared/utils/request'
 import { type BaseResponse } from '@/shared/models/base'
 import {
   type CreateKnowledgeBaseRequest,
+  type GetDocumentImageGroupsResponse,
   type GetKnowledgeBaseResponse,
+  type GetKnowledgeImageGroupItemsResponse,
+  type GetKnowledgeImageGroupsResponse,
   type GetKnowledgeBasesWithPageResponse,
   type GetKnowledgeDocumentResponse,
   type GetKnowledgeDocumentsWithPageRequest,
@@ -190,6 +193,107 @@ export const attachKnowledgeBaseTag = (knowledge_base_id: string, tag_id: string
 export const detachKnowledgeBaseTag = (knowledge_base_id: string, tag_id: string) => {
   return post<BaseResponse<Record<string, unknown>>>(
     `/space/knowledge-bases/${knowledge_base_id}/tags/${tag_id}/delete`,
+  )
+}
+
+// 自动打标建议：从当前账号已有标签中推荐（apply=true 直接添加）
+export const suggestKnowledgeDocumentTags = (
+  knowledge_base_id: string,
+  document_id: string,
+  apply = false,
+) => {
+  return post<
+    BaseResponse<{
+      suggestions: Array<{ id: string; name: string }>
+      applied: Array<{ id: string; tag_id?: string; name?: string }>
+    }>
+  >(
+    `/space/knowledge-bases/${knowledge_base_id}/documents/${document_id}/tags/suggest`,
+    { body: { apply } },
+  )
+}
+
+// 列出知识库图片组
+export const listKnowledgeImageGroups = (knowledge_base_id: string) => {
+  return get<GetKnowledgeImageGroupsResponse>(
+    `/space/knowledge-bases/${knowledge_base_id}/image-groups`,
+  )
+}
+
+// 创建知识库图片组（可同时加入图片素材）
+export const createKnowledgeImageGroup = (
+  knowledge_base_id: string,
+  payload: { name: string; description?: string; document_ids?: string[] },
+) => {
+  return post<BaseResponse<{ id: string; name: string; item_count?: number }>>(
+    `/space/knowledge-bases/${knowledge_base_id}/image-groups`,
+    { body: payload },
+  )
+}
+
+// 更新知识库图片组
+export const updateKnowledgeImageGroup = (
+  knowledge_base_id: string,
+  group_id: string,
+  payload: { name?: string; description?: string; cover_document_id?: string },
+) => {
+  return post<BaseResponse<{ id: string; name: string }>>(
+    `/space/knowledge-bases/${knowledge_base_id}/image-groups/${group_id}`,
+    { body: payload },
+  )
+}
+
+// 删除知识库图片组（不删除组内图片）
+export const deleteKnowledgeImageGroup = (
+  knowledge_base_id: string,
+  group_id: string,
+) => {
+  return post<BaseResponse<Record<string, unknown>>>(
+    `/space/knowledge-bases/${knowledge_base_id}/image-groups/${group_id}/delete`,
+  )
+}
+
+// 列出图片组内素材
+export const listKnowledgeImageGroupItems = (
+  knowledge_base_id: string,
+  group_id: string,
+) => {
+  return get<GetKnowledgeImageGroupItemsResponse>(
+    `/space/knowledge-bases/${knowledge_base_id}/image-groups/${group_id}/items`,
+  )
+}
+
+// 把图片素材加入图片组
+export const addKnowledgeImageGroupItem = (
+  knowledge_base_id: string,
+  group_id: string,
+  document_id: string,
+  caption = '',
+) => {
+  return post<BaseResponse<{ id: string; document_id: string }>>(
+    `/space/knowledge-bases/${knowledge_base_id}/image-groups/${group_id}/items`,
+    { body: { document_id, caption } },
+  )
+}
+
+// 把图片素材移出图片组
+export const removeKnowledgeImageGroupItem = (
+  knowledge_base_id: string,
+  group_id: string,
+  document_id: string,
+) => {
+  return post<BaseResponse<Record<string, unknown>>>(
+    `/space/knowledge-bases/${knowledge_base_id}/image-groups/${group_id}/items/${document_id}/delete`,
+  )
+}
+
+// 列出素材所属图片组
+export const listDocumentImageGroups = (
+  knowledge_base_id: string,
+  document_id: string,
+) => {
+  return get<GetDocumentImageGroupsResponse>(
+    `/space/knowledge-bases/${knowledge_base_id}/documents/${document_id}/image-groups`,
   )
 }
 

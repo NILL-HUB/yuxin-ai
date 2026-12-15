@@ -2,9 +2,13 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 
-const mocks = vi.hoisted(() => ({ getKnowledgeDocumentsWithPage: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  getKnowledgeDocumentsWithPage: vi.fn(),
+  listKnowledgeImageGroups: vi.fn(),
+}))
 vi.mock('@/shared/services/knowledge-base', () => ({
   getKnowledgeDocumentsWithPage: mocks.getKnowledgeDocumentsWithPage,
+  listKnowledgeImageGroups: mocks.listKnowledgeImageGroups,
 }))
 vi.mock('@arco-design/web-vue', () => ({
   Message: { error: vi.fn() },
@@ -38,6 +42,7 @@ const i18n = createI18n({
               videoBadge: '视频',
               filterStatusPlaceholder: '按状态筛选',
               filterMediaTypePlaceholder: '按类型筛选',
+              filterImageGroupPlaceholder: '按图片组筛选',
               mediaTypes: { document: '文档', image: '图片', video: '视频', audio: '音频' },
             },
           },
@@ -66,6 +71,7 @@ const i18n = createI18n({
               videoBadge: 'Video',
               filterStatusPlaceholder: 'Filter by status',
               filterMediaTypePlaceholder: 'Filter by type',
+              filterImageGroupPlaceholder: 'Filter by image group',
               mediaTypes: { document: 'Document', image: 'Image', video: 'Video', audio: 'Audio' },
             },
           },
@@ -98,7 +104,11 @@ const stubs = {
 import MaterialGrid from '@/user/views/space/datasets/detail/components/MaterialGrid.vue'
 
 describe('MaterialGrid', () => {
-  beforeEach(() => mocks.getKnowledgeDocumentsWithPage.mockReset())
+  beforeEach(() => {
+    mocks.getKnowledgeDocumentsWithPage.mockReset()
+    mocks.listKnowledgeImageGroups.mockReset()
+    mocks.listKnowledgeImageGroups.mockResolvedValue({ data: [] })
+  })
 
   it('挂载后按当前分区拉取素材并以网格渲染', async () => {
     mocks.getKnowledgeDocumentsWithPage.mockResolvedValue({
@@ -249,6 +259,27 @@ describe('MaterialGrid', () => {
     expect(mocks.getKnowledgeDocumentsWithPage).toHaveBeenLastCalledWith(
       'kb-1',
       expect.objectContaining({ status: 'completed', media_type: 'video' }),
+    )
+  })
+
+  it('存在图片组时可按图片组筛选并携带 image_group_id 请求', async () => {
+    mocks.listKnowledgeImageGroups.mockResolvedValue({
+      data: [{ id: 'g1', name: '产品图集', item_count: 2 }],
+    })
+    mocks.getKnowledgeDocumentsWithPage.mockResolvedValue({
+      data: { list: [], paginator: { current_page: 1, page_size: 20, total_page: 0, total_record: 0 } },
+    })
+    const wrapper = mount(MaterialGrid, {
+      props: { knowledgeBaseId: 'kb-1', partitionId: '' },
+      global: { plugins: [i18n], stubs },
+    })
+    await flushPromises()
+
+    await wrapper.find('select[data-placeholder="按图片组筛选"]').setValue('g1')
+    await flushPromises()
+    expect(mocks.getKnowledgeDocumentsWithPage).toHaveBeenLastCalledWith(
+      'kb-1',
+      expect.objectContaining({ image_group_id: 'g1' }),
     )
   })
 })

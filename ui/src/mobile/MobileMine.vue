@@ -72,8 +72,11 @@
         </IosListRow>
       </IosList>
 
-      <!-- 服务：会员中心 / 分享赚钱 -->
+      <!-- 服务：知识库 / 会员中心 / 分享赚钱 -->
       <IosList :header="t('mobile.mine.servicesSection')">
+        <IosListRow clickable :label="t('mobile.mine.knowledge')" chevron @click="goKnowledge">
+          <template #icon><icon-book class="ios-row__icon" /></template>
+        </IosListRow>
         <IosListRow
           clickable
           :label="t('mobile.mine.membershipCenter')"
@@ -247,6 +250,10 @@ const goDevices = () => {
 
 const goReferral = () => {
   void router.push({ path: '/m/referral' })
+}
+
+const goKnowledge = () => {
+  void router.push({ path: '/m/knowledge' })
 }
 
 const goMembership = () => {

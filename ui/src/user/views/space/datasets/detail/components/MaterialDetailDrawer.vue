@@ -7,14 +7,20 @@ import {
   useGetKnowledgeSegmentsWithPage,
 } from '@/user/hooks/use-knowledge-base'
 import {
+  addKnowledgeImageGroupItem,
   attachDocumentTag,
+  createKnowledgeImageGroup,
   createKnowledgeTag,
   deleteKnowledgeDocument,
   detachDocumentTag,
   getPartitions,
+  listDocumentImageGroups,
   listDocumentTags,
+  listKnowledgeImageGroups,
   listKnowledgeTags,
+  removeKnowledgeImageGroupItem,
   reparseKnowledgeDocument,
+  suggestKnowledgeDocumentTags,
   triggerDocumentL2,
   updateKnowledgeDocument,
 } from '@/shared/services/knowledge-base'
@@ -65,6 +71,28 @@ const documentTags = ref<Array<{ id: string; name: string }>>([])
 const availableTags = ref<Array<{ id: string; name: string }>>([])
 const newTagName = ref('')
 const tagBusy = ref(false)
+const suggestedTags = ref<Array<{ id: string; name: string }>>([])
+const suggestingTags = ref(false)
+const imageGroups = ref<Array<{ id: string; name: string; item_count?: number }>>([])
+const documentGroups = ref<Array<{ id: string; name: string; item_count?: number }>>([])
+const newGroupName = ref('')
+const groupBusy = ref(false)
+
+const loadImageGroups = async (docId: string) => {
+  if (!props.knowledgeBaseId) return
+  try {
+    const resp = await listKnowledgeImageGroups(props.knowledgeBaseId)
+    imageGroups.value = (resp.data || []) as Array<{ id: string; name: string; item_count?: number }>
+  } catch {
+    imageGroups.value = []
+  }
+  try {
+    const resp = await listDocumentImageGroups(props.knowledgeBaseId, docId)
+    documentGroups.value = (resp.data || []) as Array<{ id: string; name: string; item_count?: number }>
+  } catch {
+    documentGroups.value = []
+  }
+}
 
 const loadMeta = async (docId: string) => {
   if (!props.knowledgeBaseId) return
@@ -99,6 +127,13 @@ watch(
       (document.value as Record<string, unknown>)?.partition_id || '',
     )
     void loadMeta(docId)
+    suggestedTags.value = []
+    if (String((document.value as Record<string, unknown>)?.media_type || '') === 'image') {
+      void loadImageGroups(docId)
+    } else {
+      imageGroups.value = []
+      documentGroups.value = []
+    }
   },
   { immediate: true },
 )
@@ -158,6 +193,114 @@ const handleCreateTag = async () => {
     Message.error(getErrorMessage(error, t('space.datasets.detail.material.tagFailed')))
   } finally {
     tagBusy.value = false
+  }
+}
+
+const handleSuggestTags = async () => {
+  if (!props.documentId) return
+  suggestingTags.value = true
+  try {
+    const resp = await suggestKnowledgeDocumentTags(
+      props.knowledgeBaseId,
+      props.documentId,
+      false,
+    )
+    const currentIds = new Set(documentTags.value.map((tag) => tag.id))
+    const suggestions = ((resp.data?.suggestions || []) as Array<{ id: string; name: string }>)
+      .filter((tag) => !currentIds.has(tag.id))
+    suggestedTags.value = suggestions
+    if (suggestions.length === 0) {
+      Message.warning(t('space.datasets.detail.material.autoTagEmpty'))
+    }
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('space.datasets.detail.material.autoTagFailed')))
+  } finally {
+    suggestingTags.value = false
+  }
+}
+
+const handleAddSuggestedTag = async (tagId: string) => {
+  if (!props.documentId) return
+  tagBusy.value = true
+  try {
+    await attachDocumentTag(props.knowledgeBaseId, props.documentId, tagId)
+    suggestedTags.value = suggestedTags.value.filter((tag) => tag.id !== tagId)
+    await loadMeta(props.documentId)
+    Message.success(t('space.datasets.detail.material.tagAdded'))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('space.datasets.detail.material.tagFailed')))
+  } finally {
+    tagBusy.value = false
+  }
+}
+
+const handleApplySuggestedTags = async () => {
+  if (!props.documentId || suggestedTags.value.length === 0) return
+  tagBusy.value = true
+  try {
+    for (const tag of suggestedTags.value) {
+      await attachDocumentTag(props.knowledgeBaseId, props.documentId, tag.id)
+    }
+    suggestedTags.value = []
+    await loadMeta(props.documentId)
+    Message.success(t('space.datasets.detail.material.tagAdded'))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('space.datasets.detail.material.tagFailed')))
+  } finally {
+    tagBusy.value = false
+  }
+}
+
+const handleAddToGroup = async (value: unknown) => {
+  if (!props.documentId) return
+  const groupId = String(value ?? '').trim()
+  if (!groupId) return
+  groupBusy.value = true
+  try {
+    await addKnowledgeImageGroupItem(props.knowledgeBaseId, groupId, props.documentId)
+    await loadImageGroups(props.documentId)
+    Message.success(t('space.datasets.detail.material.groupAdded'))
+    emit('updated')
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('space.datasets.detail.material.groupFailed')))
+  } finally {
+    groupBusy.value = false
+  }
+}
+
+const handleCreateImageGroup = async () => {
+  if (!props.documentId) return
+  const name = newGroupName.value.trim()
+  if (!name) return
+  groupBusy.value = true
+  try {
+    await createKnowledgeImageGroup(props.knowledgeBaseId, {
+      name,
+      document_ids: [props.documentId],
+    })
+    newGroupName.value = ''
+    await loadImageGroups(props.documentId)
+    Message.success(t('space.datasets.detail.material.groupAdded'))
+    emit('updated')
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('space.datasets.detail.material.groupFailed')))
+  } finally {
+    groupBusy.value = false
+  }
+}
+
+const handleRemoveFromGroup = async (groupId: string) => {
+  if (!props.documentId) return
+  groupBusy.value = true
+  try {
+    await removeKnowledgeImageGroupItem(props.knowledgeBaseId, groupId, props.documentId)
+    await loadImageGroups(props.documentId)
+    Message.success(t('space.datasets.detail.material.groupRemoved'))
+    emit('updated')
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('space.datasets.detail.material.groupFailed')))
+  } finally {
+    groupBusy.value = false
   }
 }
 
@@ -276,7 +419,17 @@ const formatTime = (sec?: number) => {
         </div>
 
         <div class="space-y-2 border-t border-border-c pt-3">
-          <p class="text-xs font-medium text-text-2">{{ t('space.datasets.detail.material.tags') }}</p>
+          <div class="flex items-center justify-between">
+            <p class="text-xs font-medium text-text-2">{{ t('space.datasets.detail.material.tags') }}</p>
+            <a-button
+              size="mini"
+              :loading="suggestingTags"
+              data-test="suggest-tags"
+              @click="handleSuggestTags"
+            >
+              {{ t('space.datasets.detail.material.autoTag') }}
+            </a-button>
+          </div>
           <div class="flex flex-wrap gap-1.5">
             <a-tag
               v-for="tag in documentTags"
@@ -316,6 +469,76 @@ const formatTime = (sec?: number) => {
               {{ t('space.datasets.detail.material.createTag') }}
             </a-button>
           </div>
+          <div v-if="suggestedTags.length > 0" class="space-y-1.5 rounded-lg bg-surface-2 p-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs text-muted">{{ t('space.datasets.detail.material.suggestedTags') }}</span>
+              <a-button
+                size="mini"
+                type="primary"
+                :loading="tagBusy"
+                data-test="apply-suggested-tags"
+                @click="handleApplySuggestedTags"
+              >
+                {{ t('space.datasets.detail.material.addAll') }}
+              </a-button>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <a-tag
+                v-for="tag in suggestedTags"
+                :key="tag.id"
+                class="cursor-pointer"
+                data-test="suggested-tag"
+                @click="handleAddSuggestedTag(tag.id)"
+              >
+                + {{ tag.name }}
+              </a-tag>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="document.media_type === 'image'" class="space-y-2 border-t border-border-c pt-3">
+          <p class="text-xs font-medium text-text-2">{{ t('space.datasets.detail.material.imageGroups') }}</p>
+          <div class="flex flex-wrap gap-1.5">
+            <a-tag
+              v-for="group in documentGroups"
+              :key="group.id"
+              closable
+              @close="handleRemoveFromGroup(group.id)"
+            >
+              {{ group.name }}
+            </a-tag>
+            <span v-if="documentGroups.length === 0" class="text-xs text-muted">
+              {{ t('space.datasets.detail.material.noGroups') }}
+            </span>
+          </div>
+          <div class="flex gap-2">
+            <a-select
+              size="small"
+              class="flex-1"
+              :placeholder="t('space.datasets.detail.material.addToGroup')"
+              :loading="groupBusy"
+              @change="handleAddToGroup"
+            >
+              <a-option
+                v-for="group in imageGroups.filter(
+                  (item) => !documentGroups.some((exist) => exist.id === item.id),
+                )"
+                :key="group.id"
+                :value="group.id"
+              >
+                {{ group.name }}
+              </a-option>
+            </a-select>
+            <a-input
+              v-model="newGroupName"
+              size="small"
+              class="w-[120px]"
+              :placeholder="t('space.datasets.detail.material.newGroupPlaceholder')"
+            />
+            <a-button size="small" :loading="groupBusy" @click="handleCreateImageGroup">
+              {{ t('space.datasets.detail.material.createGroup') }}
+            </a-button>
+          </div>
         </div>
       </div>
 
@@ -347,16 +570,32 @@ const formatTime = (sec?: number) => {
             :key="seg.id"
             class="flex gap-3 rounded-lg border border-border-c bg-surface p-3"
           >
-            <img
-              v-if="seg.frame_url"
-              :src="seg.frame_url"
-              class="h-16 w-24 shrink-0 rounded object-cover"
-              alt=""
-            />
+            <div v-if="seg.frame_url" class="relative h-16 w-24 shrink-0 overflow-hidden rounded">
+              <img :src="seg.frame_url" class="h-full w-full object-cover" alt="" />
+              <template v-if="seg.ocr_blocks && seg.ocr_blocks.length > 0">
+                <div
+                  v-for="(block, blockIndex) in seg.ocr_blocks"
+                  :key="blockIndex"
+                  class="absolute border border-brand bg-brand/10"
+                  :style="{
+                    left: `${(block.box_norm?.[0] ?? 0) * 100}%`,
+                    top: `${(block.box_norm?.[1] ?? 0) * 100}%`,
+                    width: `${Math.max(((block.box_norm?.[2] ?? 0) - (block.box_norm?.[0] ?? 0)) * 100, 0)}%`,
+                    height: `${Math.max(((block.box_norm?.[3] ?? 0) - (block.box_norm?.[1] ?? 0)) * 100, 0)}%`,
+                  }"
+                  :title="block.text"
+                />
+              </template>
+            </div>
             <div class="min-w-0 flex-1">
-              <p v-if="seg.start_sec && seg.start_sec > 0" class="text-xs text-muted">
-                {{ formatTime(seg.start_sec) }} ~ {{ formatTime(seg.end_sec) }}
-              </p>
+              <div class="flex items-center gap-2">
+                <p v-if="seg.start_sec && seg.start_sec > 0" class="text-xs text-muted">
+                  {{ formatTime(seg.start_sec) }} ~ {{ formatTime(seg.end_sec) }}
+                </p>
+                <span v-if="seg.speaker_index" class="text-xs text-muted">
+                  {{ t('space.datasets.detail.material.speaker', { n: seg.speaker_index }) }}
+                </span>
+              </div>
               <div class="max-h-[63px] overflow-hidden">
                 <MarkdownContent :content="seg.content" variant="compact" class="text-sm text-text-2" />
               </div>

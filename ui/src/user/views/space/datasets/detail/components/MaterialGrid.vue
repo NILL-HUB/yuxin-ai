@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useGetKnowledgeDocumentsWithPage } from '@/user/hooks/use-knowledge-base'
+import { listKnowledgeImageGroups } from '@/shared/services/knowledge-base'
 import { formatTimestampDate, formatTimestampLong } from '@/shared/utils/time-formatter'
 
 const props = defineProps<{ knowledgeBaseId: string; partitionId: string }>()
@@ -23,6 +24,20 @@ const viewMode = ref<'grid' | 'table'>('grid')
 const searchWord = ref('')
 const statusFilter = ref<string>('')
 const mediaTypeFilter = ref<string>('')
+const imageGroupFilter = ref<string>('')
+const imageGroups = ref<Array<{ id: string; name: string }>>([])
+const loadImageGroups = async (kb: string) => {
+  if (!kb) {
+    imageGroups.value = []
+    return
+  }
+  try {
+    const resp = await listKnowledgeImageGroups(kb)
+    imageGroups.value = (resp.data || []) as Array<{ id: string; name: string }>
+  } catch {
+    imageGroups.value = []
+  }
+}
 const statusOptions = computed(() => [
   { value: 'completed', label: t('space.datasets.documents.statuses.completed') },
   { value: 'waiting', label: t('space.datasets.documents.statuses.waiting') },
@@ -62,6 +77,7 @@ const loadCurrent = (kb: string) =>
     partition_id: props.partitionId || undefined,
     status: statusFilter.value || undefined,
     media_type: mediaTypeFilter.value || undefined,
+    image_group_id: imageGroupFilter.value || undefined,
   })
 
 watch(
@@ -71,10 +87,20 @@ watch(
     searchWord.value,
     statusFilter.value,
     mediaTypeFilter.value,
+    imageGroupFilter.value,
   ] as const,
   ([kb]) => {
     if (!kb) return
     void loadCurrent(kb)
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.knowledgeBaseId,
+  (kb) => {
+    imageGroupFilter.value = ''
+    void loadImageGroups(kb)
   },
   { immediate: true },
 )
@@ -141,6 +167,18 @@ const paginationConfig = computed(() => ({
         >
           <a-option v-for="opt in mediaTypeOptions" :key="opt.value" :value="opt.value">
             {{ opt.label }}
+          </a-option>
+        </a-select>
+        <a-select
+          v-if="imageGroups.length > 0"
+          v-model="imageGroupFilter"
+          size="small"
+          allow-clear
+          class="!w-[150px]"
+          :placeholder="t('space.datasets.detail.material.filterImageGroupPlaceholder')"
+        >
+          <a-option v-for="group in imageGroups" :key="group.id" :value="group.id">
+            {{ group.name }}
           </a-option>
         </a-select>
       </div>

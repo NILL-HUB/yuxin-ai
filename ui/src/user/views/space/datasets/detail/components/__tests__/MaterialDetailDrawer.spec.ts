@@ -15,6 +15,12 @@ const mocks = vi.hoisted(() => ({
   detachDocumentTag: vi.fn(),
   createKnowledgeTag: vi.fn(),
   reparseKnowledgeDocument: vi.fn(),
+  suggestKnowledgeDocumentTags: vi.fn(),
+  listKnowledgeImageGroups: vi.fn(),
+  createKnowledgeImageGroup: vi.fn(),
+  addKnowledgeImageGroupItem: vi.fn(),
+  removeKnowledgeImageGroupItem: vi.fn(),
+  listDocumentImageGroups: vi.fn(),
   messageSuccess: vi.fn(),
   messageError: vi.fn(),
   messageWarning: vi.fn(),
@@ -32,6 +38,12 @@ vi.mock('@/shared/services/knowledge-base', () => ({
   detachDocumentTag: mocks.detachDocumentTag,
   createKnowledgeTag: mocks.createKnowledgeTag,
   reparseKnowledgeDocument: mocks.reparseKnowledgeDocument,
+  suggestKnowledgeDocumentTags: mocks.suggestKnowledgeDocumentTags,
+  listKnowledgeImageGroups: mocks.listKnowledgeImageGroups,
+  createKnowledgeImageGroup: mocks.createKnowledgeImageGroup,
+  addKnowledgeImageGroupItem: mocks.addKnowledgeImageGroupItem,
+  removeKnowledgeImageGroupItem: mocks.removeKnowledgeImageGroupItem,
+  listDocumentImageGroups: mocks.listDocumentImageGroups,
 }))
 vi.mock('@arco-design/web-vue', () => ({
   Message: {
@@ -79,6 +91,20 @@ const material = {
   tagAdded: '标签已添加',
   tagRemoved: '标签已移除',
   tagFailed: '标签操作失败',
+  autoTag: '自动打标',
+  suggestedTags: '推荐标签',
+  addAll: '全部添加',
+  autoTagEmpty: '没有找到合适的已有标签',
+  autoTagFailed: '自动打标失败，请稍后重试',
+  speaker: '说话人 {n}',
+  imageGroups: '图片组',
+  addToGroup: '加入图片组',
+  newGroupPlaceholder: '新图片组名称',
+  createGroup: '新建图片组',
+  noGroups: '未加入图片组',
+  groupAdded: '已加入图片组',
+  groupRemoved: '已移出图片组',
+  groupFailed: '图片组操作失败',
 }
 const documents = {
   reparse: '重新解析',
@@ -164,6 +190,18 @@ describe('MaterialDetailDrawer', () => {
       data: { id: 'tag-new', name: '新标签' },
     })
     mocks.reparseKnowledgeDocument.mockResolvedValue({ code: 'success', data: {} })
+    mocks.suggestKnowledgeDocumentTags.mockResolvedValue({
+      code: 'success',
+      data: { suggestions: [{ id: 'tag-1', name: '产品A' }], applied: [] },
+    })
+    mocks.listKnowledgeImageGroups.mockResolvedValue({ data: [] })
+    mocks.listDocumentImageGroups.mockResolvedValue({ data: [] })
+    mocks.createKnowledgeImageGroup.mockResolvedValue({
+      code: 'success',
+      data: { id: 'g1', name: '产品图集' },
+    })
+    mocks.addKnowledgeImageGroupItem.mockResolvedValue({ code: 'success', data: { id: 'i1' } })
+    mocks.removeKnowledgeImageGroupItem.mockResolvedValue({ code: 'success', data: {} })
   })
 
   it('打开时拉取文档详情与分段，渲染基本信息和分段内容', async () => {
@@ -404,5 +442,82 @@ describe('MaterialDetailDrawer', () => {
     await flushPromises()
     expect(mocks.reparseKnowledgeDocument).toHaveBeenCalledWith('kb-1', 'd1')
     expect(wrapper.emitted('updated')).toBeTruthy()
+  })
+
+  it('自动打标按钮拉取推荐标签，支持全部添加', async () => {
+    const wrapper = mount(MaterialDetailDrawer, {
+      props,
+      global: { plugins: [i18n], stubs },
+    })
+    await flushPromises()
+    const autoTag = wrapper.find('[data-test="suggest-tags"]')
+    expect(autoTag.exists()).toBe(true)
+    await autoTag.trigger('click')
+    await flushPromises()
+    expect(mocks.suggestKnowledgeDocumentTags).toHaveBeenCalledWith('kb-1', 'd1', false)
+    expect(wrapper.find('[data-test="suggested-tag"]').exists()).toBe(true)
+
+    await wrapper.find('[data-test="apply-suggested-tags"]').trigger('click')
+    await flushPromises()
+    expect(mocks.attachDocumentTag).toHaveBeenCalledWith('kb-1', 'd1', 'tag-1')
+  })
+
+  it('图片素材可新建图片组并归入该组', async () => {
+    mocks.getKnowledgeDocument.mockResolvedValue({
+      data: {
+        id: 'd1',
+        name: 'product.png',
+        media_type: 'image',
+        segment_count: 1,
+        character_count: 20,
+        status: 'completed',
+      },
+    })
+    const wrapper = mount(MaterialDetailDrawer, {
+      props,
+      global: { plugins: [i18n], stubs },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('图片组')
+    const groupInput = wrapper.find('input[placeholder="新图片组名称"]')
+    expect(groupInput.exists()).toBe(true)
+    await groupInput.setValue('产品图集')
+    const createGroupButton = wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('新建图片组'))
+    expect(createGroupButton).toBeTruthy()
+    await createGroupButton!.trigger('click')
+    await flushPromises()
+    expect(mocks.createKnowledgeImageGroup).toHaveBeenCalledWith('kb-1', {
+      name: '产品图集',
+      document_ids: ['d1'],
+    })
+  })
+
+  it('分段展示说话人标签与 OCR 命中框', async () => {
+    mocks.getKnowledgeSegmentsWithPage.mockResolvedValue({
+      data: {
+        list: [
+          {
+            id: 's1',
+            position: 1,
+            content: '画面文字：限时五折',
+            frame_url: 'https://cos/p.png',
+            speaker_index: 2,
+            ocr_blocks: [
+              { text: '限时五折', box_norm: [0.1, 0.2, 0.5, 0.4] },
+            ],
+          },
+        ],
+        paginator: { current_page: 1, page_size: 20, total_page: 1, total_record: 1 },
+      },
+    })
+    const wrapper = mount(MaterialDetailDrawer, {
+      props,
+      global: { plugins: [i18n], stubs },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('说话人 2')
+    expect(wrapper.find('.border-brand').exists()).toBe(true)
   })
 })
