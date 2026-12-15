@@ -573,6 +573,32 @@ background subagent）；进程重启后未收尾任务由 `sweep_orphans` 收�
 `lost`，再从子会话 `resume` 一轮（**重跑**而非内存恢复，可能重复工具副作用，故
 默认关闭）；关闭时任务坞可手动「继续」。等待用户审批不算无进展（stall 不会误报）。
 
+### 13.0.6 对话入口统一与安全分层（2026-12-15）
+
+同一套运行底座服务多种对话入口，但「谁能看到什么、用什么提示词、走哪个安全域」由入口 Profile 明确分层：
+
+- **Profile 注册表单一权威**：`internal/core/agent/conversation_profiles.py` 的 `ConversationProfile` 按
+  `entry_kind` 声明 `surface / prompt_policy / memory_scope / tool_domain / event_vocabulary /
+  allows_user_persona`。仅 `user_assistant`（`assistant_agent`）允许小钰身份认知；`app_runtime` 用应用
+  `preset_prompt`；`developer_debug`（应用调试 / 管理端调试 / 提示词对比）用草稿 preset + `technical` 展示；
+  `admin_agent` 用 `admin_agent/*.yaml` 工具化中性提示词（权限 / 板块 / 自动化策略）。守卫测试锁定：
+  非用户入口源码不得引用人格注入入口、`admin_agent` YAML 不含小钰/身份认知内容。
+- **run 底座覆盖全部会话入口**：`ChatRunDispatchService` 队列派发支持
+  `assistant_agent / app_debug / web_app / admin_debug / admin_agent`；管理端 Agent 对话改用 run 帧
+  （`/admin/chat-runs/*` 状态 / 重连 / 停止；`admin_agent` run 的 `account_id=admin:<id>` 仅发起管理员可访问；
+  worker 按管理员当前状态与角色重算权限，`cancel_check` 支持停止）。`/admin/chat-runs` 权限映射为
+  `admin:access`（属主/资源级校验在路由内），避免全局 fail-closed 门禁误杀。
+- **应用运行时单一 runner**：`AppRuntimeService` 提供 `build_agent_state`、`accumulate_agent_thought`、
+  `build_agent_thought_payload`、`format_agent_event_frame`、`iter_agent_stream`、`apply_governance_tool_subset`；
+  WebApp / 微信 / OpenAPI / 分身 / 公开 A2A / 应用调试统一复用（WebApp 的队列线程/落库/记忆写入和入口 ACL
+  仍由各入口薄包装保留），历史复制实现已删除。
+- **提交元数据单一构造**：`ChatRunDispatchService.build_task_payload` 统一 `file_urls` / `checkpoint_thread_id` /
+  `new_conversation` / `resume` / 入口附加字段；`send_run_task` 统一 `celery_app.send_task` + task_id 校验。
+  HTTP 主入口、队列派发、邮件回复（`dispatch_source=proactive_email`）、后台唤醒（`background_wake`）、
+  工作项恢复（`work_item_resume`）共用；邮件/唤醒/工作项不再手工 `run_service.create + .delay()`。
+- **事件词表按 Profile 保留**：用户/应用入口沿用 `QueueEvent`（进度卡体系）；管理端 Agent 沿用
+  `AdminAgentChatEvent`（run 帧日志原样承载，移动端契约不变）。统一的是传输/生命周期，不是强行改名。
+
 ### 13.0.4 进化 App 的确定性复用（2026-10-29）
 
 Conductor 成为唯一决策引擎后，补上了「已沉淀能力」的闭环：`ConductorService.plan()`

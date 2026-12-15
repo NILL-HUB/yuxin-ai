@@ -1,7 +1,7 @@
 # 对话入口统一与安全分层实施计划
 
 - 日期：2026-12-15
-- 状态：**已批准，实施中（2026-12-15）**
+- 状态：**已完成（2026-12-15）**
 - 关联：[架构设计](../prd/architecture-design.md)、[管理端 Agent API](../../api/admin-agents-api.md)、[进度与异步执行计划](2026-10-22-agent-progress-and-async-execution.md)
 - 说明：本计划只覆盖「对话入口统一 / 入口 Profile 分层 / 安全边界 / 链路修复」；**用户端人格表达层与工作日志形态另案**（不在此计划内）。
 
@@ -203,3 +203,18 @@ ChatRunService（唯一运行底座：状态 / 帧日志 / 重订阅 / 停止 / 
 - 用户域：`api/internal/service/assistant_agent_service.py`（仅 Profile/提交接入，不改表达层）
 - 测试：新增 `api/test/.../test_conversation_entry_unification.py`、profile 守卫、admin run 鉴权、队列派发；更新各入口既有测试
 - 文档：`docs/prd/architecture-design.md`、`docs/prd/modules/03-orchestration-infra.md`、`docs/api/admin-agents-api.md`、本计划归档/更新
+
+## 8. 实施结果（2026-12-15，已完成）
+
+- 提交：`be465868`（计划）、`0e45e4bb`（Phase 0）、`460f3fc3`（Phase 1）、`aa41b8de`（Phase 2）、`a3dce807`（Phase 3）、`cd133799`（Phase 4）、本文件归档提交（Phase 5）。
+- **Phase 0**：`DISPATCHABLE_ENTRY_KINDS` 补齐 `app_debug` / `web_app` / `admin_debug`；`ChatRunDispatchService.dispatch` 改用 `celery_app.send_task` 并校验 task_id、失败将 run 收口为 failed。测试：`test_chat_run_dispatch_service.py` / `test_file_urls_attachment_wiring.py` 24 项通过。
+- **Phase 1**：新增 `ConversationProfile` 注册表（仅 `user_assistant` 允许小钰身份认知；管理端/开发者端工具化中性）；队列派发白名单与 `invoke_from→entry_kind` 由注册表派生；新增人格隔离守卫测试（源码守卫 + admin YAML 不含人格 + 用户端人格保留）。测试 24 项通过。
+- **Phase 2**：`/admin/agents/<id>/chat` 改走 `admin_agent` run + 帧订阅（事件名保持 `AdminAgentChatEvent`；worker 侧按管理员当前状态/角色实时重算权限，`cancel_check` 支持停止）；`/admin/chat-runs/*` 对 `admin_agent` run 加属主校验；补 `/admin/chat-runs` 的 `admin:access` 权限映射；run 帧消费支持仅 conversation_id 帧与 answer 事件。测试 73 项通过（含新属主/RBAC 用例）。
+- **Phase 3**：`AppRuntimeService` 提供公共 runner 构造块（`apply_governance_tool_subset` / `build_agent_state` / `accumulate_agent_thought` / `build_agent_thought_payload` / `format_agent_event_frame` / `iter_agent_stream`）；WebApp / 微信 / OpenAPI 统一走 `create_runtime_agent` 与共享流帧/状态；删除 4 份 governance 工具提取复制；分身与公开 A2A 改用统一 AgentState/流帧并删除重复 `create_runtime_agent`。测试：应用运行时 / WebApp / OpenAPI / 微信 / A2A 共 59 项通过。
+- **Phase 4**：`ChatRunDispatchService.build_task_payload` + `send_run_task` 统一任务 payload 与投递（HTTP 主入口 / 队列 / 邮件 / 后台唤醒 / 工作项恢复）；删除邮件/唤醒/工作项的手工 `run_service.create + .delay()`。Phase 4 定向测试 72 项通过（4 项 proactive_email 测试因本机 Python 环境缺 `bleach` 模块失败，与改动无关）。
+- **Phase 5**：架构文档、模块文档、管理端 API 文档与导航同步；`python api/scripts/api_contract.py check` → `OK`（仅既有 7 条 `PARAMS_INCOMPLETE` 告警）；计划归档至 `docs/archive/superpowers-plans/`。
+- **已知/后续**：
+  - `test_persona_integration.py` 4 项失败源于既有测试夹具 `_create_account` 未填 `user_no`（两条空值撞 `account_user_no_uidx` 唯一约束），与本次改动无关；
+  - `prompt_compare` 仍直连 SSE（已复用 `stream_agent_events` 公共 runner，未单独 run 化）；
+  - 旧 `/async/chat/completion` 保留待外部依赖核查后决定下线；
+  - 管理端移动端对话接口已 run 化，但前端尚未接断线自动重连 UI（`/admin/chat-runs/<run_id>/stream` 已可用）。

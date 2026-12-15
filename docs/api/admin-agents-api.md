@@ -234,6 +234,7 @@ Agent 响应体（`AgentResp`）字段：
 
 | `event` | `data` | 说明 |
 | --- | --- | --- |
+| `ping` | `{"run_id","status","synthetic":true}` | run 引导帧（合成帧不占 `after` 游标；客户端可忽略） |
 | `message` | `{"conversation_id": "..."}` | 会话已建立/复用 |
 | `tool` | `{"call": {"name","args","id"}, "result": "<JSON 字符串>"}` | 一次板块工具调用及结果 |
 | `answer` | `{"answer": "..."}` | 最终答复 |
@@ -245,6 +246,15 @@ Agent 响应体（`AgentResp`）字段：
 → 工具循环（上限 6 轮）→ 落库 → SSE。写动作仍按 `automation_policy` 分流
 （`supervised` 产待批准草稿）。
 
+**run 化（2026-12-15）**：本端点提交时创建 `entry_kind=admin_agent` 的 run（`account_id=admin:<admin_user_id>`），
+返回 run 帧流（首帧为带 `run_id` 的合成 `ping`）。执行在 Celery worker 内由
+`AdminAgentChatService.chat` 完成；权限按管理员**当前**启用状态与角色实时重算（不信任提交时权限快照），
+`cancel_check` 与 run 停止联动。断线可用：
+
+- `GET /admin/chat-runs/<run_id>`（状态 / 排障，`admin:access`；`admin_agent` run 仅发起管理员可读，非属主 403）
+- `GET /admin/chat-runs/<run_id>/stream?after=N`（按原始帧下标重放 SSE）
+- `POST /admin/chat-runs/<run_id>/stop`（取消；`admin_agent` run 仅发起管理员可停，worker 侧取消收口）
+
 **逐帧推送**：`tool` 帧在工具循环**进行中**即时产出（每完成一次工具调用即推一帧），
 不等循环结束一次性补帧——循环最长 6 轮、单轮可能是分钟级，集中补帧会让前端在此期间
 只见 keep-alive。落库顺序仍为 `user → tool → assistant`。
@@ -255,13 +265,12 @@ Agent 响应体（`AgentResp`）字段：
 模型（形如 `{"ok": false, "board": ..., "error": "入参不合法: ..."}`），模型可据实改正
 后重试，不产生 error 帧、不中断整轮。
 
-**失败语义（重要）**：本端点**一旦通过 HTTP 鉴权就恒返回 `200` + `text/event-stream`**，
-业务失败在 **SSE 帧内**表达为 `event: error`。即「非属主 / Agent 已停用 / 提示词缺失 /
+**失败语义（重要）**：HTTP 鉴权通过后，**运行期业务失败**（非属主 / Agent 已停用 / 提示词缺失 /
 feature 未启用 / 会话不属于该 Agent（续聊传了别个 Agent 的 `conversation_id`）/
-工具循环超轮次不收敛」都不会产生 HTTP 403/404/500，而是 error 帧——
-这是刻意的：`support._sse_response` 会把逃出生成器的异常改写成**另一套** payload 结构
-（`event: <failure_event>` + `observation`），破坏本链路契约，故服务层把可预期异常
-统一转为本链路的 error 帧。
+工具循环超轮次不收敛）仍以 **SSE 帧 `event: error`** 表达（服务层把可预期异常统一转为本链路
+error 帧，避免 `support._sse_response` 兜底改写成另一套 payload 结构）。
+**提交阶段基础设施失败**（run 创建/队列表失败、`send_task` 未返回 task_id）返回 HTTP
+`503 service_unavailable`（`code=service_unavailable`），不建僵尸 run（run 创建后投递失败会收口 failed）。
 
 唯一的 HTTP 层 `400 validate_error`：**请求体结构非法**——body 里**缺失 `query` key**
 （或为 `null`，schema `required=True` 校验失败），或 `conversation_id` 不是合法 UUID。
