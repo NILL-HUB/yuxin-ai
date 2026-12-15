@@ -9,9 +9,9 @@
 
 ## 总览
 
-- 路由总数：828
-- 唯一路径：710
-- 鉴权分布：admin(rbac) 343、user 341、public 79、admin(system_config:manage) 17、admin(agent_pool:read) 10、admin(agent_pool:manage) 8、admin(agent_host:manage) 7、admin(admin_workspace:read) 6、admin(agent_host:read) 2、admin(order:view) 2、admin(payment_config:manage) 2、a2a 1、admin(tool_governance:read) 1、admin(openapi:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1
+- 路由总数：837
+- 唯一路径：717
+- 鉴权分布：user 350、admin(rbac) 343、public 79、admin(system_config:manage) 17、admin(agent_pool:read) 10、admin(agent_pool:manage) 8、admin(agent_host:manage) 7、admin(admin_workspace:read) 6、admin(agent_host:read) 2、admin(order:view) 2、admin(payment_config:manage) 2、a2a 1、admin(tool_governance:read) 1、admin(openapi:read) 1、admin(orchestration_flag:read) 1、admin(orchestration_flag:update) 1、admin(order:manage) 1、admin(payment_config:read) 1、admin(refund:view) 1、admin(refund:manage) 1、admin(withdraw:view) 1、admin(withdraw:manage) 1
 - SSE 路由：20
 - 参数不完整（动态读取）：7
 - 响应未知：29
@@ -45,7 +45,7 @@
 | [file_center_routes](routes/file_center_routes.md) | 11 | user 11 |
 | [home_misc_routes](routes/home_misc_routes.md) | 41 | user 32、public 9 |
 | [im_voice_routes](routes/im_voice_routes.md) | 5 | public 5 |
-| [knowledge_mcp_routes](routes/knowledge_mcp_routes.md) | 51 | user 45、public 6 |
+| [knowledge_mcp_routes](routes/knowledge_mcp_routes.md) | 60 | user 54、public 6 |
 | [openapi_routes](routes/openapi_routes.md) | 3 | public 2、admin(openapi:read) 1 |
 | [persona_routes](routes/persona_routes.md) | 29 | user 19、admin(rbac) 10 |
 | [platform_session_routes](routes/platform_session_routes.md) | 6 | user 6 |

@@ -38406,6 +38406,11 @@ paths:
           type: integer
           x-inferred-type: true
         x-required: unknown
+      - name: image_group_id
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: media_type
         in: query
         schema:
@@ -38700,6 +38705,59 @@ paths:
                   x-type: unknown
                 agent_id:
                   x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/image-groups:
+    get:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_list_document_image_groups
+      summary: 列出素材所属的图片组
+      x-auth: user
+      x-handler: async_list_document_image_groups
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: document_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
       responses:
         '200':
           description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
@@ -39213,6 +39271,80 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags/suggest:
+    post:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_suggest_document_tags
+      summary: 自动打标建议：从当前账号已有标签中推荐相关标签，apply=true 时直接添加
+      x-auth: user
+      x-handler: async_suggest_document_tags
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: document_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      - name: apply
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                apply:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        applied: {}
+                        suggestions: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags/{tag_id}/delete:
     post:
       tags:
@@ -39435,6 +39567,490 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/{knowledge_base_id}/image-groups:
+    get:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_list_image_groups
+      summary: 列出知识库图片组
+      x-auth: user
+      x-handler: async_list_image_groups
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    post:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_create_image_group
+      summary: 创建图片组（可同时指定图片素材列表）
+      x-auth: user
+      x-handler: async_create_image_group
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      - name: description
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: document_ids
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: name
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  x-type: unknown
+                document_ids:
+                  x-type: unknown
+                description:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        description: {}
+                        id: {}
+                        item_count: {}
+                        name: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/{knowledge_base_id}/image-groups/{group_id}:
+    post:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_update_image_group
+      summary: 更新图片组名称/描述/封面
+      x-auth: user
+      x-handler: async_update_image_group
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: group_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      - name: cover_document_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: description
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: name
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  x-type: unknown
+                description:
+                  x-type: unknown
+                cover_document_id:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        cover_document_id: {}
+                        description: {}
+                        id: {}
+                        name: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/{knowledge_base_id}/image-groups/{group_id}/delete:
+    post:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_delete_image_group
+      summary: 删除图片组（不删除组内图片素材）
+      x-auth: user
+      x-handler: async_delete_image_group
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: group_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      nullable: true
+                      description: data 为 null
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/{knowledge_base_id}/image-groups/{group_id}/items:
+    get:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_list_image_group_items
+      summary: 列出图片组内素材
+      x-auth: user
+      x-handler: async_list_image_group_items
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: group_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    post:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_add_image_group_item
+      summary: 把图片素材加入图片组
+      x-auth: user
+      x-handler: async_add_image_group_item
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: group_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      - name: caption
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: document_id
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: sort_order
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                document_id:
+                  x-type: unknown
+                sort_order:
+                  x-type: unknown
+                caption:
+                  x-type: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      type: object
+                      properties:
+                        document_id: {}
+                        id: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/{knowledge_base_id}/image-groups/{group_id}/items/{document_id}/delete:
+    post:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_remove_image_group_item
+      summary: 把图片素材从图片组移除（不删除素材）
+      x-auth: user
+      x-handler: async_remove_image_group_item
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: document_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: group_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiEnvelope'
+                - type: object
+                  properties:
+                    data:
+                      nullable: true
+                      description: data 为 null
         default:
           description: 业务错误（HTTP 200，code != success）
           content:
@@ -45800,6 +46416,9 @@ components:
         media_type:
           type: string
           description: media_type
+        image_group_id:
+          type: string
+          description: image_group_id
       x-source: internal/schema/knowledge_base_schema.py
       x-kind: form
     GetKnowledgeDocumentsWithPageResp:
@@ -45895,6 +46514,21 @@ components:
           type: string
         speech_text:
           type: string
+        speaker:
+          type: string
+        speaker_index:
+          type: integer
+          nullable: true
+        ocr_blocks:
+          type: array
+          items:
+            type: object
+        ocr_text:
+          type: string
+        image_width:
+          type: integer
+        image_height:
+          type: integer
         updated_at:
           type: integer
         created_at:

@@ -83,6 +83,61 @@ class KnowledgeVectorService:
             raise
         return node_id
 
+    def index_segments(
+        self, segments: list[KnowledgeSegment], knowledge_base: KnowledgeBase
+    ) -> list[str]:
+        """批量写入片段向量：一次批量编码 + 一次 executemany + 单事务提交。
+
+        相比逐段 index_segment（每段一次接口往返 + 一次 commit），大幅减少长文档/多片段
+        导入的 embedding 调用与数据库提交次数；任一段失败整批回滚并向上抛，
+        由上层将文档标 error 可重解析（不产生「部分成功」的静默缺口）。
+        """
+        items = list(segments or [])
+        node_ids = [str(segment.id) for segment in items]
+        if not items:
+            return []
+        try:
+            embeddings_client, dimension, table_name = self._resolve_kb_embedding(knowledge_base)
+            model_id = getattr(knowledge_base, "embedding_model_id", None)
+            batch_embed = getattr(self.embeddings_service, "embed_documents_with_model", None)
+            if callable(batch_embed):
+                vectors, _ = batch_embed([segment.content for segment in items], model_id)
+            else:
+                vectors = [embeddings_client.embed_query(segment.content) for segment in items]
+            if len(vectors) != len(items):
+                raise RuntimeError(
+                    f"片段向量数量不匹配：期望 {len(items)} 实际 {len(vectors)}"
+                )
+            params = [
+                {
+                    "segment_id": str(segment.id),
+                    "kb_id": str(knowledge_base.id),
+                    "embedding": vector,
+                }
+                for segment, vector in zip(items, vectors)
+            ]
+            self.db.session.execute(
+                text(f"""
+                    INSERT INTO {table_name} (segment_id, knowledge_base_id, embedding)
+                    VALUES (:segment_id, :kb_id, :embedding)
+                    ON CONFLICT (segment_id) DO UPDATE SET
+                        embedding = EXCLUDED.embedding,
+                        updated_at = CURRENT_TIMESTAMP(0)
+                """),
+                params,
+            )
+            self.db.session.commit()
+        except Exception:
+            logger.warning(
+                "知识库片段批量向量写入失败 count=%s kb_id=%s",
+                len(items),
+                getattr(knowledge_base, "id", None),
+                exc_info=True,
+            )
+            self.db.session.rollback()
+            raise
+        return node_ids
+
     def remove_segment(self, segment: KnowledgeSegment) -> None:
         """删除知识库片段的向量（从所有可能的维度表中删除）"""
         # 由于不知道该 segment 存储在哪个维度表，需要从知识库的 embedding_model_id 推断
@@ -132,8 +187,16 @@ class KnowledgeVectorService:
             score_threshold: 相似度下限，低于该值的结果不返回。
         """
         try:
-            embeddings_client, dimension, table_name = self._resolve_kb_embedding(knowledge_base)
-            query_embedding = embeddings_client.embed_query(query)
+            model_id = getattr(knowledge_base, "embedding_model_id", None)
+            cached_embed = getattr(self.embeddings_service, "embed_query_cached", None)
+            if callable(cached_embed):
+                query_embedding, dimension = cached_embed(query, model_id)
+                router = self._get_router()
+                router.ensure_tables_for_dimension(dimension)
+                table_name = router.get_knowledge_segment_table_name(dimension)
+            else:
+                embeddings_client, dimension, table_name = self._resolve_kb_embedding(knowledge_base)
+                query_embedding = embeddings_client.embed_query(query)
         except Exception:
             logger.warning("查询向量生成失败 query=%s", query[:100], exc_info=True)
             return []
@@ -173,7 +236,10 @@ class KnowledgeVectorService:
             params["media_types"] = list(media_types)
         if document_ids:
             sql += " AND kd.id = ANY(:document_ids)"
-            params["document_ids"] = [str(doc_id) for doc_id in document_ids]
+            params["document_ids"] = [
+                doc_id if isinstance(doc_id, UUID) else UUID(str(doc_id))
+                for doc_id in document_ids
+            ]
         if score_threshold is not None:
             sql += (
                 " AND 1 - (v.embedding <=> CAST(:embedding AS vector)) >= :score_threshold"

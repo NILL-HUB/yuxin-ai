@@ -194,6 +194,49 @@ def probe_duration_sec(video_path: str) -> float:
     return 0.0
 
 
+def detect_scene_cuts(
+    video_path: str,
+    *,
+    threshold: float = 0.25,
+    timeout: float = 0.0,
+) -> list[float]:
+    """用 ffmpeg scene 检测视频镜头切点（秒，升序）；任何失败返回 []（fail-open）。
+
+    复用 `internal/core/video/ffmpeg_style.py` 的命令构造与 stderr 解析，
+    经 `_run_process`（process_runner）执行，避免另写一套子进程与解析逻辑。
+    超时按视频时长加权并设上下界；调用方把 [] 视为「无可用切点」，
+    回退到原有均匀/时间片规划，不阻断视频解析。
+    """
+    try:
+        from internal.core.video.ffmpeg_style import (
+            build_scene_probe_command,
+            parse_scene_times,
+        )
+
+        exe = _resolve_ffmpeg_exe()
+        duration = probe_duration_sec(video_path)
+        effective_timeout = float(timeout or 0.0)
+        if effective_timeout <= 0:
+            effective_timeout = min(max(30.0, duration * 1.5), 600.0)
+        command = build_scene_probe_command(
+            exe, source=video_path, threshold=threshold
+        )
+        result = _run_process(command, timeout=effective_timeout, check=False)
+        raw_stderr = getattr(result, "stderr", "") or ""
+        stderr = (
+            raw_stderr.decode("utf-8", errors="replace")
+            if isinstance(raw_stderr, bytes)
+            else str(raw_stderr)
+        )
+        cuts = parse_scene_times(stderr)
+        if duration > 0:
+            cuts = [cut for cut in cuts if 0 < cut < duration]
+        return cuts
+    except Exception:
+        logger.warning("视频场景切点检测失败，回退时间片规划 path=%s", video_path, exc_info=True)
+        return []
+
+
 def extract_video_frames(video_path: str, frame_count: int = _DEFAULT_FRAME_COUNT) -> list[str]:
     """抽取视频关键帧，返回 data URI 列表；无可用后端时抛错。"""
     requested = _DEFAULT_FRAME_COUNT if frame_count is None else int(frame_count)

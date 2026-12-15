@@ -888,6 +888,293 @@ def register_routes(quart_app):
             return _err("validate_error", str(exc), 400)
         return _ok({"id": str(tag.id), "name": tag.name})
 
+    @quart_app.get("/space/knowledge-bases/<uuid:knowledge_base_id>/image-groups")
+    async def async_list_image_groups(knowledge_base_id) -> Response:
+        """列出知识库图片组。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_image_group_service import KnowledgeImageGroupService
+
+        await _to_thread(
+            _get_service(KnowledgeBaseService).get_accessible_base,
+            knowledge_base_id,
+            account,
+        )
+        groups = await _to_thread(
+            _get_service(KnowledgeImageGroupService).list_groups,
+            knowledge_base_id,
+            account.id,
+        )
+        return _ok(
+            [
+                {
+                    "id": str(group.id),
+                    "name": group.name,
+                    "description": group.description or "",
+                    "cover_document_id": str(group.cover_document_id) if group.cover_document_id else "",
+                    "item_count": int(getattr(group, "item_count", 0) or 0),
+                }
+                for group in groups
+            ]
+        )
+
+    @quart_app.post("/space/knowledge-bases/<uuid:knowledge_base_id>/image-groups")
+    async def async_create_image_group(knowledge_base_id) -> Response:
+        """创建图片组（可同时指定图片素材列表）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_image_group_service import KnowledgeImageGroupService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        await _to_thread(
+            _get_service(KnowledgeBaseService).get_accessible_base,
+            knowledge_base_id,
+            account,
+        )
+        try:
+            group = await _to_thread(
+                _get_service(KnowledgeImageGroupService).create_group,
+                knowledge_base_id,
+                account.id,
+                payload.get("name"),
+                str(payload.get("description") or ""),
+                payload.get("document_ids") or [],
+            )
+        except ValidateErrorException as exc:
+            return _json_resp(code="validate_error", message=str(exc), status=400)
+        except NotFoundException as exc:
+            return _json_resp(code="not_found", message=str(exc), status=404)
+        return _ok(
+            {
+                "id": str(group.id),
+                "name": group.name,
+                "description": group.description or "",
+                "item_count": int(getattr(group, "item_count", 0) or 0),
+            }
+        )
+
+    @quart_app.post(
+        "/space/knowledge-bases/<uuid:knowledge_base_id>/image-groups/<uuid:group_id>"
+    )
+    async def async_update_image_group(knowledge_base_id, group_id) -> Response:
+        """更新图片组名称/描述/封面。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_image_group_service import KnowledgeImageGroupService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        await _to_thread(
+            _get_service(KnowledgeBaseService).get_accessible_base,
+            knowledge_base_id,
+            account,
+        )
+        try:
+            group = await _to_thread(
+                _get_service(KnowledgeImageGroupService).update_group,
+                knowledge_base_id,
+                group_id,
+                account.id,
+                name=payload.get("name") if "name" in payload else None,
+                description=(
+                    payload.get("description") if "description" in payload else None
+                ),
+                cover_document_id=(
+                    payload.get("cover_document_id")
+                    if "cover_document_id" in payload
+                    else None
+                ),
+            )
+        except ValidateErrorException as exc:
+            return _json_resp(code="validate_error", message=str(exc), status=400)
+        except NotFoundException as exc:
+            return _json_resp(code="not_found", message=str(exc), status=404)
+        return _ok(
+            {
+                "id": str(group.id),
+                "name": group.name,
+                "description": group.description or "",
+                "cover_document_id": str(group.cover_document_id) if group.cover_document_id else "",
+            }
+        )
+
+    @quart_app.post(
+        "/space/knowledge-bases/<uuid:knowledge_base_id>/image-groups/<uuid:group_id>/delete"
+    )
+    async def async_delete_image_group(knowledge_base_id, group_id) -> Response:
+        """删除图片组（不删除组内图片素材）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import NotFoundException
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_image_group_service import KnowledgeImageGroupService
+
+        await _to_thread(
+            _get_service(KnowledgeBaseService).get_accessible_base,
+            knowledge_base_id,
+            account,
+        )
+        try:
+            await _to_thread(
+                _get_service(KnowledgeImageGroupService).delete_group,
+                knowledge_base_id,
+                group_id,
+                account.id,
+            )
+        except NotFoundException as exc:
+            return _json_resp(code="not_found", message=str(exc), status=404)
+        return _ok_msg("删除图片组成功")
+
+    @quart_app.get(
+        "/space/knowledge-bases/<uuid:knowledge_base_id>/image-groups/<uuid:group_id>/items"
+    )
+    async def async_list_image_group_items(knowledge_base_id, group_id) -> Response:
+        """列出图片组内素材。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import NotFoundException
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_image_group_service import KnowledgeImageGroupService
+
+        await _to_thread(
+            _get_service(KnowledgeBaseService).get_accessible_base,
+            knowledge_base_id,
+            account,
+        )
+        try:
+            items = await _to_thread(
+                _get_service(KnowledgeImageGroupService).list_group_items,
+                knowledge_base_id,
+                group_id,
+                account.id,
+            )
+        except NotFoundException as exc:
+            return _json_resp(code="not_found", message=str(exc), status=404)
+        return _ok(items)
+
+    @quart_app.post(
+        "/space/knowledge-bases/<uuid:knowledge_base_id>/image-groups/<uuid:group_id>/items"
+    )
+    async def async_add_image_group_item(knowledge_base_id, group_id) -> Response:
+        """把图片素材加入图片组。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_image_group_service import KnowledgeImageGroupService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        document_id_raw = str(payload.get("document_id") or "").strip()
+        try:
+            document_uuid = UUID(document_id_raw)
+        except (TypeError, ValueError):
+            return _json_resp(
+                code="validate_error",
+                message="素材标识不能为空或非法",
+                status=400,
+            )
+        await _to_thread(
+            _get_service(KnowledgeBaseService).get_accessible_base,
+            knowledge_base_id,
+            account,
+        )
+        try:
+            item = await _to_thread(
+                _get_service(KnowledgeImageGroupService).add_item,
+                knowledge_base_id,
+                group_id,
+                account.id,
+                document_uuid,
+                caption=str(payload.get("caption") or ""),
+                sort_order=payload.get("sort_order"),
+            )
+        except ValidateErrorException as exc:
+            return _json_resp(code="validate_error", message=str(exc), status=400)
+        except NotFoundException as exc:
+            return _json_resp(code="not_found", message=str(exc), status=404)
+        return _ok({"id": str(item.id), "document_id": str(document_uuid)})
+
+    @quart_app.post(
+        "/space/knowledge-bases/<uuid:knowledge_base_id>/image-groups/<uuid:group_id>/items/<uuid:document_id>/delete"
+    )
+    async def async_remove_image_group_item(knowledge_base_id, group_id, document_id) -> Response:
+        """把图片素材从图片组移除（不删除素材）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import NotFoundException
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_image_group_service import KnowledgeImageGroupService
+
+        await _to_thread(
+            _get_service(KnowledgeBaseService).get_accessible_base,
+            knowledge_base_id,
+            account,
+        )
+        try:
+            await _to_thread(
+                _get_service(KnowledgeImageGroupService).remove_item,
+                knowledge_base_id,
+                group_id,
+                account.id,
+                document_id,
+            )
+        except NotFoundException as exc:
+            return _json_resp(code="not_found", message=str(exc), status=404)
+        return _ok_msg("移除成功")
+
+    @quart_app.get(
+        "/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>/image-groups"
+    )
+    async def async_list_document_image_groups(knowledge_base_id, document_id) -> Response:
+        """列出素材所属的图片组。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_image_group_service import KnowledgeImageGroupService
+
+        await _to_thread(
+            _get_service(KnowledgeBaseService).ensure_document_in_base,
+            knowledge_base_id,
+            document_id,
+            account,
+        )
+        groups = await _to_thread(
+            _get_service(KnowledgeImageGroupService).list_document_groups,
+            knowledge_base_id,
+            document_id,
+            account.id,
+        )
+        return _ok(
+            [
+                {
+                    "id": str(group.id),
+                    "name": group.name,
+                    "item_count": int(getattr(group, "item_count", 0) or 0),
+                }
+                for group in groups
+            ]
+        )
+
     @quart_app.get("/space/knowledge-bases/<uuid:knowledge_base_id>/tags")
     async def async_list_knowledge_base_tags(knowledge_base_id) -> Response:
         """列出知识库板块级标签。"""
@@ -984,6 +1271,51 @@ def register_routes(quart_app):
             tag_id,
         )
         return _ok_msg("移除标签成功")
+
+    @quart_app.post(
+        "/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>/tags/suggest"
+    )
+    async def async_suggest_document_tags(knowledge_base_id, document_id) -> Response:
+        """自动打标建议：从当前账号已有标签中推荐相关标签，apply=true 时直接添加。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import FailException
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.knowledge_tag_service import KnowledgeTagService
+
+        await _to_thread(
+            _get_service(KnowledgeBaseService).ensure_document_in_base,
+            knowledge_base_id,
+            document_id,
+            account,
+        )
+        payload = await request.get_json(force=True, silent=True) or {}
+        apply_now = bool(payload.get("apply"))
+        try:
+            suggestions = await _to_thread(
+                _get_service(KnowledgeTagService).suggest_document_tags,
+                document_id,
+                account.id,
+            )
+        except FailException as exc:
+            return _json_resp(code="fail", message=str(exc), status=400)
+        suggestion_payload = [
+            {"id": str(tag.id), "name": tag.name} for tag in suggestions
+        ]
+        applied: list[dict[str, str]] = []
+        if apply_now:
+            for tag in suggestions:
+                link = await _to_thread(
+                    _get_service(KnowledgeTagService).attach_document_tag,
+                    account.id,
+                    document_id,
+                    tag.id,
+                    verify_document=True,
+                )
+                applied.append({"id": str(link.id), "tag_id": str(tag.id), "name": tag.name})
+        return _ok({"suggestions": suggestion_payload, "applied": applied})
 
     @quart_app.get(
         "/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>/tags"
@@ -1179,6 +1511,17 @@ def register_routes(quart_app):
                 data={"media_type": ["媒体类型取值不合法"]},
                 status=400,
             )
+        image_group_value = str(request.args.get("image_group_id") or "").strip()
+        if image_group_value:
+            try:
+                UUID(image_group_value)
+            except (TypeError, ValueError):
+                return _json_resp(
+                    code="validate_error",
+                    message="图片组标识非法",
+                    data={"image_group_id": ["图片组标识非法"]},
+                    status=400,
+                )
         req = SimpleNamespace(
             current_page=_field(_int_arg("current_page", 1), 1),
             page_size=_field(_int_arg("page_size", 20), 20),
@@ -1186,6 +1529,7 @@ def register_routes(quart_app):
             partition_id=_field(_parse_partition_id_arg(request.args.get("partition_id")), None),
             status=_field(status_value),
             media_type=_field(media_type_value),
+            image_group_id=_field(image_group_value),
         )
         documents, paginator = await _to_thread(
             _get_service(KnowledgeBaseService).get_documents_with_page,

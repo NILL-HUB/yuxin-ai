@@ -1,0 +1,20 @@
+# 知识库素材自动打标（用户手动触发建议，不自动写入）
+# 由 prompt_sync_service 在启动时同步到 DB prompt_template 表。
+prompt_key: knowledge_auto_tag_prompt
+name: 知识库素材自动打标
+category: general
+description: 根据素材名称与内容摘要，从用户已有标签中挑选最相关的标签
+variables:
+  name: 素材名称
+  content: 素材内容摘要（截断）
+  tags: 用户可选标签名称清单（逗号分隔）
+content: |
+  请根据素材名称与内容摘要，从给定的候选标签中挑选最相关的标签（最多 3 个）。
+  规则：
+  - **只能从候选标签清单中选择**，不要创造新标签；
+  - 只输出一个 JSON 字符串数组（例如 ["标签A","标签B"]），不要解释；
+  - 若没有任何候选标签相关，输出 []。
+
+  素材名称：{name}
+  内容摘要：{content}
+  候选标签：{tags}

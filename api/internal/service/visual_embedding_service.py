@@ -146,7 +146,7 @@ class VisualEmbeddingService(BaseService):
                 "frame_url": row.frame_url,
                 "scene_index": row.scene_index,
                 "content": row.content or "",
-                "embedding": list(row.embedding),
+                "embedding": _parse_pgvector(row.embedding),
             }
             for row in result
         ]
@@ -224,8 +224,10 @@ class VisualEmbeddingService(BaseService):
         scored = [
             {
                 "segment_id": row["segment_id"],
+                "knowledge_document_id": row.get("knowledge_document_id", ""),
                 "frame_url": row["frame_url"],
                 "scene_index": row.get("scene_index", 0),
+                "content": row.get("content", ""),
                 "score": _cosine_similarity(query_vector, row["embedding"]),
             }
             for row in rows
@@ -284,6 +286,33 @@ class VisualEmbeddingService(BaseService):
             {"doc_id": str(knowledge_document_id)},
         )
         self.db.session.commit()
+
+
+def _parse_pgvector(value) -> list[float]:
+    """把 pgvector 原始 SQL 返回值解析为 float 列表。
+
+    psycopg2 对 `vector` 类型原样返回字符串（如 "[0.1,0.2]"），直接 list()
+    会按字符拆开导致维度不符、余弦相似度恒 0；兼容字符串 / ndarray / list。
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text_value = value.strip()
+        if text_value.startswith("[") and text_value.endswith("]"):
+            text_value = text_value[1:-1]
+        if not text_value:
+            return []
+        try:
+            return [float(part) for part in text_value.split(",") if part.strip()]
+        except ValueError:
+            return []
+    tolist = getattr(value, "tolist", None)
+    if callable(tolist):
+        value = tolist()
+    try:
+        return [float(item) for item in value]
+    except (TypeError, ValueError):
+        return []
 
 
 def _cosine_similarity(left: list[float], right: list[float]) -> float:

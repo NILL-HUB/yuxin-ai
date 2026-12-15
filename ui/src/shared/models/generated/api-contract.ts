@@ -366,8 +366,11 @@ export type ApiRoute =
   | 'GET /space/knowledge-bases/{knowledge_base_id}'
   | 'GET /space/knowledge-bases/{knowledge_base_id}/documents'
   | 'GET /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}'
+  | 'GET /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/image-groups'
   | 'GET /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/segments'
   | 'GET /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags'
+  | 'GET /space/knowledge-bases/{knowledge_base_id}/image-groups'
+  | 'GET /space/knowledge-bases/{knowledge_base_id}/image-groups/{group_id}/items'
   | 'GET /space/knowledge-bases/{knowledge_base_id}/partitions'
   | 'GET /space/knowledge-bases/{knowledge_base_id}/tags'
   | 'GET /space/recycle-bin'
@@ -790,9 +793,15 @@ export type ApiRoute =
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/reparse'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/segments/{segment_id}'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags'
+  | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags/suggest'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/tags/{tag_id}/delete'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/{document_id}/update'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/hit'
+  | 'POST /space/knowledge-bases/{knowledge_base_id}/image-groups'
+  | 'POST /space/knowledge-bases/{knowledge_base_id}/image-groups/{group_id}'
+  | 'POST /space/knowledge-bases/{knowledge_base_id}/image-groups/{group_id}/delete'
+  | 'POST /space/knowledge-bases/{knowledge_base_id}/image-groups/{group_id}/items'
+  | 'POST /space/knowledge-bases/{knowledge_base_id}/image-groups/{group_id}/items/{document_id}/delete'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/partitions'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/partitions/{partition_id}/delete'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/regenerate-icon'
@@ -2765,6 +2774,8 @@ export interface GetKnowledgeDocumentsWithPageReq {
   status?: string;
   /** media_type */
   media_type?: string;
+  /** image_group_id */
+  image_group_id?: string;
 }
 
 /** 来源：internal/schema/knowledge_base_schema.py（schema） */
@@ -2814,6 +2825,12 @@ export interface GetKnowledgeSegmentsWithPageResp {
   end_sec: number;
   source: string;
   speech_text: string;
+  speaker: string;
+  speaker_index: number | null;
+  ocr_blocks: Array<Record<string, unknown>>;
+  ocr_text: string;
+  image_width: number;
+  image_height: number;
   updated_at: number;
   created_at: number;
 }

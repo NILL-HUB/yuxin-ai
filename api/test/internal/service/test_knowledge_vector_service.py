@@ -220,3 +220,55 @@ def test_search_applies_rerank_by_default(monkeypatch):
     service.search(_make_knowledge_base(), "查询", top_k=3)
 
     assert calls == [("查询", 1, 3)]
+
+
+def test_index_segments_uses_batch_embed_and_single_commit(monkeypatch):
+    db = _DbStub()
+    service = KnowledgeVectorService.__new__(KnowledgeVectorService)
+    service.db = db
+    service.rerank_service = None
+    batch_calls = []
+
+    class _BatchEmbeddingsService:
+        def get_embeddings_for_model_id(self, model_id):
+            return SimpleNamespace(embed_query=lambda _t: [0.1] * 1024), 1024
+
+        def embed_documents_with_model(self, texts, model_id=None):
+            batch_calls.append((list(texts), model_id))
+            return [[0.1] * 1024 for _ in texts], 1024
+
+    service.embeddings_service = _BatchEmbeddingsService()
+    monkeypatch.setattr(service, "_get_router", lambda: _RouterStub())
+    kb = SimpleNamespace(id=uuid4(), embedding_model_id="model-x")
+    segments = [_make_segment(content="a"), _make_segment(content="bb")]
+
+    ids = service.index_segments(segments, kb)
+
+    assert ids == [str(s.id) for s in segments]
+    assert batch_calls == [(["a", "bb"], "model-x")]
+    assert len(db.session.execute_calls) == 1
+    assert db.session.committed == 1
+    sql, params = db.session.execute_calls[0]
+    assert isinstance(params, list) and len(params) == 2
+    assert params[0]["embedding"] == [0.1] * 1024
+
+
+def test_index_segments_rolls_back_and_raises_on_batch_error(monkeypatch):
+    db = _DbStub()
+    service = KnowledgeVectorService.__new__(KnowledgeVectorService)
+    service.db = db
+    service.rerank_service = None
+    service.embeddings_service = SimpleNamespace(
+        get_embeddings_for_model_id=lambda _m: (SimpleNamespace(embed_query=lambda _t: [0.1]), 1024),
+        embed_documents_with_model=lambda texts, model_id=None: ([], 1024),
+    )
+    monkeypatch.setattr(service, "_get_router", lambda: _RouterStub())
+    kb = SimpleNamespace(id=uuid4(), embedding_model_id=None)
+
+    try:
+        service.index_segments([_make_segment()], kb)
+    except RuntimeError as exc:
+        assert "数量不匹配" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError")
+    assert db.session.rolled_back == 1

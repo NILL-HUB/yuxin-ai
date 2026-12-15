@@ -34,6 +34,8 @@ class TimelineAnchor:
     end_sec: float
     speech_text: str
     frames: list[ExtractedFrame] = field(default_factory=list)
+    speaker: str = ""
+    speaker_index: int | None = None
 
 
 def _cue_text(cue: dict) -> str:
@@ -62,6 +64,12 @@ def plan_scene_b_anchors(
         start = _cue_start(cue)
         end = max(_cue_end(cue), start)
         in_window = [f for f in frames if _frame_in_window(f, start, end)]
+        speaker = str(cue.get("speaker") or "").strip()
+        speaker_index = cue.get("speaker_index")
+        try:
+            parsed_speaker_index = int(speaker_index) if speaker_index is not None else None
+        except (TypeError, ValueError):
+            parsed_speaker_index = None
         anchors.append(
             TimelineAnchor(
                 anchor_type="speech_sentence",
@@ -70,6 +78,8 @@ def plan_scene_b_anchors(
                 end_sec=end,
                 speech_text=text,
                 frames=in_window,
+                speaker=speaker,
+                speaker_index=parsed_speaker_index,
             )
         )
     return anchors
@@ -106,12 +116,113 @@ def plan_scene_a_blocks(
     return anchors
 
 
+SCENE_MIN_SHOT_SEC = 1.0
+SCENE_MAX_SHOTS = 60
+
+
+def plan_scene_a_shots(
+    frames: list[ExtractedFrame],
+    cut_times: list[float],
+    *,
+    duration_sec: float = 0.0,
+    min_shot_sec: float = SCENE_MIN_SHOT_SEC,
+    max_shots: int = SCENE_MAX_SHOTS,
+) -> list[TimelineAnchor]:
+    """场景 A（无语音）：按 ffmpeg 镜头切点把 L1 帧分组为镜头锚点。
+
+    切点只来自测量（ffmpeg scene probe），模型不生成时间码。边界保护：
+    - 过滤非法/过近切点，短于 min_shot_sec 的镜头并入相邻镜头；
+    - 镜头数超过 max_shots 时逐步合并最短相邻镜头，避免长视频碎片化导致
+      视觉调用批次/成本失控；
+    - 无任何可用帧的镜头跳过，其时间段并入前一个镜头；
+    - 无有效镜头时返回 []，由 build_timeline_plan 回退到时间片分块。
+    """
+    if not frames:
+        return []
+    ordered = sorted(frames, key=lambda f: float(f.time_offset or 0.0))
+    last_frame_time = float(ordered[-1].time_offset or 0.0)
+    video_end = float(duration_sec or 0.0)
+    if video_end <= last_frame_time:
+        video_end = last_frame_time
+    if video_end <= 0:
+        return []
+
+    cuts = sorted(
+        {
+            round(float(cut), 3)
+            for cut in (cut_times or [])
+            if cut is not None and 0 < float(cut) < video_end
+        }
+    )
+    if not cuts:
+        return []
+    boundaries: list[float] = [0.0]
+    for cut in cuts:
+        if cut - boundaries[-1] < min_shot_sec:
+            continue
+        if video_end - cut < min_shot_sec:
+            continue
+        boundaries.append(cut)
+    boundaries.append(video_end)
+    if len(boundaries) < 2:
+        return []
+
+    while len(boundaries) - 1 > max(1, int(max_shots)):
+        if len(boundaries) <= 2:
+            break
+        merge_index = min(
+            range(1, len(boundaries) - 1),
+            key=lambda idx: boundaries[idx + 1] - boundaries[idx - 1],
+        )
+        boundaries.pop(merge_index)
+
+    shot_frames: list[list[ExtractedFrame]] = [[] for _ in range(len(boundaries) - 1)]
+    for frame in ordered:
+        offset = float(frame.time_offset or 0.0)
+        target = len(shot_frames) - 1
+        for idx in range(len(shot_frames)):
+            start, end = boundaries[idx], boundaries[idx + 1]
+            if start <= offset < end:
+                target = idx
+                break
+        shot_frames[target].append(frame)
+
+    anchors: list[TimelineAnchor] = []
+    for idx, in_shot in enumerate(shot_frames):
+        start, end = boundaries[idx], boundaries[idx + 1]
+        if not in_shot:
+            if anchors:
+                anchors[-1].end_sec = end
+            continue
+        anchors.append(
+            TimelineAnchor(
+                anchor_type="scene_shot",
+                anchor_text="",
+                start_sec=float(start),
+                end_sec=float(end),
+                speech_text="",
+                frames=in_shot,
+            )
+        )
+    return anchors
+
+
 def build_timeline_plan(
-    cues: list[dict], frames: list[ExtractedFrame]
+    cues: list[dict],
+    frames: list[ExtractedFrame],
+    *,
+    scene_cuts: list[float] | None = None,
+    duration_sec: float = 0.0,
 ) -> tuple[str, list[TimelineAnchor]]:
-    """路由判定：有 cues → 场景 B；无 cues → 场景 A。"""
+    """路由判定：有 cues → 场景 B；无 cues 时优先按镜头切点，失败回退时间片。"""
     if cues:
         return "B", plan_scene_b_anchors(cues, frames)
+    if scene_cuts:
+        shot_anchors = plan_scene_a_shots(
+            frames, scene_cuts, duration_sec=duration_sec
+        )
+        if shot_anchors:
+            return "A", shot_anchors
     return "A", plan_scene_a_blocks(frames)
 
 

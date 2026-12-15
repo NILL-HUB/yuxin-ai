@@ -418,3 +418,21 @@ class TestPrecisionRetrievalEnhancements:
         assert payload["hits"][0]["document_name"] == "猫.jpg"
         assert seen["knowledge_base_id"] == kb_id
         assert seen["limit"] >= 3
+
+
+class TestImageGroupToolParam:
+    def test_tool_rejects_invalid_image_group_id(self):
+        captured = {}
+        svc = _service(captured)
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [uuid4()], uuid4())
+        result = tool.invoke({"query": "q", "image_group_id": "bad-id"})
+        assert "图片组 ID 不合法" in result
+        assert "retrieval_filter" not in captured
+
+    def test_tool_passes_image_group_filter(self):
+        captured = {}
+        svc = _service(captured)
+        group_id = uuid4()
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [uuid4()], uuid4())
+        tool.invoke({"query": "q", "image_group_id": str(group_id)})
+        assert captured["retrieval_filter"].image_group_id == group_id

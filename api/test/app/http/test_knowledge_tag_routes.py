@@ -54,6 +54,10 @@ class _FakeTagService:
         self.calls.append(("list_base", knowledge_base_id))
         return self.base_tags
 
+    def suggest_document_tags(self, knowledge_document_id, account_id):
+        self.calls.append(("suggest", knowledge_document_id, account_id))
+        return self.tags
+
     def attach_base_tag(self, account_id, knowledge_base_id, tag_id):
         self.calls.append(("attach_base", account_id, knowledge_base_id, tag_id))
         return SimpleNamespace(id=uuid4())
@@ -271,6 +275,32 @@ class TestKnowledgeTagRoutes:
         assert payload["message"] == "移除标签成功"
         assert svc.calls[0] == ("detach_base", kb_id, tag_id)
         assert kb_svc.accessible_calls == [kb_id]
+
+    def test_suggest_document_tags_apply(self, monkeypatch):
+        account, svc, kb_svc = _setup(monkeypatch)
+        kb_id = uuid4()
+        document_id = uuid4()
+        tag_id = svc.tags[0].id
+
+        async def _run(apply_now: bool):
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    f"/space/knowledge-bases/{kb_id}/documents/{document_id}/tags/suggest",
+                    json={"apply": apply_now},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run(False))
+        assert resp.status_code == 200
+        assert len(payload["data"]["suggestions"]) == 2
+        assert payload["data"]["applied"] == []
+        assert ("suggest", document_id, account.id) in svc.calls
+        assert kb_svc.accessible_calls == [(kb_id, document_id)]
+
+        resp, payload = asyncio.run(_run(True))
+        assert resp.status_code == 200
+        assert len(payload["data"]["applied"]) == 2
+        assert any(call[0] == "attach" for call in svc.calls)
 
     def test_detach_document_tag(self, monkeypatch):
         _, svc, kb_svc = _setup(monkeypatch)

@@ -106,7 +106,7 @@ class TestExtractVideoAudio:
                 fh.write(b"RIFF....WAVE")
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
-        monkeypatch.setattr(vision_invoke, "subprocess", SimpleNamespace(run=_fake_run))
+        monkeypatch.setattr(vision_invoke, "_run_process", _fake_run)
         monkeypatch.setattr(vision_invoke, "_ffmpeg_available", lambda: True)
         target = str(tmp_path / "audio.wav")
 
@@ -133,7 +133,7 @@ class TestExtractVideoAudio:
         def _fake_run(cmd, **_kwargs):
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
-        monkeypatch.setattr(vision_invoke, "subprocess", SimpleNamespace(run=_fake_run))
+        monkeypatch.setattr(vision_invoke, "_run_process", _fake_run)
         monkeypatch.setattr(vision_invoke, "_ffmpeg_available", lambda: True)
 
         with pytest.raises(RuntimeError):

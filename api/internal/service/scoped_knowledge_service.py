@@ -500,6 +500,7 @@ class SystemKnowledgeService(KnowledgeBaseService):
         segments = paginator.paginate(
             self.db.session.query(KnowledgeSegment).filter(*filters).order_by(asc("position"))
         )
+        self._enrich_segment_previews(segments)
 
         return segments, paginator
 

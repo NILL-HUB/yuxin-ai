@@ -264,7 +264,19 @@ class AudioService(BaseService):
                 continue
             if start < 0 or end <= start:
                 continue
-            normalized.append({"start": start, "end": end, "text": text})
+            record: dict[str, Any] = {"start": start, "end": end, "text": text}
+            # 供应商若返回说话人字段（或未来 diarization 适配器输出），原样保留，
+            # 不再在归一化时静默丢弃。
+            speaker = item.get("speaker") or item.get("speaker_id")
+            if speaker is not None and str(speaker).strip():
+                record["speaker"] = str(speaker).strip()
+            speaker_index = item.get("speaker_index")
+            if speaker_index is not None:
+                try:
+                    record["speaker_index"] = int(speaker_index)
+                except (TypeError, ValueError):
+                    pass
+            normalized.append(record)
         return normalized
 
     def audio_to_text(

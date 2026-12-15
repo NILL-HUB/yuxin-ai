@@ -353,3 +353,121 @@ class TestPrecisionFilterEnhancements:
         assert meta["media_type"] == "video"
         assert meta["speech_text"] == "你好"
         assert meta["retrieval"] == "hybrid"
+
+
+class TestQueryExpansion:
+    def test_should_expand_only_for_fuzzy_semantic_queries(self):
+        base = _base()
+        svc, _ = _service([base])
+        assert svc._should_expand_query("那个卖点视频", "hybrid", None) is True
+        assert svc._should_expand_query("REQ-011", "hybrid", None) is False
+        assert svc._should_expand_query("那个卖点", "full_text", None) is False
+        assert svc._should_expand_query(
+            "那个卖点", "hybrid", RetrievalFilter(document_id=uuid4())
+        ) is False
+
+    def test_query_expansion_retries_rewrite_and_marks_result(self, monkeypatch):
+        import internal.service.knowledge_query_rewriter as rewriter_mod
+
+        base = _base()
+        svc, captured = _service([base])
+        queries = []
+        good_hit = {
+            "content": "卖点画面",
+            "score": 0.9,
+            "segment_id": str(uuid4()),
+            "document_id": str(uuid4()),
+            "knowledge_base_id": str(base.id),
+        }
+
+        def _search(kb, query, top_k=5, knowledge_scope=None, **kwargs):
+            queries.append(query)
+            return [good_hit] if query == "改写后的查询" else []
+
+        svc.knowledge_vector_service = SimpleNamespace(search=_search)
+
+        class _FakeRewriter:
+            def available(self):
+                return True
+
+            def rewrite(self, _query):
+                return "改写后的查询"
+
+            def hyde(self, _query):
+                raise AssertionError("rewrite 已命中，不应再走 HyDE")
+
+        monkeypatch.setattr(rewriter_mod, "KnowledgeQueryRewriter", _FakeRewriter)
+
+        results = svc.search_in_knowledge_base(
+            [base.id], "那个卖点视频", uuid4(), k=3, retrieval_strategy="semantic"
+        )
+
+        assert queries == ["那个卖点视频", "改写后的查询"]
+        assert len(results) == 1
+        assert results[0].metadata["query_expansion"] == "rewrite"
+        assert results[0].metadata["expanded_query"] == "改写后的查询"
+
+    def test_query_expansion_falls_back_to_hyde(self, monkeypatch):
+        import internal.service.knowledge_query_rewriter as rewriter_mod
+
+        base = _base()
+        svc, _ = _service([base])
+        queries = []
+        hyde_hit = {
+            "content": "假设命中",
+            "score": 0.8,
+            "segment_id": str(uuid4()),
+            "document_id": str(uuid4()),
+            "knowledge_base_id": str(base.id),
+        }
+
+        def _search(kb, query, top_k=5, knowledge_scope=None, **kwargs):
+            queries.append(query)
+            return [hyde_hit] if query == "HyDE 假设段落" else []
+
+        svc.knowledge_vector_service = SimpleNamespace(search=_search)
+
+        class _FakeRewriter:
+            def available(self):
+                return True
+
+            def rewrite(self, _query):
+                return None
+
+            def hyde(self, _query):
+                return "HyDE 假设段落"
+
+        monkeypatch.setattr(rewriter_mod, "KnowledgeQueryRewriter", _FakeRewriter)
+        results = svc.search_in_knowledge_base(
+            [base.id], "那个卖点视频", uuid4(), k=3, retrieval_strategy="hybrid"
+        )
+        assert queries == ["那个卖点视频", "HyDE 假设段落"]
+        assert results[0].metadata["query_expansion"] == "hyde"
+
+
+class TestImageGroupFilter:
+    def test_image_group_filter_pushes_document_ids_to_vector_search(self):
+        base = _base()
+        doc_id = uuid4()
+        svc, captured = _service([base])
+        svc._resolve_image_group_document_ids = lambda group_id: [doc_id]
+
+        svc.search_in_knowledge_base(
+            [base.id], "找产品图", uuid4(), k=3, retrieval_strategy="semantic",
+            retrieval_filter=RetrievalFilter(image_group_id=uuid4()),
+        )
+
+        assert captured["document_ids"] == [doc_id]
+
+    def test_image_group_with_no_items_fails_closed(self):
+        base = _base()
+        svc, captured = _service([base])
+        svc._resolve_image_group_document_ids = lambda group_id: []
+
+        result = svc.search_in_knowledge_base(
+            [base.id], "找产品图", uuid4(), k=3, retrieval_strategy="semantic",
+            retrieval_filter=RetrievalFilter(image_group_id=uuid4()),
+        )
+
+        assert result == []
+        assert captured == {}

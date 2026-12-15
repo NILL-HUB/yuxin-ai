@@ -74,3 +74,106 @@ class TestEmbeddingsService:
         )
 
         assert EmbeddingsService.calculate_token_count("abcd") == 4
+
+
+from redis import Redis as _RedisBase
+
+
+class _RedisStub(_RedisBase):
+    """isinstance(Redis) 校验通过但覆盖读写方法的测试替身（不建立真实连接）。"""
+
+    def __init__(self):
+        super().__init__(host="127.0.0.1", port=1)
+        self.data = {}
+        self.ttls = {}
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def setex(self, key, ttl, value):
+        self.data[key] = value
+        self.ttls[key] = ttl
+
+
+class _EmbeddingsStub:
+    def __init__(self, dimension=4):
+        self.dimension = dimension
+        self.query_calls = []
+        self.document_calls = []
+
+    def embed_query(self, text):
+        self.query_calls.append(text)
+        return [float(len(text)), 1.0, 2.0, 3.0][: self.dimension]
+
+    def embed_documents(self, texts):
+        self.document_calls.append(list(texts))
+        return [[float(len(text)), 1.0, 2.0, 3.0][: self.dimension] for text in texts]
+
+
+def _service_with_stub(redis=None, embeddings=None, dimension=4):
+    service = EmbeddingsService(redis=redis or _RedisStub())
+    stub = embeddings or _EmbeddingsStub(dimension)
+    service.get_embeddings_for_model_id = lambda model_id: (stub, dimension)  # type: ignore[assignment]
+    service._provider = "SiliconFlow"
+    service._model = "BAAI/bge-m3"
+    return service, stub
+
+
+def test_embed_query_cached_hits_redis_and_reuses_vector():
+    redis = _RedisStub()
+    service, stub = _service_with_stub(redis=redis)
+
+    first, dim = service.embed_query_cached("知识库向量缓存", None)
+    second, dim2 = service.embed_query_cached("知识库向量缓存", None)
+
+    assert dim == dim2 == 4
+    assert first == second
+    assert stub.query_calls == ["知识库向量缓存"]
+    assert len(redis.data) == 1
+    assert list(redis.ttls.values())[0] == 3600
+
+
+def test_embed_query_cached_isolates_models_and_different_queries():
+    redis = _RedisStub()
+    service, stub = _service_with_stub(redis=redis)
+
+    service.embed_query_cached("同一句话", "model-a")
+    service.embed_query_cached("同一句话", "model-b")
+    service.embed_query_cached("另一句话", "model-a")
+
+    assert len(stub.query_calls) == 3
+    assert len(redis.data) == 3
+
+
+def test_embed_query_cached_falls_back_when_redis_fails():
+    class _BrokenRedis(_RedisBase):
+        def __init__(self):
+            super().__init__(host="127.0.0.1", port=1)
+
+        def get(self, key):
+            raise RuntimeError("redis down")
+
+        def setex(self, key, ttl, value):
+            raise RuntimeError("redis down")
+
+    service = EmbeddingsService(redis=_BrokenRedis())
+    stub = _EmbeddingsStub()
+    service.get_embeddings_for_model_id = lambda model_id: (stub, 4)  # type: ignore[assignment]
+    service._provider = "SiliconFlow"
+    service._model = "BAAI/bge-m3"
+
+    vector, dim = service.embed_query_cached("q", None)
+
+    assert dim == 4 and len(vector) == 4
+    assert stub.query_calls == ["q"]
+
+
+def test_embed_documents_with_model_batches_once():
+    service, stub = _service_with_stub()
+
+    vectors, dim = service.embed_documents_with_model(["a", "bb", "ccc"], "model-1")
+
+    assert dim == 4
+    assert len(vectors) == 3
+    assert stub.document_calls == [["a", "bb", "ccc"]]
+    assert stub.query_calls == []

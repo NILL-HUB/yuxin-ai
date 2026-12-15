@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 import threading
 from dataclasses import dataclass
@@ -15,6 +17,8 @@ from redis import Redis
 logger = logging.getLogger(__name__)
 
 DEFAULT_EMBEDDING_DIMENSION = 1536
+# 查询向量 Redis 缓存 TTL（秒）：query 向量与库内容无关，长缓存安全且降低重复检索成本
+_QUERY_EMBED_CACHE_TTL = 3600
 
 _EMBEDDING_MODEL_DIMENSIONS: dict[str, dict[str, int]] = {
     "openai": {
@@ -42,6 +46,7 @@ class EmbeddingsService:
 
     def __init__(self, redis: Redis):
         """构造函数，初始化文本嵌入模型客户端、存储器、缓存客户端"""
+        self._redis = redis
         self._store = RedisStore(client=redis)
         self._embeddings: Optional[Embeddings] = None
         self._cache_backed_embeddings: Optional[CacheBackedEmbeddings] = None
@@ -359,6 +364,65 @@ class EmbeddingsService:
         embeddings, dimension = self.get_embeddings_for_model_id(model_id)
         vector = embeddings.embed_query(query)
         return vector, dimension
+
+    def embed_query_cached(
+        self, query: str, model_id: UUID | str | None = None
+    ) -> tuple[list[float], int]:
+        """带 Redis 缓存的查询向量化（知识库检索用）。
+
+        缓存只存 query 向量（不缓存检索结果，内容变更不受影响）；key 包含
+        model_id/provider/model/dimension 与文本 sha256，避免切换模型后串用旧向量。
+        Redis 不可用或解析失败时自动回退实时计算，不阻断检索。
+        """
+        embeddings, dimension = self.get_embeddings_for_model_id(model_id)
+        if model_id is not None:
+            model_scope = f"model:{str(model_id)}"
+        else:
+            model_scope = f"default:{self.embedding_provider}:{self.embedding_model}"
+        digest = hashlib.sha256(str(query or "").encode("utf-8")).hexdigest()
+        cache_key = f"kb_embed_query:v1:{model_scope}:{dimension}:{digest}"
+        try:
+            raw = self._redis.get(cache_key)
+        except Exception:
+            raw = None
+        if raw is not None:
+            try:
+                decoded = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+                vector = json.loads(decoded)
+                if isinstance(vector, list) and len(vector) == dimension:
+                    return [float(item) for item in vector], dimension
+            except Exception:
+                logger.debug("查询向量缓存解析失败，回退实时编码 key=%s", cache_key, exc_info=True)
+
+        vector = embeddings.embed_query(query)
+        try:
+            self._redis.setex(
+                cache_key,
+                _QUERY_EMBED_CACHE_TTL,
+                json.dumps([float(item) for item in vector]),
+            )
+        except Exception:
+            logger.debug("查询向量缓存写入失败 key=%s", cache_key, exc_info=True)
+        return vector, dimension
+
+    def embed_documents_with_model(
+        self, texts: list[str], model_id: UUID | str | None = None
+    ) -> tuple[list[list[float]], int]:
+        """批量文档向量化（知识库索引批量写入用，减少 embedding API 往返）。"""
+        normalized = [str(text or "") for text in (texts or [])]
+        embeddings, dimension = self.get_embeddings_for_model_id(model_id)
+        if not normalized:
+            return [], dimension
+        embed_documents = getattr(embeddings, "embed_documents", None)
+        if callable(embed_documents):
+            vectors = embed_documents(normalized)
+        else:
+            vectors = [embeddings.embed_query(text) for text in normalized]
+        if len(vectors) != len(normalized):
+            raise RuntimeError(
+                f"批量向量化返回数量不匹配：期望 {len(normalized)} 实际 {len(vectors)}"
+            )
+        return [[float(item) for item in vector] for vector in vectors], dimension
 
     def invalidate_model_cache(self, model_id: UUID | str | None = None) -> None:
         """失效按 model_id 缓存的 embeddings 客户端。

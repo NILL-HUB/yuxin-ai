@@ -49,3 +49,15 @@
 - key: persona_creation_draft
   category: persona
   file: persona/creation_draft.yaml
+
+- key: knowledge_query_rewrite
+  category: general
+  file: general/knowledge_query_rewrite.yaml
+
+- key: knowledge_hyde
+  category: general
+  file: general/knowledge_hyde.yaml
+
+- key: knowledge_auto_tag_prompt
+  category: general
+  file: general/knowledge_auto_tag.yaml

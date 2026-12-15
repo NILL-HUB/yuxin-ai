@@ -82,7 +82,8 @@ class TestVectorSearchFilters:
         sql, params = svc.db.session.executed[-1]
         assert "kd.id" in sql
         assert "ANY(:document_ids)" in sql
-        assert params["document_ids"] == [str(x) for x in doc_ids]
+        # psycopg2 需绑定为 uuid[] 才能与 kd.id（uuid）比较，绑定 str 数组会报 uuid = text
+        assert params["document_ids"] == doc_ids
 
     def test_no_optional_filter_keeps_sql_minimal(self):
         svc = _service()

@@ -72,6 +72,8 @@ def test_image_extraction_returns_single_segment_with_summary():
     assert "限时五折" in segments[0].content
     assert segments[0].metadata["media_type"] == "image"
     assert segments[0].metadata["vision_summary"] == segments[0].content
+    assert segments[0].metadata["frame_url"]
+    assert segments[0].metadata["frame_is_source"] is True
 
 
 def test_document_media_type_returns_no_segments():
@@ -495,3 +497,124 @@ def test_video_extraction_scene_a_empty_description_skips_anchor(tmp_path):
     timeline = [s for s in segments if s.metadata.get("source") == "vision_timeline"]
     assert len(timeline) == 1
     assert timeline[0].content == "有效"
+
+
+def test_video_extraction_uses_scene_cuts_and_marks_boundary(tmp_path):
+    """有镜头切点时按镜头锚点分批，并写入 scene_index / boundary_source。"""
+    service = KnowledgeMediaExtractorService(
+        db=SimpleNamespace(),
+        cos_service=_FakeStorage(b"video-bytes"),
+        audio_service=SimpleNamespace(),
+    )
+    frames = _write_frames(tmp_path, 4)  # offsets 0,1,2,3
+    service._extract_frames_with_offsets = lambda path, out_dir: frames
+    service._transcribe_video_track = lambda path, upload: ("", [])
+    service._detect_scene_cuts = lambda path: [2.0]
+    calls = []
+
+    def _batch(uris, prompt):
+        calls.append(prompt)
+        return '[{"anchor_index": 0, "description": "镜头0"}, {"anchor_index": 1, "description": "镜头1"}]'
+
+    service._invoke_vision_batch = _batch  # type: ignore[assignment]
+    upload = SimpleNamespace(
+        id=uuid4(), key=f"2026/09/13/{uuid4()}.mp4", name="promo.mp4",
+        extension="mp4", mime_type="video/mp4",
+    )
+
+    segments = service.extract(_document("video"), upload)
+
+    timeline = [s for s in segments if s.metadata.get("source") == "vision_timeline"]
+    assert len(timeline) == 2
+    assert all(s.metadata["anchor_type"] == "scene_shot" for s in timeline)
+    assert all(s.metadata["boundary_source"] == "ffmpeg_scene" for s in timeline)
+    assert [s.metadata["scene_index"] for s in timeline] == [1, 2]
+    assert "镜头" in calls[0]
+
+
+def test_video_extraction_falls_back_to_time_slots_when_no_scene_cuts(tmp_path):
+    service = KnowledgeMediaExtractorService(
+        db=SimpleNamespace(),
+        cos_service=_FakeStorage(b"video-bytes"),
+        audio_service=SimpleNamespace(),
+    )
+    frames = _write_frames(tmp_path, 2)
+    service._extract_frames_with_offsets = lambda path, out_dir: frames
+    service._transcribe_video_track = lambda path, upload: ("", [])
+    service._detect_scene_cuts = lambda path: []
+    service._invoke_vision_batch = lambda uris, prompt: '[{"anchor_index": 0, "description": "时间片"}]'
+    upload = SimpleNamespace(
+        id=uuid4(), key=f"2026/09/13/{uuid4()}.mp4", name="promo.mp4",
+        extension="mp4", mime_type="video/mp4",
+    )
+
+    segments = service.extract(_document("video"), upload)
+    timeline = [s for s in segments if s.metadata.get("source") == "vision_timeline"]
+    assert timeline[0].metadata["anchor_type"] == "time_slot"
+    assert timeline[0].metadata["boundary_source"] == "time_slot"
+
+
+def test_audio_extraction_assigns_speakers_and_exposes_metadata(tmp_path):
+    from io import BytesIO
+    from werkzeug.datastructures import FileStorage
+
+    class _FakeAudioService:
+        def __init__(self):
+            self.calls = 0
+
+        def audio_to_text_with_segments(self, audio, language="", provider="", model=""):
+            self.calls += 1
+            return "你好", [
+                {"start": 0.2, "end": 1.0, "text": "你好"},
+                {"start": 1.2, "end": 2.0, "text": "我是小钰"},
+            ]
+
+        def audio_to_text(self, *a, **k):
+            return "你好"
+
+    service = KnowledgeMediaExtractorService(
+        db=SimpleNamespace(),
+        cos_service=_FakeStorage(b"audio-bytes"),
+        audio_service=_FakeAudioService(),
+    )
+    service._assign_speakers = lambda path, cues: [
+        {**cue, "speaker": "speaker_1", "speaker_index": 1} for cue in cues
+    ]
+    upload = SimpleNamespace(
+        id=uuid4(), key=f"2026/12/16/{uuid4()}.wav", name="meeting.wav",
+        extension="wav", mime_type="audio/wav",
+    )
+
+    segments = service.extract(_document("audio"), upload)
+
+    assert len(segments) == 1
+    cues = segments[0].metadata["transcript_segments"]
+    assert cues[0]["speaker_index"] == 1
+    assert segments[0].metadata["speaker_count"] == 1
+
+
+def test_image_extraction_merges_ocr_layout_metadata():
+    service = _new_service(vision_text="画面为一张海报")
+    service._extract_ocr_layout = lambda path: {
+        "width": 800,
+        "height": 600,
+        "coordinate_system": "pixel_xyxy",
+        "text": "限时五折",
+        "blocks": [
+            {
+                "text": "限时五折",
+                "score": 0.98,
+                "box": [100.0, 120.0, 300.0, 160.0],
+                "box_norm": [0.125, 0.2, 0.375, 0.2667],
+            }
+        ],
+    }
+
+    segments = service.extract(_document("image"), _upload_file("jpg"))
+
+    assert len(segments) == 1
+    meta = segments[0].metadata
+    assert meta["ocr_text"] == "限时五折"
+    assert meta["ocr_blocks"][0]["box_norm"][0] == 0.125
+    assert meta["image_width"] == 800
+    assert "限时五折" in segments[0].content

@@ -252,8 +252,7 @@ class KnowledgeIndexingService(BaseService):
             .order_by(KnowledgeSegment.position.asc())
             .all()
         )
-        for segment in segments:
-            self.knowledge_vector_service.index_segment(segment, knowledge_base)
+        self._index_segments_batch(segments, knowledge_base)
 
         has_frames = any(
             str((getattr(segment, "metadata_", None) or {}).get("frame_url") or "").strip()
@@ -417,6 +416,8 @@ class KnowledgeIndexingService(BaseService):
         keys: list[str] = []
         for segment in stale:
             metadata = getattr(segment, "metadata_", None) or {}
+            if metadata.get("frame_is_source"):
+                continue
             frame_url = str(metadata.get("frame_url") or "").strip()
             if frame_url and frame_url not in keys:
                 keys.append(frame_url)
@@ -701,9 +702,10 @@ class KnowledgeIndexingService(BaseService):
                 status=SegmentStatus.INDEXING.value,
                 enabled=False,
             )
-            self.knowledge_vector_service.index_segment(segment, knowledge_base)
             segment_ids.append(segment.id)
             created_segments.append(segment)
+
+        self._index_segments_batch(created_segments, knowledge_base)
 
         # 关键帧视觉向量：与文本片段向量并行的一条召回通道（文本与画面共享语义空间）
         self._index_visual_vectors(document, created_segments)
@@ -751,6 +753,39 @@ class KnowledgeIndexingService(BaseService):
             "time_offset": float(time_offset or 0.0),
         }
 
+    @staticmethod
+    def _segment_visual_frame(segment) -> dict | None:
+        """取片段可用于视觉向量的帧信息：视频关键帧 + 图片源文件。"""
+        metadata = getattr(segment, "metadata_", None) or {}
+        media_type = metadata.get("media_type")
+        frame_url = str(metadata.get("frame_url") or "")
+        if not frame_url:
+            return None
+        if media_type == DocumentMediaType.IMAGE.value:
+            return {
+                "segment_id": str(getattr(segment, "id", "")),
+                "frame_url": frame_url,
+                "scene_index": int(metadata.get("scene_index") or 1),
+                "time_offset": 0.0,
+            }
+        if media_type != DocumentMediaType.VIDEO.value:
+            return None
+        time_offset = metadata.get("time_offset")
+        if time_offset is None:
+            start = metadata.get("start_sec")
+            end = metadata.get("end_sec")
+            time_offset = (
+                (float(start) + float(end)) / 2.0
+                if start is not None and end is not None
+                else 0.0
+            )
+        return {
+            "segment_id": str(getattr(segment, "id", "")),
+            "frame_url": frame_url,
+            "scene_index": int(metadata.get("scene_index") or 0),
+            "time_offset": float(time_offset or 0.0),
+        }
+
     @classmethod
     def _collect_frames(cls, segments) -> list[dict]:
         """收集帧清单，写入 parse_profile.frames，供「改细节」定位与视觉向量后补。"""
@@ -772,6 +807,9 @@ class KnowledgeIndexingService(BaseService):
         keys: list[str] = []
         for segment in segments or []:
             metadata = getattr(segment, "metadata_", None) or {}
+            # 图片源文件即 frame_url，不是解析产物：不得在这里删除源 UploadFile
+            if metadata.get("frame_is_source"):
+                continue
             frame_url = str(metadata.get("frame_url") or "").strip()
             if frame_url and frame_url not in keys:
                 keys.append(frame_url)
@@ -830,6 +868,18 @@ class KnowledgeIndexingService(BaseService):
 
         injector.get(StorageQuotaService).release_usage(account_id, size)
 
+    def _index_segments_batch(self, segments, knowledge_base) -> None:
+        """批量写入文本片段向量（向量服务支持 index_segments 时走批量；测试替身回退逐段）。"""
+        items = [segment for segment in (segments or []) if segment is not None]
+        if not items:
+            return
+        batch = getattr(self.knowledge_vector_service, "index_segments", None)
+        if callable(batch):
+            batch(items, knowledge_base)
+            return
+        for segment in items:
+            self.knowledge_vector_service.index_segment(segment, knowledge_base)
+
     def _index_visual_vectors(self, document, segments) -> None:
         """为带 frame_url 的视频帧片段建立视觉向量索引。
 
@@ -847,7 +897,7 @@ class KnowledgeIndexingService(BaseService):
             logger.warning("清理旧视觉向量失败 document_id=%s", document.id, exc_info=True)
 
         for segment in segments:
-            frame = self._segment_frame(segment)
+            frame = self._segment_visual_frame(segment)
             if frame is None:
                 continue
             try:
@@ -1268,6 +1318,7 @@ class KnowledgeIndexingService(BaseService):
         if knowledge_base is None:
             raise NotFoundException("知识库不存在")
 
+        indexed_segments = []
         for lc_segment in lc_segments:
             keywords = self.jieba_service.extract_keywords(lc_segment.page_content, 10)
 
@@ -1283,8 +1334,9 @@ class KnowledgeIndexingService(BaseService):
                 status=SegmentStatus.INDEXING.value,
             )
             segment.keywords = keywords
+            indexed_segments.append(segment)
 
-            self.knowledge_vector_service.index_segment(segment, knowledge_base)
+        self._index_segments_batch(indexed_segments, knowledge_base)
 
         self.update(
             document,

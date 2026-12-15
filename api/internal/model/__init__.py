@@ -27,6 +27,7 @@ from .conversation_variable import ConversationVariable
 from .knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeSegment, UserMemory, ExternalDataSource, MemoryMediaAsset
 from .knowledge_partition import KnowledgePartition
 from .knowledge_tag import KnowledgeBaseTag, KnowledgeDocumentTag
+from .knowledge_image_group import KnowledgeImageGroup, KnowledgeImageGroupItem
 from .end_user import EndUser
 from .upload_file import UploadFile
 from .sandbox_config import SandboxConfig
@@ -99,7 +100,7 @@ __all__ = [
     "BrowserProfile",
     "AgentHost", "AgentWorkspace",
     "AccountVoiceprint",
-    "KnowledgeBase", "KnowledgeDocument", "KnowledgeSegment", "KnowledgePartition", "KnowledgeBaseTag", "KnowledgeDocumentTag", "UserMemory", "ExternalDataSource", "MemoryMediaAsset",
+    "KnowledgeBase", "KnowledgeDocument", "KnowledgeSegment", "KnowledgePartition", "KnowledgeBaseTag", "KnowledgeDocumentTag", "KnowledgeImageGroup", "KnowledgeImageGroupItem", "UserMemory", "ExternalDataSource", "MemoryMediaAsset",
     "ToolConfirmation",
     "WorkItem", "WorkMandate", "WorkItemEvent", "Effect",
     "PlatformSession",

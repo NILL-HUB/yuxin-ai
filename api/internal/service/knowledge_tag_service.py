@@ -3,6 +3,9 @@
 复用既有 Tag 模型，仅管理知识库（板块）与素材（文档）两级的关联，
 对齐 TagService 的 AppTag / WorkflowTag 写法。
 """
+import json
+import logging
+import re
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -10,7 +13,15 @@ from injector import inject
 from sqlalchemy import func
 
 from internal.exception import FailException
-from internal.model import KnowledgeBaseTag, KnowledgeDocument, KnowledgeDocumentTag, Tag
+from internal.model import (
+    KnowledgeBaseTag,
+    KnowledgeDocument,
+    KnowledgeDocumentTag,
+    KnowledgeSegment,
+    Tag,
+)
+
+logger = logging.getLogger(__name__)
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
@@ -193,3 +204,89 @@ class KnowledgeTagService(BaseService):
             tag_type="custom",
             status="active",
         )
+
+    def suggest_document_tags(
+        self,
+        document_id: UUID,
+        account_id: UUID,
+        *,
+        max_tags: int = 3,
+    ) -> list[Tag]:
+        """根据素材名称/内容摘要，从当前账号已有标签中推荐最相关的标签。
+
+        只做建议不写库（由路由/用户确认后再 attach）；模型不可用、提示词未就绪或
+        响应无法解析时抛出 FailException 给调用方可读提示。
+        """
+        document = self.db.session.query(KnowledgeDocument).filter_by(id=document_id).one_or_none()
+        if document is None:
+            return []
+        candidate_tags = self.list_account_tags(account_id)
+        if not candidate_tags:
+            return []
+        segments = (
+            self.db.session.query(KnowledgeSegment)
+            .filter(KnowledgeSegment.knowledge_document_id == document_id)
+            .order_by(KnowledgeSegment.position.asc())
+            .limit(3)
+            .all()
+        )
+        content_preview = "\n".join(
+            str(getattr(segment, "content", "") or "").strip()
+            for segment in segments
+            if str(getattr(segment, "content", "") or "").strip()
+        )[:1500]
+        try:
+            from internal.service.language_model_service import LanguageModelService
+            from internal.service.prompt_sync_service import PromptSyncService
+
+            prompt = PromptSyncService.get_prompt(
+                "knowledge_auto_tag_prompt",
+                name=str(getattr(document, "name", "") or ""),
+                content=content_preview or "（暂无解析文本）",
+                tags=", ".join(str(tag.name or "") for tag in candidate_tags),
+            )
+            if not prompt:
+                raise FailException("自动打标提示词未就绪，请稍后重试")
+            model = LanguageModelService.get_feature_model("tag_assignment")
+            response = model.invoke(prompt)
+        except FailException:
+            raise
+        except Exception as exc:
+            logger.warning("自动打标模型调用失败 document_id=%s", document_id, exc_info=True)
+            raise FailException("自动打标暂不可用，请稍后重试") from exc
+        raw = getattr(response, "content", response)
+        if isinstance(raw, list):
+            raw = "\n".join(
+                str(part.get("text", "") if isinstance(part, dict) else part)
+                for part in raw
+            )
+        names = self._parse_tag_suggestions(str(raw or ""))
+        tag_by_name = {str(tag.name or "").strip().lower(): tag for tag in candidate_tags}
+        result: list[Tag] = []
+        seen: set[str] = set()
+        for name in names:
+            normalized = name.strip().lower()
+            if not normalized or normalized in seen:
+                continue
+            tag = tag_by_name.get(normalized)
+            if tag is None:
+                continue
+            seen.add(normalized)
+            result.append(tag)
+            if len(result) >= max_tags:
+                break
+        return result
+
+    @staticmethod
+    def _parse_tag_suggestions(text: str) -> list[str]:
+        """解析模型返回：优先 JSON 字符串数组，其次按逗号/顿号/换行分隔。"""
+        cleaned = str(text or "").strip()
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE)
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, list):
+                return [str(item).strip() for item in parsed if str(item).strip()]
+        except Exception:
+            pass
+        parts = re.split(r"[,\n，、;；]+", cleaned)
+        return [part.strip().strip("\"'“”「」[]") for part in parts if part.strip()]

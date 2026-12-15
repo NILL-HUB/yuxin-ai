@@ -216,6 +216,28 @@ class KnowledgeMediaExtractorService(BaseService):
         """视觉模型调用（独立方法便于测试替换）。"""
         return invoke_vision_model(data_uri, prompt)
 
+    def _extract_ocr_layout(self, file_path: str) -> dict | None:
+        """图片 OCR 坐标提取（独立方法便于测试替换），失败返回 None。"""
+        try:
+            from internal.core.ocr.ocr_engine import extract_ocr_layout
+
+            return extract_ocr_layout(file_path)
+        except Exception:
+            logger.warning("图片 OCR 坐标提取失败 path=%s", file_path, exc_info=True)
+            return None
+
+    def _assign_speakers(self, source_path: str, cues: list[dict]) -> list[dict]:
+        """为 ASR/字幕 cues 补充说话人（独立方法便于测试替换，失败保持原 cues）。"""
+        if not cues:
+            return cues
+        try:
+            from internal.core.audio.diarization import assign_speakers_to_cues
+
+            return assign_speakers_to_cues(source_path, cues)
+        except Exception:
+            logger.warning("说话人分离失败，保留原 cues path=%s", source_path, exc_info=True)
+            return cues
+
     def _invoke_vision_batch(self, image_data_uris: list[str], prompt: str) -> str:
         """多图批喂视觉模型（独立方法便于测试替换）。"""
         return invoke_vision_model_multi(image_data_uris, prompt)
@@ -239,8 +261,9 @@ class KnowledgeMediaExtractorService(BaseService):
                         f"（时间 {anchor.start_sec:.2f}-{anchor.end_sec:.2f}s），无对应画面帧，仅按台词上下文描述"
                     )
             else:
+                slot_label = "镜头" if anchor.anchor_type == "scene_shot" else "时间片"
                 parts.append(
-                    f"锚点 {index}：时间片 {anchor.start_sec:.2f}-{anchor.end_sec:.2f}s，对应{frame_range}"
+                    f"锚点 {index}：{slot_label} {anchor.start_sec:.2f}-{anchor.end_sec:.2f}s，对应{frame_range}"
                 )
             cursor += count
         return "\n".join(parts)
@@ -248,18 +271,39 @@ class KnowledgeMediaExtractorService(BaseService):
     def _extract_image(
         self, upload_file: UploadFile, *, local_root: str = ""
     ) -> list[MediaSegment]:
+        ocr_layout = None
         with tempfile.TemporaryDirectory() as temp_dir:
             file_path = self._download_to(upload_file, temp_dir, local_root=local_root)
             data_uri = path_to_data_uri(file_path)
             summary = str(self._invoke_vision(data_uri, _IMAGE_PROMPT) or "").strip()
-        if not summary:
+            ocr_layout = self._extract_ocr_layout(file_path)
+        ocr_text = str((ocr_layout or {}).get("text") or "").strip()
+        if not summary and not ocr_text:
             return []
-        return [
-            MediaSegment(
-                content=summary,
-                metadata={"media_type": DocumentMediaType.IMAGE.value, "vision_summary": summary},
+        content = summary or ocr_text
+        if summary and ocr_text and ocr_text not in summary:
+            content = f"{summary}\n\n画面文字：\n{ocr_text}"
+        # 图片原文件即它的视觉帧：frame_url 指向源 UploadFile 对象 key，
+        # 让图片也能进入视觉向量索引（以图搜图/文本跨模态召图）并复用前端缩略图。
+        # frame_is_source=True 标记该 frame_url 不是解析新产物，清理旧帧时不得删除源文件。
+        metadata = {
+            "media_type": DocumentMediaType.IMAGE.value,
+            "vision_summary": summary,
+            "frame_url": str(getattr(upload_file, "key", "") or ""),
+            "scene_index": 1,
+            "frame_is_source": True,
+        }
+        if ocr_layout:
+            metadata.update(
+                {
+                    "ocr_blocks": ocr_layout.get("blocks") or [],
+                    "ocr_text": ocr_text,
+                    "image_width": int(ocr_layout.get("width") or 0),
+                    "image_height": int(ocr_layout.get("height") or 0),
+                    "ocr_coordinate_system": ocr_layout.get("coordinate_system") or "pixel_xyxy",
+                }
             )
-        ]
+        return [MediaSegment(content=content, metadata=metadata)]
 
     def _extract_audio(
         self, upload_file: UploadFile, *, local_root: str = ""
@@ -291,9 +335,16 @@ class KnowledgeMediaExtractorService(BaseService):
         transcript, cues = self._call_asr_with_segments(file_storage)
         if not transcript:
             return []
+        if cues:
+            cues = self._assign_speakers(file_path, cues)
         metadata: dict[str, Any] = {"media_type": DocumentMediaType.AUDIO.value}
         if cues:
             metadata["transcript_segments"] = cues
+            from internal.core.audio.diarization import count_speakers
+
+            speaker_count = count_speakers(cues)
+            if speaker_count > 0:
+                metadata["speaker_count"] = speaker_count
         return [MediaSegment(content=transcript, metadata=metadata)]
 
     def _extract_frames_with_offsets(self, video_path: str, out_dir: str) -> list[ExtractedFrame]:
@@ -303,6 +354,16 @@ class KnowledgeMediaExtractorService(BaseService):
         开头（历史缺陷），导致「改细节」无法定位到中后段片段。
         """
         return extract_video_frames_with_offsets(video_path, out_dir)
+
+    def _detect_scene_cuts(self, video_path: str) -> list[float]:
+        """检测视频镜头切点（独立方法便于测试替换）；失败返回空列表。"""
+        try:
+            from internal.core.vision.vision_invoke import detect_scene_cuts
+
+            return detect_scene_cuts(video_path)
+        except Exception:
+            logger.warning("镜头切点检测失败，回退时间片规划 path=%s", video_path, exc_info=True)
+            return []
 
     def _extract_frames_in_range(
         self, video_path: str, out_dir: str, *, start_sec: float, duration_sec: float
@@ -383,7 +444,13 @@ class KnowledgeMediaExtractorService(BaseService):
         )
 
     def _process_timeline_batch(
-        self, batch: list[TimelineAnchor], scenario: str, *, account_id, document_id
+        self,
+        batch: list[TimelineAnchor],
+        scenario: str,
+        *,
+        account_id,
+        document_id,
+        start_scene_index: int = 0,
     ) -> list[MediaSegment]:
         """处理一批锚点：留存代表帧 → 批喂视觉 → 解析 → 投影落库。
 
@@ -450,6 +517,11 @@ class KnowledgeMediaExtractorService(BaseService):
                 # 场景 A 空描述跳过；场景 B 无台词又无描述则跳过
                 continue
 
+            boundary_source = {
+                "scene_shot": "ffmpeg_scene",
+                "speech_sentence": "speech_sentence",
+                "time_slot": "time_slot",
+            }.get(anchor.anchor_type, "time_slot")
             metadata: dict[str, Any] = {
                 "media_type": DocumentMediaType.VIDEO.value,
                 "source": "vision_timeline",
@@ -458,9 +530,15 @@ class KnowledgeMediaExtractorService(BaseService):
                 "start_sec": float(anchor.start_sec),
                 "end_sec": float(anchor.end_sec),
                 "frame_url": rep_url,
+                "scene_index": start_scene_index + anchor_index + 1,
+                "boundary_source": boundary_source,
             }
             if anchor.speech_text:
                 metadata["speech_text"] = anchor.speech_text
+            if getattr(anchor, "speaker", ""):
+                metadata["speaker"] = anchor.speaker
+            if getattr(anchor, "speaker_index", None) is not None:
+                metadata["speaker_index"] = anchor.speaker_index
             segments.append(MediaSegment(content=description, metadata=metadata))
         return segments
 
@@ -532,6 +610,8 @@ class KnowledgeMediaExtractorService(BaseService):
                 temp_dir=temp_dir,
                 local_root=local_root,
             )
+            if cues:
+                cues = self._assign_speakers(file_path, cues)
 
             segments: list[MediaSegment] = []
             if transcript:
@@ -543,18 +623,34 @@ class KnowledgeMediaExtractorService(BaseService):
                 # 与音频同理：时间轴是「自动加字幕」的来源，需随片段一起落库
                 if cues:
                     metadata["transcript_segments"] = cues
+                    from internal.core.audio.diarization import count_speakers
+
+                    speaker_count = count_speakers(cues)
+                    if speaker_count > 0:
+                        metadata["speaker_count"] = speaker_count
                 segments.append(MediaSegment(content=transcript, metadata=metadata))
 
-            scenario, anchors = build_timeline_plan(cues, frames)
+            cut_times = self._detect_scene_cuts(file_path)
+            scenario, anchors = build_timeline_plan(
+                cues,
+                frames,
+                scene_cuts=cut_times,
+            )
             if not anchors:
                 raise RuntimeError("视频解析未产出任何可用内容")
 
+            scene_cursor = 0
             for batch in chunk_anchors(anchors):
                 segments.extend(
                     self._process_timeline_batch(
-                        batch, scenario, account_id=account_id, document_id=document_id
+                        batch,
+                        scenario,
+                        account_id=account_id,
+                        document_id=document_id,
+                        start_scene_index=scene_cursor,
                     )
                 )
+                scene_cursor += len(batch)
 
         if not segments:
             raise RuntimeError("视频解析未产出任何可用内容")

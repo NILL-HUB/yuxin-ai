@@ -214,6 +214,9 @@ class GetKnowledgeDocumentsWithPageReq(PaginatorReq):
     media_type = StringField("media_type", default="", validators=[
         Optional(),
     ])
+    image_group_id = StringField("image_group_id", default="", validators=[
+        Optional(),
+    ])
 
 
 class GetKnowledgeDocumentsWithPageResp(Schema):
@@ -321,6 +324,12 @@ class GetKnowledgeSegmentsWithPageResp(Schema):
     end_sec = fields.Float(dump_default=0.0)
     source = fields.String(dump_default="")
     speech_text = fields.String(dump_default="")
+    speaker = fields.String(dump_default="")
+    speaker_index = fields.Integer(allow_none=True, dump_default=None)
+    ocr_blocks = fields.List(fields.Dict(), dump_default=list)
+    ocr_text = fields.String(dump_default="")
+    image_width = fields.Integer(dump_default=0)
+    image_height = fields.Integer(dump_default=0)
     updated_at = fields.Integer(dump_default=0)
     created_at = fields.Integer(dump_default=0)
 
@@ -343,6 +352,12 @@ class GetKnowledgeSegmentsWithPageResp(Schema):
             "end_sec": getattr(data, "end_sec", 0.0) or 0.0,
             "source": getattr(data, "source", "") or "",
             "speech_text": getattr(data, "speech_text", "") or "",
+            "speaker": getattr(data, "speaker", "") or "",
+            "speaker_index": getattr(data, "speaker_index", None),
+            "ocr_blocks": getattr(data, "ocr_blocks", []) or [],
+            "ocr_text": getattr(data, "ocr_text", "") or "",
+            "image_width": int(getattr(data, "image_width", 0) or 0),
+            "image_height": int(getattr(data, "image_height", 0) or 0),
             "updated_at": datetime_to_timestamp(data.updated_at),
             "created_at": datetime_to_timestamp(data.created_at),
         }

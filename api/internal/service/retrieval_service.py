@@ -77,6 +77,8 @@ class RetrievalFilter:
     document_id: UUID | None = None
     time_start: float | None = None
     time_end: float | None = None
+    # 多图关联：限定在某个图片组内的图片素材
+    image_group_id: UUID | None = None
 
     def structured_only(self) -> bool:
         """是否只含可直接下推的结构化条件（不含标签）。"""
@@ -130,6 +132,7 @@ class RetrievalService(BaseService):
             retrieval_filter.partition_id is None
             and not retrieval_filter.media_types
             and retrieval_filter.document_id is None
+            and retrieval_filter.image_group_id is None
         ):
             return None
 
@@ -144,6 +147,13 @@ class RetrievalService(BaseService):
             query = query.filter(KnowledgeDocument.media_type.in_(retrieval_filter.media_types))
         if retrieval_filter.document_id is not None:
             query = query.filter(KnowledgeDocument.id == retrieval_filter.document_id)
+        if retrieval_filter.image_group_id is not None:
+            from internal.model import KnowledgeImageGroupItem
+
+            group_doc_ids = self.db.session.query(
+                KnowledgeImageGroupItem.knowledge_document_id
+            ).filter(KnowledgeImageGroupItem.group_id == retrieval_filter.image_group_id)
+            query = query.filter(KnowledgeDocument.id.in_(group_doc_ids))
         return [row.id for row in query.all()]
 
     def _restricted_document_ids_for_full_text(
@@ -173,6 +183,7 @@ class RetrievalService(BaseService):
             retrieval_strategy: str = RetrievalStrategy.HYBRID.value,
             knowledge_scope: str | None = None,
             retrieval_filter: RetrievalFilter | None = None,
+            _allow_query_expansion: bool = True,
     ) -> list[LCDocument]:
         """在新版知识库（KnowledgeBase/KnowledgeSegment）中执行 RAG 检索，返回 LangChain 文档列表
 
@@ -190,6 +201,7 @@ class RetrievalService(BaseService):
         restricted_document_ids: list[UUID] | None = None
         # 标签收敛出的素材范围：视觉补充召回必须复用同一范围，否则等于绕过标签过滤
         tag_document_ids: list[UUID] | None = None
+        visual_scope_ids: list[UUID] | None = None
         # 有素材/时间范围限定时扩大候选，避免先截断 k 再过滤导致结果不足
         has_time_filter = bool(
             retrieval_filter is not None
@@ -216,8 +228,22 @@ class RetrievalService(BaseService):
                     vector_doc_ids = [d for d in vector_doc_ids if d == retrieval_filter.document_id]
                     if not vector_doc_ids:
                         return []
+            if retrieval_filter.image_group_id is not None:
+                group_doc_ids = self._resolve_image_group_document_ids(
+                    retrieval_filter.image_group_id
+                )
+                if not group_doc_ids:
+                    return []
+                if vector_doc_ids is None:
+                    vector_doc_ids = group_doc_ids
+                else:
+                    group_set = set(group_doc_ids)
+                    vector_doc_ids = [d for d in vector_doc_ids if d in group_set]
+                    if not vector_doc_ids:
+                        return []
             if vector_doc_ids:
                 vector_kwargs["document_ids"] = vector_doc_ids
+            visual_scope_ids = vector_doc_ids
 
             if retrieval_strategy != RetrievalStrategy.SEMANTIC.value:
                 restricted_document_ids = self._restricted_document_ids_for_full_text(
@@ -247,7 +273,7 @@ class RetrievalService(BaseService):
         # 视觉向量补充召回：仅在语义/混合策略下并行补充（全文是关键词路径，不引入编码调用）
         if retrieval_strategy != RetrievalStrategy.FULL_TEXT.value:
             visual_documents = self._visual_recall_knowledge_base(
-                knowledge_bases, query, fetch_k, retrieval_filter, tag_document_ids,
+                knowledge_bases, query, fetch_k, retrieval_filter, visual_scope_ids,
             )
             documents = self._merge_visual_documents(documents, visual_documents, fetch_k)
 
@@ -258,6 +284,25 @@ class RetrievalService(BaseService):
         documents = self._enrich_document_metadata(documents)
         # 时间范围过滤（视频/音频片段的 start_sec/end_sec 与查询窗口相交）
         documents = self._apply_time_range(documents, retrieval_filter)
+
+        # 原始查询无命中时，按需做一次查询扩展（rewrite → HyDE）；任一增强命中即返回。
+        # 扩展内部递归调用关闭扩展（_allow_query_expansion=False），避免循环与重复计费。
+        if (
+            not documents
+            and _allow_query_expansion
+            and self._should_expand_query(query, retrieval_strategy, retrieval_filter)
+        ):
+            expanded = self._search_with_query_expansion(
+                knowledge_base_ids=knowledge_base_ids,
+                query=query,
+                account_id=account_id,
+                k=k,
+                retrieval_strategy=retrieval_strategy,
+                knowledge_scope=knowledge_scope,
+                retrieval_filter=retrieval_filter,
+            )
+            if expanded:
+                return expanded
 
         segment_ids = [
             document.metadata.get("segment_id")
@@ -273,6 +318,109 @@ class RetrievalService(BaseService):
                 })
 
         return documents[:k]
+
+    def _resolve_image_group_document_ids(self, image_group_id: UUID) -> list[UUID]:
+        """解析图片组内素材 id（供向量/全文/视觉分支统一限制）。"""
+        try:
+            from internal.model import KnowledgeImageGroupItem
+
+            rows = (
+                self.db.session.query(KnowledgeImageGroupItem.knowledge_document_id)
+                .filter(KnowledgeImageGroupItem.group_id == image_group_id)
+                .all()
+            )
+            return [row[0] for row in rows]
+        except Exception:
+            logger.warning("解析图片组素材范围失败 group_id=%s", image_group_id, exc_info=True)
+            return []
+
+    def _should_expand_query(
+            self,
+            query: str,
+            retrieval_strategy: str,
+            retrieval_filter: RetrievalFilter | None,
+    ) -> bool:
+        """判断是否允许查询扩展：只对模糊自然语言语义检索启用。
+
+        显式精确检索（编号 token / 指定素材 / 时间区间）不改写查询——改写会破坏
+        编号与精确定位语义；纯全文/结构化查询也不走 LLM 扩展。
+        """
+        text = str(query or "").strip()
+        if len(text) < 2:
+            return False
+        if retrieval_strategy == RetrievalStrategy.FULL_TEXT.value:
+            return False
+        if self._extract_code_tokens(text):
+            return False
+        if retrieval_filter is not None and (
+            retrieval_filter.document_id is not None
+            or retrieval_filter.time_start is not None
+            or retrieval_filter.time_end is not None
+        ):
+            return False
+        return True
+
+    def _search_with_query_expansion(
+            self,
+            *,
+            knowledge_base_ids: list[UUID],
+            query: str,
+            account_id: UUID,
+            k: int,
+            retrieval_strategy: str,
+            knowledge_scope: str | None,
+            retrieval_filter: RetrievalFilter | None,
+    ) -> list[LCDocument]:
+        """无命中增强：先 query rewrite，仍无命中再 HyDE；失败静默跳过。"""
+        try:
+            from internal.service.knowledge_query_rewriter import KnowledgeQueryRewriter
+
+            rewriter = KnowledgeQueryRewriter()
+            if not rewriter.available():
+                return []
+        except Exception:
+            logger.debug("知识库查询扩展不可用，跳过", exc_info=True)
+            return []
+
+        def _run_expansion(label: str, expanded_query: str | None) -> list[LCDocument]:
+            text = str(expanded_query or "").strip()
+            if not text:
+                return []
+            results = self.search_in_knowledge_base(
+                knowledge_base_ids=knowledge_base_ids,
+                query=text,
+                account_id=account_id,
+                k=k,
+                retrieval_strategy=retrieval_strategy,
+                knowledge_scope=knowledge_scope,
+                retrieval_filter=retrieval_filter,
+                _allow_query_expansion=False,
+            )
+            if not results:
+                return []
+            for doc in results:
+                meta = getattr(doc, "metadata", None)
+                if not isinstance(meta, dict):
+                    continue
+                meta["query_expansion"] = label
+                meta["expanded_query"] = text[:200]
+            return results[:k]
+
+        try:
+            rewritten = rewriter.rewrite(query)
+        except Exception:
+            logger.debug("知识库查询改写失败，跳过", exc_info=True)
+            rewritten = None
+        results = _run_expansion("rewrite", rewritten)
+        if results:
+            return results
+
+        try:
+            hypothetical = rewriter.hyde(query)
+        except Exception:
+            logger.debug("知识库 HyDE 失败，跳过", exc_info=True)
+            hypothetical = None
+        return _run_expansion("hyde", hypothetical)
 
     def _enrich_document_metadata(self, documents: list[LCDocument]) -> list[LCDocument]:
         """把片段的定位元数据（时间/帧/媒体类型）合并进检索结果 metadata。"""
@@ -313,6 +461,12 @@ class RetrievalService(BaseService):
                 "anchor_type",
                 "media_type",
                 "speech_text",
+                "speaker",
+                "speaker_index",
+                "ocr_blocks",
+                "ocr_text",
+                "image_width",
+                "image_height",
                 "frame_url",
                 "scene_index",
             ):
@@ -774,6 +928,14 @@ class RetrievalService(BaseService):
                     "anchor_type",
                     "media_type",
                     "speech_text",
+                    "speaker",
+                    "speaker_index",
+                    "ocr_text",
+                    "ocr_blocks",
+                    "image_width",
+                    "image_height",
+                    "query_expansion",
+                    "expanded_query",
                     "score",
                     "retrieval",
                     "source",
@@ -837,6 +999,10 @@ class RetrievalService(BaseService):
                 default=None,
                 description="可选，限定单个素材（document_id，UUID）；适合已知要查某个文件时使用",
             )
+            image_group_id: str | None = Field(
+                default=None,
+                description="可选，限定某个图片组（多图关联集合，UUID）内的图片素材",
+            )
             image_url: str | None = Field(
                 default=None,
                 description="可选，图片 URL 或 data:image/...;base64,...；以图搜图匹配库内图片/视频关键帧",
@@ -864,6 +1030,7 @@ class RetrievalService(BaseService):
             tags: list[str] | None = None,
             score_threshold: float | None = None,
             document_id: str | None = None,
+            image_group_id: str | None = None,
             image_url: str | None = None,
             k: int | None = None,
             retrieval_strategy: str | None = None,
@@ -934,6 +1101,14 @@ class RetrievalService(BaseService):
                     return _json.dumps(
                         {"ok": False, "error": "素材 ID 不合法"}, ensure_ascii=False
                     )
+            parsed_image_group_id = None
+            if image_group_id:
+                try:
+                    parsed_image_group_id = UUID(str(image_group_id))
+                except (TypeError, ValueError):
+                    return _json.dumps(
+                        {"ok": False, "error": "图片组 ID 不合法"}, ensure_ascii=False
+                    )
 
             chosen_strategy = str(retrieval_strategy or retrieval_strategy_default).strip().lower()
             if chosen_strategy not in {
@@ -957,6 +1132,7 @@ class RetrievalService(BaseService):
                 tags=tags,
                 score_threshold=effective_threshold,
                 document_id=parsed_document_id,
+                image_group_id=parsed_image_group_id,
                 time_start=time_start,
                 time_end=time_end,
             )
@@ -980,9 +1156,37 @@ class RetrievalService(BaseService):
                         .all()
                     ):
                         doc_names[str(row[0])] = row[1] or ""
+                group_map: dict[str, list[dict[str, str]]] = {}
+                if doc_ids:
+                    try:
+                        from internal.model import KnowledgeImageGroup, KnowledgeImageGroupItem
+
+                        normalized_doc_ids = [UUID(str(x)) for x in set(doc_ids)]
+                        group_rows = (
+                            self.db.session.query(
+                                KnowledgeImageGroupItem.knowledge_document_id,
+                                KnowledgeImageGroup.id,
+                                KnowledgeImageGroup.name,
+                            )
+                            .join(
+                                KnowledgeImageGroup,
+                                KnowledgeImageGroup.id == KnowledgeImageGroupItem.group_id,
+                            )
+                            .filter(
+                                KnowledgeImageGroupItem.knowledge_document_id.in_(normalized_doc_ids)
+                            )
+                            .all()
+                        )
+                        for doc_uuid, group_id, group_name in group_rows:
+                            group_map.setdefault(str(doc_uuid), []).append(
+                                {"id": str(group_id), "name": str(group_name or "")}
+                            )
+                    except Exception:
+                        logger.debug("检索命中补充图片组信息失败", exc_info=True)
                 for hit in raw_hits:
                     hit["knowledge_base_name"] = kb_names.get(str(hit.get("knowledge_base_id") or ""), "")
                     hit["document_name"] = doc_names.get(str(hit.get("document_id") or ""), "")
+                    hit["image_groups"] = group_map.get(str(hit.get("document_id") or ""), [])
                 return _json.dumps(
                     {"ok": True, "count": len(raw_hits), "hits": raw_hits},
                     ensure_ascii=False,
@@ -1088,6 +1292,10 @@ class RetrievalService(BaseService):
                             "frame_url": meta.get("frame_url", ""),
                             "scene_index": meta.get("scene_index", 0),
                             "media_type": meta.get("media_type"),
+                            "speaker": meta.get("speaker"),
+                            "speaker_index": meta.get("speaker_index"),
+                            "ocr_text": meta.get("ocr_text", ""),
+                            "ocr_blocks": meta.get("ocr_blocks") or [],
                             "source": meta.get("source"),
                         }
                     )
@@ -1111,6 +1319,7 @@ class RetrievalService(BaseService):
         tags: list[str] | None = None,
         score_threshold: float | None = None,
         document_id=None,
+        image_group_id=None,
         time_start: float | None = None,
         time_end: float | None = None,
     ) -> RetrievalFilter | None:
@@ -1135,6 +1344,7 @@ class RetrievalService(BaseService):
             or normalized_tags
             or score_threshold is not None
             or document_id is not None
+            or image_group_id is not None
             or time_start is not None
             or time_end is not None
         ):
@@ -1157,6 +1367,7 @@ class RetrievalService(BaseService):
             tag_ids=tag_ids,
             score_threshold=score_threshold,
             document_id=document_id,
+            image_group_id=image_group_id,
             time_start=time_start,
             time_end=time_end,
         )

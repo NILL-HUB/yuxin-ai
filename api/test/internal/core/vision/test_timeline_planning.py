@@ -127,3 +127,45 @@ def test_parse_timeline_descriptions_skips_blank_and_out_of_range():
         '{"anchor_index": 1, "description": "有效"}]'
     )
     assert parse_timeline_descriptions(text, anchor_count=2) == [(1, "有效")]
+
+
+def test_plan_scene_a_shots_groups_frames_by_cut_points():
+    from internal.core.vision.timeline_planning import plan_scene_a_shots
+
+    frames = _frames([0.0, 2.0, 6.0, 8.0])
+    anchors = plan_scene_a_shots(frames, [5.0], duration_sec=10.0)
+    assert len(anchors) == 2
+    assert [a.anchor_type for a in anchors] == ["scene_shot", "scene_shot"]
+    assert anchors[0].start_sec == 0.0 and anchors[0].end_sec == 5.0
+    assert anchors[1].start_sec == 5.0 and anchors[1].end_sec == 10.0
+    assert [f.time_offset for f in anchors[0].frames] == [0.0, 2.0]
+    assert [f.time_offset for f in anchors[1].frames] == [6.0, 8.0]
+
+
+def test_plan_scene_a_shots_merges_too_close_cuts_and_caps_max_shots():
+    from internal.core.vision.timeline_planning import plan_scene_a_shots
+
+    frames = _frames([0.0, 2.0, 4.0, 6.0, 8.0, 10.0])
+    anchors = plan_scene_a_shots(
+        frames, [0.3, 2.0, 4.0, 6.0, 8.0, 9.8], duration_sec=11.0, max_shots=2
+    )
+    assert len(anchors) == 2
+    all_offsets = [f.time_offset for a in anchors for f in a.frames]
+    assert sorted(all_offsets) == sorted(f.time_offset for f in frames)
+
+
+def test_build_timeline_plan_prefers_scene_cuts_then_falls_back():
+    from internal.core.vision.timeline_planning import build_timeline_plan
+
+    frames = _frames([0.0, 2.0, 6.0])
+    scenario, anchors = build_timeline_plan(
+        [], frames, scene_cuts=[5.0, 20.0], duration_sec=10.0
+    )
+    assert scenario == "A"
+    assert anchors[0].anchor_type == "scene_shot"
+    # 无效切点（>duration）全部被过滤后无镜头 -> 回退时间片
+    scenario, fallback = build_timeline_plan(
+        [], frames, scene_cuts=[99.0], duration_sec=10.0
+    )
+    assert scenario == "A"
+    assert fallback[0].anchor_type == "time_slot"

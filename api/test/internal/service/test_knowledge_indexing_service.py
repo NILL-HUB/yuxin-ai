@@ -449,3 +449,63 @@ def test_clear_existing_text_segments_removes_old_segments_and_vectors():
 
     assert removed_vectors == [existing_a.id, existing_b.id]
     assert deleted == [existing_a, existing_b]
+
+def test_segment_visual_frame_supports_image_source_without_video_fields():
+    from internal.model import KnowledgeSegment
+
+    seg = SimpleNamespace(
+        id=uuid4(),
+        metadata_={
+            "media_type": "image",
+            "frame_url": "2026/12/img.png",
+            "scene_index": 1,
+            "frame_is_source": True,
+        },
+    )
+    frame = KnowledgeIndexingService._segment_visual_frame(seg)
+    assert frame == {
+        "segment_id": str(seg.id),
+        "frame_url": "2026/12/img.png",
+        "scene_index": 1,
+        "time_offset": 0.0,
+    }
+
+
+def test_release_stale_frames_skips_image_source_upload(monkeypatch):
+    from internal.model import KnowledgeSegment
+
+    doc = SimpleNamespace(id=uuid4(), knowledge_base_id=uuid4())
+    image_seg = SimpleNamespace(
+        metadata_={
+            "media_type": "image",
+            "frame_url": "source/image.png",
+            "frame_is_source": True,
+        }
+    )
+    deleted = []
+    service = _build_service()
+    service.delete = lambda instance: deleted.append(instance)
+    monkeypatch.setattr(service, "_delete_frame_object", lambda *a, **k: deleted.append("object"))
+    service._release_stale_frames(doc, [image_seg])
+    assert deleted == []
+
+
+def test_index_segments_batch_prefers_vector_service_batch_method():
+    calls = []
+
+    class _BatchVectorService:
+        def index_segments(self, segments, knowledge_base):
+            calls.append(("batch", [s.id for s in segments], knowledge_base.id))
+            return [str(s.id) for s in segments]
+
+        def index_segment(self, *_a, **_kw):
+            calls.append(("single",))
+
+    service = _build_service()
+    service.knowledge_vector_service = _BatchVectorService()
+    kb = SimpleNamespace(id=uuid4())
+    segs = [SimpleNamespace(id=uuid4()), SimpleNamespace(id=uuid4())]
+
+    service._index_segments_batch(segs, kb)
+
+    assert calls == [("batch", [s.id for s in segs], kb.id)]

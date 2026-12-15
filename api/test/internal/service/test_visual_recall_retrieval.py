@@ -362,3 +362,36 @@ class TestDependencyInjectionResolves:
         assert service is not None
         assert service.visual_embedding_service is not None
         assert service.knowledge_tag_service is not None
+
+
+def test_visual_rank_keeps_document_id_and_content_fields():
+    from uuid import uuid4
+    from internal.service.visual_embedding_service import VisualEmbeddingService
+
+    svc = VisualEmbeddingService.__new__(VisualEmbeddingService)
+    doc_id = uuid4()
+    svc._fetch_rows = lambda **kwargs: [  # type: ignore[assignment]
+        {
+            "segment_id": str(uuid4()),
+            "knowledge_document_id": str(doc_id),
+            "frame_url": "frames/1.jpg",
+            "scene_index": 2,
+            "content": "产品海报画面",
+            "embedding": [1.0, 0.0],
+        }
+    ]
+
+    hits = svc._rank([1.0, 0.0], uuid4(), 5)
+
+    assert hits[0]["knowledge_document_id"] == str(doc_id)
+    assert hits[0]["content"] == "产品海报画面"
+    assert hits[0]["score"] == 1.0
+    assert hits[0]["scene_index"] == 2
+
+
+def test_parse_pgvector_handles_string_and_sequence():
+    from internal.service.visual_embedding_service import _parse_pgvector
+
+    assert _parse_pgvector("[0.1,-0.2,0.3]") == [0.1, -0.2, 0.3]
+    assert _parse_pgvector([1, 0]) == [1.0, 0.0]
+    assert _parse_pgvector(None) == []

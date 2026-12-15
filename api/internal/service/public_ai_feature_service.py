@@ -493,6 +493,17 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "billable": False,
     },
     {
+        # 知识库检索无命中时的查询扩展（query rewrite + HyDE）。系统自动行为不计费；
+        # 默认随功能开关启用，未显式绑定时按 fallback_tier 回退；管理员可关闭或绑定专用模型。
+        "feature_key": "knowledge_query_rewrite",
+        "feature_name": "知识库查询改写",
+        "feature_category": "general",
+        "feature_description": "知识库检索无命中时改写查询/HyDE 扩展（可按功能开关关闭或绑定专用模型）",
+        "model_type": "chat",
+        "fallback_tier": "1",
+        "billable": False,
+    },
+    {
         # 数字人口播按秒计费：提交预扣、完成结算；售价/成本在资源行（billing_unit=second）。
         "feature_key": "digital_human",
         "feature_name": "数字人口播（按秒）",

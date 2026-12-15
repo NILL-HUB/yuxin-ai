@@ -45,7 +45,13 @@ class ListKnowledgeBasesTool(BaseTool):
             return json.dumps({"ok": False, "error": "账号不可用"}, ensure_ascii=False)
         try:
             from internal.extension.database_extension import db
-            from internal.model import KnowledgeBase, KnowledgeBaseTag, KnowledgePartition, Tag
+            from internal.model import (
+                KnowledgeBase,
+                KnowledgeBaseTag,
+                KnowledgeImageGroup,
+                KnowledgePartition,
+                Tag,
+            )
             from sqlalchemy import or_
 
             conditions = [
@@ -70,6 +76,7 @@ class ListKnowledgeBasesTool(BaseTool):
             )
             partitions_by_base: dict[str, list[dict[str, Any]]] = {}
             tags_by_base: dict[str, list[dict[str, str]]] = {}
+            groups_by_base: dict[str, list[dict[str, str]]] = {}
             if bases:
                 rows = (
                     db.session.query(KnowledgePartition)
@@ -101,6 +108,25 @@ class ListKnowledgeBasesTool(BaseTool):
                         )
                 except Exception:
                     logger.debug("列库工具补充标签失败，忽略", exc_info=True)
+                try:
+                    group_rows = (
+                        db.session.query(KnowledgeImageGroup)
+                        .filter(KnowledgeImageGroup.knowledge_base_id.in_([b.id for b in bases]))
+                        .order_by(KnowledgeImageGroup.created_at.desc())
+                        .all()
+                    )
+                    for group in group_rows:
+                        groups_by_base.setdefault(str(group.knowledge_base_id), []).append(
+                            {
+                                "id": str(group.id),
+                                "name": group.name,
+                                "cover_document_id": (
+                                    str(group.cover_document_id) if group.cover_document_id else ""
+                                ),
+                            }
+                        )
+                except Exception:
+                    logger.debug("列库工具补充图片组失败，忽略", exc_info=True)
             items = [
                 {
                     "id": str(base.id),
@@ -112,6 +138,7 @@ class ListKnowledgeBasesTool(BaseTool):
                     "storage_location": base.storage_location,
                     "partitions": partitions_by_base.get(str(base.id), []),
                     "tags": tags_by_base.get(str(base.id), []),
+                    "image_groups": groups_by_base.get(str(base.id), []),
                 }
                 for base in bases
             ]

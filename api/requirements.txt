@@ -243,3 +243,7 @@ croniter>=2.0.0
 yt-dlp==2026.8.19
 scrapling[ai]==0.4.15
 tencentcloud-sdk-python-scf==3.1.100
+
+# 图片 OCR 坐标（本地 RapidOCR / ONNX Runtime，不依赖云端 OCR 服务）
+pillow==11.1.0
+rapidocr-onnxruntime==1.4.4

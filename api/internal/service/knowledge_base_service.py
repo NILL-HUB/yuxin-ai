@@ -38,6 +38,7 @@ from internal.model import (
     KnowledgeBase,
     KnowledgeBaseTag,
     KnowledgeDocument,
+    KnowledgeImageGroupItem,
     KnowledgePartition,
     KnowledgeSegment,
     Tag,
@@ -1610,6 +1611,22 @@ class KnowledgeBaseService(BaseService):
         ).strip()
         if media_type_value:
             filters.append(KnowledgeDocument.media_type == media_type_value)
+        image_group_value = str(
+            getattr(getattr(req, "image_group_id", None), "data", "") or ""
+        ).strip()
+        if image_group_value:
+            try:
+                group_uuid = UUID(image_group_value)
+            except (TypeError, ValueError):
+                group_uuid = None
+            if group_uuid is not None:
+                group_doc_ids = self.db.session.query(
+                    KnowledgeImageGroupItem.knowledge_document_id
+                ).filter(
+                    KnowledgeImageGroupItem.knowledge_base_id == knowledge_base_id,
+                    KnowledgeImageGroupItem.group_id == group_uuid,
+                )
+                filters.append(KnowledgeDocument.id.in_(group_doc_ids))
 
         # 4.执行分页查询
         documents = paginator.paginate(
@@ -1729,6 +1746,17 @@ class KnowledgeBaseService(BaseService):
             setattr(segment, "end_sec", float(metadata.get("end_sec", 0.0) or 0.0))
             setattr(segment, "source", str(metadata.get("source", "") or ""))
             setattr(segment, "speech_text", str(metadata.get("speech_text", "") or ""))
+            setattr(segment, "speaker", str(metadata.get("speaker", "") or ""))
+            speaker_index = metadata.get("speaker_index")
+            try:
+                parsed_speaker_index = int(speaker_index) if speaker_index is not None else None
+            except (TypeError, ValueError):
+                parsed_speaker_index = None
+            setattr(segment, "speaker_index", parsed_speaker_index)
+            setattr(segment, "ocr_blocks", metadata.get("ocr_blocks") or [])
+            setattr(segment, "ocr_text", str(metadata.get("ocr_text", "") or ""))
+            setattr(segment, "image_width", int(metadata.get("image_width", 0) or 0))
+            setattr(segment, "image_height", int(metadata.get("image_height", 0) or 0))
 
     def get_document_detail(
             self,
