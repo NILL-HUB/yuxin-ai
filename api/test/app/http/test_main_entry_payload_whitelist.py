@@ -54,27 +54,26 @@ def _schema_field_names() -> set[str]:
 
 
 def _task_payload_whitelist() -> set[str]:
-    """从 `_create_chat_run` 提取 `task_payload` 字典的字面量键集。"""
-    from app.http import schedule_assistant_routes as mod
+    """从单一权威 `ChatRunDispatchService.build_task_payload` 提取键集。
 
-    source = inspect.getsource(mod)
-    fn_start = source.find("async def _create_chat_run")
-    assert fn_start > 0, "未找到 _create_chat_run"
-    fn_end = source.find("\nasync def ", fn_start + 10)
-    body = source[fn_start: fn_end if fn_end > 0 else len(source)]
+    2026-12-15 起，主入口 / 队列 / 邮件 / 后台唤醒 / 工作项恢复的 task_payload
+    统一由该函数构造（`_create_chat_run` 只传 extra 覆盖入口特有字段）。
+    """
+    import textwrap
 
-    # 用 ast 解析该函数，找 task_payload = {...} 的 key 集合
-    tree = ast.parse(body.replace("async def _create_chat_run", "def _create_chat_run", 1))
+    from internal.service.chat_run_dispatch_service import ChatRunDispatchService
+
+    source = inspect.getsource(ChatRunDispatchService.build_task_payload)
+    tree = ast.parse(textwrap.dedent(source))
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
-            if "task_payload" in targets and isinstance(node.value, ast.Dict):
-                keys = {
+            if "payload" in targets and isinstance(node.value, ast.Dict):
+                return {
                     k.value for k in node.value.keys
                     if isinstance(k, ast.Constant) and isinstance(k.value, str)
                 }
-                return keys
-    raise AssertionError("_create_chat_run 里未找到 task_payload 字典字面量")
+    raise AssertionError("build_task_payload 里未找到 payload 字典字面量")
 
 
 class TestPayloadWhitelistCoversSchema:
@@ -99,7 +98,12 @@ class TestPayloadWhitelistCoversSchema:
         schema_fields = _schema_field_names()
         whitelist = _task_payload_whitelist()
         # 这些是**内部派发字段**，不属于用户请求体，允许只存在于白名单
-        allowed_internal = {"checkpoint_thread_id", "resume", "new_conversation"}
+        allowed_internal = {
+            "checkpoint_thread_id",
+            "resume",
+            "new_conversation",
+            "work_item_id",
+        }
 
         unknown = sorted(whitelist - schema_fields - allowed_internal)
         assert not unknown, (

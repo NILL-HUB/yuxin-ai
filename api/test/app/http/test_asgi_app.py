@@ -3817,6 +3817,9 @@ class TestAsgiSseEndpoints:
             def create(self, account_id):
                 return {"run_id": "run-1", "status": "queued"}
 
+            def set_request(self, run_id, **kwargs):
+                return self.status
+
             def iter_frames(self, run_id, after=0):
                 yield 'event: ping\ndata:{"run_id":"run-1"}\n\n'
                 yield 'event: agent_message\ndata:{"answer":"hi"}\n\n'
@@ -3842,12 +3845,16 @@ class TestAsgiSseEndpoints:
         }
         monkeypatch.setattr(support, "_get_service", lambda cls: services.get(cls))
 
-        from internal.task import assistant_agent_tasks
+        # 对话 run 投递统一走 celery_app.send_task（.delay 在非 worker 进程静默丢单）
+        from app.http import celery_app as celery_mod
+
+        class _Sent:
+            id = "e2e-task-id"
 
         monkeypatch.setattr(
-            assistant_agent_tasks.run_assistant_agent_chat,
-            "delay",
-            lambda *args, **kwargs: None,
+            celery_mod.celery_app,
+            "send_task",
+            lambda *args, **kwargs: _Sent(),
         )
         return account, debug_service, run_service
 

@@ -144,7 +144,12 @@ def test_task_is_registered_and_dispatched():
         == "internal.task.assistant_agent_tasks.run_assistant_agent_chat"
     )
     source = inspect.getsource(routes)
-    assert "run_assistant_agent_chat.delay" in source
+    assert "ChatRunDispatchService.send_run_task" in source
+    from internal.service import chat_run_dispatch_service as dispatcher_mod
+
+    assert "internal.task.assistant_agent_tasks.run_assistant_agent_chat" in inspect.getsource(
+        dispatcher_mod
+    )
 
 
 def test_missing_run_returns_error_frame():
