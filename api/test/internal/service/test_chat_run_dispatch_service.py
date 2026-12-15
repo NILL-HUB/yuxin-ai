@@ -152,6 +152,63 @@ def test_dispatch_next_from_queue_creates_run_and_pops(monkeypatch, redis_client
     assert ChatQueueService(redis_client=redis_client).list_items("conv-1") == []
 
 
+def test_build_task_payload_defaults_and_extra_override():
+    payload = ChatRunDispatchService.build_task_payload(
+        query="hi",
+        conversation_id="conv-1",
+        image_urls=["i"],
+        audio_urls=["a"],
+        video_urls=["v"],
+        file_urls=["f"],
+        device_id="dev",
+        reasoning_effort="high",
+        extra={
+            "resume": True,
+            "checkpoint_thread_id": "thr-1",
+            "new_conversation": True,
+            "email_token": "tok",
+        },
+    )
+
+    assert payload["query"] == "hi"
+    assert payload["conversation_id"] == "conv-1"
+    assert payload["image_urls"] == ["i"]
+    assert payload["audio_urls"] == ["a"]
+    assert payload["video_urls"] == ["v"]
+    assert payload["file_urls"] == ["f"]
+    assert payload["device_id"] == "dev"
+    assert payload["reasoning_effort"] == "high"
+    assert payload["resume"] is True
+    assert payload["checkpoint_thread_id"] == "thr-1"
+    assert payload["new_conversation"] is True
+    assert payload["email_token"] == "tok"
+
+
+def test_dispatch_applies_extra_task_payload(monkeypatch, redis_client):
+    calls = _mock_send_task(monkeypatch)
+    service = ChatRunDispatchService(db=None, redis_client=redis_client)
+
+    run_id = service.dispatch(
+        account_id="acc-1",
+        conversation_id="conv-1",
+        query="hi",
+        entry_kind="assistant_agent",
+        file_urls=["f1"],
+        extra_task_payload={
+            "resume": True,
+            "checkpoint_thread_id": "thr-9",
+            "email_token": "tok-9",
+        },
+    )
+
+    payload = calls[0]["args"][2]
+    assert payload["resume"] is True
+    assert payload["checkpoint_thread_id"] == "thr-9"
+    assert payload["email_token"] == "tok-9"
+    assert payload["file_urls"] == ["f1"]
+    assert ChatRunService(redis_client=redis_client).get(run_id)["query"] == "hi"
+
+
 @pytest.mark.parametrize("entry_kind", ["app_debug", "web_app", "admin_debug", "admin_agent"])
 def test_dispatch_next_dispatches_external_entry_kinds(monkeypatch, redis_client, entry_kind):
     calls = _mock_send_task(monkeypatch)

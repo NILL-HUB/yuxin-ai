@@ -92,21 +92,21 @@ class TestCreateChatRunWhitelistPassesThrough:
         from app.http import schedule_assistant_routes as mod
 
         source = inspect.getsource(mod)
-        # 定位 _create_chat_run 内的 task_payload 块
+        # 定位 _create_chat_run 内的统一 payload 构造块
         fn_start = source.find("async def _create_chat_run")
         assert fn_start > 0
         fn_end = source.find("\nasync def ", fn_start + 10)
         fn_body = source[fn_start: fn_end if fn_end > 0 else len(source)]
-        block_start = fn_body.find("task_payload = {")
-        assert block_start > 0, "未找到 _create_chat_run 的 task_payload"
+        block_start = fn_body.find("ChatRunDispatchService.build_task_payload(")
+        assert block_start > 0, "未找到 _create_chat_run 的统一 task_payload 构造"
         block = fn_body[block_start: block_start + 1600]
 
         assert '"checkpoint_thread_id"' in block, (
-            "_create_chat_run 的 task_payload 白名单没带 checkpoint_thread_id —— "
+            "_create_chat_run 的统一抓发没带 checkpoint_thread_id —— "
             "resume 路由传了也会在这一层被丢掉（与 file_urls 同一类断链）"
         )
-        assert '"file_urls"' in block, (
-            "task_payload 白名单没带 file_urls（P0-1 回归）"
+        assert "file_urls=list(payload.get(\"file_urls\") or [])" in block, (
+            "统一构造没传 file_urls（P0-1 回归）"
         )
 
 

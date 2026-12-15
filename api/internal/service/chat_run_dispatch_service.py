@@ -62,6 +62,42 @@ class ChatRunDispatchService(BaseService):
     # ------------------------------------------------------------------
     # 基础派发
     # ------------------------------------------------------------------
+    @staticmethod
+    def build_task_payload(
+        *,
+        query: str,
+        conversation_id: str = "",
+        image_urls: Optional[list[str]] = None,
+        audio_urls: Optional[list[str]] = None,
+        video_urls: Optional[list[str]] = None,
+        file_urls: Optional[list[str]] = None,
+        device_id: Optional[str] = None,
+        reasoning_effort: str = "",
+        extra: Optional[dict] = None,
+    ) -> dict:
+        """对话任务 Celery payload 单一构造入口。
+
+        主入口（HTTP）、队列派发、邮件回复、后台唤醒、工作项恢复全部共用本函数，
+        避免各入口各维护一份白名单而反复丢字段（历史：file_urls / checkpoint_thread_id
+        / email_* 上下文都曾因白名单分叉被静默丢弃）。``extra`` 用于追加/覆盖
+        入口特有字段（如 resume/checkpoint_thread_id/email_outbox_id）。
+        """
+        payload = {
+            "query": str(query or ""),
+            "conversation_id": str(conversation_id or ""),
+            "image_urls": list(image_urls or []),
+            "audio_urls": list(audio_urls or []),
+            "video_urls": list(video_urls or []),
+            "file_urls": list(file_urls or []),
+            "device_id": device_id,
+            "reasoning_effort": str(reasoning_effort or ""),
+            "new_conversation": False,
+            "work_item_id": "",
+        }
+        if extra:
+            payload.update(dict(extra))
+        return payload
+
     def dispatch(
         self,
         *,
@@ -82,6 +118,7 @@ class ChatRunDispatchService(BaseService):
         queue_item_id: str = "",
         dispatch_source: str = "api",
         work_item_id: str = "",
+        extra_task_payload: Optional[dict] = None,
     ) -> str:
         """创建 run 并投递 Celery，返回 run_id。"""
         account_text = str(account_id or "").strip()
@@ -110,20 +147,22 @@ class ChatRunDispatchService(BaseService):
             dispatch_source=str(dispatch_source or ""),
             queue_item_id=str(queue_item_id or ""),
         )
-        task_payload = {
-            "query": query,
-            "conversation_id": str(conversation_id or ""),
-            "image_urls": list(image_urls or []),
-            "audio_urls": list(audio_urls or []),
-            "video_urls": list(video_urls or []),
-            "file_urls": list(file_urls or []),
-            "device_id": device_id,
-            "reasoning_effort": str(reasoning_effort or ""),
-            "new_conversation": False,
-            "work_item_id": str(work_item_id or ""),
-        }
+        extra = {"work_item_id": str(work_item_id or "")}
+        if extra_task_payload:
+            extra.update(dict(extra_task_payload))
+        task_payload = self.build_task_payload(
+            query=query,
+            conversation_id=conversation_id,
+            image_urls=image_urls,
+            audio_urls=audio_urls,
+            video_urls=video_urls,
+            file_urls=file_urls,
+            device_id=device_id,
+            reasoning_effort=reasoning_effort,
+            extra=extra,
+        )
         try:
-            self._send_run_task(
+            self.send_run_task(
                 run_id=run_id,
                 account_text=account_text,
                 task_payload=task_payload,
@@ -149,13 +188,13 @@ class ChatRunDispatchService(BaseService):
         return run_id
 
     @staticmethod
-    def _send_run_task(
+    def send_run_task(
         *,
         run_id: str,
         account_text: str,
         task_payload: dict,
-        entry_kind: str,
-        entry_payload: Optional[dict],
+        entry_kind: str = "assistant_agent",
+        entry_payload: Optional[dict] = None,
     ) -> None:
         """用 `celery_app.send_task` 显式投递并校验 task_id。
 

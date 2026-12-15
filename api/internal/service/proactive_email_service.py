@@ -453,29 +453,24 @@ class ProactiveEmailService:
         self.session.commit()
         return "processed"
 
-    def _trigger_agent(self, *, account, text: str, outbox) -> str:
-        """把回复正文作为一次对话 run 投递给小钰。"""
-        from internal.task.assistant_agent_tasks import run_assistant_agent_chat
-
+    def _chat_run_dispatcher(self):
+        """测试接缝：统一对话 run 派发服务（injector 解析）。"""
         from app.http.module import injector
-        from internal.service.chat_run_service import ChatRunService
+        from internal.service.chat_run_dispatch_service import ChatRunDispatchService
 
-        run_service = injector.get(ChatRunService)
-        run = run_service.create(account.id)
-        run_id = str(run.get("run_id") or "")
+        return injector.get(ChatRunDispatchService)
+
+    def _trigger_agent(self, *, account, text: str, outbox) -> str:
+        """把回复正文作为一次对话 run 投递给小钰（统一提交入口）。"""
+        dispatcher = self._chat_run_dispatcher()
         conversation_id = str(outbox.conversation_id or "").strip()
-        run_service.set_request(
-            run_id, query=text, conversation_id=conversation_id
-        )
-        run_assistant_agent_chat.delay(
-            run_id,
-            str(account.id),
-            {
-                "query": text,
-                "conversation_id": conversation_id,
-                "image_urls": [],
-                "device_id": None,
-                "reasoning_effort": "",
+        run_id = dispatcher.dispatch(
+            account_id=str(account.id),
+            conversation_id=conversation_id,
+            query=text,
+            entry_kind="assistant_agent",
+            dispatch_source="proactive_email",
+            extra_task_payload={
                 "resume": False,
                 "new_conversation": not bool(conversation_id),
                 "work_item_id": "",

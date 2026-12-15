@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 async def _create_chat_run(account, payload: dict):
     """创建 run 并投递 Celery；返回 (run, run_service, error_response)。"""
+    from internal.service.chat_run_dispatch_service import ChatRunDispatchService
     from internal.service.chat_run_service import ChatRunService
 
     run_service = _get_service(ChatRunService)
@@ -38,28 +39,27 @@ async def _create_chat_run(account, payload: dict):
             status=503,
         )
 
-    task_payload = {
-        "query": str(payload.get("query") or ""),
-        "conversation_id": str(payload.get("conversation_id") or ""),
-        "image_urls": list(payload.get("image_urls") or []),
-        "audio_urls": list(payload.get("audio_urls") or []),
-        "video_urls": list(payload.get("video_urls") or []),
-        # 文档附件（PDF/PPT/Word/Excel）：schema 有校验（≤5 条）、前端确实在发
-        # （`shared/services/assistant-agent.ts`）、下游 `digest_attachments`
-        # 也消费它——唯独这份白名单漏了，导致用户上传的文档 Agent 读不到。
-        # 2026-12-05 审计补；同类断点见 `assistant_agent_tasks` 的 req 装配
-        # 与 `chat_run_tasks._build_req`（外部入口）。
-        "file_urls": list(payload.get("file_urls") or []),
-        "device_id": payload.get("device_id"),
-        "reasoning_effort": str(payload.get("reasoning_effort") or ""),
-        "resume": bool(payload.get("resume")),
-        # 断点续跑的权威线程标识：resume 路由从 `resume_token["thread_id"]`
-        # 取出来放进 payload，**必须在这里再过一遍**——本函数是第二层白名单，
-        # 漏掉就等于又断一次（2026-12-05 审计：这层白名单已经丢过 file_urls）。
-        "checkpoint_thread_id": str(payload.get("checkpoint_thread_id") or ""),
-        # 用户显式新建会话：后端据此强制建新会话，而不是复用账号当前会话。
-        "new_conversation": bool(payload.get("new_conversation")),
-    }
+    # 统一 payload 构造（与队列/邮件/唤醒/工作项恢复同一权威；extra 放主入口特有字段）。
+    # 文档附件 file_urls、断点续跑 checkpoint_thread_id、显式新建会话均经此透传，
+    # 不再在路由层维护第二份手写白名单。
+    task_payload = ChatRunDispatchService.build_task_payload(
+        query=str(payload.get("query") or ""),
+        conversation_id=str(payload.get("conversation_id") or ""),
+        image_urls=list(payload.get("image_urls") or []),
+        audio_urls=list(payload.get("audio_urls") or []),
+        video_urls=list(payload.get("video_urls") or []),
+        file_urls=list(payload.get("file_urls") or []),
+        device_id=payload.get("device_id"),
+        reasoning_effort=str(payload.get("reasoning_effort") or ""),
+        extra={
+            "resume": bool(payload.get("resume")),
+            # 断点续跑的权威线程标识：resume 路由从 `resume_token["thread_id"]`
+            # 取出来放进 payload，必须随 task_payload 透传到 worker。
+            "checkpoint_thread_id": str(payload.get("checkpoint_thread_id") or ""),
+            # 用户显式新建会话：后端据此强制建新会话，而不是复用账号当前会话。
+            "new_conversation": bool(payload.get("new_conversation")),
+        },
+    )
 
     # 账号级并发限流：防止一个账号刷爆全部 worker（如开 10 个标签页同时对话），
     # 并在超限时给出**可读的排队位次**——此前超载时用户只看到转圈，
@@ -169,26 +169,16 @@ async def _create_chat_run(account, payload: dict):
         task_payload["work_item_id"] = ""
 
     try:
-        # 用 `celery_app.send_task` 显式投递（2026-12-02 生产实测缺陷）。
-        #
-        # `run_assistant_agent_chat.delay()` 依赖 `@shared_task` 的 Proxy 绑定：
-        # 未绑定到当前 Celery app 时 `.delay()` **静默不发送、也不抛异常**，
-        # 下面的 `except` 因此不会触发（run 既没执行、也没被标记 failed，
-        # 永远停在 queued）。
-        #
-        # 实测依据：并发 6~10 条对话时多条 run 卡在 queued；而直接调
-        # `_write_memory_impl` 并发 6 条**全部成功（full）**——证明写入链路
-        # 可靠，丢单只发生在派发环节。
-        from app.http.celery_app import celery_app
-
-        sent = await _to_thread(
-            celery_app.send_task,
-            "internal.task.assistant_agent_tasks.run_assistant_agent_chat",
-            args=[run["run_id"], str(account.id), task_payload],
-            queue="celery",
+        # 统一经 ChatRunDispatchService.send_run_task（celery_app.send_task + task_id
+        # 校验；非 worker 进程里 @shared_task 的 .delay() 会静默丢单，2026-12-02 实测）。
+        await _to_thread(
+            ChatRunDispatchService.send_run_task,
+            run_id=run["run_id"],
+            account_text=str(account.id),
+            task_payload=task_payload,
+            entry_kind="assistant_agent",
+            entry_payload=None,
         )
-        if sent is None or not getattr(sent, "id", None):
-            raise RuntimeError("send_task 未返回 task_id（投递未确认）")
     except Exception as exc:
         logger.exception("投递对话 run 失败 run_id=%s", run["run_id"])
         try:

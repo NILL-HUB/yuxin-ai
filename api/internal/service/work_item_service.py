@@ -345,30 +345,30 @@ class WorkItemService(BaseService):
         raise FailException("该工作项暂不支持从工作项恢复，请到对应入口处理")
 
     def _resume_chat_run(self, row: WorkItem, spec: dict) -> dict:
-        from internal.service.chat_run_service import ChatRunService
+        from internal.service.chat_run_dispatch_service import (
+            ChatRunDispatchService,
+        )
 
         payload = dict(spec.get("payload") or {})
-        run_service = ChatRunService(redis_client=self.redis_client)
-        run = run_service.create(row.owner_account_id)
-        run_id = run["run_id"]
-        run_service.set_request(
-            run_id,
-            query=str(payload.get("query") or ""),
-            conversation_id=str(payload.get("conversation_id") or ""),
+        dispatcher = ChatRunDispatchService(
+            db=self.db, redis_client=self.redis_client
         )
-        from internal.task.assistant_agent_tasks import run_assistant_agent_chat
-
-        run_assistant_agent_chat.delay(
-            run_id,
-            str(row.owner_account_id),
-            {
-                "query": str(payload.get("query") or ""),
-                "conversation_id": str(payload.get("conversation_id") or ""),
-                "image_urls": list(payload.get("image_urls") or []),
-                "device_id": payload.get("device_id"),
-                "reasoning_effort": str(payload.get("reasoning_effort") or ""),
+        run_id = dispatcher.dispatch(
+            account_id=str(row.owner_account_id),
+            conversation_id=str(payload.get("conversation_id") or ""),
+            query=str(payload.get("query") or ""),
+            entry_kind="assistant_agent",
+            dispatch_source="work_item_resume",
+            image_urls=list(payload.get("image_urls") or []),
+            audio_urls=list(payload.get("audio_urls") or []),
+            video_urls=list(payload.get("video_urls") or []),
+            file_urls=list(payload.get("file_urls") or []),
+            device_id=payload.get("device_id"),
+            reasoning_effort=str(payload.get("reasoning_effort") or ""),
+            extra_task_payload={
                 "resume": True,
                 "work_item_id": str(row.id),
+                "new_conversation": bool(payload.get("new_conversation")),
             },
         )
         assignment = dict(row.assignment or {})

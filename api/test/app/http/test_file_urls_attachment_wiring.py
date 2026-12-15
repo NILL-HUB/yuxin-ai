@@ -38,17 +38,17 @@ class TestMainEntryPayloadCarriesFileUrls:
 
     def test_task_payload_includes_file_urls(self):
         from app.http import schedule_assistant_routes as mod
+        from internal.service.chat_run_dispatch_service import ChatRunDispatchService
 
-        source = inspect.getsource(mod)
-        # 找到 task_payload 字典字面量
-        start = source.find("task_payload = {")
-        assert start > 0, "未找到 task_payload 定义"
-        block = source[start:start + 1200]
-        assert '"file_urls"' in block, (
-            "task_payload 白名单没带 file_urls —— "
+        builder = inspect.getsource(ChatRunDispatchService.build_task_payload)
+        assert '"file_urls"' in builder, (
+            "统一 task_payload 构造没带 file_urls —— "
             "上游 schema 与前端都有该字段，下游 digest_attachments 也消费它，"
             "唯独这一层丢弃（用户上传的 PDF/PPT/Word 全部失效）"
         )
+        source = inspect.getsource(mod)
+        assert "ChatRunDispatchService.build_task_payload(" in source
+        assert "file_urls=list(payload.get(\"file_urls\") or [])" in source
 
 
 class TestCeleryTaskMountsFileUrls:

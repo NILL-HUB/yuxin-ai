@@ -341,22 +341,23 @@ class BackgroundTaskWakeService(BaseService):
         return "\n".join(lines)
 
     def _dispatch_run(self, *, account_id: str, conversation_id: str, text: str) -> str:
-        from internal.task.assistant_agent_tasks import run_assistant_agent_chat
-
         if not account_id:
             raise RuntimeError("账号为空，无法发起续跑")
-        run = ChatRunService(redis_client=self.redis_client).create(str(account_id))
-        run_id = str(run["run_id"])
-        run_assistant_agent_chat.delay(
-            run_id=run_id,
-            account_id=str(account_id),
-            payload={
-                "query": text,
-                "conversation_id": conversation_id,
-                "new_conversation": False,
-            },
+        from internal.service.chat_run_dispatch_service import (
+            ChatRunDispatchService,
         )
-        return run_id
+
+        dispatcher = ChatRunDispatchService(
+            db=self.db, redis_client=self.redis_client
+        )
+        return dispatcher.dispatch(
+            account_id=str(account_id),
+            conversation_id=conversation_id,
+            query=text,
+            entry_kind="assistant_agent",
+            dispatch_source="background_wake",
+            extra_task_payload={"new_conversation": False},
+        )
 
     def _mark_notified(self, tasks: list[TaskSession], run_id: str) -> None:
         try:
