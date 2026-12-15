@@ -23,6 +23,7 @@ export type GetKnowledgeBasesWithPageResponse = BasePaginatorResponse<{
   /** 本机库自定义存储根目录（空=桌面端默认目录） */
   local_root?: string
   embedding_model_id?: string
+  tags?: Array<{ id: string; name: string }>
   updated_at: number
   created_at: number
 }>
@@ -66,6 +67,7 @@ export type GetKnowledgeBaseResponse = BaseResponse<{
   /** 本机库自定义存储根目录（空=桌面端默认目录） */
   local_root?: string
   embedding_model_id?: string
+  tags?: Array<{ id: string; name: string }>
   updated_at: number
   created_at: number
 }>
@@ -90,6 +92,10 @@ export type GetKnowledgeDocumentsWithPageRequest = {
   search_word: string
   /** 按分区过滤：传分区 UUID（可选），不传则返回全部素材 */
   partition_id?: string
+  /** 按处理状态过滤（可选）：waiting/parsing/splitting/indexing/completed/error */
+  status?: string
+  /** 按媒体类型过滤（可选）：document/image/video/audio */
+  media_type?: string
 }
 
 // 获取指定知识库文档分页列表响应结构

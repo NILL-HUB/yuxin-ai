@@ -171,6 +171,28 @@ export const detachDocumentTag = (
   )
 }
 
+// 列出知识库板块级标签
+export const listKnowledgeBaseTags = (knowledge_base_id: string) => {
+  return get<BaseResponse<Array<{ id: string; name: string }>>>(
+    `/space/knowledge-bases/${knowledge_base_id}/tags`,
+  )
+}
+
+// 为知识库板块打标签
+export const attachKnowledgeBaseTag = (knowledge_base_id: string, tag_id: string) => {
+  return post<BaseResponse<{ id: string }>>(
+    `/space/knowledge-bases/${knowledge_base_id}/tags`,
+    { body: { tag_id } },
+  )
+}
+
+// 移除知识库板块标签
+export const detachKnowledgeBaseTag = (knowledge_base_id: string, tag_id: string) => {
+  return post<BaseResponse<Record<string, unknown>>>(
+    `/space/knowledge-bases/${knowledge_base_id}/tags/${tag_id}/delete`,
+  )
+}
+
 // 知识库召回测试
 export const hitKnowledgeBase = (knowledge_base_id: string, req: HitRequest) => {
   return post<HitResponse>(`/space/knowledge-bases/${knowledge_base_id}/hit`, {

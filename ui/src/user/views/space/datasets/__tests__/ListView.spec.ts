@@ -9,6 +9,11 @@ const mocks = vi.hoisted(() => ({
   deleteKnowledgeBase: vi.fn(),
   getKnowledgeBase: vi.fn(),
   getKnowledgeBasesWithPage: vi.fn(),
+  listKnowledgeBaseTags: vi.fn(),
+  listKnowledgeTags: vi.fn(),
+  attachKnowledgeBaseTag: vi.fn(),
+  detachKnowledgeBaseTag: vi.fn(),
+  createKnowledgeTag: vi.fn(),
   uploadImage: vi.fn(),
   messageSuccess: vi.fn(),
   messageError: vi.fn(),
@@ -23,6 +28,11 @@ vi.mock('@/shared/services/knowledge-base', () => ({
   generateKnowledgeBaseIconPreview: vi.fn(),
   getKnowledgeBase: mocks.getKnowledgeBase,
   getKnowledgeBasesWithPage: mocks.getKnowledgeBasesWithPage,
+  listKnowledgeBaseTags: mocks.listKnowledgeBaseTags,
+  listKnowledgeTags: mocks.listKnowledgeTags,
+  attachKnowledgeBaseTag: mocks.attachKnowledgeBaseTag,
+  detachKnowledgeBaseTag: mocks.detachKnowledgeBaseTag,
+  createKnowledgeTag: mocks.createKnowledgeTag,
   getKnowledgeDocument: vi.fn(),
   getKnowledgeDocumentsWithPage: vi.fn(),
   getKnowledgeSegmentsWithPage: vi.fn(),
@@ -158,6 +168,11 @@ describe('datasets ListView 板块类型与分区模式', () => {
     vi.clearAllMocks()
     setActivePinia(createPinia())
     mocks.getKnowledgeBasesWithPage.mockResolvedValue(listPayload('mixed', 'none'))
+    mocks.listKnowledgeBaseTags.mockResolvedValue({ code: 'success', data: [] })
+    mocks.listKnowledgeTags.mockResolvedValue({ code: 'success', data: [] })
+    mocks.attachKnowledgeBaseTag.mockResolvedValue({ code: 'success', data: { id: 'link-1' } })
+    mocks.detachKnowledgeBaseTag.mockResolvedValue({ code: 'success', data: {} })
+    mocks.createKnowledgeTag.mockResolvedValue({ code: 'success', data: { id: 'tag-new', name: '新标签' } })
   })
 
   const mountView = async () => {
@@ -243,5 +258,15 @@ describe('datasets ListView 板块类型与分区模式', () => {
     expect(partitionSelect!.props('modelValue')).toBe('custom')
     expect(baseTypeSelect!.attributes('disabled')).toBeDefined()
     expect(partitionSelect!.attributes('disabled')).toBeDefined()
+  })
+
+  it('知识库卡片展示板块级标签', async () => {
+    const payload = listPayload('mixed', 'none')
+    payload.data.list[0] = { ...payload.data.list[0], tags: [{ id: 'tag-1', name: '重点库' }] } as never
+    mocks.getKnowledgeBasesWithPage.mockResolvedValue(payload)
+
+    const wrapper = await mountView()
+
+    expect(wrapper.text()).toContain('重点库')
   })
 })

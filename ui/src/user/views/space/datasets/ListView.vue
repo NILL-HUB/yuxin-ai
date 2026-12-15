@@ -11,7 +11,14 @@ import {
   useGetKnowledgeBasesWithPage,
   useRegenerateKnowledgeBaseIcon,
 } from '@/user/hooks/use-knowledge-base'
-import { deleteKnowledgeBase } from '@/shared/services/knowledge-base'
+import {
+  attachKnowledgeBaseTag,
+  createKnowledgeTag,
+  deleteKnowledgeBase,
+  detachKnowledgeBaseTag,
+  listKnowledgeBaseTags,
+  listKnowledgeTags,
+} from '@/shared/services/knowledge-base'
 import AppTag from '@/shared/components/AppTag.vue'
 import { isDesktopClient } from '@/shared/config'
 import RecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
@@ -107,6 +114,81 @@ let searchDebounceTimer: ReturnType<typeof setTimeout> | undefined
 const externalSourceVisible = ref(false)
 // 模态窗模式：新建/更新
 const isUpdateMode = computed(() => updateDatasetID.value !== '')
+// 知识库板块级标签：编辑已有知识库时展示与维护（账号自定义标签）
+const baseTags = ref<Array<{ id: string; name: string }>>([])
+const availableBaseTags = ref<Array<{ id: string; name: string }>>([])
+const newBaseTagName = ref('')
+const baseTagBusy = ref(false)
+const reloadBaseTags = async () => {
+  if (!updateDatasetID.value) {
+    baseTags.value = []
+    return
+  }
+  try {
+    const resp = await listKnowledgeBaseTags(updateDatasetID.value)
+    baseTags.value = (resp.data || []) as Array<{ id: string; name: string }>
+  } catch {
+    baseTags.value = []
+  }
+}
+const loadAvailableBaseTags = async () => {
+  try {
+    const resp = await listKnowledgeTags()
+    availableBaseTags.value = (resp.data || []) as Array<{ id: string; name: string }>
+  } catch {
+    availableBaseTags.value = []
+  }
+}
+const handleAttachBaseTag = async (value: unknown) => {
+  if (!updateDatasetID.value) return
+  const tagId = String(value ?? '').trim()
+  if (!tagId) return
+  baseTagBusy.value = true
+  try {
+    await attachKnowledgeBaseTag(updateDatasetID.value, tagId)
+    await reloadBaseTags()
+    await loadDatasets(true, search_word.value)
+    Message.success(t('space.datasets.modal.tagAdded'))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('space.datasets.modal.tagFailed')))
+  } finally {
+    baseTagBusy.value = false
+  }
+}
+const handleCreateBaseTag = async () => {
+  if (!updateDatasetID.value) return
+  const name = newBaseTagName.value.trim()
+  if (!name) return
+  baseTagBusy.value = true
+  try {
+    const resp = await createKnowledgeTag(name)
+    const created = resp.data as { id: string; name: string }
+    await attachKnowledgeBaseTag(updateDatasetID.value, created.id)
+    newBaseTagName.value = ''
+    await loadAvailableBaseTags()
+    await reloadBaseTags()
+    await loadDatasets(true, search_word.value)
+    Message.success(t('space.datasets.modal.tagAdded'))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('space.datasets.modal.tagFailed')))
+  } finally {
+    baseTagBusy.value = false
+  }
+}
+const handleRemoveBaseTag = async (tagId: string) => {
+  if (!updateDatasetID.value) return
+  baseTagBusy.value = true
+  try {
+    await detachKnowledgeBaseTag(updateDatasetID.value, tagId)
+    await reloadBaseTags()
+    await loadDatasets(true, search_word.value)
+    Message.success(t('space.datasets.modal.tagRemoved'))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('space.datasets.modal.tagFailed')))
+  } finally {
+    baseTagBusy.value = false
+  }
+}
 // 板块类型选项（含中文/英文文案，走 i18n）
 const baseTypeOptions = computed<Array<{ value: KnowledgeBaseType; label: string }>>(() => [
   { value: 'document', label: t('space.datasets.baseType.document') },
@@ -221,6 +303,9 @@ const handleUpdate = (dataset_id: string) => {
       (dataset.value.storage_location as 'cloud' | 'local') || 'cloud'
     // 本机库目录仅展示（更新接口不改目录）
     form.value.local_root = String((dataset.value as { local_root?: string }).local_root || '')
+    baseTags.value = Array.isArray(dataset.value.tags) ? dataset.value.tags : []
+    newBaseTagName.value = ''
+    await Promise.all([loadAvailableBaseTags(), reloadBaseTags()])
   })
 }
 
@@ -257,6 +342,9 @@ const handleCreate = () => {
     form.value.partition_mode = 'none'
     form.value.storage_location = 'cloud'
     form.value.local_root = ''
+    baseTags.value = []
+    availableBaseTags.value = []
+    newBaseTagName.value = ''
   })
 }
 
@@ -266,6 +354,9 @@ const handleCancel = async () => {
     // 1.重置整个表单数据
     updateDatasetID.value = ''
     formRef.value?.resetFields()
+    baseTags.value = []
+    availableBaseTags.value = []
+    newBaseTagName.value = ''
   })
 }
 
@@ -522,6 +613,11 @@ const handleCardClick = (datasetId: string) => {
               <div class="dataset-desc max-h-[62px] overflow-hidden break-all">
                 <PlainTextBlock :content="dataset.description || '-'" :line-clamp="3" />
               </div>
+              <div v-if="dataset.tags && dataset.tags.length" class="mt-1.5 flex flex-wrap gap-1">
+                <a-tag v-for="tag in dataset.tags" :key="tag.id" size="small">
+                  {{ tag.name }}
+                </a-tag>
+              </div>
               <!-- 底部归属信息 -->
               <div class="dataset-footer mt-auto flex items-center gap-1.5">
                 <a-avatar
@@ -684,6 +780,52 @@ const handleCardClick = (datasetId: string) => {
               :disabled="isUpdateMode"
               :placeholder="t('space.datasets.modal.partitionModePlaceholder')"
             />
+          </a-form-item>
+          <!-- 板块级标签：编辑已有库时维护，供跨板块导航 -->
+          <a-form-item v-if="isUpdateMode" field="base_tags" :label="t('space.datasets.modal.baseTags')">
+            <div class="w-full space-y-2">
+              <div class="flex flex-wrap gap-1.5">
+                <a-tag
+                  v-for="tag in baseTags"
+                  :key="tag.id"
+                  closable
+                  @close="handleRemoveBaseTag(tag.id)"
+                >
+                  {{ tag.name }}
+                </a-tag>
+                <span v-if="baseTags.length === 0" class="text-xs text-muted">
+                  {{ t('space.datasets.modal.noTags') }}
+                </span>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <a-select
+                  size="small"
+                  class="w-[160px]"
+                  :placeholder="t('space.datasets.modal.addTag')"
+                  :loading="baseTagBusy"
+                  @change="handleAttachBaseTag"
+                >
+                  <a-option
+                    v-for="tag in availableBaseTags.filter(
+                      (item) => !baseTags.some((exist) => exist.id === item.id),
+                    )"
+                    :key="tag.id"
+                    :value="tag.id"
+                  >
+                    {{ tag.name }}
+                  </a-option>
+                </a-select>
+                <a-input
+                  v-model="newBaseTagName"
+                  size="small"
+                  class="w-[140px]"
+                  :placeholder="t('space.datasets.modal.newTagPlaceholder')"
+                />
+                <a-button size="small" :loading="baseTagBusy" @click="handleCreateBaseTag">
+                  {{ t('space.datasets.modal.createTag') }}
+                </a-button>
+              </div>
+            </div>
           </a-form-item>
           <!-- embedding 模型由后端自动选择（维度优先+健康度），用户不能自选，避免维度错位 -->
           <!-- 底部按钮 -->

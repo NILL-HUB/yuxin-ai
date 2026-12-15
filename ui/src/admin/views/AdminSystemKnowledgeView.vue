@@ -55,8 +55,13 @@ import { usePagination } from '@/shared/hooks/use-pagination'
 const { t } = useI18n()
 const adminStore = useAdminStore()
 
-// 写权限校验
+// 写权限校验：知识库、提示词、存储卡片分别对应各自的 RBAC 权限点，
+// 不能再用 system_knowledge:write 兜底判断（否则运营管理员能看到按钮但后端 403）。
 const canWrite = computed(() => adminStore.hasPermission('system_knowledge:write'))
+const canViewPrompts = computed(() => adminStore.hasPermission('prompt_template:read'))
+const canUpdatePrompt = computed(() => adminStore.hasPermission('prompt_template:update'))
+const canDeletePrompt = computed(() => adminStore.hasPermission('prompt_template:delete'))
+const canViewStorage = computed(() => adminStore.hasPermission('storage:read'))
 
 // 当前激活的页签：knowledge | prompts
 const activeTab = ref<'knowledge' | 'prompts'>('knowledge')
@@ -817,12 +822,18 @@ const handleTogglePromptEnabled = async (tp: PromptTemplateItem, enabled: boolea
  * 切换到 prompts 页签时懒加载 prompt 模板列表（避免初始进入页面就请求）。
  */
 watch(activeTab, (tab) => {
-  if (tab === 'prompts' && promptTemplates.value.length === 0 && !promptLoading.value) {
+  if (
+    tab === 'prompts' &&
+    canViewPrompts.value &&
+    promptTemplates.value.length === 0 &&
+    !promptLoading.value
+  ) {
     void loadPromptTemplates()
   }
 })
 
 const loadStorageUsage = async () => {
+  if (!canViewStorage.value) return
   storageUsageLoading.value = true
   storageUsageFailed.value = false
   try {
@@ -837,7 +848,7 @@ const loadStorageUsage = async () => {
 
 onMounted(() => {
   void loadList()
-  void loadStorageUsage()
+  if (canViewStorage.value) void loadStorageUsage()
 })
 
 onBeforeUnmount(() => {
@@ -859,6 +870,7 @@ onBeforeUnmount(() => {
       <a-tab-pane key="knowledge" :title="t('admin.systemKnowledge.title')">
         <section class="space-y-5 pt-4">
           <AdminStorageSectionCard
+            v-if="canViewStorage"
             section="knowledge"
             :bytes="storageUsage?.cloud?.knowledge_bytes || 0"
             :count="storageUsage?.cloud?.knowledge_count || 0"
@@ -1011,7 +1023,11 @@ onBeforeUnmount(() => {
       </a-tab-pane>
 
       <!-- ==================== Prompt 模板页签 ==================== -->
-      <a-tab-pane key="prompts" :title="t('admin.systemKnowledge.promptTab')">
+      <a-tab-pane
+        v-if="canViewPrompts"
+        key="prompts"
+        :title="t('admin.systemKnowledge.promptTab')"
+      >
         <section class="space-y-4 pt-4">
           <p class="text-sm text-slate-500">{{ t('admin.systemKnowledge.prompt.description') }}</p>
 
@@ -1057,7 +1073,7 @@ onBeforeUnmount(() => {
                       v{{ tp.version }}
                     </span>
                     <a-switch
-                      v-if="canWrite && tp.enabled !== undefined"
+                      v-if="canUpdatePrompt && tp.enabled !== undefined"
                       v-model="tp.enabled"
                       size="small"
                       :checked-text="t('admin.systemKnowledge.enabled')"
@@ -1094,8 +1110,12 @@ onBeforeUnmount(() => {
                     {{ tp.content_preview || '' }}{{ (tp.content_preview || '').length >= 200 ? '...' : '' }}
                   </div>
                 </div>
-                <div class="flex flex-col gap-2 shrink-0" v-if="canWrite">
+                <div
+                  class="flex flex-col gap-2 shrink-0"
+                  v-if="canUpdatePrompt || canDeletePrompt"
+                >
                   <a-button
+                    v-if="canUpdatePrompt"
                     size="mini"
                     type="outline"
                     :loading="promptEditLoading && editingPromptKey === tp.prompt_key"
@@ -1104,7 +1124,7 @@ onBeforeUnmount(() => {
                     {{ t('admin.systemKnowledge.editBtn') }}
                   </a-button>
                   <a-popconfirm
-                    v-if="tp.source === 'custom'"
+                    v-if="canUpdatePrompt && tp.source === 'custom'"
                     :content="t('admin.systemKnowledge.prompt.forkHint')"
                     :ok-text="t('admin.systemKnowledge.prompt.reset')"
                     type="warning"
@@ -1115,7 +1135,12 @@ onBeforeUnmount(() => {
                       {{ t('admin.systemKnowledge.prompt.reset') }}
                     </a-button>
                   </a-popconfirm>
-                  <a-button size="mini" status="danger" @click="openPromptDeleteModal(tp)">
+                  <a-button
+                    v-if="canDeletePrompt && tp.deletable"
+                    size="mini"
+                    status="danger"
+                    @click="openPromptDeleteModal(tp)"
+                  >
                     {{ t('admin.systemKnowledge.prompt.deleteBtn') }}
                   </a-button>
                 </div>
@@ -1342,10 +1367,16 @@ onBeforeUnmount(() => {
                   <a-button size="mini" :loading="docLoading" @click="loadDocs">
                     {{ t('admin.systemKnowledge.drawer.refreshBtn') }}
                   </a-button>
-                  <a-button size="mini" type="primary" @click="openCreateDocModal">
+                  <a-button
+                    v-if="canWrite"
+                    size="mini"
+                    type="primary"
+                    @click="openCreateDocModal"
+                  >
                     {{ t('admin.systemKnowledge.drawer.createDocBtn') }}
                   </a-button>
                   <a-upload
+                    v-if="canWrite"
                     :show-file-list="false"
                     :auto-upload="false"
                     accept=".txt,.md,.pdf,.docx,.csv,.json,.html,.xlsx"
@@ -1428,7 +1459,7 @@ onBeforeUnmount(() => {
                   </a-table-column>
                   <a-table-column :title="t('admin.systemKnowledge.drawer.docActions')" :width="120" fixed="right">
                     <template #cell="{ record }">
-                      <div class="flex items-center gap-1">
+                      <div v-if="canWrite" class="flex items-center gap-1">
                         <a-button
                           size="mini"
                           type="outline"

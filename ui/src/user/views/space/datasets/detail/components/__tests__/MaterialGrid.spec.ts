@@ -19,6 +19,16 @@ const i18n = createI18n({
     'zh-CN': {
       space: {
         datasets: {
+          documents: {
+            statuses: {
+              completed: '已完成',
+              error: '处理失败',
+              waiting: '待处理',
+              parsing: '解析中',
+              splitting: '切分中',
+              indexing: '索引中',
+            },
+          },
           detail: {
             material: {
               gridView: '网格',
@@ -26,6 +36,9 @@ const i18n = createI18n({
               empty: '暂无素材',
               searchPlaceholder: '搜索素材',
               videoBadge: '视频',
+              filterStatusPlaceholder: '按状态筛选',
+              filterMediaTypePlaceholder: '按类型筛选',
+              mediaTypes: { document: '文档', image: '图片', video: '视频', audio: '音频' },
             },
           },
         },
@@ -34,6 +47,16 @@ const i18n = createI18n({
     'en-US': {
       space: {
         datasets: {
+          documents: {
+            statuses: {
+              completed: 'Completed',
+              error: 'Failed',
+              waiting: 'Waiting',
+              parsing: 'Parsing',
+              splitting: 'Splitting',
+              indexing: 'Indexing',
+            },
+          },
           detail: {
             material: {
               gridView: 'Grid',
@@ -41,6 +64,9 @@ const i18n = createI18n({
               empty: 'No materials',
               searchPlaceholder: 'Search materials',
               videoBadge: 'Video',
+              filterStatusPlaceholder: 'Filter by status',
+              filterMediaTypePlaceholder: 'Filter by type',
+              mediaTypes: { document: 'Document', image: 'Image', video: 'Video', audio: 'Audio' },
             },
           },
         },
@@ -51,7 +77,22 @@ const i18n = createI18n({
 
 const stubs = {
   'a-empty': { template: '<div><slot name="description" /></div>' },
-  'a-input': { template: '<input />' },
+  'a-input': {
+    props: ['modelValue', 'placeholder'],
+    emits: ['update:modelValue'],
+    template:
+      '<input :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+  },
+  'a-select': {
+    props: ['modelValue', 'placeholder'],
+    emits: ['update:modelValue'],
+    template:
+      '<select :data-placeholder="placeholder" :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><slot /></select>',
+  },
+  'a-option': {
+    props: ['value'],
+    template: '<option :value="value"><slot /></option>',
+  },
 }
 
 import MaterialGrid from '@/user/views/space/datasets/detail/components/MaterialGrid.vue'
@@ -184,5 +225,30 @@ describe('MaterialGrid', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('按状态与媒体类型筛选时携带 status / media_type 重新请求', async () => {
+    mocks.getKnowledgeDocumentsWithPage.mockResolvedValue({
+      data: { list: [], paginator: { current_page: 1, page_size: 20, total_page: 0, total_record: 0 } },
+    })
+    const wrapper = mount(MaterialGrid, {
+      props: { knowledgeBaseId: 'kb-1', partitionId: '' },
+      global: { plugins: [i18n], stubs },
+    })
+    await flushPromises()
+
+    await wrapper.find('select[data-placeholder="按状态筛选"]').setValue('completed')
+    await flushPromises()
+    expect(mocks.getKnowledgeDocumentsWithPage).toHaveBeenLastCalledWith(
+      'kb-1',
+      expect.objectContaining({ status: 'completed' }),
+    )
+
+    await wrapper.find('select[data-placeholder="按类型筛选"]').setValue('video')
+    await flushPromises()
+    expect(mocks.getKnowledgeDocumentsWithPage).toHaveBeenLastCalledWith(
+      'kb-1',
+      expect.objectContaining({ status: 'completed', media_type: 'video' }),
+    )
   })
 })

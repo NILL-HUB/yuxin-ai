@@ -21,6 +21,22 @@ const processingStatusLabel = (status: string) => {
 
 const viewMode = ref<'grid' | 'table'>('grid')
 const searchWord = ref('')
+const statusFilter = ref<string>('')
+const mediaTypeFilter = ref<string>('')
+const statusOptions = computed(() => [
+  { value: 'completed', label: t('space.datasets.documents.statuses.completed') },
+  { value: 'waiting', label: t('space.datasets.documents.statuses.waiting') },
+  { value: 'parsing', label: t('space.datasets.documents.statuses.parsing') },
+  { value: 'splitting', label: t('space.datasets.documents.statuses.splitting') },
+  { value: 'indexing', label: t('space.datasets.documents.statuses.indexing') },
+  { value: 'error', label: t('space.datasets.documents.statuses.error') },
+])
+const mediaTypeOptions = computed(() => [
+  { value: 'document', label: t('space.datasets.detail.material.mediaTypes.document') },
+  { value: 'image', label: t('space.datasets.detail.material.mediaTypes.image') },
+  { value: 'video', label: t('space.datasets.detail.material.mediaTypes.video') },
+  { value: 'audio', label: t('space.datasets.detail.material.mediaTypes.audio') },
+])
 const { loading, documents, paginator, loadDocuments } = useGetKnowledgeDocumentsWithPage()
 
 const mediaIcon = (mediaType?: string) => {
@@ -44,10 +60,18 @@ const loadCurrent = (kb: string) =>
     page_size: 50,
     search_word: searchWord.value.trim(),
     partition_id: props.partitionId || undefined,
+    status: statusFilter.value || undefined,
+    media_type: mediaTypeFilter.value || undefined,
   })
 
 watch(
-  () => [props.knowledgeBaseId, props.partitionId, searchWord.value] as const,
+  () => [
+    props.knowledgeBaseId,
+    props.partitionId,
+    searchWord.value,
+    statusFilter.value,
+    mediaTypeFilter.value,
+  ] as const,
   ([kb]) => {
     if (!kb) return
     void loadCurrent(kb)
@@ -89,13 +113,37 @@ const paginationConfig = computed(() => ({
 
 <template>
   <div class="flex h-full min-h-0 flex-col">
-    <div class="flex items-center justify-between gap-3 pb-3">
-      <a-input
-        v-model="searchWord"
-        :placeholder="t('space.datasets.detail.material.searchPlaceholder')"
-        allow-clear
-        class="!w-[220px]"
-      />
+    <div class="flex flex-wrap items-center justify-between gap-3 pb-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <a-input
+          v-model="searchWord"
+          :placeholder="t('space.datasets.detail.material.searchPlaceholder')"
+          allow-clear
+          class="!w-[200px]"
+        />
+        <a-select
+          v-model="statusFilter"
+          size="small"
+          allow-clear
+          class="!w-[132px]"
+          :placeholder="t('space.datasets.detail.material.filterStatusPlaceholder')"
+        >
+          <a-option v-for="opt in statusOptions" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </a-option>
+        </a-select>
+        <a-select
+          v-model="mediaTypeFilter"
+          size="small"
+          allow-clear
+          class="!w-[132px]"
+          :placeholder="t('space.datasets.detail.material.filterMediaTypePlaceholder')"
+        >
+          <a-option v-for="opt in mediaTypeOptions" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </a-option>
+        </a-select>
+      </div>
       <a-radio-group v-model="viewMode" type="button" size="mini">
         <a-radio value="grid">{{ t('space.datasets.detail.material.gridView') }}</a-radio>
         <a-radio value="table">{{ t('space.datasets.detail.material.tableView') }}</a-radio>

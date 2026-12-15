@@ -14,6 +14,8 @@ export interface PromptTemplateItem {
   source: string
   version: number
   enabled?: boolean
+  /** 是否可删除（仅系统提示词库 YAML 来源为 true；prompt_template 表来源不可删除） */
+  deletable?: boolean
   updated_at: number
 }
 

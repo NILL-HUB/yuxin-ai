@@ -203,14 +203,41 @@ const importLocalFiles = async () => {
   }
 }
 const searchWord = computed(() => String(route.query?.search_word ?? ''))
+const statusFilter = computed(() => String(route.query?.status ?? ''))
+const mediaTypeFilter = computed(() => String(route.query?.media_type ?? ''))
 const req = computed(() => {
  return {
  current_page: Number(route.query?.current_page ??1),
  page_size: Number(route.query?.page_size ??20),
  search_word: searchWord.value,
+ status: statusFilter.value || undefined,
+ media_type: mediaTypeFilter.value || undefined,
  }
 })
-const hasActiveSearch = computed(() => searchWord.value.trim() !== '')
+const hasActiveSearch = computed(
+  () => searchWord.value.trim() !== '' || Boolean(statusFilter.value) || Boolean(mediaTypeFilter.value),
+)
+const statusOptions = computed(() => [
+  { value: 'completed', label: t('space.datasets.documents.statuses.completed') },
+  { value: 'waiting', label: t('space.datasets.documents.statuses.waiting') },
+  { value: 'parsing', label: t('space.datasets.documents.statuses.parsing') },
+  { value: 'splitting', label: t('space.datasets.documents.statuses.splitting') },
+  { value: 'indexing', label: t('space.datasets.documents.statuses.indexing') },
+  { value: 'error', label: t('space.datasets.documents.statuses.error') },
+])
+const mediaTypeOptions = computed(() => [
+  { value: 'document', label: t('space.datasets.detail.material.mediaTypes.document') },
+  { value: 'image', label: t('space.datasets.detail.material.mediaTypes.image') },
+  { value: 'video', label: t('space.datasets.detail.material.mediaTypes.video') },
+  { value: 'audio', label: t('space.datasets.detail.material.mediaTypes.audio') },
+])
+const handleFilterChange = async (key: 'status' | 'media_type', value: unknown) => {
+  await updateRouteQuery({
+    [key]: String(value ?? '').trim() || undefined,
+    current_page: 1,
+    page_size: req.value.page_size,
+  })
+}
 const sortedDocuments = computed(() => {
  return [...documents.value].sort((left, right) => {
  const createdAtDiff = Number(right.created_at ??0) - Number(left.created_at ??0)
@@ -339,7 +366,14 @@ watch(
 )
 
 watch(
- () => [datasetId.value, req.value.current_page, req.value.page_size, req.value.search_word] as const,
+ () => [
+  datasetId.value,
+  req.value.current_page,
+  req.value.page_size,
+  req.value.search_word,
+  req.value.status,
+  req.value.media_type,
+ ] as const,
  ([value]) => {
  if (!value) return
  void loadDocuments(value, req.value)
@@ -429,9 +463,34 @@ watch(
  />
  <span>{{ uploadProgressText }}</span>
  </div>
- <div
- class="relative h-8 w-[220px] max-w-full self-end rounded-xl border border-border-strong bg-surface transition focus-within:border-brand focus-within:shadow-sm hover:border-border-strong"
- >
+ <div class="flex flex-wrap items-center gap-2 self-end">
+  <a-select
+   :model-value="statusFilter || undefined"
+   size="small"
+   allow-clear
+   class="w-[132px]"
+   :placeholder="t('space.datasets.detail.material.filterStatusPlaceholder')"
+   @change="(val: unknown) => handleFilterChange('status', val)"
+  >
+   <a-option v-for="opt in statusOptions" :key="opt.value" :value="opt.value">
+    {{ opt.label }}
+   </a-option>
+  </a-select>
+  <a-select
+   :model-value="mediaTypeFilter || undefined"
+   size="small"
+   allow-clear
+   class="w-[132px]"
+   :placeholder="t('space.datasets.detail.material.filterMediaTypePlaceholder')"
+   @change="(val: unknown) => handleFilterChange('media_type', val)"
+  >
+   <a-option v-for="opt in mediaTypeOptions" :key="opt.value" :value="opt.value">
+    {{ opt.label }}
+   </a-option>
+  </a-select>
+  <div
+   class="relative h-8 w-[220px] max-w-full rounded-xl border border-border-strong bg-surface transition focus-within:border-brand focus-within:shadow-sm hover:border-border-strong"
+  >
   <input
   v-model="searchInput"
   type="text"
@@ -457,6 +516,7 @@ watch(
   />
   </svg>
   </button>
+  </div>
  </div>
  </div>
  </div>
