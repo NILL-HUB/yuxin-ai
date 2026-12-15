@@ -186,7 +186,8 @@ VideoVisualEmbedding（KB-P3 已落地：关键帧视觉向量）
 
 - 新增 `KnowledgeBaseTag` / `KnowledgeDocumentTag` 关联表（对齐既有 `AppTag` / `WorkflowTag` 模式）
 - 板块级标签用于**跨板块索引导航**；素材级标签用于**属性过滤**
-- 支持自动打标（复用现有服务）与手动打标
+- 手动打标已落地（账号自定义标签；板块级/素材级打标、列表展示、编辑弹窗管理、`list_knowledge_bases` 输出）；自动打标**愿景设计、未实现**（现有 `TagAssignmentService` 仅面向 App/Workflow 的固定系统标签，未接入知识库自定义标签）
+- 素材列表支持按处理状态 / 媒体类型筛选（后端 `status` / `media_type` 参数 + 网格/文档列表下拉）
 
 ### 2.6 容量配额模型
 

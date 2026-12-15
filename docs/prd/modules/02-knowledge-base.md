@@ -373,7 +373,7 @@ KB-KB-KB-P1 数据基座已落地，知识库从"扁平文本库"升级为**全�
 
 #### 11.7.4 标签关联（复用既有 Tag）
 
-复用 `Tag` 模型与 `TagAssignmentService` 的自动打标能力，仅将作用对象从 App/Workflow 扩展到知识库，对齐既有 `AppTag` / `WorkflowTag` 模式，新增两张关联表：
+复用 `Tag` 模型，对齐既有 `AppTag` / `WorkflowTag` 模式新增两张关联表。手动打标已接通（账号自定义标签 + 板块级/素材级打标）；`TagAssignmentService` 的关键词/LLM 自动打标目前只服务 App/Workflow 的固定系统标签体系，**尚未接入知识库（愿景设计、未实现）**。
 
 | 模型 | 表 | 关联 | 唯一约束 | 用途 |
 | --- | --- | --- | --- | --- |
@@ -384,26 +384,33 @@ KB-KB-KB-P1 数据基座已落地，知识库从"扁平文本库"升级为**全�
 
 **分区与标签的分工**：分区是互斥层级归类（一个素材只能在一个分区），标签是可交叉叠加的属性（一个素材可有多个标签）。
 
-**服务层 `KnowledgeTagService`**（`internal/service/knowledge_tag_service.py`，KB-P3 已落地），6 个方法：
+**服务层 `KnowledgeTagService`**（`internal/service/knowledge_tag_service.py`）：
 
 | 方法 | 职责 |
 | --- | --- |
+| `get_owned_active_tag(account_id, tag_id)` | 取当前账号名下的启用标签；不存在或不属于该账号返回 `None`（路由打标前校验，防跨账号挂标签） |
+| `list_account_tags(account_id)` / `create_account_tag(account_id, name)` | 列出 / 创建当前账号自定义标签（同名幂等、名称非空且 ≤50 字符） |
 | `attach_base_tag(account_id, knowledge_base_id, tag_id)` | 为板块打标签（幂等：已存在关联直接返回原记录） |
+| `detach_base_tag(knowledge_base_id, tag_id)` / `list_base_tags(knowledge_base_id)` | 移除 / 列出板块标签 |
 | `attach_document_tag(account_id, knowledge_document_id, tag_id, verify_document=False)` | 为素材打标签（幂等）；`verify_document=True` 时先校验素材存在，不存在抛 `FailException` |
 | `detach_document_tag(knowledge_document_id, tag_id)` | 移除素材标签，返回是否确有移除（不存在返回 `False` 而非抛错） |
 | `list_document_tags(knowledge_document_id)` | 列出素材全部标签（返回 `Tag` 列表） |
 | `resolve_tag_ids_by_names(names)` | 标签名 → 标签 id（供检索工具按名过滤）；名称解析不到时忽略该名称 |
 | `document_ids_for_tags(tag_ids, match_all=False)` | 按标签查素材 id；`match_all=True` 取交集（用分组计数实现：`count(tag_id) >= len(set(tag_ids))`），`False` 取并集 |
 
-**用户端素材标签入口**（`api/app/http/knowledge_mcp_routes.py`，服务 `KnowledgeTagService`）：
+**用户端标签入口**（`api/app/http/knowledge_mcp_routes.py`，服务 `KnowledgeTagService`）：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| GET / POST | `/space/knowledge-bases/tags` | 列出 / 创建当前账号自定义标签（创建 body `{"name"}`，同名幂等） |
+| GET | `/space/knowledge-bases/<uuid>/tags` | 列出板块级标签，返回 `[{"id", "name"}]` |
+| POST | `/space/knowledge-bases/<uuid>/tags` | 为板块打标签；body `{"tag_id"}`；校验标签归属当前账号 |
+| POST | `/space/knowledge-bases/<uuid>/tags/<uuid>/delete` | 移除板块标签，返回「移除标签成功」 |
 | GET | `/space/knowledge-bases/<uuid>/documents/<uuid>/tags` | 列出该素材已打标签，返回 `[{"id", "name"}]` |
-| POST | `/space/knowledge-bases/<uuid>/documents/<uuid>/tags` | 为素材打标签；body `{"tag_id"}`，缺失或非合法 UUID 返回 400 `validate_error`（不 500）；服务侧 `verify_document=True` 校验素材存在 |
+| POST | `/space/knowledge-bases/<uuid>/documents/<uuid>/tags` | 为素材打标签；body `{"tag_id"}`，缺失或非合法 UUID 返回 400 `validate_error`（不 500）；服务侧 `verify_document=True` 校验素材存在并校验标签归属 |
 | POST | `/space/knowledge-bases/<uuid>/documents/<uuid>/tags/<uuid>/delete` | 移除素材标签，返回「移除标签成功」 |
 
-三条路由均先调用 `KnowledgeBaseService.get_accessible_base` 校验板块归属，避免越权读改他人素材标签；打标签的 `account_id` 取当前登录账号。
+所有板块级/素材级标签路由均先调用 `KnowledgeBaseService.get_accessible_base`（单库）或 `ensure_document_in_base`（素材）校验归属，避免越权读改他人标签；打标签的 `account_id` 取当前登录账号。知识库列表/详情响应返回 `tags`；`list_knowledge_bases` 工具同步输出板块标签；前端知识库卡片展示板块标签，编辑弹窗支持添加/新建/移除标签（复用账号标签）。
 
 #### 11.7.5 素材多模态字段
 
@@ -1148,7 +1155,15 @@ cues，transcript Segment 的来源 `source=platform_subtitle`（省 ASR 转写�
 
 - tenant/project 知识库仍只有枚举与字段预留，未开放完整创建/管理链路。
 - 视频场景切分、音频说话人分离、图片 OCR 坐标、多图关联、移动端独立知识库页、文件中心×知识库融合、查询改写/HyDE 未实现。
-- 素材列表按处理状态/媒体类型筛选、管理端部分 UI 权限显隐细化未在本次范围内，留作后续。
+- 素材列表按处理状态/媒体类型筛选、管理端 UI 权限显隐细化、库级标签接线与管理端系统知识库上传校验已在第二批低风险补齐中落地（见 §11.21）。
+- 知识库自动打标（复用 `TagAssignmentService` 的固定系统标签体系）仍为愿景设计、未实现。
+
+### 11.21 2026-12-15 第二批低风险补齐（已落地）
+
+- **素材列表筛选**：`GET /space/knowledge-bases/<uuid>/documents` 与 `GET /admin/system-knowledge/<uuid>/documents` 新增 `status` / `media_type` 查询参数（非法值返回 400 `validate_error`），服务层按 `KnowledgeDocument.status` / `media_type` 精确过滤。前端 `MaterialGrid`（素材网格/表格）和知识库文档列表页同步提供状态下拉与媒体类型下拉（URL query 驱动，翻页/搜索兼容）。
+- **管理端权限显隐**：`AdminSystemKnowledgeView.vue` 按各自 RBAC 权限点分别控制——知识库写操作（建库/启停/编辑/删除/素材新建/上传/编辑/删除）用 `system_knowledge:write`；提示词页签可见性用 `prompt_template:read`，编辑/重置/启停用 `prompt_template:update`，删除用 `prompt_template:delete`；存储用量卡片与请求用 `storage:read`。`GET /admin/prompt-templates` 条目新增 `deletable` 字段（系统提示词库 YAML 来源为 true，`prompt_template` 表来源为 false），前端仅对可删条目显示删除按钮，避免固定 400 的死按钮。
+- **管理端系统知识库上传校验**：`SystemKnowledgeService.upload_document_for_admin` 与用户端上传同口径——拒绝空文件、按板块类型校验扩展名（`_assert_media_type_allowed`），对象存储读流统一校验大小上限；文本新建/编辑在服务层校验名称与内容非空。系统知识库为平台资产（`account_id=None`），不计入用户账号配额，文件记录与体积统一计入管理端平台存储用量（`/admin/storage/usage` 的 cloud_knowledge）。
+- **库级标签接线**：见 §11.7.4（板块级标签路由、列表/详情返回与卡片展示、编辑弹窗维护、`list_knowledge_bases` 输出）；素材打标与板块打标均校验标签归属当前账号（防跨账号标签挂载）。自动打标未接入知识库，已在文档标注为愿景设计、未实现。
 
 ## 12. 存储位置（云端 / 本机）标识与切换（2026-10-17 补全用户端）
 
