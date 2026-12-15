@@ -43,15 +43,12 @@ DISPATCH_LOCK_SECONDS = 30
 FAILURE_KEY_PREFIX = "agent:conv-dispatch-failures:"
 MAX_CONSECUTIVE_FAILURES = 3
 
-# 服务端可自动派发的 run 化入口；Phase 1 将收敛到 ConversationProfile 注册表。
+# 服务端可自动派发的 run 化入口：单一权威在 ConversationProfile 注册表。
 # 2026-12-15：我的应用 / Web App / 管理端调试均已 run 化（见 run_external_chat），
 # 必须在此登记，否则服务端派发会把队首弹回、而前端已禁用客户端认领 → 永久滞留。
-DISPATCHABLE_ENTRY_KINDS = {
-    "assistant_agent",
-    "app_debug",
-    "web_app",
-    "admin_debug",
-}
+from internal.core.agent.conversation_profiles import dispatchable_entry_kinds
+
+DISPATCHABLE_ENTRY_KINDS = set(dispatchable_entry_kinds())
 
 
 @inject

@@ -275,12 +275,10 @@ def _active_run_for_conversation(conversation_id: str):
 
 def _infer_queue_entry_kind(conversation) -> str:
     """按会话来源推断队列执行器（服务端派发时选择对应 run 化入口）。"""
+    from internal.core.agent.conversation_profiles import entry_kind_for_invoke_from
+
     invoke_from = str(getattr(conversation, "invoke_from", "") or "")
-    if invoke_from == "debugger":
-        return "app_debug"
-    if invoke_from == "web_app":
-        return "web_app"
-    return "assistant_agent"
+    return entry_kind_for_invoke_from(invoke_from)
 
 
 _registered = False
