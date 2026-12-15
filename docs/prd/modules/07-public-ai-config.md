@@ -21,9 +21,9 @@
 
 引入统一的 `public_ai_feature_config` 配置层，将"用哪个模型做这个 AI 任务"从代码层下沉到数据库层：
 
-- **集中管理**：admin 通过后台界面统一配置 46 个公共 AI 能力的模型、降级策略、是否计费（工具计费开关不在本目录）
+- **集中管理**：admin 通过后台界面统一配置 47 个公共 AI 能力的模型、降级策略、是否计费（工具计费开关不在本目录）
 - **类型隔离**：通过 `model_type` 字段强制 chat / image 类型匹配，防止类型错配
-- **成本归属**：通过 `billable` 字段明确区分用户付费（13 个）vs 系统付费（33 个）
+- **成本归属**：通过 `billable` 字段明确区分用户付费（13 个）vs 系统付费（34 个）
 - **降级路径**：未配置时按 `fallback_tier`（模型池数字档位 `0`~`5`）从模型池自动选取兜底模型
 
 ### 24.1.3 设计原则
@@ -33,7 +33,7 @@
 | 配置优先 | 所有公共 AI 调用必须经过 `get_feature_model(feature_key)`，禁止直连 `get_cheap_chat_model` |
 | 系统预设非编辑 | `feature_key` / `feature_name` / `feature_category` / `feature_description` 由系统预置，admin 不可改 |
 | 仅 4 字段可编辑 | `model_config_id`（下拉）/ `fallback_tier`（下拉）/ `enabled`（勾选）/ `billable`（单选）|
-| 不支持增删 | 46 个 AI feature_key 由迁移 seed 与启动补齐（`_BUILTIN_FEATURES`）共同预置，admin 不能 create/delete，只能 edit |
+| 不支持增删 | 47 个 AI feature_key 由迁移 seed 与启动补齐（`_BUILTIN_FEATURES`）共同预置，admin 不能 create/delete，只能 edit |
 | 类型严格匹配 | `model_type` 决定下拉列表过滤范围，图像类只能选图像模型 |
 
 ---
@@ -70,15 +70,15 @@
 
 迁移链：建表迁移为 `a4b5c6d7e8f9_create_public_ai_feature_config`，初始数据由 `b5c6d7e8f9a0_seed_public_ai_feature_defaults` 写入 27 条。此后经 `m8b9c0d1e2f3_cleanup_public_ai_feature_config` 删除 4 条被指挥官替代的旧路由键，`f1a2b3c4d5e6` 与 `f1a2b3c4d5e7` 做字段/档位调整，`ensure_builtin_features()` 启动补齐缺失记录；`h4e5f6a7b8c9_remove_entity_resolution_feature` 删除已下线的 `memory_entity_resolution`；`e5f6a7b8c9d0_normalize_public_ai_fallback_tier` 把库内字符串档位统一改为数字档位（`cheap→1`、`standard→2`、`strong/premium→3`、`vision→4`、`long_context→5`，可回滚）。
 
-**当前代码内置清单共 46 条 AI 功能**（`_BUILTIN_FEATURES` 实测）+ 4 条工具计费开关（`TOOL_BILLING_SWITCHES`，`feature_category=tool`，只被 `feature_billable` 读取）。`ensure_builtin_features()` 是**只补不删**的幂等补齐，因此全新环境启动后表内应有 50 行（46 AI + 4 计费开关）；存量环境以实际 DB 为准，但不允许出现清单外的 `fallback_tier` 词表。
+**当前代码内置清单共 47 条 AI 功能**（`_BUILTIN_FEATURES` 实测，2026-12-16 新增 `knowledge_query_rewrite`）+ 4 条工具计费开关（`TOOL_BILLING_SWITCHES`，`feature_category=tool`，只被 `feature_billable` 读取）。`ensure_builtin_features()` 是**只补不删**的幂等补齐，因此全新环境启动后表内应有 51 行（47 AI + 4 计费开关）；存量环境以实际 DB 为准，但不允许出现清单外的 `fallback_tier` 词表。
 
 迁移幂等性：使用 `INSERT ... ON CONFLICT (feature_key) DO NOTHING` 确保重复执行不重复插入。
 
 ---
 
-## 24.3 预置功能清单（代码登记 46 条 AI 功能 + 4 条计费开关）
+## 24.3 预置功能清单（代码登记 47 条 AI 功能 + 4 条计费开关）
 
-> **记录来源有两条通道**：① 迁移 seed（`b5c6d7e8f9a0` 写入 27 条，`m8b9c0d1e2f3` 删 4 条 → 23 条，`h4e5f6a7b8c9` 再删 `memory_entity_resolution`）；② 应用启动时 `PublicAIFeatureService.ensure_builtin_features()` 按 `_BUILTIN_FEATURES` 补齐。**代码登记 46 条 AI 功能 + 4 条计费开关**是 `ensure_builtin_features` 的事实源；`assistant_agent` 也已显式登记（早期仅被读取、无补齐写入点的漂移已修正）。
+> **记录来源有两条通道**：① 迁移 seed（`b5c6d7e8f9a0` 写入 27 条，`m8b9c0d1e2f3` 删 4 条 → 23 条，`h4e5f6a7b8c9` 再删 `memory_entity_resolution`）；② 应用启动时 `PublicAIFeatureService.ensure_builtin_features()` 按 `_BUILTIN_FEATURES` 补齐。**代码登记 47 条 AI 功能 + 4 条计费开关**是 `ensure_builtin_features` 的事实源；`assistant_agent` 也已显式登记（早期仅被读取、无补齐写入点的漂移已修正）。
 >
 > **说明（2026-09-27 回收 4 条路由 feature）**：`task_classification` / `pool_intent_resolution` / `tool_selection` 三条曾被迁移 `m8b9c0d1e2f3` 以「指挥官已完全替代 orchestrator」为由删除，但该理由不成立——`task_classifier_service` / `pool_intent_resolver_service` 仍被 `home_service`（首页）实际调用，`tool_selector_service` 仍由 `OrchestratorService.build_tool_subset` 使用；记录缺失时 `is_feature_enabled` 返回 True、档位回落默认档 `2`，形成**静默降级**（admin 看不到、绑不了模型）。另 `public_agent_router`（`public_agent_a2a_service` 的公共 Agent 二次裁决）此前走了 `load_default_language_model`，从不经过 admin 配置。本次一并显式登记回 `_BUILTIN_FEATURES`，`fallback_tier` 取当时隐式生效的默认档 `2`，**行为零变化**、仅恢复 admin 可配可观测。
 
@@ -110,6 +110,12 @@
 > **架构理念**：记忆系统的所有 AI 调用都是**后台异步任务**，不影响用户交互响应延迟。这类任务追求**精准度而非速度**，应使用**语义理解强大的高推理模型**异步处理——推理模型具备思维链能力，对语义的深度理解远强于非推理 chat 模型，慢几十秒无所谓因为是后台任务。**严禁因超时降级为正则匹配/默认值导致垃圾记忆污染大脑**。详见 §24.6.1。
 >
 > **当前配置**：10 个 memory_* feature_key 绑定到模型池中的高推理模型，fallback_tier 使用模型池数字档位（内部异步任务应取"质量刚好过关"的较低档以控成本）。具体绑定的模型由 admin 在后台「池治理 → 公共 AI 配置」中按需选择，文档不硬编码推荐任何具体模型版本。
+
+### 24.3.2.1 通用类（1 个，billable=false，model_type=chat）
+
+| feature_key | 说明 |
+|---|---|
+| `knowledge_query_rewrite` | 知识库检索零命中时的查询改写 / HyDE 扩展（系统自动行为，默认随功能开关启用，未显式绑定时按 fallback_tier=1 回退；管理员可关闭或绑定专用模型） |
 
 ### 24.3.3 路由类（10 个；9 个 billable=false + `conductor` 由配置决定，model_type=chat）
 
@@ -213,7 +219,7 @@
 
 ### 24.3.9 计费汇总
 
-> 计数按 2026-12-14 `_BUILTIN_FEATURES` 实测：46 条（工具计费开关已移出本目录）。新增 feature 后必须同步本表，**以代码实测为准**，不要沿用历史数字。
+> 计数按 2026-12-16 `_BUILTIN_FEATURES` 实测：47 条（新增 `knowledge_query_rewrite`；工具计费开关已移出本目录）。新增 feature 后必须同步本表，**以代码实测为准**，不要沿用历史数字。
 
 | 类别（`feature_category`） | 总数 | billable=true | billable=false |
 |---|---|---|---|
@@ -224,11 +230,12 @@
 | 会话 `conversation` | 6 | 2 | 4 |
 | 对话 `chat` | 6 | 1 | 5 |
 | 生成 `generation` | 5 | 5 | 0 |
-| **合计** | **46** | **13** | **33** |
+| 通用 `general` | 1 | 0 | 1 |
+| **合计** | **47** | **13** | **34** |
 
 **计费原则**：
 - `billable=true`（13 个）：用户**直接受益**的 AI 能力，扣用户配额（`CreditService.consume_for_feature` / 按次计价）
-- `billable=false`（33 个）：**系统基础设施**与**系统自动行为**能力，平台承担成本，不扣用户配额
+- `billable=false`（34 个）：**系统基础设施**与**系统自动行为**能力，平台承担成本，不扣用户配额
 
 > 工具计费开关（4 个）单独维护，不计入本表；它们只决定工具调用的成本归属，不参与模型绑定。
 
@@ -390,7 +397,7 @@ def consume_for_feature(
 > 「谁付钱」，不是模型绑定项；由「工具管理 → 凭证与计费 → 谁来付钱」维护，
 > 按次计价仍经 `charge_resource` / `charge_api_tool`。
 
-> **系统自动行为不计费**（2026-12-12）：`conversation_summary` / `assistant_agent_intro` / `rerank_fallback` / `tag_assignment` 设为 `billable=false`。它们由系统后台触发、不归属用户消息，扣费在会话累计中不可见（历史表现为「余额少了但会话只显示 1」），现统一由平台承担。`billable=false` 的 33 个能力在 `consume_for_feature` 内直接返回 `{"consumed": False, "reason": "system_borne"}`。
+> **系统自动行为不计费**（2026-12-12）：`conversation_summary` / `assistant_agent_intro` / `rerank_fallback` / `tag_assignment` 设为 `billable=false`。它们由系统后台触发、不归属用户消息，扣费在会话累计中不可见（历史表现为「余额少了但会话只显示 1」），现统一由平台承担。`billable=false` 的 34 个能力在 `consume_for_feature` 内直接返回 `{"consumed": False, "reason": "system_borne"}`。
 
 ### 24.5.3 失败处理
 
@@ -505,7 +512,7 @@ fallback_tier 池 (Level 2)
 
 ### 24.7.2 列表页
 
-- 显示 46 条 AI 功能配置（`ensure_builtin_features()` 补齐后；4 条工具计费开关不在本页）
+- 显示 47 条 AI 功能配置（`ensure_builtin_features()` 补齐后；4 条工具计费开关不在本页）
 - 列：feature_key / feature_name / feature_category / model_type / 绑定模型名 / fallback_tier / enabled / billable
 - 筛选：category、enabled、billable
 - 不支持"新建"和"删除"按钮
@@ -588,7 +595,7 @@ fallback_tier 池 (Level 2)
 
 ## 24.9 实施验证清单
 
-- [x] `public_ai_feature_config` 表已通过 Alembic 迁移落库；代码内置清单 46 条 AI 功能 + 4 条工具计费开关，启动 `ensure_builtin_features()` 幂等补齐（字符串档位已由迁移 `e5f6a7b8c9d0` 统一为数字 0–5）
+- [x] `public_ai_feature_config` 表已通过 Alembic 迁移落库；代码内置清单 47 条 AI 功能 + 4 条工具计费开关，启动 `ensure_builtin_features()` 幂等补齐（字符串档位已由迁移 `e5f6a7b8c9d0` 统一为数字 0–5）
 - [x] `LanguageModelService.get_feature_model()` 方法实现并暴露
 - [x] `get_feature_model()` 改造完成：生产调用在 `api/internal/` 下 40 处、33 个文件（2026-10-27 AST 实测），全部使用 `get_feature_model()`
 - [x] `IconGeneratorService` 改造为配置优先 + image 类型过滤

@@ -1,6 +1,6 @@
 # 知识库核心产品形态设计
 
-> **状态**：KB-P1 数据基座、KB-P2A 多模态素材入库、KB-P2B 分片上传、KB-P3 检索与视觉向量均已完成（见 §9.2）；KB-P3.5–KB-P3.8 为 KB-P3 之后的增量（分层抽帧 / L2 区间密抽 / 渲染宿主 / 本机化），见 [execution-roadmap.md](./execution-roadmap.md)。KB-P4 已完成（渲染出片由 KB-P3.7 落地，trim/concat/subtitle 三工具由 KB-P4 落地）、KB-P5 已完成（前台页面 / 小钰帮传 / 同步配额，见 §9.2）、KB-P6 外部素材获取（yt-dlp）已实现（见 §5.3；纯音频 / 平台字幕已落地，**封面未接入**）｜**版本**：v1.6｜**日期**：2026-09-21
+> **状态**：KB-P1 数据基座、KB-P2A 多模态素材入库、KB-P2B 分片上传、KB-P3 检索与视觉向量均已完成（见 §9.2）；KB-P3.5–KB-P3.8 为 KB-P3 之后的增量（分层抽帧 / L2 区间密抽 / 渲染宿主 / 本机化），见 [execution-roadmap.md](./execution-roadmap.md)。KB-P4 已完成（渲染出片由 KB-P3.7 落地，trim/concat/subtitle 三工具由 KB-P4 落地）、KB-P5 已完成（前台页面 / 小钰帮传 / 同步配额，见 §9.2）、KB-P6 外部素材获取（yt-dlp）已实现（见 §5.3；纯音频 / 平台字幕已落地，**封面未接入**）｜**版本**：v1.7｜**日期**：2026-12-16（补充 2026-12-16 二轮增强：视觉向量真可用、OCR 坐标、说话人分离、场景切分、查询改写/HyDE、自动打标建议、多图关联、移动端知识库页；附文件中心×知识库融合架构评估）
 > **定位**：把「知识库」从文本文档 RAG 库补足为**全媒体素材中心 + 内容取料台 + 容量商业化**的完整产品形态。
 > **上游依据**：[product-vision.md](./product-vision.md) 产品承诺（L2 能力层"存所有文件（含视频素材）；做视频时讨论细节→自翻素材→出片预览→改"）。
 > **现状基线**：[modules/02-knowledge-base.md](./modules/02-knowledge-base.md)（双层知识库设计）。
@@ -93,9 +93,13 @@ KnowledgeBaseTag / KnowledgeDocumentTag（新增：标签关联）
 account_storage_usage（新增：容量计量）
   account_id / used_bytes / updated_at
 
-VideoVisualEmbedding（KB-P3 已落地：关键帧视觉向量）
+VideoVisualEmbedding（KB-P3 已落地：关键帧/源图片视觉向量）
   account_id / knowledge_base_id / knowledge_document_id / segment_id（唯一）
   frame_url / scene_index / model_id / embedding(Vector(1536))
+
+KnowledgeImageGroup / KnowledgeImageGroupItem（2026-12-16：多图关联）
+  组：knowledge_base_id / account_id / name / description / cover_document_id
+  条目：group_id / knowledge_document_id / sort_order / caption（唯一 group_id+document_id）
 ```
 
 ### 2.2 为什么 `KnowledgeBase` 即「板块」，不另建 Project
@@ -186,7 +190,7 @@ VideoVisualEmbedding（KB-P3 已落地：关键帧视觉向量）
 
 - 新增 `KnowledgeBaseTag` / `KnowledgeDocumentTag` 关联表（对齐既有 `AppTag` / `WorkflowTag` 模式）
 - 板块级标签用于**跨板块索引导航**；素材级标签用于**属性过滤**
-- 手动打标已落地（账号自定义标签；板块级/素材级打标、列表展示、编辑弹窗管理、`list_knowledge_bases` 输出）；自动打标**愿景设计、未实现**（现有 `TagAssignmentService` 仅面向 App/Workflow 的固定系统标签，未接入知识库自定义标签）
+- 手动打标已落地（账号自定义标签；板块级/素材级打标、列表展示、编辑弹窗管理、`list_knowledge_bases` 输出）；自动打标已落地为「建议→确认」模式（2026-12-16：复用 `tag_assignment` 公共 AI feature + `knowledge_auto_tag_prompt`，从账号已有标签给出建议，用户点击后写入；非后台自动写入）
 - 素材列表支持按处理状态 / 媒体类型筛选（后端 `status` / `media_type` 参数 + 网格/文档列表下拉）
 
 ### 2.6 容量配额模型
@@ -253,12 +257,13 @@ used_bytes  = account_storage_usage.used_bytes   （由上传/删除事件维护
 | 原素材 | 文件 | 对象存储 + `UploadFile` | ❌ | ✅ |
 | ASR 转写 | 文本（`content`）+ 时间戳（`metadata.transcript_segments`） | `KnowledgeSegment.content` / `.metadata` | ✅（文本侧） | ❌ |
 | 视觉描述 | 文本（每场景一段） | `KnowledgeSegment.content` | ✅ | ❌ |
-| OCR 文本 | 文本 | `KnowledgeSegment.content` | ✅ | ❌ |
-| 场景切分 | JSON（序号 + 起止时间） | `KnowledgeSegment.metadata` | ❌ | ❌ |
+| OCR 文本 | 文本（含 `ocr_blocks` 坐标） | `KnowledgeSegment.content` / `.metadata` | ✅ | ❌ |
+| 场景切分 | 序号 + 边界来源 + 起止时间（`scene_index` / `boundary_source` / `start_sec` / `end_sec`） | `KnowledgeSegment.metadata` | ❌ | ❌ |
+| 说话人 | `speaker` / `speaker_index`（本地声学聚类） | `KnowledgeSegment.metadata` / `transcript_segments` | 文本侧 ✅ | ❌ |
 | 关键帧 | 图片文件（JPEG 压缩） | 对象存储 + `UploadFile` | 文本描述 ✅ / 视觉向量 ✅ | ❌（解析中间产物，见 §3.4） |
 | 缩略图 / 封面 | 小图 | 对象存储 | ❌ | ✅（体积极小） |
 
-> **落地实况**：已落地「ASR 转写 / 视觉描述 / OCR 文本 → `KnowledgeSegment.content`（入文本向量库）」，即上表中"入向量库"的**文本侧**已通。ASR 时间轴亦已落地：`AudioService.audio_to_text_with_segments()`（请求 `response_format=verbose_json`）产出 `segments[{start,end,text}]`，由 L1 解析写入 `metadata.transcript_segments`，并被「自动加字幕」复用。视频关键帧现已**留存为 `UploadFile`**（`frame_url` 写入帧片段 `metadata`），使视觉向量可后补而不必重跑解析；**视觉向量索引已建立**（KB-P3：`video_visual_embedding` 表 + `VisualEmbeddingService`，见 §3.4 与 [modules/02-knowledge-base.md §11.10](./modules/02-knowledge-base.md#1110-关键帧视觉向量p3-已落地)）。场景切分的 `time_range` 仍未写入 `metadata`（视频帧片段当前 `metadata` 为 `media_type` / `scene_index` / `frame_count` / `frame_url` / `time_offset`）。
+> **落地实况**：已落地「ASR 转写 / 视觉描述 / OCR 文本 → `KnowledgeSegment.content`（入文本向量库）」，即上表中"入向量库"的**文本侧**已通。ASR 时间轴亦已落地：`AudioService.audio_to_text_with_segments()`（请求 `response_format=verbose_json`）产出 `segments[{start,end,text}]`，由 L1 解析写入 `metadata.transcript_segments`，并被「自动加字幕」复用。视频关键帧与源图片均已**留存为 `UploadFile`**（`frame_url` 写入片段 `metadata`，图片带 `frame_is_source=True`），源图片直接进入视觉向量索引，使以图搜图真实可用；**视觉向量索引已建立**（KB-P3：`video_visual_embedding` 表 + `VisualEmbeddingService`，2026-12-16 修复 pgvector 字符串解析与命中字段，见 §3.4 与 [modules/02-knowledge-base.md §11.10 / §11.22](./modules/02-knowledge-base.md#1110-关键帧视觉向量p3-已落地)）。视频时间线片段已写入 `scene_index` / `boundary_source` / `start_sec` / `end_sec` / `speaker` / `speaker_index` 等定位与说话人 metadata；图片 OCR 坐标写入 `ocr_blocks`（bbox/归一化框/多边形）、`ocr_text`、`image_width`、`image_height`。
 
 **为什么产物即 Segment**：
 
@@ -278,14 +283,14 @@ L2 深度解析（按需 / 后台空闲） → 目标：素材"能被精细修�
 | 媒体类型 | L1（上传即跑） | L2（按需/后台） |
 | --- | --- | --- |
 | 文档 | 现有链路：parsing → splitting → indexing → completed | 无（已完备） |
-| 图片 | OCR + 视觉摘要 → 1 Segment | 细粒度 OCR 区块坐标、多图关联 |
-| 短音频（≤5min） | ASR 全文转写 → 1 Segment | 说话人切分、情绪标注 |
-| 长音频（>5min） | ASR 全文转写 → 1 Segment | 说话人切分、章节切分 |
-| 视频 | 音轨 ASR 转写 + 关键帧抽取 + 视觉描述 → 每帧 1 Segment | 逐场景视觉详述、精细时间轴、说话人切分 |
+| 图片 | OCR（含区块坐标）+ 视觉摘要 → 1 Segment；源图视觉向量 | 多图关联（已以图片组上层实体落地，2026-12-16） |
+| 短音频（≤5min） | ASR 全文转写 + 本地说话人分离 → 1 Segment | 情绪标注 |
+| 长音频（>5min） | ASR 全文转写 + 本地说话人分离 → 1 Segment | 章节切分 |
+| 视频 | 音轨 ASR 转写 + 本地说话人分离 + 场景切点检测 + 关键帧/时间线视觉描述；段落代表帧留存 | 逐场景视觉详述（L2 区间密抽已落地）、按场景切点选帧的精细时间轴 |
 
-> **L1 落地实况**：图片（视觉摘要 + OCR）、音频（ASR 全文转写）已按上表落地。视频 L1 已实现「音轨 ASR 转写 + 关键帧抽取 + 视觉描述」并留存关键帧（`frame_url`），设计稿中的"场景粗切分"未落地。上表描述的是目标档位划分，非当前实现清单。
+> **L1 落地实况**：图片（视觉摘要 + OCR 坐标）、音频（ASR 全文转写 + 说话人分离）已按上表落地。视频 L1 已实现「音轨 ASR 转写 + 说话人分离 + ffmpeg 场景切点检测 + 关键帧抽取 + 时间线视觉描述」并留存关键帧（`frame_url`）；无 ASR cues 时优先按场景切点产出 `scene_shot` 时间段，再回退时间片。上表描述的是目标档位划分，非当前实现清单。
 >
-> **L2 落地实况（KB-P3）**：视频 L2 的「逐场景视觉详述」已落地，落点见 §3.4 与 [modules/02-knowledge-base.md §11.11](./modules/02-knowledge-base.md#1111-l2-按需解析p3-已落地)：由 Celery 任务 `internal.task.knowledge_l2_tasks.build_document_l2_task` **按需触发**（不加 beat），状态写入 `parse_profile.tier2`，**回写同一批 Segment 的 content/metadata，不新建 Segment**。仍未实现：精细时间轴、说话人切分、图片细粒度 OCR 区块坐标、多图关联。
+> **L2 落地实况（KB-P3）**：视频 L2 的「逐帧视觉详述」已落地，落点见 §3.4 与 [modules/02-knowledge-base.md §11.11](./modules/02-knowledge-base.md#1111-l2-按需解析p3-已落地)：由 Celery 任务 `internal.task.knowledge_l2_tasks.build_document_l2_task` **按需触发**（不加 beat），状态写入 `parse_profile.tier2`，**回写同一批 Segment 的 content/metadata，不新建 Segment**。仍未实现：L2 按场景切点选帧（当前仍按命中时间窗口 0.5s/帧密抽）。
 
 **要点**：
 
@@ -312,7 +317,7 @@ L2 深度解析（按需 / 后台空闲） → 目标：素材"能被精细修�
 
 计费**不在帧代码里**：`_persist_frame` 调 `cos_service.upload_bytes(...)`，而 `ObjectStoragePort` 在 DI 中被绑定到 `RuntimeStorageProxy`，其 `upload_bytes` 内部已执行 `check_quota` + `add_usage`——这是跨模块隐式契约，已由 `api/test/internal/service/test_frame_quota_charge.py` 锁定。释放侧必须成对：`purge_knowledge_document`（单文档）与 `purge_knowledge_base`（整库）除主文件外一并清理帧文件并 `release_usage`；素材上传准入另加 `PARSE_RESERVE_BYTES`（8MB）预留把帧占用纳入门槛（预留只是门槛、不计入已用）。
 
-> **落地实况（KB-P3 已完成）**：帧文件留存 —— 每帧上传为 `UploadFile`，其对象 key 作为 `frame_url` 写入该帧片段的 `metadata`（未留存/留存失败时为空字符串）；`parse_profile.frames` 汇总已写入；`video_visual_embedding` 表（含 HNSW 余弦索引）与 `VisualEmbeddingService` 已落地，解析链路在写完文本向量后自动为带 `frame_url` 的帧片段建立视觉向量索引（重解析前先清空旧向量，保证幂等）。**读取侧**已接入检索主链路：`RetrievalService._visual_recall_knowledge_base` 在 `semantic`/`hybrid` 策略下并行补充视觉召回，按 `segment_id` 去重合并、受同一套过滤约束（分区/媒体类型/标签/阈值），并在 `has_vectors()` 预检为否时不发起编码调用以控成本（此前只写不读，已修正）。视觉检索当前在服务层按余弦相似度排序（每视频数帧，量级可控）；若单库帧数显著增长，可改为 SQL 侧 pgvector 查询（表已建 HNSW 索引）。
+> **落地实况（KB-P3 已完成 + 2026-12-16 真可用修复）**：帧文件留存 —— 每帧上传为 `UploadFile`，其对象 key 作为 `frame_url` 写入该帧片段的 `metadata`（未留存/留存失败时为空字符串）；图片源文件也以 `frame_url` + `frame_is_source=True` 入视觉向量（清理旧帧时跳过源文件）；`parse_profile.frames` 汇总已写入；`video_visual_embedding` 表（含 HNSW 余弦索引）与 `VisualEmbeddingService` 已落地，解析链路在写完文本向量后自动为带 `frame_url` 的帧片段/源图片建立视觉向量索引（重解析前先清空旧向量，保证幂等）。2026-12-16 修复：`_rank` 补回 `knowledge_document_id` / `content`、解析 pgvector 字符串 embedding、源图片入索引。**读取侧**已接入检索主链路：`RetrievalService._visual_recall_knowledge_base` 在 `semantic`/`hybrid` 策略下并行补充视觉召回，按 `segment_id` 去重合并、受同一套过滤约束（分区/媒体类型/标签/阈值/图片组），并在 `has_vectors()` 预检为否时不发起编码调用以控成本。视觉检索当前在服务层按余弦相似度排序（每视频数帧，量级可控）；若单库帧数显著增长，可改为 SQL 侧 pgvector 查询（表已建 HNSW 索引）。
 
 ---
 
@@ -342,7 +347,7 @@ L2 深度解析（按需 / 后台空闲） → 目标：素材"能被精细修�
 
 **两条链路差异**：自翻素材是**广搜**（召回多候选），改细节是**精确定位**（找到确切片段）。两者都依赖 Segment 的 `metadata` 承载时间轴——这是 §3.2 选择"产物落 Segment"的根本原因。
 
-**2026-12-15 精确取用落地状态**：`search_knowledge_base` 已支持按库（UUID/名称）、分区、媒体类型、标签、素材 `document_id`、时间区间 `time_start/time_end`、`k`、`retrieval_strategy` 收窄范围，并可用 `image_url` 以图搜图；返回结构化 JSON 命中（`document_id/document_name/segment_id/score/start_sec/end_sec/frame_url/retrieval` 等），上层可按片段回查详情精确取段。配套 `list_knowledge_bases` 列出可用库与分区，小钰先确认范围再检索。详见 [modules/02-knowledge-base.md §11.9.3 / §11.20](./modules/02-knowledge-base.md)。
+**2026-12-15 / 12-16 精确取用落地状态**：`search_knowledge_base` 已支持按库（UUID/名称）、分区、媒体类型、标签、图片组（`image_group_id`）、素材 `document_id`、时间区间 `time_start/time_end`、`k`、`retrieval_strategy` 收窄范围，并可用 `image_url` 以图搜图；返回结构化 JSON 命中（`document_id/document_name/segment_id/score/start_sec/end_sec/frame_url/retrieval/speaker/ocr_text/ocr_blocks/image_groups` 等），上层可按片段回查详情精确取段；原始检索零命中时可经 `knowledge_query_rewrite` 公共 AI 功能做查询改写/HyDE 扩展。配套 `list_knowledge_bases` 列出可用库、分区与图片组，小钰先确认范围再检索。详见 [modules/02-knowledge-base.md §11.9.3 / §11.20 / §11.22](./modules/02-knowledge-base.md)。
 
 ### 4.3 树状分区对 Agent 检索的价值
 
@@ -492,8 +497,8 @@ L2 深度解析（按需 / 后台空闲） → 目标：素材"能被精细修�
 | 工具 | 用途 | 状态 |
 | --- | --- | --- |
 | `create_knowledge_base` | 参数含 `name` / `base_type` / `partition_mode` / `description`，支持对话内建库 | ✅ **已落地**（builtin provider `knowledge_base_tools`，见下） |
-| 检索工具扩展（改造 `search_knowledge_base`） | 过滤参数 `partition_id` / `media_types` / `tags` / `score_threshold` + 2026-12-15 精确检索增强：`document_id` / `time_start/time_end` / `image_url`（以图搜图）/ `k` / `retrieval_strategy`，`knowledge_base_id` 支持名称/UUID，返回结构化 JSON | ✅ **已落地**（KB-P3 + 2026-12-15，见 [modules/02-knowledge-base.md §11.9.3](./modules/02-knowledge-base.md#1193-检索工具的可选入参) / §11.20） |
-| `list_knowledge_bases` | 列出当前账号可用知识库（类型/分区/存储位置）与分区，供检索前确认目标库 | ✅ **已落地**（2026-12-15，builtin provider `knowledge_base_tools`，按需挂载） |
+| 检索工具扩展（改造 `search_knowledge_base`） | 过滤参数 `partition_id` / `media_types` / `tags` / `image_group_id` / `score_threshold` + 2026-12-15 精确检索增强：`document_id` / `time_start/time_end` / `image_url`（以图搜图）/ `k` / `retrieval_strategy`，`knowledge_base_id` 支持名称/UUID，返回结构化 JSON（含 speaker/ocr/image_groups 等） | ✅ **已落地**（KB-P3 + 2026-12-15 + 2026-12-16，见 [modules/02-knowledge-base.md §11.9.3](./modules/02-knowledge-base.md#1193-检索工具的可选入参) / §11.20 / §11.22） |
+| `list_knowledge_bases` | 列出当前账号可用知识库（类型/分区/存储位置/库级标签/图片组）与分区，供检索前确认目标库 | ✅ **已落地**（2026-12-15，2026-12-16 补图片组；builtin provider `knowledge_base_tools`，按需挂载） |
 | 视频渲染出片（新增） | `render_video`（builtin provider `video_render_tools`）+ 成品库 | ✅ **已落地**（KB-P3.7）：结构化脚本 → HyperFrames 编译 → 渲染 MP4 → 存入成品库。 |
 | 视频轻量剪辑三件套（新增） | `video_trim` / `video_concat` / `video_subtitle`（builtin provider `video_edit_tools`）+ 成品库 | ✅ **已落地**（KB-P4）：裁剪（流拷贝）/ 拼接（concat demuxer）/ 加字幕（`subtitles` 滤镜），经 Celery 默认队列异步执行，产物走 `store_render_output` 存入成品库。见 [modules/02-knowledge-base.md §11.15](./modules/02-knowledge-base.md#1115-视频轻量剪辑kb-p4-已落地) |
 | 外部媒体下载（新增） | `fetch_media`（builtin provider `media_fetch_tools`，**默认关闭**）：用户给媒体平台链接 → yt-dlp 下载视频 / 纯音频（按板块 base_type 推断）+ 顺带抓平台字幕 → 入库存为素材并触发解析 | ✅ **已落地**（KB-P6，见 [modules/02-knowledge-base.md §11.18](./modules/02-knowledge-base.md#1118-外部素材获取kb-p6已落地)）：`MediaFetchService.import_document` + `media_fetch_task` Celery 任务 + 提取器白名单 `youtube/bilibili/vimeo/dailymotion/twitch` + admin 公共 AI 配置 `media_fetch` 门控默认关闭；L1 字幕优先回退 ASR。**偏离**：封面缩略图（`cover_upload_file_id` / `writethumbnail`）**未接入** |
@@ -611,3 +616,31 @@ L2 深度解析（按需 / 后台空闲） → 目标：素材"能被精细修�
 3. **外部数据源同步的配额策略**：同步超限时是整体拒绝、还是截断同步、还是仅告警
 4. **分级档位阈值**：短音频 5min 的切分阈值是否需按套餐/场景调整
 5. ~~**大文件分片规格**：分片大小、并发数、断点续传的存储方案~~ → **已定稿（KB-P2B）**：分片大小 5MB、前端并发 3、会话状态存 Redis（多 worker 共享，key 前缀 `chunked_upload:`）、会话 TTL 24h（秒传指纹 TTL 7 天）；分片暂存 `storage/chunks/{session_id}/`，完成时流式合并。详见 [modules/06-file-storage.md §17.13](./modules/06-file-storage.md#1713-分片上传p2b-已落地)
+
+---
+
+## 十二、文件中心 × 知识库融合架构评估（2026-12-16，愿景设计、未实现）
+
+用户要求评估「以哪个板块为主、核心语义标准怎么合并、各司职部分怎么融到一起而不乱」。结论是**不做三表合一，按职责分层，以 `UploadFile` 为唯一物理主干**：
+
+| 层 | 主责 | 核心对象 |
+| --- | --- | --- |
+| 物理主干（唯一权威） | 字节、对象 key、存储后端、大小/哈希、配额计量、回收站物理清理 | `upload_file` |
+| 组织/版本/产物层 | 目录树、展示名、来源、编辑双快照版本、本机文件中心 | `file_center_entry` + `FileCenterService` |
+| 知识化/检索层 | 解析、片段/向量、分区、标签、媒体类型、视觉向量、检索过滤 | `knowledge_base` / `knowledge_document` / `knowledge_segment` |
+
+**核心语义标准**：
+1. **身份唯一**：物理文件身份 = `upload_file_id`；知识库文档只引用不复制字节、不重复扣配额。
+2. **入库 ≠ 组织**：上传只要求落 `UploadFile`；进入文件中心目录树、创建 `KnowledgeDocument` 是彼此独立的两个动作。
+3. **版本归文件中心、知识化归知识库**：文件中心编辑产生新 `UploadFile` 时，知识库文档应提示/触发重新索引，不能静默继续指向旧版本。
+4. **引用保护统一**：删除保护与回收站检查必须同时覆盖 `FileCenterEntry.upload_file_id`、`FileCenterEntry.original_upload_file_id`、`KnowledgeDocument.upload_file_id`。
+5. **配额唯一账本**：共用 `StorageQuotaService`，不允许各模块另记一套；共享文件按文件中心优先/跨库最早引用归属。
+
+**现状缺口（2026-12-16 实测）**：D2 知识库文档只读出现在文件中心尚未实现；文件中心「全部文件」仅查询已入树节点；Agent 产物落文件中心但不进检索面；文件中心编辑后的新版本不会触发知识库重索引；知识库删除引用检查漏 `original_upload_file_id`；中间版本 `_purge_upload_file_record` 未检查知识库引用；命名与上传上限口径分散；同一 `UploadFile` 可多库重复建档解析。
+
+**融合分期（未实施）**：
+- 近期（轻量联动，不动主表）：落地 D2 只读互见与双向互链；文件中心增加「加入知识库」入口（复用 `create_document_from_upload_file`，不复制不重复扣配额）；Agent 产物可选入独立「我的资产」库；抽出统一引用检查 helper 覆盖三处引用并修复中间版本清理漏检；版本变更给知识库 stale 提示。
+- 中期（按需）：若跨层查询复杂化，再评估统一资产关联门面/索引层（不合并主表、不做数据迁移）。
+- 明确不做：知识库吞并文件中心、仅以 `FileCenterEntry` 替代物理主干、为融合复制/搬迁历史数据。
+
+详细方案与决策点见 [file-center-knowledge-fusion.md](../superpowers/plans/file-center-knowledge-fusion.md)（非权威方案文档，状态：架构评估完成、未实施）。

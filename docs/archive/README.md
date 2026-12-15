@@ -10,6 +10,7 @@
 | [knowledge-system-roadmap.md](./knowledge-system-roadmap.md) | docs/prd/ | 知识库双层检索规划已全部落地 |
 | [admin-refactor-plan.md](./admin-refactor-plan.md) | docs/prd/ | admin 端独立页面重构已落地；剩余为愿景设计 |
 | [2026-09-08-delete-egress-recycle-only.md](./2026-09-08-delete-egress-recycle-only.md) | docs/superpowers/plans/ | run_os_task/Codex 删除护栏方案——run_os_task 链路已整体移除，方案作废，由 `docs/archive/research-completed/local-file-snapshot-rollback-plan.md`（os_file_task 快照回滚 + os_recycle_bin）取代 |
+| [2026-09-24-kb-l2-omni-diarization.md](./superpowers-plans/2026-09-24-kb-l2-omni-diarization.md) | docs/superpowers/plans/ | 被 2026-12-16 落地的本地方案取代（不采用 Qwen Omni 路线）：说话人分离（本地声学聚类）、场景切分（ffmpeg 切点 + `scene_shot` 规划）、OCR 坐标（RapidOCR bbox）均已落地，见 `docs/prd/modules/02-knowledge-base.md §11.22` |
 | [memory-system-execution/](./memory-system-execution/) | docs/prd/memory-system/execution/ | 记忆系统 10 阶段执行历史快照（A-H track） |
 | [cleanup-reports/](./cleanup-reports/) | docs/cleanup-reports/ | 每日代码整洁度清理报告（一次性执行记录，2026-08-13 ~ 08-17） |
 | [research-completed/](./research-completed/) | docs/research/ | 已完成落地/已作废的调研快照（执行历史，非当前参考）。第一批 2026-09-11 归档；**第二批 2026-10-03 归档**：`better-harness`（未采用）、`deepseek-harness`（PoC 未启动）、`headroom`（设计已落地为 `api/internal/core/context_compression/`）、`hermes-agent-v0-20-comparison` 与 `hermes-v0.20-capability-deep-dive`（含 `run_os_task`/访客通道等已移除事实，被现状取代）、`hermes-v0.20.5-saas-evaluation`（评估方向未采用）、`stablyai-orca`（未采用）、`vibevoice-adoption`（未采用）、`cli-anything`（CLI 工具池已改自研，方案作废） |

@@ -1073,3 +1073,21 @@ POOL-POOL-POOL-P0-6 统一 tool_id 格式映射（完全独立，可并行）
 | 池治理 | 使用规则策略 | 风险等级、路由优先级、可见性、限流 | 资源本身、规则是否生效 |
 | 编排控制 | 运行时开关 | 策略启用/灰度/回滚/熔断 | 规则定义、事后观测 |
 | 观测中心 | 事后观测反馈 | 决策记录、质量反馈、审计 | 规则定义、开关控制 |
+
+---
+
+## 6. 2026-12-16 知识库二轮能力补齐
+
+| 项 | 内容 | 状态 | 入口 / 说明 |
+| --- | --- | --- | --- |
+| 1 | 以图搜图 / 视觉向量真实可用性 | ✅ 已完成 | 修复 pgvector 解析、`_rank` 字段、源图片入视觉向量；入口：图片上传解析自动索引 + `search_knowledge_base(image_url=...)` |
+| 2 | embedding 批量 / 查询缓存 | ✅ 已完成 | `EmbeddingsService.embed_query_cached` / `embed_documents_with_model`、`KnowledgeVectorService.index_segments` 批量事务 |
+| 3 | 视频场景切分 | ✅ 已完成 | `detect_scene_cuts` + `plan_scene_a_shots` / `build_timeline_plan(scene_cuts=...)`，metadata `scene_index`/`boundary_source` |
+| 4 | 移动端独立知识库页 | ✅ 已完成 | `/m/knowledge`、`/m/knowledge/:dataset_id`，`MobileKnowledge.vue` / `MobileKnowledgeDetail.vue`，我的页入口 |
+| 5 | 查询改写 / HyDE | ✅ 已完成 | 公共 AI 功能 `knowledge_query_rewrite` + prompts；检索零命中时 rewrite→hyde，fail-open；真实模型冒烟通过 |
+| 6 | 音频说话人分离 | ✅ 已完成 | `internal/core/audio/diarization.py` 本地声学聚类；`speaker`/`speaker_index` 透传片段、检索、工具与详情 UI |
+| 7 | 图片 OCR 坐标 | ✅ 已完成 | `internal/core/ocr/ocr_engine.py` RapidOCR；`ocr_blocks`/`ocr_text`/尺寸透传，素材详情渲染 OCR 框 |
+| 8 | 知识库自动打标 | ✅ 已完成 | 建议→确认模式：`POST .../tags/suggest` + `knowledge_auto_tag_prompt` + 前端「自动打标」 |
+| 9 | 多图关联 | ✅ 已完成 | `knowledge_image_group*` 表 + 迁移 `a6b7c8d9e0f1` + 服务/路由/检索过滤/工具/`list_knowledge_bases`/前端图片组 |
+| 10 | tenant/project 完整链路 | ⏸ 暂不做 | 按用户要求暂不实施 |
+| 11 | 文件中心 × 知识库融合 | 📋 仅架构评估 | 结论：`UploadFile` 唯一物理主干 + `FileCenterEntry` 组织版本层 + `KnowledgeDocument` 知识化检索层，不合并三表；愿景设计、未实现。详见 `02-knowledge-base.md §11.23` 与 `superpowers/plans/file-center-knowledge-fusion.md §7` |

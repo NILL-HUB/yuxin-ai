@@ -136,10 +136,9 @@
   - [系统推送接入（个推主/友盟辅）骨架计划](superpowers/plans/2026-10-04-push-channel-skeleton.md)：推送配置（单行 JSONB + 凭证加密掩码）、Provider 适配器与主备自动切换、令牌注册接口、调度结果事件接线；**服务端已落地（2026-10-04）**——移动端 SDK 与厂商资质并行推进
   - [审批中心与挂起-复活（阶段 1）计划](superpowers/plans/2026-10-04-approval-center-stage1.md)：创建即通知（WS+系统推送深链）、决议多端收起、到期兜底只取消不继续、`/approvals` 审批中心；**阶段 1 已落地（2026-10-04）**——阶段 2（Agent 真正挂起-复活）契约已预留，未实现
   - [用户侧统一文件中心（虚拟目录树）设计](superpowers/specs/2026-09-30-user-file-center-design.md)：用户可见的文件目录树管理面 + 可被 Agent 使用的 `file_center` 工具集（阶段 1 已落地；阶段 2 服务端已落地、桌面端 UI 与互传未做；阶段 3 外部云盘未实现——见 §10 落地状态）
-  - [L2 全模态（说话人切分/OCR 块）实现计划](superpowers/plans/2026-09-24-kb-l2-omni-diarization.md)：未实现
   - [Qwen 多模态插件 + 助手 Omni 计划](superpowers/plans/2026-09-24-qwen-mm-plugins-assistant-omni.md)：未实现
   - [管理端 Agent 治理设计](superpowers/specs/2026-09-15-admin-agent-governance-design.md)：P1–P5 核心已落地；`apply_draft` 前端页、`verify_principal_token` 消费方、`EntityResolver` 接线三处仍未闭合
-  - [文件中心 × 知识库：产物可检索化](superpowers/plans/file-center-knowledge-fusion.md)：在既有分工（D2 互见只读）之上补「生成产物自动入『我的资产』知识库 → 可被 Agent 检索」；**方案设计，未实现**（D2 亦未落地）
+  - [文件中心 × 知识库：产物可检索化](superpowers/plans/file-center-knowledge-fusion.md)：在既有分工（D2 互见只读）之上补「生成产物自动入『我的资产』知识库 → 可被 Agent 检索」；**架构评估已完成（2026-12-16：以 UploadFile 为唯一物理主干，FileCenterEntry 组织版本层 + KnowledgeDocument 知识化检索层，不合并三表；详见第七节），方案设计、未实现**（D2 亦未落地；权威摘要见 [02-knowledge-base.md §11.23](prd/modules/02-knowledge-base.md)）
   - [短信审批通道实施计划](superpowers/plans/2026-10-14-sms-approval-channel.md)：腾讯云短信作为「审批决策通道」（下行模板化审批通知+短码、上行 Y/N 决议与自由文本注入、四重门控与 24h 频控、审批页开关默认开可关）+ 注册强制手机号开关（默认关）；**代码侧已落地（2026-10-14，B1–B3）**——余腾讯云开通/模板报审（交互文案先试审）/回调 URL 与 admin 配置/前端注册表单手机号字段等上线前置；**当前已挂起待评估（未配置即停机：就绪判据=provider+通知模板，未就绪三层全静默）**
   - [搜索供应商联邦接入与智能路由计划](superpowers/plans/2026-10-10-search-provider-federation.md)：搜索供应商纳入模型池（`model_type='web_search'`，配置/价格/优先级）+ KEY 池凭证（额度/熔断/轮换复用）+ 按次计价能力（`price_per_call`，模态模型同受益）+ 用户按次计费（`feature_key='web_search'`）；**两步方案已落地（2026-10-10）**——博查已实战计费、6 家供应商 seed 完毕、凭证迁移完成；仍待做：8 个模态模型按次价格数值定档、百度/火山/腾讯云三家实装
 

@@ -133,9 +133,9 @@
 - 文档：md、doc、docx、txt、pdf、csv、xlsx、xls、html 等。
 - 外部数据源：飞书、Notion、本地文件夹、GitHub 等（同步导入的资料）。
 - 其他结构化或半结构化业务资料。
-- 图片：jpg、jpeg、png、webp、gif、svg 等，L1 视觉理解已落地，细粒度 OCR 区块坐标等 L2 增强未实现。
-- 视频：产品演示、会议录像、课程视频等，L1（音轨 ASR + 批次化时间线叙述 + 段落代表帧留存）与 L2（区间窗口密抽 + 逐帧视觉详述）均已落地。
-- 音频：会议录音、访谈、播客、语音备忘等，L1 ASR 转写已落地，说话人切分等 L2 增强未实现。
+- 图片：jpg、jpeg、png、webp、gif、svg 等，L1 视觉理解与 OCR 坐标（RapidOCR bbox）已落地，源图片可直接入视觉向量做以图搜图。
+- 视频：产品演示、会议录像、课程视频等，L1（音轨 ASR + 批次化时间线叙述 + 段落代表帧留存 + 场景切分 + 说话人分离）与 L2（区间窗口密抽 + 逐帧视觉详述）均已落地。
+- 音频：会议录音、访谈、播客、语音备忘等，L1 ASR 转写 + 本地声学说话人分离已落地；章节切分等更强增强未实现。
 
 资料内容库需要支持：
 
@@ -237,9 +237,9 @@ RAG 检索管线**已完整落地**，不再只是基础 CRUD：
 | 类型 | 当前情况 |
 | --- | --- |
 | 文档 | 已支持 md、doc、docx、txt、pdf、csv、xlsx、xls、html 等 |
-| 图片 | 上传层允许 jpg、jpeg、png、webp、gif、svg；L1 视觉理解 + OCR 入库已落地（KB-P2A）；细粒度 OCR 区块坐标等 L2 增强未实现 |
-| 视频 | L1 音轨 ASR 转写 + 批次化时间线叙述（锚点段落视觉描述）、段落代表帧留存为 UploadFile（KB-P2A + KB-P3 + KB-P4.5）；关键帧视觉向量索引与 L2 区间窗口密抽（逐帧视觉详述）已落地（KB-P3，见 §11.10 / §11.11）；场景切分未实现 |
-| 音频 | L1 ASR 全文转写入库已落地（KB-P2A）；说话人切分、章节切分等 L2 增强未实现 |
+| 图片 | 上传层允许 jpg、jpeg、png、webp、gif、svg；L1 视觉理解 + OCR 入库已落地（KB-P2A）；OCR 区块坐标（bbox/归一化框/多边形，RapidOCR 本地引擎）已落地并透出到片段与详情（2026-12-16）；源图片直接入视觉向量支持以图搜图 |
+| 视频 | L1 音轨 ASR 转写 + 批次化时间线叙述（锚点段落视觉描述）、段落代表帧留存为 UploadFile（KB-P2A + KB-P3 + KB-P4.5）；关键帧视觉向量索引与 L2 区间窗口密抽（逐帧视觉详述）已落地（KB-P3，见 §11.10 / §11.11）；ffmpeg 场景切点检测 + 场景镜头规划已落地（2026-12-16，见 §11.22） |
+| 音频 | L1 ASR 全文转写入库已落地（KB-P2A）；本地声学特征余弦聚类说话人分离已落地（`speaker` / `speaker_index`，2026-12-16）；章节切分等更强增强未实现 |
 
 明确缺口（KB-P1 数据基座落地后已消解项标注 ✅）：
 
@@ -249,7 +249,7 @@ RAG 检索管线**已完整落地**，不再只是基础 CRUD：
 4. ✅ 已消解：归属判断已引入 `owner_account_id` + `owner_admin_user_id`，可区分"管理员自己的个人知识库"和"管理员维护的系统级知识库"。
 5. ✅ 已消解：`operation_context`、`owner_admin_user_id`、`visibility_scope` 字段已落地，可表达管理上下文和发布范围。
 6. 长期记忆管理已由第 16 章记忆系统接管（图可视化 CRUD），知识库系统不再负责记忆管理。
-7. 资料库的**多媒体 L1 基础解析（图片视觉摘要 + OCR、音频 ASR、视频音轨 ASR + 批次化时间线叙述 + 段落代表帧留存）已接入索引链路**（KB-P2A + KB-P3 + KB-P4.5，见 §11.8）；**关键帧视觉向量索引与 L2 按需解析（视频区间窗口密抽 + 逐帧视觉详述）已在 KB-P3 落地**（见 §11.10 / §11.11）；说话人切分、细粒度 OCR 坐标、场景切分仍未实现。
+7. 资料库的**多媒体 L1 基础解析（图片视觉摘要 + OCR、音频 ASR、视频音轨 ASR + 批次化时间线叙述 + 段落代表帧留存）已接入索引链路**（KB-P2A + KB-P3 + KB-P4.5，见 §11.8）；**关键帧视觉向量索引与 L2 按需解析（视频区间窗口密抽 + 逐帧视觉详述）已在 KB-P3 落地**（见 §11.10 / §11.11）；图片 OCR 坐标、视频场景切分、音频说话人分离与源图片视觉向量均已落地（2026-12-16，见 §11.22）。
 8. 外部数据源连接与同步**已实现**：`ExternalDataSource` 模型 + lark/notion/github 连接器（真实 API）+ 本地文件夹连接器；凭证经 Fernet 加密存储、API 返回脱敏；支持手动同步与 Celery 定时自动同步；删除数据源时级联清理同步产物（文档/分段/向量/上传文件）；**同步产物已纳入存储配额校验（KB-P5-C，见 §11.17）**。
 9. ✅ 已消解：分层检索（`layered_search` 按 `knowledge_scope` 分层）已落地，不再只按 account_id 做基础隔离。
 10. 现有 App 绑定知识库是预绑定模式，后续需要接入动态知识检索工具子池（KB-P3 范围）。
@@ -373,7 +373,7 @@ KB-KB-KB-P1 数据基座已落地，知识库从"扁平文本库"升级为**全�
 
 #### 11.7.4 标签关联（复用既有 Tag）
 
-复用 `Tag` 模型，对齐既有 `AppTag` / `WorkflowTag` 模式新增两张关联表。手动打标已接通（账号自定义标签 + 板块级/素材级打标）；`TagAssignmentService` 的关键词/LLM 自动打标目前只服务 App/Workflow 的固定系统标签体系，**尚未接入知识库（愿景设计、未实现）**。
+复用 `Tag` 模型，对齐既有 `AppTag` / `WorkflowTag` 模式新增两张关联表。手动打标已接通（账号自定义标签 + 板块级/素材级打标）；**自动打标已落地为「建议→确认」模式**（2026-12-16）：`POST /space/knowledge-bases/<kb>/documents/<doc>/tags/suggest` 复用 `tag_assignment` 公共 AI feature 与 `knowledge_auto_tag_prompt`，从账号已有标签中给出最多 3 个建议，`apply=true` 时一键写入，不在后台静默自动打标。
 
 | 模型 | 表 | 关联 | 唯一约束 | 用途 |
 | --- | --- | --- | --- | --- |
@@ -464,9 +464,9 @@ KB-P2A 把 KB-P1 预留的 `media_type` / `parse_profile` 数据落点接上索�
 
 | 分支 | media_type | 处理链路 | 产物 |
 | --- | --- | --- | --- |
-| 图片 | `image` | 从对象存储下载 → `path_to_data_uri`（按扩展名推断 MIME，编码前上限 8MB）→ 视觉模型（画面描述 + OCR） | 1 个片段；摘要为空返回 `[]` |
+| 图片 | `image` | 从对象存储下载 → 本地 RapidOCR 提取 OCR 布局坐标（失败/未安装降级为空）→ `path_to_data_uri`（按扩展名推断 MIME，编码前上限 8MB）→ 视觉模型（画面描述 + OCR） | 1 个片段（视觉摘要与 OCR 合并）；`metadata` 写入 `ocr_blocks` / `ocr_text` / `image_width` / `image_height` / `ocr_coordinate_system`；源图以 `frame_url` + `frame_is_source=True` 入视觉向量 |
 | 音频 | `audio` | 下载 → 包装为 `FileStorage` → `AudioService.audio_to_text` ASR 全文转写 | 1 个片段；转写为空返回 `[]` |
-| 视频 | `video` | 下载 → `probe_duration_sec` 探测时长 → `extract_video_frames_with_offsets`（L1 帧数随时长动态、全片均匀取帧，优先系统 ffmpeg，降级 imageio-ffmpeg）→ 同目录内 `extract_video_audio` 抽音轨 → ASR 转写 → **批次化时间线叙述**（有 ASR cues 走场景 B 台词句锚点、无 cues 走场景 A 时间片锚点，每批 ≈10 锚点一次多图批喂视觉模型，时间码一律由服务端投影） | 转写片段（1 个，非空时）+ 每锚点 1 个时间线段落；批喂失败重试 1 次 → 仍失败降级为该批内逐帧独立调用 |
+| 视频 | `video` | 下载 → `probe_duration_sec` 探测时长 → `extract_video_frames_with_offsets`（L1 帧数随时长动态、全片均匀取帧，优先系统 ffmpeg，降级 imageio-ffmpeg）→ ffmpeg 场景切点检测 `detect_scene_cuts` → 同目录内 `extract_video_audio` 抽音轨 → ASR 转写（带 cues 时做本地说话人分离 `assign_speakers_to_cues`）→ **批次化时间线叙述**（有 ASR cues 走场景 B 台词句锚点；无 cues 且检测到有效切点走场景 A 镜头锚点 `scene_shot`，否则回退时间片锚点 `time_slot`；每批 ≈10 锚点一次多图批喂视觉模型，时间码一律由服务端投影） | 转写片段（1 个，非空时）+ 每锚点 1 个时间线段落（metadata 带 `scene_index` / `boundary_source` / `speaker`）；批喂失败重试 1 次 → 仍失败降级为该批内逐帧独立调用 |
 
 `account_id` / `document_id` 仅供视频分支的关键帧留存使用（帧的归属账号与来源文档），缺省时视频照常解析但不留存帧（`frame_url` 为空字符串），保证既有调用方向后兼容。
 
@@ -483,6 +483,7 @@ KB-P2A 把 KB-P1 预留的 `media_type` / `parse_profile` 数据落点接上索�
 | `path_to_data_uri(path)` | 本地图片 → data URI（按扩展名推断 MIME，8MB 上限） |
 | `invoke_vision_model(data_uri, prompt)` | 经 `LanguageModelService.get_feature_model("vision_analyze")` 调用视觉模型（单图，签名与行为不变） |
 | `invoke_vision_model_multi(image_data_uris, prompt)` | 多图批喂：文本 + 多张 `image_url` 同消息一次调用（时间线批喂入口，唯一调用方 `_invoke_vision_batch`） |
+| `detect_scene_cuts(video_path, threshold=0.25, timeout=0.0)` | ffmpeg 场景切换点检测（复用 `internal/core/video/ffmpeg_style.py` 的探测命令与解析），经 `process_runner` 执行；返回切点秒列表，超时/异常返回 `[]` 由调用方回退时间片规划 |
 | `extract_video_frames(video_path, frame_count=3)` | 抽关键帧，返回 data URI 列表；产物随临时目录销毁；ffmpeg 不可用时降级 imageio-ffmpeg，均不可用抛错 |
 | `extract_video_audio(video_path, target_path)` | 抽音轨为单声道 16k WAV（`-vn` / `-ac 1` / `-ar 16000`），返回 `target_path`；无可用 ffmpeg 或未产出文件抛 `RuntimeError` |
 | `extract_video_frames_to_dir(video_path, out_dir, frame_count=3)` | 抽帧到指定目录，返回帧文件路径列表；不删目录、不转 data URI，生命周期由调用方负责。**注意：关键帧留存链路已改用 `extract_video_frames_with_offsets`（需时间偏移），本函数当前仅剩测试覆盖，无生产调用方** |
@@ -495,7 +496,7 @@ KB-P2A 把 KB-P1 预留的 `media_type` / `parse_profile` 数据落点接上索�
 
 `providers/vision_tools/vision_analyze.py` / `video_analyze.py` 已改为复用该模块，对外行为不变（仍使用返回 data URI 的 `extract_video_frames`）。
 
-L1 视频时间线规划为纯函数模块 `internal/core/vision/timeline_planning.py`（无 IO）：`build_timeline_plan(cues, frames)` 路由场景（有 ASR cues → 场景 B 台词句锚点 `speech_sentence`；无 cues → 场景 A 时间片锚点 `time_slot`，块 10 帧、块间重叠 1）、`chunk_anchors` 按批 ≈10 连续切分、`anchor_representative_frame` 取锚点内时间居中帧为段落代表帧、`parse_timeline_descriptions` 解析模型返回的 JSON 数组（非法 JSON 抛 `TimelineParseError`、越界/空描述跳过）。**时间码一律由服务端投影**（ASR cues / 抽帧偏移），视觉模型只输出 `[{anchor_index, description}]`。
+L1 视频时间线规划为纯函数模块 `internal/core/vision/timeline_planning.py`（无 IO）：`build_timeline_plan(cues, frames, scene_cuts=None, duration_sec=0.0)` 路由场景（有 ASR cues → 场景 B 台词句锚点 `speech_sentence`；无 cues 且有有效场景切点 → 场景 A 镜头锚点 `scene_shot`（`plan_scene_a_shots`，切点过滤 / 短镜头 `SCENE_MIN_SHOT_SEC=1.0s` 合并 / 超 `SCENE_MAX_SHOTS=60` 合并）；否则回退场景 A 时间片锚点 `time_slot`，块 10 帧、块间重叠 1）、`chunk_anchors` 按批 ≈10 连续切分、`anchor_representative_frame` 取锚点内时间居中帧为段落代表帧、`parse_timeline_descriptions` 解析模型返回的 JSON 数组（非法 JSON 抛 `TimelineParseError`、越界/空描述跳过）。**时间码一律由服务端投影**（ASR cues / 抽帧偏移），视觉模型只输出 `[{anchor_index, description}]`。`TimelineAnchor` 新增 `speaker` / `speaker_index` 由 cue 填充并透传到片段 metadata。
 
 #### 11.8.3 MediaSegment 产物结构
 
@@ -510,10 +511,10 @@ class MediaSegment:
 
 | media_type | content | metadata 字段 |
 | --- | --- | --- |
-| `image` | 视觉摘要（含 OCR） | `media_type`、`vision_summary` |
-| `audio` | ASR 转写全文 | `media_type`、`transcript_segments`（ASR 时间轴，自动字幕来源） |
-| `video`（音轨转写） | 视频音轨 ASR 转写全文 | `media_type`、`source="audio_transcript"`、`transcript_segments`（非空时） |
-| `video`（时间线叙述） | 锚点段落视觉描述（场景 B 模型未给描述时退化为 `speech_text`） | `media_type`、`source="vision_timeline"`、`anchor_type`（`speech_sentence`/`time_slot`）、`anchor_text`（台词文本）、`start_sec`/`end_sec`（**服务端投影**的时间窗口，L2 定位与「改细节」的依据）、`speech_text`（ASR 台词，场景 B 非空）、`frame_url`（段落代表帧的对象 key，未留存/留存失败为空字符串） |
+| `image` | 视觉摘要（含 OCR 文本） | `media_type`、`vision_summary`、`ocr_blocks`（`[{text,score,box,box_norm,polygon}]`）、`ocr_text`、`image_width`、`image_height`、`ocr_coordinate_system="pixel_xyxy"`、`frame_url`、`frame_is_source=True`、`scene_index=1` |
+| `audio` | ASR 转写全文 | `media_type`、`transcript_segments`（ASR 时间轴，含 `speaker` / `speaker_index` 时透传）、`speaker_count` |
+| `video`（音轨转写） | 视频音轨 ASR 转写全文 | `media_type`、`source="audio_transcript"`、`transcript_segments`（非空时，含 speaker 信息） |
+| `video`（时间线叙述） | 锚点段落视觉描述（场景 B/镜头锚点模型未给描述时退化为 `speech_text` 或空） | `media_type`、`source="vision_timeline"`、`anchor_type`（`speech_sentence`/`scene_shot`/`time_slot`）、`anchor_text`（台词文本）、`start_sec`/`end_sec`（**服务端投影**的时间窗口，L2 定位与「改细节」的依据）、`speech_text`（ASR 台词，场景 B 非空）、`frame_url`（段落代表帧的对象 key，未留存/留存失败为空字符串）、`scene_index`、`boundary_source`（`ffmpeg_scene`/`speech_sentence`/`time_slot`）、`speaker`/`speaker_index`（有说话人时） |
 | `video`（降级逐帧） | 单帧视觉描述（仅批喂连续失败降级时产出） | `media_type`、`scene_index`（帧序号，从 1 起）、`frame_url`、`time_offset`（该帧在视频中的时间偏移秒数） |
 
 转写片段排在时间线段落之前（「讲什么」的检索价值高于「画面是什么」）。
@@ -588,8 +589,8 @@ build_document(document_id)
 
 | 档位 | 状态 | 内容 |
 | --- | --- | --- |
-| L1 基础解析 | ✅ 已落地（KB-P2A 建链路；视频音轨 ASR 与关键帧留存为 KB-P3 补强；批次化时间线叙述为 KB-P4.5，见 §11.8） | 图片视觉摘要 + OCR、音频 ASR 转写、视频「音轨 ASR 转写 + 批次化时间线叙述」，段落代表帧留存为 UploadFile → 片段 + 向量 |
-| L2 深度解析 | ✅ 已落地（KB-P3，见 §11.11） | 视频**区间窗口密抽**：由 L1 命中帧的 `time_offset` 扩窗（±10s，可给显式区间），窗口内按 0.5s/帧密抽并新建 Segment 逐帧详述；说话人切分、细粒度 OCR 坐标、场景切分仍未实现 |
+| L1 基础解析 | ✅ 已落地（KB-P2A 建链路；视频音轨 ASR 与关键帧留存为 KB-P3 补强；批次化时间线叙述为 KB-P4.5；OCR 坐标/场景切分/说话人分离/图片视觉向量为 2026-12-16 补强，见 §11.8 / §11.22） | 图片视觉摘要 + OCR 坐标、音频 ASR + 说话人分离、视频「音轨 ASR + 说话人分离 + 场景切分 + 批次化时间线叙述」，段落代表帧与源图片留存为 UploadFile → 片段 + 文本向量 + 视觉向量 |
+| L2 深度解析 | ✅ 已落地（KB-P3，见 §11.11） | 视频**区间窗口密抽**：由 L1 命中帧的 `time_offset` 扩窗（±10s，可给显式区间），窗口内按 0.5s/帧密抽并新建 Segment 逐帧详述；图片 OCR 坐标 / 音频说话人已下沉到 L1 覆盖，不再作为 L2 缺口 |
 
 L2 为**按需触发**（Celery 任务 `internal.task.knowledge_l2_tasks.build_document_l2_task`，**不加 beat 条目**），状态写入 `parse_profile.tier2`。检索取料的过滤能力（分区 / 媒体类型 / 标签 / 相似度阈值）与关键帧视觉向量索引均已在 KB-P3 落地，见 §11.9 / §11.10。
 
@@ -781,7 +782,7 @@ L2 让素材「能被精细修改」，与 L1「能被找到」互补。
 - **配额**：窗口帧是新的持久化产物，经存储代理计入配额（同 L1 帧口径）；重解析会由 `_release_stale_frames` 清理上一轮帧。
 - 状态写入 `parse_profile.tier2`（`running` → `completed` / `error`），返回 `{"document_id": ..., "tier2": {...}}`；**失败只标记 error，不回滚 L1 产物**——L1 的「能被找到」能力必须保留。
 - `_invoke_l2_vision(data_uri)` 为可替换方法（独立出来便于测试替换），内部调用 `invoke_vision_model` 与 L2 提示词 `_L2_FRAME_PROMPT`。
-- 当前仅处理**视频**（`media_type == video`）；图片的细粒度 OCR 坐标、音频的说话人切分等 L2 增强仍未实现；**场景切分（按画面切换选帧）仍为后续增量**——当前按时间窗口密抽，非按场景。
+- L2 区间密抽仍只处理**视频**（`media_type == video`），按命中时间窗口固定 0.5s/帧密抽；图片 OCR 坐标与音频说话人分离已在 L1 解析阶段落地（§11.22），视频 L1 时间线规划已支持 ffmpeg 场景切点（`scene_shot`），但 L2 密抽尚未改为按场景切点选帧。
 
 ---
 
@@ -1154,16 +1155,108 @@ cues，transcript Segment 的来源 `source=platform_subtitle`（省 ASR 转写�
 **已知边界 / 后续路线**
 
 - tenant/project 知识库仍只有枚举与字段预留，未开放完整创建/管理链路。
-- 视频场景切分、音频说话人分离、图片 OCR 坐标、多图关联、移动端独立知识库页、文件中心×知识库融合、查询改写/HyDE 未实现。
+- 文件中心×知识库融合尚未实现（架构评估见 §11.23）；查询改写/HyDE、图片 OCR 坐标、音频说话人分离、视频场景切分、多图关联、移动端独立知识库页已落地（§11.22）。
 - 素材列表按处理状态/媒体类型筛选、管理端 UI 权限显隐细化、库级标签接线与管理端系统知识库上传校验已在第二批低风险补齐中落地（见 §11.21）。
-- 知识库自动打标（复用 `TagAssignmentService` 的固定系统标签体系）仍为愿景设计、未实现。
+- 知识库自动打标已落地为「建议→确认」模式（§11.22.8），非后台全自动写入。
 
 ### 11.21 2026-12-15 第二批低风险补齐（已落地）
 
 - **素材列表筛选**：`GET /space/knowledge-bases/<uuid>/documents` 与 `GET /admin/system-knowledge/<uuid>/documents` 新增 `status` / `media_type` 查询参数（非法值返回 400 `validate_error`），服务层按 `KnowledgeDocument.status` / `media_type` 精确过滤。前端 `MaterialGrid`（素材网格/表格）和知识库文档列表页同步提供状态下拉与媒体类型下拉（URL query 驱动，翻页/搜索兼容）。
 - **管理端权限显隐**：`AdminSystemKnowledgeView.vue` 按各自 RBAC 权限点分别控制——知识库写操作（建库/启停/编辑/删除/素材新建/上传/编辑/删除）用 `system_knowledge:write`；提示词页签可见性用 `prompt_template:read`，编辑/重置/启停用 `prompt_template:update`，删除用 `prompt_template:delete`；存储用量卡片与请求用 `storage:read`。`GET /admin/prompt-templates` 条目新增 `deletable` 字段（系统提示词库 YAML 来源为 true，`prompt_template` 表来源为 false），前端仅对可删条目显示删除按钮，避免固定 400 的死按钮。
 - **管理端系统知识库上传校验**：`SystemKnowledgeService.upload_document_for_admin` 与用户端上传同口径——拒绝空文件、按板块类型校验扩展名（`_assert_media_type_allowed`），对象存储读流统一校验大小上限；文本新建/编辑在服务层校验名称与内容非空。系统知识库为平台资产（`account_id=None`），不计入用户账号配额，文件记录与体积统一计入管理端平台存储用量（`/admin/storage/usage` 的 cloud_knowledge）。
-- **库级标签接线**：见 §11.7.4（板块级标签路由、列表/详情返回与卡片展示、编辑弹窗维护、`list_knowledge_bases` 输出）；素材打标与板块打标均校验标签归属当前账号（防跨账号标签挂载）。自动打标未接入知识库，已在文档标注为愿景设计、未实现。
+- **库级标签接线**：见 §11.7.4（板块级标签路由、列表/详情返回与卡片展示、编辑弹窗维护、`list_knowledge_bases` 输出）；素材打标与板块打标均校验标签归属当前账号（防跨账号标签挂载）。自动打标建议已于 2026-12-16 接入知识库（§11.22.8）。
+
+### 11.22 2026-12-16 第二轮能力补齐（1–9 项全部落地）
+
+本轮在 2026-12-15 全量修复基础上，交付评估清单中的 1–9 项；第 10 项 tenant/project 完整链路按用户要求暂不做；第 11 项文件中心×知识库融合仅做架构评估（见 §11.23）。全部能力均在真实容器环境（API + Celery + PostgreSQL/pgvector + 真实模型）冒烟通过。
+
+#### 11.22.1 以图搜图 / 视觉向量真实可用性
+
+- **修复三处真实断点**：① `VisualEmbeddingService._rank` 补回 `knowledge_document_id` / `content`，避免命中结果 doc_id 为空、score 恒 0；② pgvector 原生 SQL 返回的 embedding 是字符串，`list(row.embedding)` 会拆成字符导致余弦恒 0——新增 `_parse_pgvector` 解析字符串 / ndarray / list；③ 图片源文件纳入视觉向量索引：`KnowledgeMediaExtractorService._extract_image` 写入 `frame_url=upload_file.key`、`frame_is_source=True`、`scene_index=1`，`KnowledgeIndexingService._segment_visual_frame` 同时支持 video 帧与 image 源图，`_release_stale_frames` 跳过 `frame_is_source` 的源文件。
+- **入口**：图片上传解析完成后由索引链路自动写入 `video_visual_embedding`；检索入口 `search_knowledge_base(image_url=...)` / `RetrievalService.search_in_knowledge_base` 视觉补充召回。
+- **真实冒烟**：上传含 OCR 文本的 PNG，视觉向量数量 = 1；以图搜图命中同一文档 `retrieval=visual_image`、相似度 ≈ 1.0。
+
+#### 11.22.2 embedding 批量编码与查询缓存
+
+- `EmbeddingsService.embed_query_cached(query, model_id=None)`：Redis 缓存 key `kb_embed_query:v1:{model_scope}:{dimension}:{sha256}`，TTL 3600s；Redis 异常 fail-open 回退实时编码，不阻断检索。
+- `EmbeddingsService.embed_documents_with_model(texts, model_id=None)`：批量 `embed_documents`，无批量能力时回退逐条。
+- `KnowledgeVectorService.index_segments(segments, knowledge_base)`：批量编码 + `executemany` 写向量 + 单事务提交，异常 rollback 上抛；索引构建改走批量写入（逐段回退保留）。`KnowledgeVectorService.search` 优先使用 `embed_query_cached`。
+- 真实冒烟确认查询缓存 key 写入（Redis 计数 2）。
+
+#### 11.22.3 视频场景切分
+
+- `internal/core/vision/vision_invoke.py::detect_scene_cuts(video_path, threshold=0.25, timeout=0.0)`：复用 `internal/core/video/ffmpeg_style.py` 的场景探测命令与解析，经 `process_runner` 执行（进程组超时杀树）；超时/异常返回 `[]`，由调用方回退时间片规划。
+- `internal/core/vision/timeline_planning.py`：新增 `SCENE_MIN_SHOT_SEC=1.0`、`SCENE_MAX_SHOTS=60` 与 `plan_scene_a_shots(frames, cut_times, ...)`（切点过滤、短镜头合并、超上限合并、空镜头并入前一镜头）；`build_timeline_plan(cues, frames, scene_cuts=None, duration_sec=0.0)` 在无 ASR cues 且存在有效切点时优先产出 `scene_shot` 锚点，否则回退 `time_slot`。
+- 片段 metadata 新增 `scene_index`、`boundary_source`（`ffmpeg_scene`/`speech_sentence`/`time_slot`）；L2 区间密抽仍按命中时间窗口 0.5s/帧，未改为按场景切点选帧。
+- 真实冒烟：合成两段纯色拼接视频识别出切点 `[2.0]`。
+
+#### 11.22.4 移动端独立知识库页
+
+- 新增 `ui/src/mobile/MobileKnowledge.vue`（知识库列表、搜索、分页、新建弹窗）与 `MobileKnowledgeDetail.vue`（详情、搜索、媒体类型/状态/分区筛选、分页、上传、文档详情、切换库、预览/删除/重解析、处理中轮询）。
+- 路由（`ui/src/router/index.ts`）：`/m/knowledge`（`mobile-knowledge`）、`/m/knowledge/:dataset_id`（`mobile-knowledge-detail`）；`MobileMine.vue` 服务分组新增「知识库」入口；i18n 中英文同步新增 `mobile.mine.knowledge` 与 `mobile.knowledge.*`。
+- 复用既有后端 API（`getKnowledgeBasesWithPage` / `createKnowledgeBase` / 文档列表/上传/分片/删除/重解析/分区），不新建移动端专用接口。
+
+#### 11.22.5 查询改写 / HyDE
+
+- 新增公共 AI 功能 `knowledge_query_rewrite`（`PublicAIFeatureService._BUILTIN_FEATURES`，category `general`，model_type `chat`，fallback_tier `1`，billable `false`）：默认随功能开关启用，未显式绑定时按 fallback_tier 回退；管理员可在 admin 关闭或绑定专用模型。
+- 提示词：`api/internal/core/prompts/general/knowledge_query_rewrite.yaml`（`knowledge_query_rewrite`）与 `knowledge_hyde.yaml`（`knowledge_hyde`），已在 `prompts/index.yaml` 登记。
+- `internal/service/knowledge_query_rewriter.py`：`available()` / `rewrite()` / `hyde()`；单次超时 8s、线程池背压（inflight 上限 4），异常/超时/空结果 fail-open 返回 `None`。
+- `RetrievalService.search_in_knowledge_base(..., _allow_query_expansion=True)`：仅在原始检索**零命中**时触发；跳过条件为查询长度 < 2、`full_text` 策略、含代码编号 token、带 `document_id`/`time_start`/`time_end` 过滤；先 rewrite，仍无命中再 hyde；命中结果 metadata 标记 `query_expansion` / `expanded_query`，`layered_search` 透传；递归调用关闭扩展避免循环。
+- 真实冒烟：真实模型可返回 rewrite / hyde 结果；慢模型单次可能触及 8s 超时并 fail-open 跳过。
+
+#### 11.22.6 音频说话人分离
+
+- 新增 `internal/core/audio/diarization.py::assign_speakers_to_cues(source_path, cues, threshold=0.84, max_speakers=8)`：ffmpeg 抽 16k 单声道 WAV → numpy 声学特征（25ms 帧/10ms hop、24 个对数频带 + 谱质心、L2 归一化）→ 余弦在线聚类 → 写 `speaker_index`（1 起）与 `speaker="speaker_N"`；已有 speaker 的 cues 不覆盖；任一步失败返回原 cues（fail-open）。属**本地声学启发式聚类**，非云端说话人分离模型。
+- `AudioService._normalize_segments` 保留供应商 `speaker`/`speaker_id`/`speaker_index`；解析产物音频/视频转写 metadata 增加 `speaker_count`，时间线锚点与片段 metadata 透传 `speaker`/`speaker_index`。
+- 检索链路：`_enrich_document_metadata`、`layered_search`、工具 `raw_hits`、片段列表响应均透传 `speaker`/`speaker_index`；`MaterialDetailDrawer.vue` 分段显示说话人标签。
+- 真实冒烟：合成双音调 WAV 正确分为 `speaker_1` / `speaker_2`。
+
+#### 11.22.7 图片 OCR 坐标（bbox / layout）
+
+- 新增 `internal/core/ocr/ocr_engine.py::extract_ocr_layout(image_path)`：基于本地 `rapidocr-onnxruntime`（RapidOCR，惰性单例 + 锁），输出 `{width, height, coordinate_system: "pixel_xyxy", blocks: [{text, score, box, box_norm, polygon}], text}`；单图最多保留 80 块，失败返回 `None`。依赖写入 `api/requirements.txt`（`pillow==11.1.0`、`rapidocr-onnxruntime==1.4.4`），部署镜像需按 requirements 安装。
+- `KnowledgeMediaExtractorService._extract_image` 将视觉摘要与 OCR 文本合并入片段内容，并写入 `ocr_blocks` / `ocr_text` / `image_width` / `image_height` / `ocr_coordinate_system`；检索 metadata、工具命中、片段响应与 `_enrich_segment_previews` 均透传；`MaterialDetailDrawer.vue` 图片片段按 `box_norm` 百分比渲染 OCR 命中框。
+- 真实冒烟：上传含 “SPRING SALE” 的 PNG 解析出 1 个 OCR block、宽度 560，文本检索命中该片段。
+
+#### 11.22.8 知识库自动打标（建议→确认）
+
+- 提示词 `api/internal/core/prompts/general/knowledge_auto_tag.yaml`（`knowledge_auto_tag_prompt`）；`KnowledgeTagService.suggest_document_tags(document_id, account_id, max_tags=3)` 复用 `tag_assignment` 公共 AI feature，读文档前 3 段内容摘要，从账号已有标签中匹配给出建议；模型/prompt 不可用时返回可读 `FailException`（“自动打标暂不可用/提示词未就绪”）。
+- 路由 `POST /space/knowledge-bases/<kb>/documents/<doc>/tags/suggest`（body `{apply: bool}`）：先校验库与文档归属，`apply=true` 时逐个写 `knowledge_document_tag`，返回 `{suggestions, applied}`。
+- 前端素材详情抽屉新增「自动打标」按钮、推荐标签区与「全部添加」；无建议时提示。**当前为用户手动触发的建议确认，不是后台自动写入**。
+- 真实冒烟：真实模型建议标签「海报」，apply=true 成功写入。
+
+#### 11.22.9 多图关联（图片组）
+
+- 新增表 `knowledge_image_group` / `knowledge_image_group_item`（模型 `KnowledgeImageGroup` / `KnowledgeImageGroupItem`，迁移 `a6b7c8d9e0f1_add_knowledge_image_group.py`，`down_revision=b4c5d6e7f8a9`，已应用）。
+- 服务 `KnowledgeImageGroupService`：组 CRUD、组内条目增删（仅允许同账号同库图片文档、加入幂等、自动排序、移除时清封面）、文档所属组查询；路由均挂 `/space/knowledge-bases/<kb>/image-groups...`（创建/更新/删除/条目列表/加图/移除/按文档查组）。
+- 文档列表 `GET /space/knowledge-bases/<kb>/documents` 新增 `image_group_id` 筛选（非法 UUID 返回 400 `validate_error`）。
+- 检索：`RetrievalFilter.image_group_id` → `search_in_knowledge_base` 解析图片组文档集合并与标签/文档过滤求交（fail closed），同时约束视觉召回范围；工具 `search_knowledge_base` 新增 `image_group_id` 入参；命中结果 enriched `image_groups: [{id, name}]`；`list_knowledge_bases` 输出 `image_groups`。
+- 前端：`MaterialDetailDrawer.vue` 图片素材支持查看/移除所属图片组、加入已有组或新建组并加入；`MaterialGrid.vue` 支持按图片组筛选；i18n 中英文同步。
+- 真实冒烟：创建图片组、加入两张图片、列表/文档筛选/工具按图片组检索（命中结果带组信息）/`list_knowledge_bases` 返回组、删除组全链路通过。
+
+#### 11.22.10 验证与边界
+
+- **后端测试**：知识库相关 501 项测试通过（含新增 audio/ocr/scene/query_rewriter/image_group/tag/routes 测试）。
+- **前端测试**：相关 11 个测试文件 78 项通过（i18n parity / public AI feature keys / prompt categories / route names / mobile shell / MobileKnowledge / MobileKnowledgeDetail / MaterialGrid / MaterialDetailDrawer 等）。
+- **真实冒烟**（临时账号定向清理）：场景切点、说话人分离、查询改写可用性、图片上传与 OCR 坐标、源图视觉向量、以图搜图、文本检索 OCR 内容、embedding 缓存、图片组 CRUD/筛选/工具检索/列表输出、自动打标建议与 apply、删除图片组——**全部 PASS**。
+- **API 契约**：重新生成并 `check` 通过（837 routes / 377 schemas）。
+- **边界**：查询改写依赖公共 AI 功能开关与可用模型，慢模型会 8s 超时 fail-open；说话人分离为本地声学聚类，效果受音质与话轮重叠影响，不等同云端 diarization；OCR 依赖本地 RapidOCR/ONNX Runtime（需按 `requirements.txt` 安装）；自动打标需用户点击并确认；多图关联仅追加组关系，不改变文档解析/检索主语义。
+
+### 11.23 文件中心 × 知识库融合：架构评估（2026-12-16，愿景设计、未实现）
+
+**结论：不合并三张表，以 `UploadFile` 为唯一物理主干，文件中心与知识库各自保留为一个语义层。**
+
+| 层 | 承担职责 | 核心对象 |
+| --- | --- | --- |
+| 物理主干（唯一权威） | 对象 key、实际字节、存储后端、大小/哈希、配额计数、回收站物理清理 | `upload_file` |
+| 组织/版本/产物层 | 账号目录树、展示名、来源（upload/artifact/render/platform）、组织关系、编辑后的双快照版本（`original_upload_file_id`）与本机文件中心 | `file_center_entry` + `FileCenterService` |
+| 知识化/检索层 | 解析档位、片段/向量、分区、标签、媒体类型、视觉向量、检索过滤 | `knowledge_base` / `knowledge_document` / `knowledge_segment` + 知识库服务 |
+
+- **核心语义标准**：① 同一物理文件用 `upload_file_id` 作为唯一身份，知识库引用不复制字节、不重复扣配额（共享文件配额按文件中心优先/跨库最早引用归属）；② 入库不等于组织：上传文件只需落 `UploadFile`，是否进入文件中心目录树、是否新建 `KnowledgeDocument` 是两个独立动作；③ 版本归属文件中心，知识化结果归属知识库：文件中心编辑产生新 `UploadFile` 时，知识库文档需显式提示/重建索引，不能静默指向旧版本；④ 删除保护与回收站引用检查必须同时覆盖 `FileCenterEntry.upload_file_id`、`FileCenterEntry.original_upload_file_id` 与 `KnowledgeDocument.upload_file_id`；⑤ 配额唯一账本 `StorageQuotaService`，禁止各模块各自计量。
+- **当前重叠缺口（实测）**：知识库文档不自动出现在文件中心（D2 只读互见未实现）；文件中心「全部文件」只查已入树节点；Agent 产物只落文件中心不进知识库检索面；文件中心编辑产生新 `UploadFile` 后知识库文档仍指旧版本且不重索引；知识库删除引用检查漏 `original_upload_file_id`；中间版本 `_purge_upload_file_record` 不检查知识库引用；命名与上传上限口径分散；同一 `UploadFile` 可在多库重复建档、重复解析。
+- **分期建议（未实施）**：近期采用轻量联动（在现有设计上补 D2 只读互见与互链、文件中心增加「加入知识库」复用 `create_document_from_upload_file`、Agent 产物可选入独立「我的资产」库、统一引用检查 helper 覆盖三处引用、修复中间版本清理漏检）；中期再评估是否引入统一资产关联门面/索引表（不合并主表、不迁移数据）。禁止以文件中心吞并知识库或以知识库替代文件中心。
+- **详细评估与分阶段方案**：见 `docs/superpowers/plans/file-center-knowledge-fusion.md` 第七节（评估结论）与第六节（既有方案）。
+
+---
 
 ## 12. 存储位置（云端 / 本机）标识与切换（2026-10-17 补全用户端）
 

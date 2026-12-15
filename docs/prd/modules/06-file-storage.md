@@ -502,7 +502,7 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
   - 与知识库共用的底层文件只移除节点、不回收文件；原始快照仍被知识库引用时跳过清理。
 - **名称校验**：先校验名称再落盘；拒绝空名、超长（`_MAX_NAME_LEN`）、`.`/`..`、控制字符、`/`/`\`。
 
-**与知识库的关系**：`KnowledgeDocument.upload_file_id` 对应文件**不复制**，以 `origin=knowledge_base` 只读出现，删除受既有引用保护。
+**与知识库的关系**：`KnowledgeDocument.upload_file_id` 对应文件**不复制**，共用底层 `UploadFile` 与同一套 `StorageQuotaService` 配额。**截至 2026-12-16，D2「知识库文档以只读形式出现在文件中心」尚未实现**（`list_all_files` 仅查询已入 `file_center_entry` 的节点，全仓无 `origin=knowledge_base` 写入点）；架构评估结论（`UploadFile` 唯一物理主干 + `FileCenterEntry` 组织版本层 + `KnowledgeDocument` 知识化检索层，不合并三表）与近期轻量联动方案见 [02-knowledge-base.md §11.23](./02-knowledge-base.md#1123-文件中心--知识库融合架构评估2026-12-16愿景设计未实现) 与 [file-center-knowledge-fusion.md](../../superpowers/plans/file-center-knowledge-fusion.md)（愿景设计、未实施）。
 
 **前端页面**（`ui/src/user/views/space/files/ListView.vue`，路由 `/files`，侧边栏「文件中心」入口）：
 - 双视图：「我的文件」（目录浏览：面包屑 + 网格卡片 + 新建文件夹/刷新）与「全部文件」（`GET /space/files/all` 平铺分页，卡片点击直接打开文件）；
