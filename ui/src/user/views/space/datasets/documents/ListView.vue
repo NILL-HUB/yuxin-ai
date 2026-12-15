@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MaterialDetailDrawer from '../detail/components/MaterialDetailDrawer.vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -10,7 +10,7 @@ import {
   useUploadKnowledgeDocument,
 } from '@/user/hooks/use-knowledge-base'
 import { SINGLE_UPLOAD_THRESHOLD } from '@/shared/services/chunked-upload'
-import { deleteKnowledgeDocument, reparseKnowledgeDocument } from '@/shared/services/knowledge-base'
+import { deleteKnowledgeDocument, getPartitions, reparseKnowledgeDocument } from '@/shared/services/knowledge-base'
 import RecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import HitTestingModal from '@/user/views/space/datasets/documents/components/HitTestingModal.vue'
 import { formatTimestampLong } from '@/shared/utils/time-formatter'
@@ -40,6 +40,43 @@ const {
   uploadDocument: chunkedUploadDocument,
 } = useChunkedUploadKnowledgeDocument()
 const fileInputRef = ref<HTMLInputElement | null>(null)
+const partitions = ref<Array<{ id: string; name: string; parent_id?: string }>>([])
+const uploadPartitionId = ref('')
+let documentPollTimer: number | null = null
+
+const loadPartitions = async () => {
+  if (!datasetId.value) return
+  try {
+    const resp = await getPartitions(datasetId.value)
+    partitions.value = (resp.data || []) as Array<{ id: string; name: string; parent_id?: string }>
+  } catch {
+    partitions.value = []
+  }
+}
+
+const stopDocumentPolling = () => {
+  if (documentPollTimer !== null) {
+    window.clearInterval(documentPollTimer)
+    documentPollTimer = null
+  }
+}
+const hasProcessingDocuments = computed(() =>
+  documents.value.some((doc) =>
+    ['waiting', 'pending', 'parsing', 'splitting', 'indexing'].includes(
+      String((doc as Record<string, unknown>).status || '').toLowerCase(),
+    ),
+  ),
+)
+watch(hasProcessingDocuments, (processing) => {
+  if (processing && documentPollTimer === null && datasetId.value) {
+    documentPollTimer = window.setInterval(() => {
+      void loadDocuments(datasetId.value, req.value)
+    }, 3000)
+  } else if (!processing) {
+    stopDocumentPolling()
+  }
+})
+onUnmounted(stopDocumentPolling)
 
 const resolvedUploadLoading = computed(
   () => uploadLoading.value || chunkedUploadLoading.value,
@@ -87,9 +124,9 @@ const handleFileChange = async (event: Event) => {
   if (!file) return
   try {
     if (file.size > SINGLE_UPLOAD_THRESHOLD) {
-      await chunkedUploadDocument(datasetId.value, file)
+      await chunkedUploadDocument(datasetId.value, file, uploadPartitionId.value || undefined)
     } else {
-      await handleUploadDocument(datasetId.value, file)
+      await handleUploadDocument(datasetId.value, file, uploadPartitionId.value || undefined)
     }
     // 上传成功后刷新文档列表与知识库详情
     void loadDocuments(datasetId.value, req.value)
@@ -153,7 +190,7 @@ const importLocalFiles = async () => {
       }
       finalPaths.push(result.path)
     }
-    await importLocalKnowledgeDocuments(datasetId.value, finalPaths)
+    await importLocalKnowledgeDocuments(datasetId.value, finalPaths, uploadPartitionId.value || undefined)
     Message.success(t('space.datasets.documents.importLocalSuccess'))
     void loadDocuments(datasetId.value, req.value)
     void loadDataset(datasetId.value)
@@ -295,6 +332,8 @@ watch(
  (value) => {
  if (!value) return
  void loadDataset(value)
+ uploadPartitionId.value = ''
+ void loadPartitions()
  },
  { immediate: true },
 )
@@ -343,6 +382,17 @@ watch(
  </div>
  <div class="flex flex-col gap-2 lg:items-end">
  <div class="flex flex-wrap items-center justify-end gap-3">
+ <a-select
+ v-if="partitions.length > 0"
+ v-model="uploadPartitionId"
+ size="small"
+ class="w-[150px]"
+ >
+  <a-option value="">{{ t('space.datasets.documents.noPartition') }}</a-option>
+  <a-option v-for="part in partitions" :key="part.id" :value="part.id">
+    {{ part.parent_id ? '↳ ' : '' }}{{ part.name }}
+  </a-option>
+ </a-select>
  <a-button
  v-if="dataset?.storage_location === 'local' && isDesktopEnv"
  type="primary"

@@ -427,10 +427,14 @@ export const useGenerateKnowledgeBaseIconPreview = () => {
 export const useUploadKnowledgeDocument = () => {
   const loading = ref(false)
 
-  const handleUploadDocument = async (knowledge_base_id: string, file: File) => {
+  const handleUploadDocument = async (
+    knowledge_base_id: string,
+    file: File,
+    partitionId?: string,
+  ) => {
     try {
       loading.value = true
-      const resp = await uploadKnowledgeDocument(knowledge_base_id, file)
+      const resp = await uploadKnowledgeDocument(knowledge_base_id, file, partitionId)
       Message.success(resp.message)
     } catch (error: unknown) {
       Message.error(getErrorMessage(error, '上传文档失败，请稍后重试'))
@@ -452,13 +456,22 @@ export const useChunkedUploadKnowledgeDocument = () => {
     percent: 0,
   })
 
-  const uploadDocument = async (knowledge_base_id: string, file: File) => {
+  const uploadDocument = async (
+    knowledge_base_id: string,
+    file: File,
+    partitionId?: string,
+  ) => {
     try {
       loading.value = true
       progress.value = { uploadedChunks: 0, totalChunks: 0, percent: 0 }
-      return await uploadFileChunked(knowledge_base_id, file, (next) => {
-        progress.value = next
-      })
+      return await uploadFileChunked(
+        knowledge_base_id,
+        file,
+        (next) => {
+          progress.value = next
+        },
+        partitionId,
+      )
     } catch (error: unknown) {
       Message.error(
         getErrorMessage(error, i18n.global.t('space.datasets.documents.chunkedUploadFailed')),

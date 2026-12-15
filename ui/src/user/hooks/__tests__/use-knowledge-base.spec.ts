@@ -29,7 +29,12 @@ vi.mock('@/shared/services/chunked-upload', () => ({
 }))
 
 import * as kbService from '@/shared/services/knowledge-base'
-import { useCreateOrUpdateKnowledgeBase } from '@/user/hooks/use-knowledge-base'
+import * as chunkedUpload from '@/shared/services/chunked-upload'
+import {
+  useChunkedUploadKnowledgeDocument,
+  useCreateOrUpdateKnowledgeBase,
+  useUploadKnowledgeDocument,
+} from '@/user/hooks/use-knowledge-base'
 
 const okResponse = { code: 'success', message: 'ok', data: {} } as never
 
@@ -79,5 +84,42 @@ describe('useCreateOrUpdateKnowledgeBase 板块类型与分区模式', () => {
     expect(payload).not.toHaveProperty('base_type')
     expect(payload).not.toHaveProperty('partition_mode')
     expect(payload).toEqual(expect.objectContaining({ name: '素材库' }))
+  })
+})
+
+describe('知识库上传分区透传', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('普通上传把 partitionId 原样传给服务层', async () => {
+    vi.mocked(kbService.uploadKnowledgeDocument).mockResolvedValue(okResponse)
+    const { handleUploadDocument } = useUploadKnowledgeDocument()
+
+    await handleUploadDocument('kb-1', new File(['x'], 'a.txt'), 'p-1')
+
+    expect(kbService.uploadKnowledgeDocument).toHaveBeenCalledWith(
+      'kb-1',
+      expect.any(File),
+      'p-1',
+    )
+  })
+
+  it('分片上传把 partitionId 原样传给分片服务', async () => {
+    vi.mocked(chunkedUpload.uploadFileChunked).mockResolvedValue({
+      upload_file_id: 'u1',
+      document_id: 'd1',
+      status: 'completed',
+    } as never)
+    const { uploadDocument } = useChunkedUploadKnowledgeDocument()
+
+    await uploadDocument('kb-1', new File(['x'], 'big.bin'), 'p-2')
+
+    expect(chunkedUpload.uploadFileChunked).toHaveBeenCalledWith(
+      'kb-1',
+      expect.any(File),
+      expect.any(Function),
+      'p-2',
+    )
   })
 })

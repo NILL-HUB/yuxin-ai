@@ -107,6 +107,7 @@ export const uploadFileChunked = async (
   knowledgeBaseId: string,
   file: File,
   onProgress?: (progress: ChunkedUploadProgress) => void,
+  partitionId?: string,
 ): Promise<ChunkedUploadResult> => {
   const fingerprint = await computeFingerprint(file)
   const totalChunks = Math.ceil(file.size / CHUNK_SIZE)
@@ -160,6 +161,7 @@ export const uploadFileChunked = async (
             upload_file_id: String(initData.upload_file_id ?? ''),
             fingerprint,
             knowledge_base_id: knowledgeBaseId,
+            partition_id: partitionId || undefined,
           },
         },
       )
@@ -212,7 +214,13 @@ export const uploadFileChunked = async (
 
   const completed = await post<BaseResponse<Record<string, unknown>>>(
     '/space/chunked-uploads/complete',
-    { body: { session_id: sessionId, knowledge_base_id: knowledgeBaseId } },
+    {
+      body: {
+        session_id: sessionId,
+        knowledge_base_id: knowledgeBaseId,
+        partition_id: partitionId || undefined,
+      },
+    },
   )
   clearCachedSessionId(fingerprint)
   return toResult(completed.data)

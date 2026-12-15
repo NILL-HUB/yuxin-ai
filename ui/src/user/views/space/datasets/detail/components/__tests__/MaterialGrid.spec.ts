@@ -128,4 +128,61 @@ describe('MaterialGrid', () => {
     await flushPromises()
     expect(wrapper.find('img').attributes('src')).toBe('https://cos/frame.jpg')
   })
+
+  it('处理中的素材会自动轮询刷新，完成后停止轮询', async () => {
+    vi.useFakeTimers()
+    try {
+      const processing = {
+        data: {
+          list: [
+            {
+              id: 'd1',
+              name: 'demo.mp4',
+              media_type: 'video',
+              status: 'parsing',
+              character_count: 0,
+              created_at: 1700000000,
+            },
+          ],
+          paginator: { current_page: 1, page_size: 20, total_page: 1, total_record: 1 },
+        },
+      }
+      const done = {
+        data: {
+          list: [
+            {
+              id: 'd1',
+              name: 'demo.mp4',
+              media_type: 'video',
+              status: 'completed',
+              character_count: 120,
+              created_at: 1700000000,
+            },
+          ],
+          paginator: { current_page: 1, page_size: 20, total_page: 1, total_record: 1 },
+        },
+      }
+      mocks.getKnowledgeDocumentsWithPage
+        .mockResolvedValueOnce(processing)
+        .mockResolvedValue(done)
+      const wrapper = mount(MaterialGrid, {
+        props: { knowledgeBaseId: 'kb-1', partitionId: '' },
+        global: { plugins: [i18n], stubs },
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      await flushPromises()
+      expect(mocks.getKnowledgeDocumentsWithPage).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(3100)
+      await flushPromises()
+      expect(mocks.getKnowledgeDocumentsWithPage).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(6100)
+      await flushPromises()
+      expect(mocks.getKnowledgeDocumentsWithPage).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

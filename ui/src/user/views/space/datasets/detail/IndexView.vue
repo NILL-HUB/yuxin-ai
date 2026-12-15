@@ -17,6 +17,7 @@ const { knowledgeBase: dataset, loadKnowledgeBase } = useGetKnowledgeBase()
 if (knowledgeBaseId.value) void loadKnowledgeBase(knowledgeBaseId.value)
 
 const currentPartition = ref('')
+const gridKey = ref(0)
 const drawerDocId = ref<string | null>(null)
 const drawerVisible = ref(false)
 
@@ -56,6 +57,7 @@ const onDeleted = () => {
       </aside>
       <section class="min-h-0 p-4">
         <MaterialGrid
+          :key="gridKey"
           :knowledge-base-id="knowledgeBaseId"
           :partition-id="currentPartition"
           @open="openDocument"
@@ -68,6 +70,7 @@ const onDeleted = () => {
       :knowledge-base-id="knowledgeBaseId"
       :document-id="drawerDocId"
       @deleted="onDeleted"
+      @updated="gridKey += 1"
     />
   </AppPageScroll>
 </template>

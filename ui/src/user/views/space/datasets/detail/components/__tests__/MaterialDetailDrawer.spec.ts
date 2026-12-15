@@ -7,17 +7,38 @@ const mocks = vi.hoisted(() => ({
   getKnowledgeSegmentsWithPage: vi.fn(),
   triggerDocumentL2: vi.fn(),
   deleteKnowledgeDocument: vi.fn(),
+  getPartitions: vi.fn(),
+  listDocumentTags: vi.fn(),
+  listKnowledgeTags: vi.fn(),
+  updateKnowledgeDocument: vi.fn(),
+  attachDocumentTag: vi.fn(),
+  detachDocumentTag: vi.fn(),
+  createKnowledgeTag: vi.fn(),
+  reparseKnowledgeDocument: vi.fn(),
   messageSuccess: vi.fn(),
   messageError: vi.fn(),
+  messageWarning: vi.fn(),
 }))
 vi.mock('@/shared/services/knowledge-base', () => ({
   getKnowledgeDocument: mocks.getKnowledgeDocument,
   getKnowledgeSegmentsWithPage: mocks.getKnowledgeSegmentsWithPage,
   triggerDocumentL2: mocks.triggerDocumentL2,
   deleteKnowledgeDocument: mocks.deleteKnowledgeDocument,
+  getPartitions: mocks.getPartitions,
+  listDocumentTags: mocks.listDocumentTags,
+  listKnowledgeTags: mocks.listKnowledgeTags,
+  updateKnowledgeDocument: mocks.updateKnowledgeDocument,
+  attachDocumentTag: mocks.attachDocumentTag,
+  detachDocumentTag: mocks.detachDocumentTag,
+  createKnowledgeTag: mocks.createKnowledgeTag,
+  reparseKnowledgeDocument: mocks.reparseKnowledgeDocument,
 }))
 vi.mock('@arco-design/web-vue', () => ({
-  Message: { success: mocks.messageSuccess, error: mocks.messageError },
+  Message: {
+    success: mocks.messageSuccess,
+    error: mocks.messageError,
+    warning: mocks.messageWarning,
+  },
   Modal: {},
   Form: {},
 }))
@@ -44,20 +65,65 @@ const material = {
   reassembleFailed: '编排提交失败，请稍后重试',
   reassembleEmpty: '暂无时间线段落，无法编排',
   reassembleNamePlaceholder: '成品名称（可选）',
+  rename: '重命名',
+  renamePlaceholder: '素材名称',
+  movePartition: '所属分区',
+  save: '保存',
+  updateSuccess: '素材已更新',
+  updateFailed: '更新素材失败',
+  tags: '标签',
+  addTag: '添加标签',
+  newTagPlaceholder: '新标签名称',
+  createTag: '创建',
+  noTags: '暂无标签',
+  tagAdded: '标签已添加',
+  tagRemoved: '标签已移除',
+  tagFailed: '标签操作失败',
+}
+const documents = {
+  reparse: '重新解析',
+  reparseSubmitted: '已提交重新解析',
+  reparseFailed: '重新解析失败',
+  noPartition: '不分区',
+  statuses: { completed: '已完成', processing: '解析中' },
 }
 const i18n = createI18n({
   legacy: false,
   locale: 'zh-CN',
   messages: {
-    'zh-CN': { space: { datasets: { detail: { material } } } },
-    'en-US': { space: { datasets: { detail: { material: { ...material } } } } },
+    'zh-CN': { space: { datasets: { detail: { material }, documents } } },
+    'en-US': {
+      space: { datasets: { detail: { material: { ...material } }, documents } },
+    },
   },
 })
 
 const stubs = {
   'a-drawer': { template: '<div><slot name="title" /><slot /></div>' },
-  'a-button': { template: '<button type="button"><slot /></button>' },
-  'a-tag': { template: '<span><slot /></span>' },
+  'a-button': {
+    emits: ['click'],
+    template: '<button type="button" @click="$emit(\'click\')"><slot /></button>',
+  },
+  'a-tag': {
+    emits: ['close'],
+    template:
+      '<span><slot /><button v-if="$attrs.closable !== undefined" type="button" data-test="tag-close" @click="$emit(\'close\')">x</button></span>',
+  },
+  'a-input': {
+    props: ['modelValue', 'placeholder'],
+    emits: ['update:modelValue'],
+    template:
+      '<input :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+  },
+  'a-select': {
+    props: ['modelValue', 'placeholder'],
+    emits: ['update:modelValue'],
+    template: '<div class="select-stub"><slot /></div>',
+  },
+  'a-option': {
+    props: ['value'],
+    template: '<span class="option-stub"><slot /></span>',
+  },
   'a-empty': { template: '<div><slot name="description" /></div>' },
   'a-skeleton': { template: '<div />' },
   'timeline-editor-modal': {
@@ -84,6 +150,20 @@ describe('MaterialDetailDrawer', () => {
     })
     mocks.triggerDocumentL2.mockResolvedValue({ code: 'success', message: 'ok', data: {} })
     mocks.deleteKnowledgeDocument.mockResolvedValue({ code: 'success', message: 'ok', data: {} })
+    mocks.getPartitions.mockResolvedValue({ data: [{ id: 'p1', name: '2026-12' }] })
+    mocks.listDocumentTags.mockResolvedValue({ data: [] })
+    mocks.listKnowledgeTags.mockResolvedValue({ data: [{ id: 'tag-1', name: '产品A' }] })
+    mocks.updateKnowledgeDocument.mockResolvedValue({
+      code: 'success',
+      data: { id: 'd1', name: '新名称', partition_id: null },
+    })
+    mocks.attachDocumentTag.mockResolvedValue({ code: 'success', data: { id: 'link-1' } })
+    mocks.detachDocumentTag.mockResolvedValue({ code: 'success', data: {} })
+    mocks.createKnowledgeTag.mockResolvedValue({
+      code: 'success',
+      data: { id: 'tag-new', name: '新标签' },
+    })
+    mocks.reparseKnowledgeDocument.mockResolvedValue({ code: 'success', data: {} })
   })
 
   it('打开时拉取文档详情与分段，渲染基本信息和分段内容', async () => {
@@ -225,5 +305,104 @@ describe('MaterialDetailDrawer', () => {
     await button.trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-test="reassemble-modal"]').exists()).toBe(true)
+  })
+
+  it('重命名并保存时调用 updateKnowledgeDocument 并 emit updated', async () => {
+    mocks.getKnowledgeDocument.mockResolvedValue({
+      data: {
+        id: 'd1',
+        name: 'demo.mp4',
+        partition_id: 'p1',
+        segment_count: 1,
+        character_count: 10,
+        status: 'completed',
+      },
+    })
+    const wrapper = mount(MaterialDetailDrawer, {
+      props,
+      global: { plugins: [i18n], stubs },
+    })
+    await flushPromises()
+    const nameInput = wrapper.find('input[placeholder="素材名称"]')
+    expect(nameInput.exists()).toBe(true)
+    await nameInput.setValue('新名称')
+    const saveButton = wrapper.findAll('button').find((b) => b.text().includes('保存'))
+    expect(saveButton).toBeTruthy()
+    await saveButton!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateKnowledgeDocument).toHaveBeenCalledWith('kb-1', 'd1', {
+      name: '新名称',
+      partition_id: 'p1',
+    })
+    expect(mocks.messageSuccess).toHaveBeenCalled()
+    expect(wrapper.emitted('updated')).toBeTruthy()
+  })
+
+  it('创建新标签后自动打标并刷新素材标签', async () => {
+    const wrapper = mount(MaterialDetailDrawer, {
+      props,
+      global: { plugins: [i18n], stubs },
+    })
+    await flushPromises()
+    const tagInput = wrapper.find('input[placeholder="新标签名称"]')
+    await tagInput.setValue('新标签')
+    const createButton = wrapper.findAll('button').find((b) => b.text().includes('创建'))
+    expect(createButton).toBeTruthy()
+    await createButton!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.createKnowledgeTag).toHaveBeenCalledWith('新标签')
+    expect(mocks.attachDocumentTag).toHaveBeenCalledWith('kb-1', 'd1', 'tag-new')
+    expect(wrapper.emitted('updated')).toBeFalsy()
+  })
+
+  it('已有标签可移除，调用 detachDocumentTag', async () => {
+    mocks.listDocumentTags.mockResolvedValue({ data: [{ id: 'tag-1', name: '产品A' }] })
+    const wrapper = mount(MaterialDetailDrawer, {
+      props,
+      global: { plugins: [i18n], stubs },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('产品A')
+    const closeButton = wrapper.find('[data-test="tag-close"]')
+    expect(closeButton.exists()).toBe(true)
+    await closeButton.trigger('click')
+    await flushPromises()
+    expect(mocks.detachDocumentTag).toHaveBeenCalledWith('kb-1', 'd1', 'tag-1')
+  })
+
+  it('已完成素材不显示重新解析按钮', async () => {
+    const wrapper = mount(MaterialDetailDrawer, {
+      props,
+      global: { plugins: [i18n], stubs },
+    })
+    await flushPromises()
+    const reparseButton = wrapper.findAll('button').find((b) => b.text().includes('重新解析'))
+    expect(reparseButton).toBeFalsy()
+  })
+
+  it('解析失败素材点击重新解析调用服务并 emit updated', async () => {
+    mocks.getKnowledgeDocument.mockResolvedValue({
+      data: {
+        id: 'd1',
+        name: 'demo.mp4',
+        segment_count: 0,
+        character_count: 0,
+        status: 'error',
+        error: '磁盘解析失败',
+      },
+    })
+    const wrapper = mount(MaterialDetailDrawer, {
+      props,
+      global: { plugins: [i18n], stubs },
+    })
+    await flushPromises()
+    const reparseButton = wrapper.findAll('button').find((b) => b.text().includes('重新解析'))
+    expect(reparseButton).toBeTruthy()
+    await reparseButton!.trigger('click')
+    await flushPromises()
+    expect(mocks.reparseKnowledgeDocument).toHaveBeenCalledWith('kb-1', 'd1')
+    expect(wrapper.emitted('updated')).toBeTruthy()
   })
 })

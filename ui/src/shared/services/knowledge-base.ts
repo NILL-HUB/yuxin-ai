@@ -21,9 +21,11 @@ import {
 export const uploadKnowledgeDocument = (
   knowledge_base_id: string,
   file: File,
+  partitionId?: string,
 ) => {
   const formData = new FormData()
   formData.append('file', file)
+  if (partitionId) formData.append('partition_id', partitionId)
   return post<BaseResponse<Record<string, unknown>>>(
     `/space/knowledge-bases/${knowledge_base_id}/documents/upload`,
     {
@@ -36,10 +38,11 @@ export const uploadKnowledgeDocument = (
 export const importLocalKnowledgeDocuments = (
   knowledge_base_id: string,
   paths: string[],
+  partitionId?: string,
 ) => {
   return post<BaseResponse<{ count: number; documents: Array<{ id: string; name: string }> }>>(
     `/space/knowledge-bases/${knowledge_base_id}/documents/local-import`,
-    { body: { paths } },
+    { body: { paths, partition_id: partitionId || undefined } },
   )
 }
 
@@ -87,6 +90,84 @@ export const getKnowledgeBase = (knowledge_base_id: string) => {
 export const getPartitions = (knowledge_base_id: string) => {
   return get<GetKnowledgePartitionsResponse>(
     `/space/knowledge-bases/${knowledge_base_id}/partitions`,
+  )
+}
+
+// 创建分区（两级树，parent_id 可选）
+export const createPartition = (
+  knowledge_base_id: string,
+  payload: { name: string; partition_key?: string; parent_id?: string; description?: string },
+) => {
+  return post<BaseResponse<{ id: string; name: string }>>(
+    `/space/knowledge-bases/${knowledge_base_id}/partitions`,
+    { body: payload },
+  )
+}
+
+// 删除分区（仅空分区可删；有子分区或素材会被服务端拒绝）
+export const deletePartition = (knowledge_base_id: string, partition_id: string) => {
+  return post<BaseResponse<{ deleted: boolean }>>(
+    `/space/knowledge-bases/${knowledge_base_id}/partitions/${partition_id}/delete`,
+  )
+}
+
+// 更新素材名称/所属分区
+export const updateKnowledgeDocument = (
+  knowledge_base_id: string,
+  document_id: string,
+  payload: { name?: string; partition_id?: string | null },
+) => {
+  return post<BaseResponse<{ id: string; name: string; partition_id: string | null }>>(
+    `/space/knowledge-bases/${knowledge_base_id}/documents/${document_id}/update`,
+    { body: payload },
+  )
+}
+
+// 列出当前账号可用标签（素材打标选择器）
+export const listKnowledgeTags = () => {
+  return get<BaseResponse<Array<{ id: string; name: string }>>>(
+    `/space/knowledge-bases/tags`,
+  )
+}
+
+// 创建当前账号自定义标签（同名幂等）
+export const createKnowledgeTag = (name: string) => {
+  return post<BaseResponse<{ id: string; name: string }>>(
+    `/space/knowledge-bases/tags`,
+    { body: { name } },
+  )
+}
+
+// 列出素材标签
+export const listDocumentTags = (
+  knowledge_base_id: string,
+  document_id: string,
+) => {
+  return get<BaseResponse<Array<{ id: string; name: string }>>>(
+    `/space/knowledge-bases/${knowledge_base_id}/documents/${document_id}/tags`,
+  )
+}
+
+// 为素材打标签
+export const attachDocumentTag = (
+  knowledge_base_id: string,
+  document_id: string,
+  tag_id: string,
+) => {
+  return post<BaseResponse<{ id: string }>>(
+    `/space/knowledge-bases/${knowledge_base_id}/documents/${document_id}/tags`,
+    { body: { tag_id } },
+  )
+}
+
+// 移除素材标签
+export const detachDocumentTag = (
+  knowledge_base_id: string,
+  document_id: string,
+  tag_id: string,
+) => {
+  return post<BaseResponse<Record<string, unknown>>>(
+    `/space/knowledge-bases/${knowledge_base_id}/documents/${document_id}/tags/${tag_id}/delete`,
   )
 }
 

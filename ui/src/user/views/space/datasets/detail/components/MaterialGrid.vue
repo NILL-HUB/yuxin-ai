@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useGetKnowledgeDocumentsWithPage } from '@/user/hooks/use-knowledge-base'
 import { formatTimestampDate, formatTimestampLong } from '@/shared/utils/time-formatter'
@@ -38,19 +38,44 @@ const statusText = (status?: string) => {
   return t(key)
 }
 
+const loadCurrent = (kb: string) =>
+  loadDocuments(kb, {
+    current_page: 1,
+    page_size: 50,
+    search_word: searchWord.value.trim(),
+    partition_id: props.partitionId || undefined,
+  })
+
 watch(
   () => [props.knowledgeBaseId, props.partitionId, searchWord.value] as const,
   ([kb]) => {
     if (!kb) return
-    void loadDocuments(kb, {
-      current_page: 1,
-      page_size: 50,
-      search_word: searchWord.value.trim(),
-      partition_id: props.partitionId || undefined,
-    })
+    void loadCurrent(kb)
   },
   { immediate: true },
 )
+
+let pollTimer: number | null = null
+const hasProcessing = computed(() =>
+  documents.value.some((doc) =>
+    ['waiting', 'pending', 'parsing', 'splitting', 'indexing'].includes(
+      String((doc as Record<string, unknown>).status || '').toLowerCase(),
+    ),
+  ),
+)
+watch(hasProcessing, (processing) => {
+  if (processing && pollTimer === null) {
+    pollTimer = window.setInterval(() => {
+      if (props.knowledgeBaseId) void loadCurrent(props.knowledgeBaseId)
+    }, 3000)
+  } else if (!processing && pollTimer !== null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+})
+onUnmounted(() => {
+  if (pollTimer !== null) window.clearInterval(pollTimer)
+})
 
 const paginationConfig = computed(() => ({
   total: paginator.value.total_record,
