@@ -1090,4 +1090,4 @@ POOL-POOL-POOL-P0-6 统一 tool_id 格式映射（完全独立，可并行）
 | 8 | 知识库自动打标 | ✅ 已完成 | 建议→确认模式：`POST .../tags/suggest` + `knowledge_auto_tag_prompt` + 前端「自动打标」 |
 | 9 | 多图关联 | ✅ 已完成 | `knowledge_image_group*` 表 + 迁移 `a6b7c8d9e0f1` + 服务/路由/检索过滤/工具/`list_knowledge_bases`/前端图片组 |
 | 10 | tenant/project 完整链路 | ⏸ 暂不做 | 按用户要求暂不实施 |
-| 11 | 文件中心 × 知识库融合 | 📋 仅架构评估 | 结论：`UploadFile` 唯一物理主干 + `FileCenterEntry` 组织版本层 + `KnowledgeDocument` 知识化检索层，不合并三表；愿景设计、未实现。详见 `02-knowledge-base.md §11.23` 与 `superpowers/plans/file-center-knowledge-fusion.md §7` |
+| 11 | 文件中心 × 知识库融合 | ✅ 一期/二期已落地（三期未实施） | `UploadFile` 唯一物理主干 + `FileCenterEntry` 组织版本层 + `KnowledgeDocument` 知识化检索层，不合并三表：统一资产视图/来源筛选/只读互见、加入知识库（不复制不重复扣配额、同库幂等/跨库确认）、统一引用保护、版本过期与最新版重解析、「我的资产」自动收录与开关已落地并真实冒烟；详见 `02-knowledge-base.md §11.23` 与归档实施记录 |

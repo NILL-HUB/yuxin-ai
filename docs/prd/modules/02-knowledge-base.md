@@ -1241,20 +1241,28 @@ cues，transcript Segment 的来源 `source=platform_subtitle`（省 ASR 转写�
 - **API 契约**：重新生成并 `check` 通过（837 routes / 377 schemas）。
 - **边界**：查询改写依赖公共 AI 功能开关与可用模型，慢模型会 8s 超时 fail-open；说话人分离为本地声学聚类，效果受音质与话轮重叠影响，不等同云端 diarization；OCR 依赖本地 RapidOCR/ONNX Runtime（需按 `requirements.txt` 安装）；自动打标需用户点击并确认；多图关联仅追加组关系，不改变文档解析/检索主语义。
 
-### 11.23 文件中心 × 知识库融合：架构评估（2026-12-16，愿景设计、未实现）
+### 11.23 文件中心 × 知识库融合：一期/二期已落地（2026-12-16）
 
 **结论：不合并三张表，以 `UploadFile` 为唯一物理主干，文件中心与知识库各自保留为一个语义层。**
 
 | 层 | 承担职责 | 核心对象 |
 | --- | --- | --- |
 | 物理主干（唯一权威） | 对象 key、实际字节、存储后端、大小/哈希、配额计数、回收站物理清理 | `upload_file` |
-| 组织/版本/产物层 | 账号目录树、展示名、来源（upload/artifact/render/platform）、组织关系、编辑后的双快照版本（`original_upload_file_id`）与本机文件中心 | `file_center_entry` + `FileCenterService` |
+| 组织/版本/产物层 | 账号目录树、展示名、来源、组织关系、编辑后的双快照版本（`original_upload_file_id`）与本机文件中心 | `file_center_entry` + `FileCenterService` |
 | 知识化/检索层 | 解析档位、片段/向量、分区、标签、媒体类型、视觉向量、检索过滤 | `knowledge_base` / `knowledge_document` / `knowledge_segment` + 知识库服务 |
 
-- **核心语义标准**：① 同一物理文件用 `upload_file_id` 作为唯一身份，知识库引用不复制字节、不重复扣配额（共享文件配额按文件中心优先/跨库最早引用归属）；② 入库不等于组织：上传文件只需落 `UploadFile`，是否进入文件中心目录树、是否新建 `KnowledgeDocument` 是两个独立动作；③ 版本归属文件中心，知识化结果归属知识库：文件中心编辑产生新 `UploadFile` 时，知识库文档需显式提示/重建索引，不能静默指向旧版本；④ 删除保护与回收站引用检查必须同时覆盖 `FileCenterEntry.upload_file_id`、`FileCenterEntry.original_upload_file_id` 与 `KnowledgeDocument.upload_file_id`；⑤ 配额唯一账本 `StorageQuotaService`，禁止各模块各自计量。
-- **当前重叠缺口（实测）**：知识库文档不自动出现在文件中心（D2 只读互见未实现）；文件中心「全部文件」只查已入树节点；Agent 产物只落文件中心不进知识库检索面；文件中心编辑产生新 `UploadFile` 后知识库文档仍指旧版本且不重索引；知识库删除引用检查漏 `original_upload_file_id`；中间版本 `_purge_upload_file_record` 不检查知识库引用；命名与上传上限口径分散；同一 `UploadFile` 可在多库重复建档、重复解析。
-- **分期建议（未实施）**：近期采用轻量联动（在现有设计上补 D2 只读互见与互链、文件中心增加「加入知识库」复用 `create_document_from_upload_file`、Agent 产物可选入独立「我的资产」库、统一引用检查 helper 覆盖三处引用、修复中间版本清理漏检）；中期再评估是否引入统一资产关联门面/索引表（不合并主表、不迁移数据）。禁止以文件中心吞并知识库或以知识库替代文件中心。
-- **详细评估与分阶段方案**：见 `docs/superpowers/plans/file-center-knowledge-fusion.md` 第七节（评估结论）与第六节（既有方案）。
+**本轮落地（一期 + 二期，均已真实环境冒烟）**
+
+- **统一引用保护**：`api/internal/service/upload_file_service.py::collect_upload_file_references` 统查 `FileCenterEntry.upload_file_id` / `original_upload_file_id` / `KnowledgeDocument.upload_file_id`；文件中心删除、隐藏原始版本清理、中间版本清理、知识库删除引用判断与回收站物理删除复查全部走该入口（回收站销毁前仍被引用则跳过物理销毁）。
+- **统一资产视图**：`GET /space/files/all` 支持 `source` 筛选（all/upload/knowledge/artifact/render），聚合整理记录与未入树的知识库素材（按 `upload_file_id` 去重、服务端分页/搜索）；返回 `organized` / `read_only` / `knowledge_references` / `in_my_assets`；目录节点同样返回引用列表与原始版本 ID。前端「全部文件」显示来源筛选、知识来源只读卡片（点击跳转知识库详情）、知识库引用标签与小钰可检索标签。
+- **加入知识库**：`GET /space/files/<entry_id>/knowledge-options` 列出可加入的个人知识库（排除系统托管库），`POST /space/files/<entry_id>/add-to-knowledge-base` 复用 `KnowledgeBaseService.create_document_from_upload_file`（`source_type=file_center`、同库幂等、跨库需 `confirm_duplicate=true`、不复制文件、不重复扣配额）；前端弹窗选库、同库置灰、跨库二次确认。
+- **版本过期与最新版重新解析**：知识库文档列表/详情返回 `upload_file_id` / `source_type` / `source_entry_id` / `source_outdated` / `source_latest_upload_file_id`；`reparse_document` 对过期完成文档允许切到最新 `upload_file_id` 后重跑索引，旧中间版本无引用时清理，原始快照被引用时保留；素材详情提供来源标签、「在文件中心查看」、过期警示与「用最新版重新解析」按钮，网格/表格显示「源文件已更新」。
+- **「我的资产」**：新增系统托管库（`created_from=my_assets`，每账号唯一，`knowledge_base_my_assets_uniq` 部分唯一索引通过迁移 `f9c8b7a6d5e4` 落地；同时补 `file_center_entry.original_upload_file_id` 与 `knowledge_document.upload_file_id` 索引）；`FileCenterService.save_generated_asset` / `save_artifact` 通过 `_auto_ingest_artifact` 调用 `KnowledgeBaseService.store_generated_artifact` 复用同一 `UploadFile` 自动建知识档案并索引；知识库列表/详情返回 `created_from` / `enabled` / `system_managed` / `auto_collect_artifacts`，前端卡片内置「自动收录小钰产物」「参与小钰检索」开关并隐藏系统库删除入口。
+- **删除规则**：文件中心删除节点若仍被知识库引用只移除组织层，源文件与知识文档保留（弹窗说明「仅移除整理记录」）；知识库删除文档时仍被文件中心/其他文档引用则保留源文件；最后一个引用移除时源文件进回收站；来源只读条目不能直接改删。
+
+**验证**：`test_fusion_file_center_kb.py` 5 项集成测试、`test_file_center_routes.py` 9 项路由测试通过；真实容器 HTTP 冒烟全链 PASS；API 契约 839 routes / 377 schemas check OK；前端 `vue-tsc` 通过、7 文件 48 tests 通过、主端/移动端构建守门通过。实施记录归档于 `docs/archive/superpowers-plans/2026-12-16-file-center-knowledge-fusion-implementation.md`。
+
+**明确未做（三期）**：统一资产关联门面/索引层、跨知识库重复解析缓存、历史上传口径统一等，仅在跨层复杂度上来后评估；不合并主表、不迁移历史数据；管理端系统知识库不进入用户文件中心。
 
 ---
 
