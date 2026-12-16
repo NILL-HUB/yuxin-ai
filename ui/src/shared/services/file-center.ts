@@ -1,9 +1,11 @@
 import { del, get, patch, post } from '@/shared/utils/request'
 import type { BaseResponse } from '@/shared/models/base'
 import type {
+  FileCenterAddToKnowledgeResult,
   FileCenterAllFilesPage,
   FileCenterChildren,
   FileCenterEntry,
+  FileCenterKnowledgeOptions,
 } from '@/shared/models/file-center'
 import type { RecycleDeleteReceipt } from '@/shared/utils/recycle-delete-feedback'
 
@@ -26,10 +28,42 @@ export const listAllFileCenterFiles = async (
   page = 1,
   pageSize = 20,
   keyword = '',
+  source = '',
 ): Promise<FileCenterAllFilesPage> => {
   const response = await get<BaseResponse<FileCenterAllFilesPage>>('/space/files/all', {
-    params: { page, page_size: pageSize, keyword: keyword || undefined },
+    params: {
+      page,
+      page_size: pageSize,
+      keyword: keyword || undefined,
+      source: source || undefined,
+    },
   })
+  return response.data
+}
+
+/** 文件中心条目可加入的个人知识库选项。 */
+export const getFileCenterKnowledgeOptions = async (
+  entryId: string,
+): Promise<FileCenterKnowledgeOptions> => {
+  const response = await get<BaseResponse<FileCenterKnowledgeOptions>>(
+    `/space/files/${entryId}/knowledge-options`,
+  )
+  return response.data
+}
+
+/** 把文件中心条目加入知识库（同库幂等；跨库需 confirmDuplicate=true）。 */
+export const addFileCenterEntryToKnowledgeBase = async (
+  entryId: string,
+  payload: {
+    knowledge_base_id: string
+    partition_id?: string | null
+    confirm_duplicate?: boolean
+  },
+): Promise<FileCenterAddToKnowledgeResult> => {
+  const response = await post<BaseResponse<FileCenterAddToKnowledgeResult>>(
+    `/space/files/${entryId}/add-to-knowledge-base`,
+    { body: JSON.stringify(payload) },
+  )
   return response.data
 }
 

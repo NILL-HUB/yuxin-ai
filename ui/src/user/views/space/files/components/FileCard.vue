@@ -21,15 +21,39 @@ const props = withDefaults(
     url?: string | null
     /** 是否展示重命名/移动/删除操作（「全部文件」视图不展示） */
     showOps?: boolean
+    /** 是否展示「加入知识库」操作 */
+    showAddToKnowledge?: boolean
     /** 文件大小（字节；目录为 null） */
     size?: number | null
     /** 入树时间（ISO 字符串） */
     createdAt?: string | null
+    /** 只读知识来源（来自知识库、未入文件中心目录树） */
+    readOnly?: boolean
+    /** 已被「我的资产」收录 */
+    inMyAssets?: boolean
+    /** 被知识库引用数量 */
+    knowledgeCount?: number
   }>(),
-  { isFolder: false, source: 'upload', url: null, showOps: true, size: null, createdAt: null },
+  {
+    isFolder: false,
+    source: 'upload',
+    url: null,
+    showOps: true,
+    showAddToKnowledge: false,
+    size: null,
+    createdAt: null,
+    readOnly: false,
+    inMyAssets: false,
+    knowledgeCount: 0,
+  },
 )
 
-const emit = defineEmits<{ (e: 'rename'): void; (e: 'move'): void; (e: 'delete'): void }>()
+const emit = defineEmits<{
+  (e: 'rename'): void
+  (e: 'move'): void
+  (e: 'delete'): void
+  (e: 'add-to-knowledge'): void
+}>()
 
 const { t, te } = useI18n()
 
@@ -96,11 +120,32 @@ const timeText = computed(() => formatFileCenterShort(props.createdAt))
     </template>
     <template #meta>
       <AppTag variant="brand" size="small">{{ sourceText }}</AppTag>
+      <AppTag v-if="readOnly" variant="neutral" size="small">
+        {{ t('fileCenter.readOnlyKnowledge') }}
+      </AppTag>
+      <AppTag v-if="inMyAssets" variant="success" size="small">
+        {{ t('fileCenter.myAssetsBadge') }}
+      </AppTag>
+      <AppTag v-else-if="knowledgeCount > 0" variant="info" size="small">
+        {{ t('fileCenter.knowledgeBadge') }} {{ knowledgeCount }}
+      </AppTag>
       <span v-if="sizeText" class="file-card__meta-text">{{ sizeText }}</span>
       <span v-if="timeText" class="file-card__meta-text">{{ timeText }}</span>
     </template>
-    <template v-if="showOps" #actions>
+    <template v-if="showOps || (showAddToKnowledge && !isFolder && !readOnly)" #actions>
       <AppButton
+        v-if="showAddToKnowledge && !isFolder && !readOnly"
+        variant="ghost"
+        size="mini"
+        icon-only
+        :title="t('fileCenter.addToKnowledge')"
+        data-test="add-to-knowledge"
+        @click="emit('add-to-knowledge')"
+      >
+        <template #icon><icon-book /></template>
+      </AppButton>
+      <AppButton
+        v-if="showOps"
         variant="ghost"
         size="mini"
         icon-only
@@ -110,6 +155,7 @@ const timeText = computed(() => formatFileCenterShort(props.createdAt))
         <template #icon><icon-edit /></template>
       </AppButton>
       <AppButton
+        v-if="showOps"
         variant="ghost"
         size="mini"
         icon-only
@@ -119,6 +165,7 @@ const timeText = computed(() => formatFileCenterShort(props.createdAt))
         <template #icon><icon-relation /></template>
       </AppButton>
       <AppButton
+        v-if="showOps"
         variant="ghost"
         size="mini"
         icon-only

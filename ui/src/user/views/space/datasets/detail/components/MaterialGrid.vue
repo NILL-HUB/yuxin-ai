@@ -212,12 +212,19 @@ const paginationConfig = computed(() => ({
                 {{ t('space.datasets.detail.material.videoBadge') }}
               </span>
             </div>
-            <div class="mt-2 flex items-center justify-between">
+            <div class="mt-2 flex items-center justify-between gap-1">
               <a-tag
                 class="rounded-full text-xs"
                 :class="doc.status === 'completed' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'"
               >
                 {{ statusText(doc.status) }}
+              </a-tag>
+              <a-tag
+                v-if="(doc as Record<string, unknown>).source_outdated"
+                class="rounded-full border border-[var(--aicss-warning)] bg-[var(--aicss-warning-soft)] text-xs text-[var(--aicss-warning)]"
+                data-test="source-outdated-badge"
+              >
+                {{ t('space.datasets.detail.material.sourceOutdatedShort') }}
               </a-tag>
             </div>
             <p class="mt-1 line-clamp-1 break-all text-sm font-medium text-text">{{ doc.name }}</p>
@@ -241,7 +248,18 @@ const paginationConfig = computed(() => ({
       @row-click="(row: Record<string, unknown>) => emit('open', String(row.id))"
     >
       <template #columns>
-        <a-table-column :title="t('space.datasets.documents.columns.document')" data-index="name" />
+        <a-table-column :title="t('space.datasets.documents.columns.document')" data-index="name">
+          <template #cell="{ record }">
+            <span>{{ record.name }}</span>
+            <a-tag
+              v-if="record.source_outdated"
+              class="ml-1 rounded-full border border-[var(--aicss-warning)] bg-[var(--aicss-warning-soft)] text-xs text-[var(--aicss-warning)]"
+              data-test="source-outdated-badge-table"
+            >
+              {{ t('space.datasets.detail.material.sourceOutdatedShort') }}
+            </a-tag>
+          </template>
+        </a-table-column>
         <a-table-column :title="t('space.datasets.documents.columns.characterCount')" data-index="character_count" />
         <a-table-column :title="t('space.datasets.documents.columns.processingStatus')" data-index="status">
           <template #cell="{ record }">

@@ -106,4 +106,24 @@ describe('space/files/FileCard.vue', () => {
 
     expect(wrapper.find('.app-card__actions').exists()).toBe(false)
   })
+
+  it('emits add-to-knowledge when enabled', async () => {
+    const wrapper = mount(FileCard, {
+      props: { name: 'a.txt', showAddToKnowledge: true },
+      global: globalOptions,
+    })
+    const btn = wrapper.find('[data-test="add-to-knowledge"]')
+    expect(btn.exists()).toBe(true)
+    await btn.trigger('click')
+    expect(wrapper.emitted('add-to-knowledge')).toHaveLength(1)
+  })
+
+  it('hides add-to-knowledge on read-only knowledge cards', () => {
+    const wrapper = mount(FileCard, {
+      props: { name: 'a.txt', showAddToKnowledge: true, readOnly: true },
+      global: globalOptions,
+    })
+    expect(wrapper.find('[data-test="add-to-knowledge"]').exists()).toBe(false)
+  })
+
 })

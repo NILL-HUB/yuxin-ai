@@ -65,5 +65,36 @@ export default {
     artifact: 'Generated',
     render_output: 'Rendered',
     platform: 'Cloud',
+    knowledge: 'From Knowledge Base',
   },
+  sourceFilters: {
+    all: 'All',
+    upload: 'My Uploads',
+    knowledge: 'From Knowledge Base',
+    artifact: 'Generated',
+    render: 'Rendered',
+  },
+  readOnlyKnowledge: 'Read-only',
+  goToKnowledge: 'View in Knowledge Base',
+  openInKnowledge: 'Open in Knowledge Base',
+  addToKnowledge: 'Add to Knowledge Base',
+  addToKnowledgeTitle: 'Add to Knowledge Base',
+  addToKnowledgeHint:
+    'Once added, the assistant can find it in the selected knowledge base. The file is not copied and does not use extra storage.',
+  selectKnowledgeBase: 'Select a knowledge base',
+  selectKnowledgeBaseRequired: 'Please select a knowledge base',
+  noKnowledgeBases: 'No knowledge base available. Create one first.',
+  alreadyInKnowledgeBase: 'Already in "{name}"',
+  crossLibraryWarning:
+    'This file is already in "{name}". Adding it to "{target}" will parse it separately and use parsing resources.',
+  confirmAddOther: 'Add anyway',
+  addedToKnowledge: 'Added to "{name}". The assistant can now find it.',
+  alreadyExistsInKnowledge: 'This file is already in "{name}"',
+  myAssetsBadge: 'Searchable by Assistant',
+  knowledgeBadge: 'Knowledge Base',
+  keptKnowledgeDeleteConfirm:
+    'This file is still referenced by a knowledge base. Deleting only removes the file-center record; the source file stays usable and searchable in the knowledge base.',
+  keptKnowledgeDeleteAction: 'Remove File-Center Record',
+  keptKnowledgeDeleteSuccess:
+    'File-center record removed; the knowledge-base item is kept',
 } as const

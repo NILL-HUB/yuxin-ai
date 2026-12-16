@@ -18,6 +18,7 @@ import {
   detachKnowledgeBaseTag,
   listKnowledgeBaseTags,
   listKnowledgeTags,
+  updateKnowledgeBase,
 } from '@/shared/services/knowledge-base'
 import AppTag from '@/shared/components/AppTag.vue'
 import { isDesktopClient } from '@/shared/config'
@@ -96,6 +97,29 @@ const confirmDelete = async (retentionDays: number) => {
     Message.error(getErrorMessage(error, t('space.datasets.deleteFailed')))
   } finally {
     deleteLoading.value = false
+  }
+}
+const myAssetsBusy = ref('')
+const toggleMyAssetsSetting = async (
+  dataset: DatasetListItem,
+  key: 'enabled' | 'auto_collect_artifacts',
+  value: boolean,
+) => {
+  if (myAssetsBusy.value) return
+  myAssetsBusy.value = String(dataset.id)
+  try {
+    await updateKnowledgeBase(String(dataset.id), {
+      name: String(dataset.name || ''),
+      icon: String(dataset.icon || ''),
+      description: String(dataset.description || ''),
+      [key]: value,
+    })
+    Message.success(t('space.datasets.myAssetsSettingUpdated'))
+    await loadDatasets(true, search_word.value)
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('space.datasets.myAssetsSettingFailed')))
+  } finally {
+    myAssetsBusy.value = ''
   }
 }
 const { loading: regenerateIconLoading, handleRegenerateIcon } = useRegenerateKnowledgeBaseIcon()
@@ -580,6 +604,15 @@ const handleCardClick = (datasetId: string) => {
                     <AppTag v-else variant="neutral" size="small" class="dataset-storage-tag">
                       {{ t('space.datasets.storage.cloud') }}
                     </AppTag>
+                    <AppTag
+                      v-if="dataset.system_managed"
+                      variant="info"
+                      size="small"
+                      class="dataset-storage-tag"
+                      data-test="system-managed-tag"
+                    >
+                      {{ t('space.datasets.systemManaged') }}
+                    </AppTag>
                   </div>
                   <div class="dataset-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                     <span>{{ dataset.document_count || 0 }} 文档</span>
@@ -587,6 +620,32 @@ const handleCardClick = (datasetId: string) => {
                     <span>{{ Math.round(dataset.character_count / 1000) }}k 字</span>
                     <span class="meta-dot"></span>
                     <span>{{ dataset.related_app_count || 0 }} 应用</span>
+                  </div>
+                  <div
+                    v-if="dataset.created_from === 'my_assets'"
+                    class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+                    @click.stop
+                  >
+                    <label class="flex items-center gap-1.5">
+                      <a-switch
+                        size="small"
+                        :model-value="dataset.auto_collect_artifacts !== false"
+                        :loading="myAssetsBusy === String(dataset.id)"
+                        data-test="my-assets-auto-collect"
+                        @change="(value: boolean) => toggleMyAssetsSetting(dataset, 'auto_collect_artifacts', value)"
+                      />
+                      <span class="text-muted">{{ t('space.datasets.myAssetsAutoCollect') }}</span>
+                    </label>
+                    <label class="flex items-center gap-1.5">
+                      <a-switch
+                        size="small"
+                        :model-value="dataset.enabled !== false"
+                        :loading="myAssetsBusy === String(dataset.id)"
+                        data-test="my-assets-search-enabled"
+                        @change="(value: boolean) => toggleMyAssetsSetting(dataset, 'enabled', value)"
+                      />
+                      <span class="text-muted">{{ t('space.datasets.myAssetsSearchEnabled') }}</span>
+                    </label>
                   </div>
                 </div>
                 <a-dropdown position="br" @click.stop>
@@ -600,7 +659,11 @@ const handleCardClick = (datasetId: string) => {
                       </template>
                       {{ t('space.datasets.settings') }}
                     </a-doption>
-                    <a-doption class="!text-red-500" @click="() => handleDelete(dataset)">
+                    <a-doption
+                      v-if="!dataset.system_managed"
+                      class="!text-red-500"
+                      @click="() => handleDelete(dataset)"
+                    >
                       <template #icon>
                         <icon-delete />
                       </template>

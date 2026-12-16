@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import {
   useGetKnowledgeDocument,
@@ -43,6 +44,7 @@ const emit = defineEmits<{
   (e: 'updated'): void
 }>()
 const { t } = useI18n()
+const router = useRouter()
 
 const { loading: docLoading, document, loadDocument } = useGetKnowledgeDocument()
 const { loading: segLoading, segments, loadSegments } = useGetKnowledgeSegmentsWithPage()
@@ -51,10 +53,25 @@ const reparseLoading = ref(false)
 const deleteLoading = ref(false)
 const editorVisible = ref(false)
 const canReassemble = computed(() => document.value.media_type === 'video')
-// 与后端 reparse_document 契约一致：仅失败/排队丢失的素材可重新解析
+const sourceOutdated = computed(() => Boolean(document.value?.source_outdated))
+// 与后端 reparse_document 契约一致：失败/排队丢失，或源文件已有新版本时可重新解析
 const canReparse = computed(() =>
+  sourceOutdated.value ||
   ['error', 'waiting'].includes(String(document.value.status || '').toLowerCase()),
 )
+const sourceLabel = computed(() => {
+  const raw = String(document.value?.source_type || '')
+  if (!raw) return ''
+  const key = `space.datasets.detail.material.sources.${raw}`
+  const label = t(key)
+  return label === key ? raw : label
+})
+const openInFileCenter = () => {
+  void router.push({
+    name: 'space-files',
+    query: { view: 'all', keyword: String(document.value?.name || '') },
+  })
+}
 // 解析状态必须显示语义化中文，不能把 completed/pending 等后端枚举直接丢给用户
 const statusLabel = computed(() => {
   const raw = String(document.value?.status || 'pending')
@@ -385,10 +402,30 @@ const formatTime = (sec?: number) => {
         <video :src="document.playback_url" controls playsinline class="aspect-video w-full" />
       </div>
 
+      <div
+        v-if="sourceOutdated"
+        class="rounded-xl border border-[var(--aicss-warning)] bg-[var(--aicss-warning-soft)] p-3 text-sm text-[var(--aicss-warning)]"
+        data-test="source-outdated-banner"
+      >
+        {{ t('space.datasets.detail.material.sourceOutdated') }}
+      </div>
+
       <div v-loading="docLoading" class="space-y-2 rounded-xl border border-border-c bg-surface-2 p-4">
         <p class="text-sm text-text-2">
           {{ t('space.datasets.detail.material.status') }}:
           <a-tag>{{ statusLabel }}</a-tag>
+        </p>
+        <p v-if="sourceLabel" class="flex items-center gap-2 text-sm text-text-2">
+          {{ t('space.datasets.detail.material.sourceLabel') }}:
+          <a-tag>{{ sourceLabel }}</a-tag>
+          <a-button
+            v-if="document.upload_file_id"
+            size="mini"
+            data-test="view-in-file-center"
+            @click="openInFileCenter"
+          >
+            {{ t('space.datasets.detail.material.viewInFileCenter') }}
+          </a-button>
         </p>
         <p class="text-sm text-text-2">
           {{ t('space.datasets.detail.material.segmentCount') }}: {{ document.segment_count ?? 0 }}
@@ -544,7 +581,11 @@ const formatTime = (sec?: number) => {
 
       <div class="flex gap-2">
         <a-button v-if="canReparse" size="small" :loading="reparseLoading" @click="handleReparse">
-          {{ t('space.datasets.documents.reparse') }}
+          {{
+            sourceOutdated
+              ? t('space.datasets.detail.material.reparseLatest')
+              : t('space.datasets.documents.reparse')
+          }}
         </a-button>
         <a-button type="primary" size="small" :loading="l2Loading" @click="handleTriggerL2">
           {{ t('space.datasets.detail.material.triggerL2') }}

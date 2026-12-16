@@ -24,6 +24,10 @@ export type GetKnowledgeBasesWithPageResponse = BasePaginatorResponse<{
   local_root?: string
   embedding_model_id?: string
   tags?: Array<{ id: string; name: string }>
+  created_from?: string
+  enabled?: boolean
+  system_managed?: boolean
+  auto_collect_artifacts?: boolean
   updated_at: number
   created_at: number
 }>
@@ -50,6 +54,10 @@ export type UpdateKnowledgeBaseRequest = {
   description: string
   /** 存储位置可建后切换：只影响后续新内容落点，不搬动已有文件 */
   storage_location?: 'cloud' | 'local'
+  /** 是否参与小钰检索 */
+  enabled?: boolean
+  /** 「我的资产」自动收录小钰产物 */
+  auto_collect_artifacts?: boolean
 }
 
 // 获取知识库详情响应结构
@@ -68,6 +76,10 @@ export type GetKnowledgeBaseResponse = BaseResponse<{
   local_root?: string
   embedding_model_id?: string
   tags?: Array<{ id: string; name: string }>
+  created_from?: string
+  enabled?: boolean
+  system_managed?: boolean
+  auto_collect_artifacts?: boolean
   updated_at: number
   created_at: number
 }>
@@ -106,6 +118,11 @@ export type GetKnowledgeDocumentsWithPageResponse = BasePaginatorResponse<{
   name: string
   media_type?: string
   content_type?: string
+  upload_file_id?: string
+  source_type?: string
+  source_entry_id?: string
+  source_outdated?: boolean
+  source_latest_upload_file_id?: string
   parse_profile?: Record<string, unknown>
   frame_url?: string
   playback_url?: string
@@ -123,6 +140,11 @@ export type GetKnowledgeDocumentResponse = BaseResponse<{
   name: string
   media_type?: string
   content_type?: string
+  upload_file_id?: string
+  source_type?: string
+  source_entry_id?: string
+  source_outdated?: boolean
+  source_latest_upload_file_id?: string
   parse_profile?: Record<string, unknown>
   frame_url?: string
   playback_url?: string

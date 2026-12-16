@@ -9,7 +9,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppButton from '@/shared/components/AppButton.vue'
 import AppConfirmModal from '@/shared/components/AppConfirmModal.vue'
 import AppEmpty from '@/shared/components/AppEmpty.vue'
@@ -17,14 +17,20 @@ import AppCard from '@/shared/components/AppCard.vue'
 import AppModal from '@/shared/components/AppModal.vue'
 import FileCard from './components/FileCard.vue'
 import {
+  addFileCenterEntryToKnowledgeBase,
   createFileCenterFolder,
   deleteFileCenterEntry,
+  getFileCenterKnowledgeOptions,
   listAllFileCenterFiles,
   listFileCenterEntries,
   updateFileCenterEntry,
   uploadFileCenterFile,
 } from '@/shared/services/file-center'
-import type { FileCenterAllFile, FileCenterEntry } from '@/shared/models/file-center'
+import type {
+  FileCenterAllFile,
+  FileCenterEntry,
+  FileCenterKnowledgeOption,
+} from '@/shared/models/file-center'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatBytes } from '@/shared/utils/format-bytes'
 import {
@@ -40,6 +46,7 @@ import { usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 
 const { t } = useI18n()
+const route = useRoute()
 const router = useRouter()
 
 type ViewKey = 'browse' | 'all' | 'local'
@@ -160,6 +167,17 @@ const openFile = (entry: {
   })
 }
 
+const openAllFile = (item: FileCenterAllFile) => {
+  if (item.read_only && item.knowledge_base_id) {
+    void router.push({
+      name: 'space-datasets-detail',
+      params: { dataset_id: item.knowledge_base_id },
+    })
+    return
+  }
+  openFile(item)
+}
+
 /* ---------------- 容量展示（与知识库同一套 StorageQuotaService） ---------------- */
 
 const {
@@ -229,6 +247,10 @@ const handleAllSearchChange = () => {
 }
 // 用 watch 而不是依赖 a-input-search 的 @change（实测该事件未按预期触发，搜索请求不带 keyword）
 watch(allSearchWord, () => handleAllSearchChange())
+const handleAllSourceChange = () => {
+  allPage.value = 1
+  void loadAllFiles()
+}
 
 /* ---------------- 全部文件（平铺分页） ---------------- */
 
@@ -237,6 +259,7 @@ const allFiles = ref<FileCenterAllFile[]>([])
 const allPage = ref(1)
 const allPageSize = ref(24)
 const allTotal = ref(0)
+const allSourceFilter = ref('all')
 
 const loadAllFiles = async () => {
   allLoading.value = true
@@ -245,6 +268,7 @@ const loadAllFiles = async () => {
       allPage.value,
       allPageSize.value,
       allSearchWord.value.trim(),
+      allSourceFilter.value === 'all' ? '' : allSourceFilter.value,
     )
     allFiles.value = result.items || []
     allTotal.value = result.total || 0
@@ -266,6 +290,98 @@ watch(activeView, (view) => {
     void loadAllFiles()
   }
 })
+
+/* ---------------- 加入知识库 ---------------- */
+
+const knowledgeModalVisible = ref(false)
+const knowledgeSubmitting = ref(false)
+const knowledgeTarget = ref<{ entry_id: string; name: string } | null>(null)
+const knowledgeOptions = ref<FileCenterKnowledgeOption[]>([])
+const selectedKnowledgeBase = ref('')
+const duplicateConfirmed = ref(false)
+const selectedKnowledgeOption = computed(
+  () =>
+    knowledgeOptions.value.find((item) => item.id === selectedKnowledgeBase.value) ||
+    null,
+)
+const crossLibraryBlocking = computed(() => {
+  const chosen = selectedKnowledgeOption.value
+  if (!chosen || chosen.has_file) return null
+  return knowledgeOptions.value.find((item) => item.has_file) || null
+})
+const knowledgeConfirmText = computed(() =>
+  duplicateConfirmed.value
+    ? t('fileCenter.confirmAddOther')
+    : t('fileCenter.confirm'),
+)
+
+watch(selectedKnowledgeBase, () => {
+  duplicateConfirmed.value = false
+})
+
+const openAddToKnowledge = async (target: {
+  entry_id?: string | null
+  id?: string
+  name: string
+}) => {
+  const entryId = String(target.entry_id || target.id || '')
+  if (!entryId) return
+  try {
+    const result = await getFileCenterKnowledgeOptions(entryId)
+    knowledgeTarget.value = { entry_id: result.entry_id, name: result.name }
+    knowledgeOptions.value = result.knowledge_bases || []
+    selectedKnowledgeBase.value = ''
+    duplicateConfirmed.value = false
+    knowledgeModalVisible.value = true
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('fileCenter.operateFailed')))
+  }
+}
+
+const submitAddToKnowledge = async () => {
+  if (!knowledgeTarget.value) return
+  const chosen = selectedKnowledgeOption.value
+  if (!chosen) {
+    Message.warning(t('fileCenter.selectKnowledgeBaseRequired'))
+    return
+  }
+  if (chosen.has_file) {
+    Message.info(t('fileCenter.alreadyExistsInKnowledge', { name: chosen.name }))
+    return
+  }
+  const other = crossLibraryBlocking.value
+  if (other && !duplicateConfirmed.value) {
+    duplicateConfirmed.value = true
+    return
+  }
+  knowledgeSubmitting.value = true
+  try {
+    const result = await addFileCenterEntryToKnowledgeBase(
+      knowledgeTarget.value.entry_id,
+      {
+        knowledge_base_id: chosen.id,
+        confirm_duplicate: duplicateConfirmed.value,
+      },
+    )
+    if (result.already_exists) {
+      Message.info(
+        t('fileCenter.alreadyExistsInKnowledge', { name: result.knowledge_base_name }),
+      )
+    } else {
+      Message.success(
+        t('fileCenter.addedToKnowledge', { name: result.knowledge_base_name }),
+      )
+    }
+    knowledgeModalVisible.value = false
+    if (activeView.value === 'all') void loadAllFiles()
+    else void loadEntries()
+    void refreshStorageUsage()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('fileCenter.operateFailed')))
+  } finally {
+    knowledgeSubmitting.value = false
+  }
+}
 
 /* ---------------- 新建 / 重命名 ---------------- */
 
@@ -390,6 +506,9 @@ const submitMove = async () => {
 const deleteVisible = ref(false)
 const deleteSubmitting = ref(false)
 const deleteTarget = ref<FileCenterEntry | null>(null)
+const deleteHasKnowledgeRefs = computed(
+  () => (deleteTarget.value?.knowledge_references?.length || 0) > 0,
+)
 
 const onDelete = (entry: FileCenterEntry) => {
   deleteTarget.value = entry
@@ -401,7 +520,11 @@ const submitDelete = async () => {
   deleteSubmitting.value = true
   try {
     const receipt = await deleteFileCenterEntry(deleteTarget.value.id)
-    Message.success(t('fileCenter.deleteSuccess'))
+    Message.success(
+      deleteHasKnowledgeRefs.value
+        ? t('fileCenter.keptKnowledgeDeleteSuccess')
+        : t('fileCenter.deleteSuccess'),
+    )
     notifyRecycleDeleteReceipt(t, receipt)
     deleteVisible.value = false
     refresh()
@@ -497,7 +620,14 @@ watch(activeView, (value) => {
 })
 
 onMounted(() => {
-  void loadEntries()
+  if (route?.query?.view === 'all') {
+    activeView.value = 'all'
+    if (typeof route.query.keyword === 'string') {
+      allSearchWord.value = route.query.keyword
+    }
+  } else {
+    void loadEntries()
+  }
   void refreshStorageUsage()
   if (isDesktopEnv.value) void loadLocalFiles()
 })
@@ -588,10 +718,14 @@ onMounted(() => {
               :url="entry.url"
               :size="entry.size"
               :created-at="entry.created_at"
+              :in-my-assets="!!entry.in_my_assets"
+              :knowledge-count="(entry.knowledge_references || []).length"
+              :show-add-to-knowledge="!entry.is_folder"
               @click="openEntry(entry)"
               @rename="onRename(entry)"
               @move="onMove(entry)"
               @delete="onDelete(entry)"
+              @add-to-knowledge="openAddToKnowledge(entry)"
             />
           </div>
 
@@ -624,6 +758,19 @@ onMounted(() => {
             @change="handleAllSearchChange"
             @search="handleAllSearchChange"
           />
+          <a-select
+            v-model="allSourceFilter"
+            size="small"
+            class="file-source-filter"
+            data-test="source-filter"
+            @change="handleAllSourceChange"
+          >
+            <a-option value="all">{{ t('fileCenter.sourceFilters.all') }}</a-option>
+            <a-option value="upload">{{ t('fileCenter.sourceFilters.upload') }}</a-option>
+            <a-option value="knowledge">{{ t('fileCenter.sourceFilters.knowledge') }}</a-option>
+            <a-option value="artifact">{{ t('fileCenter.sourceFilters.artifact') }}</a-option>
+            <a-option value="render">{{ t('fileCenter.sourceFilters.render') }}</a-option>
+          </a-select>
           <div class="file-toolbar__actions">
             <AppButton
               variant="outline"
@@ -640,14 +787,19 @@ onMounted(() => {
           <div v-if="filteredAllFiles.length" class="file-grid">
             <FileCard
               v-for="item in filteredAllFiles"
-              :key="item.entry_id"
+              :key="item.entry_id || `${item.upload_file_id}-${item.document_id}`"
               :name="item.name"
               :source="item.source"
               :url="item.url"
               :size="item.size"
               :created-at="item.created_at"
+              :read-only="!!item.read_only"
+              :in-my-assets="!!item.in_my_assets"
+              :knowledge-count="(item.knowledge_references || []).length"
               :show-ops="false"
-              @click="openFile(item)"
+              :show-add-to-knowledge="!!item.entry_id && !item.read_only"
+              @click="openAllFile(item)"
+              @add-to-knowledge="openAddToKnowledge(item)"
             />
           </div>
 
@@ -788,13 +940,67 @@ onMounted(() => {
       </a-select>
     </AppModal>
 
+    <!-- 加入知识库 -->
+    <AppModal
+      v-model:visible="knowledgeModalVisible"
+      :title="t('fileCenter.addToKnowledgeTitle')"
+      :confirm-text="knowledgeConfirmText"
+      :loading="knowledgeSubmitting"
+      @confirm="submitAddToKnowledge"
+    >
+      <div class="knowledge-form">
+        <p class="text-xs text-muted">{{ t('fileCenter.addToKnowledgeHint') }}</p>
+        <p v-if="knowledgeTarget" class="text-sm font-medium">
+          {{ knowledgeTarget.name }}
+        </p>
+        <p v-if="!knowledgeOptions.length" class="text-sm text-muted">
+          {{ t('fileCenter.noKnowledgeBases') }}
+        </p>
+        <a-select
+          v-else
+          v-model="selectedKnowledgeBase"
+          :placeholder="t('fileCenter.selectKnowledgeBase')"
+          data-test="knowledge-base-select"
+        >
+          <a-option
+            v-for="option in knowledgeOptions"
+            :key="option.id"
+            :value="option.id"
+            :disabled="option.has_file"
+          >
+            {{
+              option.has_file
+                ? t('fileCenter.alreadyInKnowledgeBase', { name: option.name })
+                : option.name
+            }}
+          </a-option>
+        </a-select>
+        <p v-if="crossLibraryBlocking" class="text-xs text-warning" data-test="cross-library-warning">
+          {{
+            t('fileCenter.crossLibraryWarning', {
+              name: crossLibraryBlocking.name,
+              target: selectedKnowledgeOption?.name || '',
+            })
+          }}
+        </p>
+      </div>
+    </AppModal>
+
     <!-- 删除确认（移入回收站，可恢复） -->
     <AppConfirmModal
       v-model:visible="deleteVisible"
       :title="t('fileCenter.deleteTitle')"
-      :message="t('fileCenter.deleteConfirm')"
+      :message="
+        deleteHasKnowledgeRefs
+          ? t('fileCenter.keptKnowledgeDeleteConfirm')
+          : t('fileCenter.deleteConfirm')
+      "
       :target="deleteTarget?.name || ''"
-      :confirm-text="t('fileCenter.deleteAction')"
+      :confirm-text="
+        deleteHasKnowledgeRefs
+          ? t('fileCenter.keptKnowledgeDeleteAction')
+          : t('fileCenter.deleteAction')
+      "
       :loading="deleteSubmitting"
       @confirm="submitDelete"
     />
@@ -837,6 +1043,16 @@ onMounted(() => {
 .file-search {
   width: 200px;
   max-width: 40vw;
+}
+
+.file-source-filter {
+  width: 140px;
+}
+
+.knowledge-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .file-breadcrumb {
