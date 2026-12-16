@@ -60,14 +60,20 @@ def register_routes(quart_app):
 
         # 分页钳制（与 commerce/work_item 同一口径）：page≥1、page_size∈[1,100]。
         # 未钳制时 page_size=100000 会一次拉全表（接口实测 200 且耗时可放大）。
-        result = await a._to_thread(
-            lambda: a._get_service(FileCenterService).list_all_files(
-                account_id=account.id,
-                page=max(_int_arg("page", 1), 1),
-                page_size=max(min(_int_arg("page_size", 20), 100), 1),
-                keyword=(request.args.get("keyword") or "").strip(),
+        from internal.exception import ValidateErrorException
+
+        try:
+            result = await a._to_thread(
+                lambda: a._get_service(FileCenterService).list_all_files(
+                    account_id=account.id,
+                    page=max(_int_arg("page", 1), 1),
+                    page_size=max(min(_int_arg("page_size", 20), 100), 1),
+                    keyword=(request.args.get("keyword") or "").strip(),
+                    source=(request.args.get("source") or "").strip(),
+                )
             )
-        )
+        except ValidateErrorException as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
         return a._ok(result)
 
     @quart_app.post("/space/files/folders")
@@ -288,6 +294,75 @@ def register_routes(quart_app):
         except NotFoundException as exc:
             return a._json_resp(code="not_found", message=str(exc), status=404)
         return a._ok(result or {"deleted": True})
+
+    @quart_app.get("/space/files/<string:entry_id>/knowledge-options")
+    async def file_center_knowledge_options(entry_id):
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service.file_center_service import FileCenterService
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        try:
+            result = await a._to_thread(
+                lambda: a._get_service(FileCenterService).list_add_to_knowledge_options(
+                    account, UUID(entry_id)
+                )
+            )
+        except NotFoundException as exc:
+            return a._json_resp(code="not_found", message=str(exc), status=404)
+        except ValidateErrorException as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
+        except (TypeError, ValueError):
+            return a._json_resp(
+                code="validate_error", message="文件条目 ID 不合法", status=400
+            )
+        return a._ok(result)
+
+    @quart_app.post("/space/files/<string:entry_id>/add-to-knowledge-base")
+    async def file_center_add_to_knowledge_base(entry_id):
+        from quart import request
+
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service.file_center_service import FileCenterService
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        raw = await request.get_json(silent=True)
+        payload = raw if isinstance(raw, dict) else {}
+        knowledge_base_id = _uuid_arg(payload.get("knowledge_base_id"))
+        if knowledge_base_id is None:
+            return a._json_resp(
+                code="validate_error", message="请选择要加入的知识库", status=400
+            )
+        partition_raw = payload.get("partition_id")
+        partition_id = _uuid_arg(partition_raw) if partition_raw else None
+        if partition_raw and partition_id is None:
+            return a._json_resp(
+                code="validate_error", message="分区 ID 不合法", status=400
+            )
+        try:
+            result = await a._to_thread(
+                lambda: a._get_service(FileCenterService).add_entry_to_knowledge_base(
+                    account,
+                    UUID(entry_id),
+                    knowledge_base_id,
+                    partition_id=partition_id,
+                    confirm_duplicate=bool(payload.get("confirm_duplicate")),
+                )
+            )
+        except NotFoundException as exc:
+            return a._json_resp(code="not_found", message=str(exc), status=404)
+        except ValidateErrorException as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
+        except (TypeError, ValueError):
+            return a._json_resp(
+                code="validate_error", message="文件条目 ID 不合法", status=400
+            )
+        return a._ok(result)
 
     @quart_app.post("/space/files/import")
     async def file_center_import():

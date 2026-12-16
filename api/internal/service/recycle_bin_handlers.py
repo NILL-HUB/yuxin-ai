@@ -218,26 +218,41 @@ def _referenced_upload_file_ids(
     exclude_document_id=None,
     exclude_base_id=None,
 ) -> set:
-    """物理文件是否仍被文件中心/其他知识文档引用（被引用则不能删 UploadFile）。"""
+    """统一查询物理文件是否仍被文件中心（当前/原始快照）或知识文档引用。"""
     ids = [item for item in upload_file_ids if item is not None]
     if not ids:
         return set()
-    referenced: set = set()
-    file_rows = (
-        db.session.query(FileCenterEntry.upload_file_id)
-        .filter(FileCenterEntry.upload_file_id.in_(ids))
-        .all()
+    from internal.service.upload_file_service import referenced_upload_file_ids
+
+    referenced_keys = referenced_upload_file_ids(
+        ids,
+        session=db.session,
+        exclude_knowledge_document_ids=(
+            [exclude_document_id] if exclude_document_id is not None else None
+        ),
+        exclude_knowledge_base_ids=(
+            [exclude_base_id] if exclude_base_id is not None else None
+        ),
     )
-    referenced.update(row[0] for row in file_rows if row and row[0] is not None)
-    doc_query = db.session.query(KnowledgeDocument.upload_file_id).filter(
-        KnowledgeDocument.upload_file_id.in_(ids)
-    )
-    if exclude_document_id is not None:
-        doc_query = doc_query.filter(KnowledgeDocument.id != exclude_document_id)
-    if exclude_base_id is not None:
-        doc_query = doc_query.filter(KnowledgeDocument.knowledge_base_id != exclude_base_id)
-    referenced.update(row[0] for row in doc_query.all() if row and row[0] is not None)
-    return referenced
+    by_key = {str(item): item for item in ids}
+    return {by_key[key] for key in referenced_keys if key in by_key}
+
+
+def _upload_file_target_referenced(
+    data: dict[str, Any], *, include_file_center: bool = True
+) -> bool:
+    """回收站销毁前复查：该物理文件是否仍被整理记录/知识文档引用。"""
+    upload_file_id = data.get("id")
+    if upload_file_id is None:
+        return False
+    from internal.service.upload_file_service import collect_upload_file_references
+
+    info = collect_upload_file_references(
+        [upload_file_id], session=db.session
+    ).get(str(upload_file_id), {})
+    if info.get("knowledge_documents"):
+        return True
+    return bool(include_file_center and info.get("file_center_entries"))
 
 
 def snapshot_knowledge_base(resource_id) -> dict[str, Any] | None:
@@ -788,8 +803,14 @@ def purge_knowledge_document(snapshot: dict[str, Any]) -> None:
         # 本机库自定义根目录：删除时必须以库根做越界校验，否则必然
         # path_outside_local_kb_root（2026-10-21 修复）
         upload_file_data["local_root"] = str(metadata.get("local_root") or "")
-    targets = [upload_file_data] if upload_file_data.get("key") else []
-    targets.extend(snapshot.get("frames") or [])
+    targets = []
+    if upload_file_data.get("key") and not _upload_file_target_referenced(upload_file_data):
+        targets.append(upload_file_data)
+    targets.extend(
+        frame
+        for frame in (snapshot.get("frames") or [])
+        if not _upload_file_target_referenced(frame)
+    )
     _purge_storage_targets(targets, "文档")
 
 
@@ -813,9 +834,13 @@ def purge_knowledge_base(snapshot: dict[str, Any]) -> None:
         )
         if upload_file_data:
             upload_file_data["local_root"] = str(metadata.get("local_root") or "")
-        if upload_file_data.get("key"):
+        if upload_file_data.get("key") and not _upload_file_target_referenced(upload_file_data):
             targets.append(upload_file_data)
-        targets.extend(doc_data.get("_frames") or [])
+        targets.extend(
+            frame
+            for frame in (doc_data.get("_frames") or [])
+            if not _upload_file_target_referenced(frame)
+        )
     _purge_storage_targets(targets, "知识库")
 
 
@@ -888,6 +913,12 @@ def purge_upload_file(snapshot: dict[str, Any]) -> None:
     """留存期结束彻底销毁上传文件的底层存储对象（失败向上抛），并清理文件中心残留节点。"""
     main_data = snapshot.get("main") or {}
     key = main_data.get("key")
+    if _upload_file_target_referenced(main_data, include_file_center=False):
+        logger.info(
+            "回收站销毁跳过仍被知识库引用的物理文件 upload_file_id=%s",
+            main_data.get("id"),
+        )
+        return
     if key:
         backend = (main_data.get("storage_backend") or "local").strip() or "local"
         if backend == "desktop_local":

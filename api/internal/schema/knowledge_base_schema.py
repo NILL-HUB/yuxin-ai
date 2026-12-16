@@ -113,6 +113,10 @@ class GetKnowledgeBaseResp(Schema):
     partition_mode = fields.String(dump_default="none")
     # 存储位置（cloud/local）：用户端「本机/云端」标识与切换的读路径
     storage_location = fields.String(dump_default="cloud")
+    created_from = fields.String(dump_default="")
+    enabled = fields.Boolean(dump_default=True)
+    system_managed = fields.Boolean(dump_default=False)
+    auto_collect_artifacts = fields.Boolean(dump_default=False)
     local_root = fields.String(dump_default="")
     document_count = fields.Integer(dump_default=0)
     character_count = fields.Integer(dump_default=0)
@@ -131,6 +135,17 @@ class GetKnowledgeBaseResp(Schema):
             "base_type": getattr(data, "base_type", None) or KnowledgeBaseType.MIXED.value,
             "partition_mode": getattr(data, "partition_mode", None) or PartitionMode.NONE.value,
             "storage_location": getattr(data, "storage_location", None) or "cloud",
+            "created_from": str(getattr(data, "created_from", "") or ""),
+            "enabled": bool(getattr(data, "enabled", True)),
+            "system_managed": str(getattr(data, "created_from", "") or "")
+            in {"render_output", "my_assets"},
+            "auto_collect_artifacts": bool(
+                (getattr(data, "settings", None) or {}).get(
+                    "auto_collect_artifacts", True
+                )
+            )
+            if str(getattr(data, "created_from", "") or "") == "my_assets"
+            else False,
             "local_root": str(getattr(data, "local_root", "") or ""),
             "document_count": getattr(data, "document_count", 0) or 0,
             "character_count": getattr(data, "character_count", 0) or 0,
@@ -151,6 +166,10 @@ class GetKnowledgeBasesWithPageResp(Schema):
     partition_mode = fields.String(dump_default="none")
     # 存储位置（cloud/local）：用户端「本机/云端」标识与切换的读路径
     storage_location = fields.String(dump_default="cloud")
+    created_from = fields.String(dump_default="")
+    enabled = fields.Boolean(dump_default=True)
+    system_managed = fields.Boolean(dump_default=False)
+    auto_collect_artifacts = fields.Boolean(dump_default=False)
     local_root = fields.String(dump_default="")
     document_count = fields.Integer(dump_default=0)
     character_count = fields.Integer(dump_default=0)
@@ -172,6 +191,17 @@ class GetKnowledgeBasesWithPageResp(Schema):
             "base_type": getattr(data, "base_type", None) or KnowledgeBaseType.MIXED.value,
             "partition_mode": getattr(data, "partition_mode", None) or PartitionMode.NONE.value,
             "storage_location": getattr(data, "storage_location", None) or "cloud",
+            "created_from": str(getattr(data, "created_from", "") or ""),
+            "enabled": bool(getattr(data, "enabled", True)),
+            "system_managed": str(getattr(data, "created_from", "") or "")
+            in {"render_output", "my_assets"},
+            "auto_collect_artifacts": bool(
+                (getattr(data, "settings", None) or {}).get(
+                    "auto_collect_artifacts", True
+                )
+            )
+            if str(getattr(data, "created_from", "") or "") == "my_assets"
+            else False,
             "local_root": str(getattr(data, "local_root", "") or ""),
             "document_count": getattr(data, "document_count", 0) or 0,
             "character_count": getattr(data, "character_count", 0) or 0,
@@ -225,6 +255,11 @@ class GetKnowledgeDocumentsWithPageResp(Schema):
     name = fields.String(dump_default="")
     media_type = fields.String(dump_default="document")
     content_type = fields.String(dump_default="document")
+    upload_file_id = fields.String(dump_default="")
+    source_type = fields.String(dump_default="")
+    source_entry_id = fields.String(dump_default="")
+    source_outdated = fields.Boolean(dump_default=False)
+    source_latest_upload_file_id = fields.String(dump_default="")
     partition_id = fields.String(allow_none=True, dump_default=None)
     parse_profile = fields.Dict(dump_default=dict)
     character_count = fields.Integer(dump_default=0)
@@ -246,6 +281,13 @@ class GetKnowledgeDocumentsWithPageResp(Schema):
             "name": data.name,
             "media_type": getattr(data, "media_type", "document"),
             "content_type": getattr(data, "content_type", "document"),
+            "upload_file_id": str(getattr(data, "upload_file_id", "") or ""),
+            "source_type": str(getattr(data, "source_type", "") or ""),
+            "source_entry_id": str(getattr(data, "source_entry_id", "") or ""),
+            "source_outdated": bool(getattr(data, "source_outdated", False)),
+            "source_latest_upload_file_id": str(
+                getattr(data, "source_latest_upload_file_id", "") or ""
+            ),
             "partition_id": str(getattr(data, "partition_id", "") or "") or None,
             "parse_profile": getattr(data, "parse_profile", None) or {},
             "character_count": data.character_count,
@@ -267,6 +309,11 @@ class GetKnowledgeDocumentResp(Schema):
     name = fields.String(dump_default="")
     media_type = fields.String(dump_default="document")
     content_type = fields.String(dump_default="document")
+    upload_file_id = fields.String(dump_default="")
+    source_type = fields.String(dump_default="")
+    source_entry_id = fields.String(dump_default="")
+    source_outdated = fields.Boolean(dump_default=False)
+    source_latest_upload_file_id = fields.String(dump_default="")
     partition_id = fields.String(allow_none=True, dump_default=None)
     parse_profile = fields.Dict(dump_default=dict)
     character_count = fields.Integer(dump_default=0)
@@ -286,6 +333,13 @@ class GetKnowledgeDocumentResp(Schema):
             "name": data.name,
             "media_type": getattr(data, "media_type", "document"),
             "content_type": getattr(data, "content_type", "document"),
+            "upload_file_id": str(getattr(data, "upload_file_id", "") or ""),
+            "source_type": str(getattr(data, "source_type", "") or ""),
+            "source_entry_id": str(getattr(data, "source_entry_id", "") or ""),
+            "source_outdated": bool(getattr(data, "source_outdated", False)),
+            "source_latest_upload_file_id": str(
+                getattr(data, "source_latest_upload_file_id", "") or ""
+            ),
             "partition_id": str(getattr(data, "partition_id", "") or "") or None,
             "parse_profile": getattr(data, "parse_profile", None) or {},
             "character_count": data.character_count,

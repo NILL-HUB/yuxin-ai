@@ -28,7 +28,7 @@
 | GET | `/space/knowledge-bases/tags` | user | — | unknown | 列出当前账号的标签（知识库素材打标选择器） |
 | POST | `/space/knowledge-bases/tags` | user | body(name:?) | {id, name} | 创建当前账号的自定义标签（同名幂等） |
 | GET | `/space/knowledge-bases/{knowledge_base_id}` | user | path(knowledge_base_id:str!) | GetKnowledgeBaseResp | async 获取知识库详情 |
-| POST | `/space/knowledge-bases/{knowledge_base_id}` | user | path(knowledge_base_id:str!); body(name:str, description:str, icon:str, storage_location:str) | null | async 更新知识库 |
+| POST | `/space/knowledge-bases/{knowledge_base_id}` | user | path(knowledge_base_id:str!); body(enabled:?, auto_collect_artifacts:?, name:str, description:str, icon:str, storage_location:str) | null | async 更新知识库 |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/delete` | user | path(knowledge_base_id:str!); body(retention_days:?, agent_id:?) | unknown | async 删除知识库（进入回收站，可指定留存天数；agent 代删默认 7 天） |
 | GET | `/space/knowledge-bases/{knowledge_base_id}/documents` | user | path(knowledge_base_id:str!); query(current_page:int, page_size:int, search_word:?, image_group_id:?, partition_id:?, status:?, media_type:?) | {list, paginator} | async 获取知识库文档分页列表 |
 | POST | `/space/knowledge-bases/{knowledge_base_id}/documents/local-import` | user | path(knowledge_base_id:str!); body(paths:?) | {count, documents} | 桌面端本机导入：登记已复制到库根目录的文件（不上传云端、不计配额） |

@@ -62,6 +62,9 @@ class KnowledgeCreatedFrom(str, Enum):
     EXTERNAL_SYNC = "external_sync"
     WORKFLOW_IMPORT = "workflow_import"  # 工作流导入
     RENDER_OUTPUT = "render_output"  # 渲染成品（系统托管成品库）
+    FILE_CENTER = "file_center"  # 从文件中心加入知识库
+    AGENT_ARTIFACT = "agent_artifact"  # 小钰生成产物
+    MY_ASSETS = "my_assets"  # 系统托管「我的资产」库
 
 
 class ExternalSourceType(str, Enum):

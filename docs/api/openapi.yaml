@@ -37375,6 +37375,11 @@ paths:
           type: integer
           x-inferred-type: true
         x-required: unknown
+      - name: source
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: X-Account-Id
         in: header
         schema:
@@ -37630,6 +37635,52 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /space/files/{entry_id}/add-to-knowledge-base:
+    post:
+      tags:
+      - file_center_routes
+      operationId: file_center_add_to_knowledge_base
+      summary: file_center_add_to_knowledge_base
+      x-auth: user
+      x-handler: file_center_add_to_knowledge_base
+      x-source: app/http/file_center_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: entry_id
+        in: path
+        schema:
+          type: string
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /space/files/{entry_id}/content:
     post:
       tags:
@@ -37638,6 +37689,52 @@ paths:
       summary: 保存文本编辑为当前版本（双快照：原始版本保留、base_version 乐观锁防覆盖）
       x-auth: user
       x-handler: file_center_save_content
+      x-source: app/http/file_center_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: entry_id
+        in: path
+        schema:
+          type: string
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /space/files/{entry_id}/knowledge-options:
+    get:
+      tags:
+      - file_center_routes
+      operationId: file_center_knowledge_options
+      summary: file_center_knowledge_options
+      x-auth: user
+      x-handler: file_center_knowledge_options
       x-source: app/http/file_center_routes.py
       security:
       - bearerAuth: []
@@ -38246,11 +38343,21 @@ paths:
           description: account_id 的 header 等价写法
           x-inferred-type: true
         x-required: unknown
+      - name: auto_collect_artifacts
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: description
         in: body
         schema:
           type: string
           x-inferred-type: true
+        x-required: unknown
+      - name: enabled
+        in: body
+        schema:
+          x-type: unknown
         x-required: unknown
       - name: icon
         in: body
@@ -38276,6 +38383,10 @@ paths:
             schema:
               type: object
               properties:
+                enabled:
+                  x-type: unknown
+                auto_collect_artifacts:
+                  x-type: unknown
                 name:
                   type: string
                   x-inferred-type: true
@@ -45245,6 +45356,9 @@ components:
         upload_file_id:
           type: string
           nullable: true
+        original_upload_file_id:
+          type: string
+          nullable: true
         source:
           type: string
         origin:
@@ -45259,6 +45373,12 @@ components:
         created_at:
           type: string
           nullable: true
+        knowledge_references:
+          type: array
+          items:
+            type: object
+        in_my_assets:
+          type: boolean
       x-source: internal/schema/file_center_schema.py
       x-kind: schema
       x-schema-partial: true
@@ -46283,6 +46403,14 @@ components:
           type: string
         storage_location:
           type: string
+        created_from:
+          type: string
+        enabled:
+          type: boolean
+        system_managed:
+          type: boolean
+        auto_collect_artifacts:
+          type: boolean
         local_root:
           type: string
         document_count:
@@ -46335,6 +46463,14 @@ components:
           type: string
         storage_location:
           type: string
+        created_from:
+          type: string
+        enabled:
+          type: boolean
+        system_managed:
+          type: boolean
+        auto_collect_artifacts:
+          type: boolean
         local_root:
           type: string
         document_count:
@@ -46372,6 +46508,16 @@ components:
         media_type:
           type: string
         content_type:
+          type: string
+        upload_file_id:
+          type: string
+        source_type:
+          type: string
+        source_entry_id:
+          type: string
+        source_outdated:
+          type: boolean
+        source_latest_upload_file_id:
           type: string
         partition_id:
           type: string
@@ -46432,6 +46578,16 @@ components:
         media_type:
           type: string
         content_type:
+          type: string
+        upload_file_id:
+          type: string
+        source_type:
+          type: string
+        source_entry_id:
+          type: string
+        source_outdated:
+          type: boolean
+        source_latest_upload_file_id:
           type: string
         partition_id:
           type: string

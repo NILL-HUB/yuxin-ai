@@ -62,6 +62,8 @@ from .retrieval_service import RetrievalService
 
 # 系统预置成品库的固定名称（每用户唯一，系统托管，禁止手动上传）
 RENDER_OUTPUT_BASE_NAME = "成品库"
+# 系统托管「我的资产」库（小钰生成产物自动收录，每用户唯一）
+MY_ASSETS_BASE_NAME = "我的资产"
 # 风格画像库（mixed）：对标账号的画像与参考素材归集处（按需创建，见 get_or_create_style_profile_base）
 STYLE_PROFILE_BASE_NAME = "风格画像"
 # 全文检索命中的固定基础分：全文分支是关键词精确命中、没有向量距离可算，
@@ -402,6 +404,48 @@ class KnowledgeBaseService(BaseService):
 
         # 与 create_user_content_base_with_req 同口径：自动选 embedding 模型，
         # 使成品可被检索复用（设计 §4.1「用户可让小钰从成品库翻旧片翻新」）
+        selected_model = self.auto_select_embedding_model()
+        return self.update(knowledge_base, embedding_model_id=selected_model.id)
+
+    def get_or_create_my_assets_base(self, account: Account) -> KnowledgeBase:
+        """取/建当前账号的系统托管「我的资产」库（幂等、并发安全）。"""
+        def _find():
+            return (
+                self.db.session.query(KnowledgeBase)
+                .filter_by(
+                    owner_account_id=account.id,
+                    created_from=KnowledgeCreatedFrom.MY_ASSETS.value,
+                )
+                .one_or_none()
+            )
+
+        existing = _find()
+        if existing is not None:
+            return existing
+        try:
+            knowledge_base = self.create(
+                KnowledgeBase,
+                name=MY_ASSETS_BASE_NAME,
+                description="系统预置：小钰生成内容的归集处（系统托管，可关闭自动收录）",
+                knowledge_scope=KnowledgeScope.USER_CONTENT.value,
+                base_type=KnowledgeBaseType.MIXED.value,
+                partition_mode=PartitionMode.NONE.value,
+                owner_account_id=account.id,
+                owner_admin_user_id=None,
+                operation_context=OperationContext.USER.value,
+                visibility_scope=VisibilityScope.PRIVATE.value,
+                created_from=KnowledgeCreatedFrom.MY_ASSETS.value,
+                settings={
+                    "operation_context": OperationContext.USER.value,
+                    "auto_collect_artifacts": True,
+                },
+            )
+        except IntegrityError:
+            self.db.session.rollback()
+            concurrent = _find()
+            if concurrent is None:
+                raise
+            return concurrent
         selected_model = self.auto_select_embedding_model()
         return self.update(knowledge_base, embedding_model_id=selected_model.id)
 
@@ -768,6 +812,8 @@ class KnowledgeBaseService(BaseService):
             account: Account,
             partition_id=None,
             extra_metadata: dict | None = None,
+            source_type: str = KnowledgeCreatedFrom.MANUAL_UPLOAD.value,
+            reuse_existing_same_file: bool = False,
     ) -> KnowledgeDocument:
         """由已存在的 UploadFile 创建知识库文档并触发索引。
 
@@ -775,6 +821,20 @@ class KnowledgeBaseService(BaseService):
         """
         knowledge_base = self.get_accessible_base(knowledge_base_id, account)
         self._assert_not_render_output_base(knowledge_base)
+
+        if reuse_existing_same_file:
+            existing = (
+                self.db.session.query(KnowledgeDocument)
+                .filter(
+                    KnowledgeDocument.knowledge_base_id == knowledge_base.id,
+                    KnowledgeDocument.upload_file_id == upload_file.id,
+                    KnowledgeDocument.owner_account_id == account.id,
+                )
+                .order_by(KnowledgeDocument.created_at.desc())
+                .first()
+            )
+            if existing is not None:
+                return existing
 
         extension = (upload_file.extension or "").lower()
         self._assert_media_type_allowed(knowledge_base, extension)
@@ -797,7 +857,7 @@ class KnowledgeBaseService(BaseService):
             owner_account_id=account.id,
             name=upload_file.name,
             content_type="document",
-            source_type=KnowledgeCreatedFrom.MANUAL_UPLOAD.value,
+            source_type=source_type,
             source_id=str(upload_file.id),
             upload_file_id=upload_file.id,
             partition_id=resolved_partition_id,
@@ -814,6 +874,62 @@ class KnowledgeBaseService(BaseService):
 
         self._dispatch_document_indexing(document.id, account)
 
+        return document
+
+    def store_generated_artifact(
+        self,
+        account: Account,
+        upload_file: UploadFile,
+        *,
+        entry_id=None,
+        name: str | None = None,
+    ) -> KnowledgeDocument | None:
+        """把小钰生成产物收录进「我的资产」库（复用同一 UploadFile，不复制）。"""
+        base = self.get_or_create_my_assets_base(account)
+        settings = dict(getattr(base, "settings", None) or {})
+        if not bool(settings.get("auto_collect_artifacts", True)):
+            return None
+        existing = (
+            self.db.session.query(KnowledgeDocument)
+            .filter(
+                KnowledgeDocument.knowledge_base_id == base.id,
+                KnowledgeDocument.upload_file_id == upload_file.id,
+                KnowledgeDocument.owner_account_id == account.id,
+            )
+            .order_by(KnowledgeDocument.created_at.desc())
+            .first()
+        )
+        if existing is not None:
+            return existing
+        metadata = {
+            "upload_file_id": str(upload_file.id),
+            "operation_context": OperationContext.USER.value,
+        }
+        if entry_id is not None:
+            metadata["file_center_entry_id"] = str(entry_id)
+        extension = (getattr(upload_file, "extension", "") or "").lower()
+        document = self.create(
+            KnowledgeDocument,
+            knowledge_base_id=base.id,
+            owner_account_id=account.id,
+            name=name or upload_file.name,
+            content_type="document",
+            source_type=KnowledgeCreatedFrom.AGENT_ARTIFACT.value,
+            source_id=str(upload_file.id),
+            upload_file_id=upload_file.id,
+            partition_id=None,
+            media_type=media_type_for_extension(extension),
+            parse_profile={},
+            metadata_=metadata,
+            character_count=0,
+            status=DocumentStatus.WAITING.value,
+        )
+        try:
+            self._dispatch_document_indexing(document.id, account)
+        except Exception:
+            logging.warning(
+                "我的资产产物索引派发失败 document_id=%s", document.id, exc_info=True
+            )
         return document
 
     def _store_local_desktop_artifact(
@@ -1031,11 +1147,14 @@ class KnowledgeBaseService(BaseService):
         系统自身的成品写入走 store_render_output()，不经此校验——
         本校验只拦「用户上传」这条路径。
         """
-        if (
-            getattr(knowledge_base, "created_from", None)
-            == KnowledgeCreatedFrom.RENDER_OUTPUT.value
-        ):
-            raise ForbiddenException("成品库为系统托管，不支持手动上传素材，请在素材库中上传")
+        created_from = getattr(knowledge_base, "created_from", None)
+        if created_from in {
+            KnowledgeCreatedFrom.RENDER_OUTPUT.value,
+            KnowledgeCreatedFrom.MY_ASSETS.value,
+        }:
+            raise ForbiddenException(
+                "该知识库为系统托管，不支持手动上传或加入素材，请在素材库中上传"
+            )
 
     @staticmethod
     def _assert_media_type_allowed(knowledge_base: KnowledgeBase, extension: str) -> None:
@@ -1131,12 +1250,75 @@ class KnowledgeBaseService(BaseService):
             raise NotFoundException("该文档不存在，请核实后重试")
         status_value = str(getattr(document, "status", "") or "")
         if status_value not in (
+            DocumentStatus.COMPLETED.value,
             DocumentStatus.ERROR.value,
             DocumentStatus.WAITING.value,
         ):
-            raise FailException("该文档正在处理中或已完成，无需重新解析")
+            raise FailException("该文档正在处理中，请稍后再试")
+        meta = getattr(document, "metadata_", None) or {}
+        entry = None
+        raw_entry_id = meta.get("file_center_entry_id")
+        if raw_entry_id:
+            try:
+                entry = (
+                    self.db.session.query(FileCenterEntry)
+                    .filter(
+                        FileCenterEntry.id == UUID(str(raw_entry_id)),
+                        FileCenterEntry.account_id == account.id,
+                    )
+                    .one_or_none()
+                )
+            except (TypeError, ValueError):
+                entry = None
+        if entry is None and document.upload_file_id is not None:
+            entry = (
+                self.db.session.query(FileCenterEntry)
+                .filter(
+                    FileCenterEntry.account_id == account.id,
+                    or_(
+                        FileCenterEntry.upload_file_id == document.upload_file_id,
+                        FileCenterEntry.original_upload_file_id == document.upload_file_id,
+                    ),
+                )
+                .first()
+            )
+        outdated = bool(
+            entry is not None
+            and entry.upload_file_id is not None
+            and str(entry.upload_file_id) != str(document.upload_file_id)
+        )
+        if outdated:
+            old_upload_id = document.upload_file_id
+            new_upload_id = entry.upload_file_id
+            metadata = dict(meta)
+            metadata["upload_file_id"] = str(new_upload_id)
+            metadata["file_center_entry_id"] = str(entry.id)
+            self.update(
+                document,
+                upload_file_id=new_upload_id,
+                source_id=str(new_upload_id),
+                metadata_=metadata,
+                status=DocumentStatus.WAITING.value,
+                error="",
+            )
+            try:
+                from app.http.module import injector
+                from internal.service.file_center_service import FileCenterService
 
-        self.update(document, status=DocumentStatus.WAITING.value, error="")
+                injector.get(FileCenterService).purge_unreferenced_upload_file(
+                    account.id, old_upload_id
+                )
+            except Exception:
+                logging.warning(
+                    "清理过期旧版本失败 document_id=%s", document_id, exc_info=True
+                )
+        else:
+            if status_value not in (
+                DocumentStatus.ERROR.value,
+                DocumentStatus.WAITING.value,
+            ):
+                raise FailException("该文档正在处理中或已完成，无需重新解析")
+            self.update(document, status=DocumentStatus.WAITING.value, error="")
         try:
             from internal.task.knowledge_indexing_tasks import build_document_task
 
@@ -1428,6 +1610,17 @@ class KnowledgeBaseService(BaseService):
             "description": req.description.data or "",
             "settings": settings,
         }
+        auto_collect = self._req_optional(req, "auto_collect_artifacts")
+        if auto_collect is not None:
+            if str(getattr(knowledge_base, "created_from", "") or "") != (
+                KnowledgeCreatedFrom.MY_ASSETS.value
+            ):
+                raise ValidateErrorException("只有「我的资产」支持自动收录开关")
+            settings["auto_collect_artifacts"] = bool(auto_collect)
+            update_fields["settings"] = settings
+        enabled = self._req_optional(req, "enabled")
+        if enabled is not None:
+            update_fields["enabled"] = bool(enabled)
         requested_location = self._req_value(req, "storage_location", "")
         if requested_location in {member.value for member in StorageLocation}:
             update_fields["storage_location"] = requested_location
@@ -1443,6 +1636,12 @@ class KnowledgeBaseService(BaseService):
         """
         # 1.校验知识库归属
         knowledge_base = self.get_user_content_base(knowledge_base_id, account)
+        if str(getattr(knowledge_base, "created_from", "") or "") == (
+            KnowledgeCreatedFrom.MY_ASSETS.value
+        ):
+            raise ValidateErrorException(
+                "「我的资产」是系统托管知识库，不支持删除；可在库内删除素材或关闭自动收录"
+            )
 
         # 2.写入回收站并物理删除原记录（文档/分段/向量/上传文件记录一并清理）
         try:
@@ -1642,8 +1841,59 @@ class KnowledgeBaseService(BaseService):
 
         # 6.为每个文档注入预览字段（缩略图 / 播放直链）
         self._enrich_document_previews(documents)
+        self._enrich_document_source_state(documents, account)
 
         return documents, paginator
+
+    def _enrich_document_source_state(self, documents, account) -> None:
+        """注入来源整理记录 / 版本过期状态（列表与详情共用）。"""
+        if not documents:
+            return
+        entry_ids = set()
+        upload_ids = []
+        for doc in documents:
+            meta = getattr(doc, "metadata_", None) or {}
+            raw_entry_id = meta.get("file_center_entry_id")
+            if raw_entry_id:
+                try:
+                    entry_ids.add(UUID(str(raw_entry_id)))
+                except (TypeError, ValueError):
+                    pass
+            if doc.upload_file_id:
+                upload_ids.append(doc.upload_file_id)
+        entries = []
+        conditions = []
+        if entry_ids:
+            conditions.append(FileCenterEntry.id.in_(entry_ids))
+        if upload_ids:
+            conditions.append(FileCenterEntry.upload_file_id.in_(upload_ids))
+            conditions.append(FileCenterEntry.original_upload_file_id.in_(upload_ids))
+        if conditions:
+            entries = (
+                self.db.session.query(FileCenterEntry)
+                .filter(FileCenterEntry.account_id == account.id, or_(*conditions))
+                .all()
+            )
+        by_id = {str(e.id): e for e in entries}
+        by_upload = {}
+        for entry in entries:
+            for uid in (entry.upload_file_id, entry.original_upload_file_id):
+                if uid is not None:
+                    by_upload.setdefault(str(uid), entry)
+        for doc in documents:
+            meta = getattr(doc, "metadata_", None) or {}
+            entry = by_id.get(str(meta.get("file_center_entry_id") or ""))
+            if entry is None and doc.upload_file_id is not None:
+                entry = by_upload.get(str(doc.upload_file_id))
+            latest_id = str(entry.upload_file_id) if entry and entry.upload_file_id else ""
+            outdated = bool(entry and latest_id and str(doc.upload_file_id) != latest_id)
+            setattr(doc, "source_entry_id", str(entry.id) if entry else "")
+            setattr(doc, "source_outdated", outdated)
+            setattr(
+                doc,
+                "source_latest_upload_file_id",
+                latest_id if outdated else str(doc.upload_file_id or ""),
+            )
 
     def _enrich_document_previews(self, documents: list[KnowledgeDocument]) -> None:
         """给文档注入预览字段（frame_url 缩略图 / playback_url 视频播放地址）。
@@ -1781,6 +2031,7 @@ class KnowledgeBaseService(BaseService):
 
         # 4.补充预览字段（缩略图 / 播放直链）
         self._enrich_document_previews([document])
+        self._enrich_document_source_state([document], account)
 
         return document
 
@@ -1830,20 +2081,17 @@ class KnowledgeBaseService(BaseService):
         return document
 
     def _upload_file_referenced_elsewhere(self, upload_file_id, *, exclude_document_id=None) -> bool:
-        """物理文件是否仍被文件中心/其他知识文档引用（决定能否随文档一起删除）。"""
-        file_ref = (
-            self.db.session.query(FileCenterEntry.id)
-            .filter(FileCenterEntry.upload_file_id == upload_file_id)
-            .first()
+        """物理文件是否仍被文件中心（当前/原始快照）或其他知识文档引用。"""
+        from internal.service.upload_file_service import collect_upload_file_references
+
+        refs = collect_upload_file_references(
+            [upload_file_id],
+            session=self.db.session,
+            exclude_knowledge_document_ids=(
+                [exclude_document_id] if exclude_document_id is not None else None
+            ),
         )
-        if file_ref is not None:
-            return True
-        doc_query = self.db.session.query(KnowledgeDocument.id).filter(
-            KnowledgeDocument.upload_file_id == upload_file_id
-        )
-        if exclude_document_id is not None:
-            doc_query = doc_query.filter(KnowledgeDocument.id != exclude_document_id)
-        return doc_query.first() is not None
+        return bool(refs.get(str(upload_file_id), {}).get("referenced"))
 
     def _delete_document_data(self, document: KnowledgeDocument, *, delete_upload_file: bool = True) -> None:
         """物理删除文档的向量数据、分段记录与文档记录（不校验归属，供用户端与 admin 端复用）

@@ -36,6 +36,13 @@ class KnowledgeBase(Base):
             unique=True,
             postgresql_where=text("created_from = 'render_output'"),
         ),
+        # 系统托管「我的资产」库每账号至多一个
+        Index(
+            "knowledge_base_my_assets_uniq",
+            "owner_account_id",
+            unique=True,
+            postgresql_where=text("created_from = 'my_assets'"),
+        ),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))

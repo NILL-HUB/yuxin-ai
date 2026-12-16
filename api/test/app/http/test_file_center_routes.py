@@ -70,7 +70,32 @@ class _FakeFileCenterService:
         self.calls.append(("import_upload_file", name))
         return _FakeEntry(name, is_folder=False)
 
-    def list_all_files(self, *, account_id, page=1, page_size=20):
+    def list_add_to_knowledge_options(self, account, entry_id):
+        self.calls.append(("options", str(entry_id)))
+        return {
+            "entry_id": str(entry_id),
+            "upload_file_id": "u1",
+            "name": "a.txt",
+            "knowledge_bases": [
+                {"id": "kb1", "name": "库一", "base_type": "mixed", "has_file": False, "document_id": None}
+            ],
+        }
+
+    def add_entry_to_knowledge_base(
+        self, account, entry_id, knowledge_base_id, *, partition_id=None, confirm_duplicate=False
+    ):
+        self.calls.append(("add", str(entry_id), str(knowledge_base_id), confirm_duplicate))
+        if str(knowledge_base_id) == "need-confirm" and not confirm_duplicate:
+            raise ValidateErrorException("该文件已在其他知识库中，请确认")
+        return {
+            "created": True,
+            "already_exists": False,
+            "document_id": "doc1",
+            "knowledge_base_id": str(knowledge_base_id),
+            "knowledge_base_name": "库一",
+        }
+
+    def list_all_files(self, *, account_id, page=1, page_size=20, keyword="", source=""):
         return {
             "items": [],
             "total": 0,
@@ -78,6 +103,7 @@ class _FakeFileCenterService:
             "page_size": page_size,
             "total_pages": 0,
             "total_record": 0,
+            "source": source,
         }
 
 
@@ -165,3 +191,47 @@ class TestFileCenterRoutes:
         resp, payload = asyncio.run(_run())
         assert resp.status_code == 400
         assert payload["code"] == "validate_error"
+
+    def test_knowledge_options_route(self, monkeypatch):
+        svc = _setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(f"/space/files/{uuid4()}/knowledge-options")
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert payload["data"]["knowledge_bases"][0]["name"] == "库一"
+        assert svc.calls[0][0] == "options"
+
+    def test_add_to_knowledge_requires_base(self, monkeypatch):
+        _setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    f"/space/files/{uuid4()}/add-to-knowledge-base", json={}
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 400
+        assert payload["code"] == "validate_error"
+
+    def test_add_to_knowledge_passes_confirm_duplicate(self, monkeypatch):
+        svc = _setup(monkeypatch)
+        entry_id = uuid4()
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    f"/space/files/{entry_id}/add-to-knowledge-base",
+                    json={"knowledge_base_id": str(uuid4()), "confirm_duplicate": True},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert payload["data"]["created"] is True
+        assert svc.calls[0][3] is True

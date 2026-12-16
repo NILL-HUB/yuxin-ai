@@ -704,6 +704,8 @@ def register_routes(quart_app):
             icon=_field(str(payload.get("icon") or "")),
             # 存储位置可建后切换（只影响后续新内容落点）：空串=不改动（service 语义）
             storage_location=_field(str(payload.get("storage_location") or "")),
+            enabled=_field(payload.get("enabled")),
+            auto_collect_artifacts=_field(payload.get("auto_collect_artifacts")),
         )
         await _to_thread(
             _get_service(KnowledgeBaseService).update_user_content_base,

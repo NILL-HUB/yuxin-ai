@@ -360,6 +360,7 @@ export type ApiRoute =
   | 'GET /space/chunked-uploads/{session_id}/status'
   | 'GET /space/files'
   | 'GET /space/files/all'
+  | 'GET /space/files/{entry_id}/knowledge-options'
   | 'GET /space/files/{entry_id}/structure'
   | 'GET /space/knowledge-bases'
   | 'GET /space/knowledge-bases/tags'
@@ -777,6 +778,7 @@ export type ApiRoute =
   | 'POST /space/files/folders'
   | 'POST /space/files/import'
   | 'POST /space/files/upload'
+  | 'POST /space/files/{entry_id}/add-to-knowledge-base'
   | 'POST /space/files/{entry_id}/content'
   | 'POST /space/files/{entry_id}/ops'
   | 'POST /space/files/{entry_id}/restore-original'
@@ -2175,11 +2177,14 @@ export interface FileCenterEntrySchema {
   name: string;
   is_folder: boolean;
   upload_file_id: string | null;
+  original_upload_file_id: string | null;
   source: string;
   origin: string | null;
   url: string | null;
   size: number | null;
   created_at: string | null;
+  knowledge_references: Array<Record<string, unknown>>;
+  in_my_assets: boolean;
 }
 
 /** 来源：internal/schema/public_app_schema.py（schema） */
@@ -2704,6 +2709,10 @@ export interface GetKnowledgeBaseResp {
   base_type: string;
   partition_mode: string;
   storage_location: string;
+  created_from: string;
+  enabled: boolean;
+  system_managed: boolean;
+  auto_collect_artifacts: boolean;
   local_root: string;
   document_count: number;
   character_count: number;
@@ -2732,6 +2741,10 @@ export interface GetKnowledgeBasesWithPageResp {
   base_type: string;
   partition_mode: string;
   storage_location: string;
+  created_from: string;
+  enabled: boolean;
+  system_managed: boolean;
+  auto_collect_artifacts: boolean;
   local_root: string;
   document_count: number;
   character_count: number;
@@ -2750,6 +2763,11 @@ export interface GetKnowledgeDocumentResp {
   name: string;
   media_type: string;
   content_type: string;
+  upload_file_id: string;
+  source_type: string;
+  source_entry_id: string;
+  source_outdated: boolean;
+  source_latest_upload_file_id: string;
   partition_id: string | null;
   parse_profile: Record<string, unknown>;
   character_count: number;
@@ -2784,6 +2802,11 @@ export interface GetKnowledgeDocumentsWithPageResp {
   name: string;
   media_type: string;
   content_type: string;
+  upload_file_id: string;
+  source_type: string;
+  source_entry_id: string;
+  source_outdated: boolean;
+  source_latest_upload_file_id: string;
   partition_id: string | null;
   parse_profile: Record<string, unknown>;
   character_count: number;

@@ -6,14 +6,19 @@ import logging
 from dataclasses import dataclass, field
 
 from injector import inject
+from sqlalchemy import String as SAString
+from sqlalchemy import cast, func, literal, null, or_
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 
 from internal.core.ports.storage_port import ObjectStoragePort
+from internal.entity.knowledge_entity import KnowledgeCreatedFrom, KnowledgeScope
 from internal.exception import NotFoundException, ValidateErrorException
 from internal.extension.database_extension import db
-from internal.model import FileCenterEntry, UploadFile
+from internal.model import FileCenterEntry, KnowledgeBase, KnowledgeDocument, UploadFile
 from internal.service.file_center_paths import ensure_path
 from internal.service.recycle_bin_service import RecycleBinService
 from internal.service.storage_quota_service import StorageQuotaService
+from internal.service.upload_file_service import collect_upload_file_references
 
 logger = logging.getLogger(__name__)
 
@@ -60,10 +65,12 @@ class FileCenterService:
         """
         entries = self.list_children(account_id, parent_id=parent_id)
         info_map = self._file_info_map(e.upload_file_id for e in entries)
+        refs_by_entry = self._refs_for_entries(account_id, entries)
         return [
             self._entry_payload(
                 e,
                 info_map.get(str(e.upload_file_id)) if e.upload_file_id else None,
+                refs_by_entry.get(str(e.id), []),
             )
             for e in entries
         ]
@@ -79,68 +86,102 @@ class FileCenterService:
             info = self._file_info_map([entry.upload_file_id]).get(
                 str(entry.upload_file_id)
             )
-        return self._entry_payload(entry, info)
+        refs = self._refs_for_entries(entry.account_id, [entry]).get(str(entry.id), [])
+        return self._entry_payload(entry, info, refs)
+
+    def _refs_for_entries(self, account_id, entries) -> dict:
+        upload_ids = []
+        for entry in entries:
+            upload_ids.extend([entry.upload_file_id, entry.original_upload_file_id])
+        refs_map = self._knowledge_references_for_upload_ids(account_id, upload_ids)
+        result = {}
+        for entry in entries:
+            refs = []
+            seen = set()
+            for candidate in (entry.upload_file_id, entry.original_upload_file_id):
+                for ref in refs_map.get(str(candidate), []):
+                    doc_id = ref.get("document_id")
+                    if doc_id in seen:
+                        continue
+                    seen.add(doc_id)
+                    refs.append(ref)
+            result[str(entry.id)] = refs
+        return result
 
     @staticmethod
-    def _entry_payload(entry: FileCenterEntry, info: dict | None) -> dict:
+    def _entry_payload(
+        entry: FileCenterEntry, info: dict | None, knowledge_references=None
+    ) -> dict:
         """把节点 + 底层文件信息组装为对外结构（列表与单节点共用）。"""
+        refs = list(knowledge_references or [])
         return {
             "id": entry.id,
             "parent_id": entry.parent_id,
             "name": entry.name,
             "is_folder": bool(entry.is_folder),
             "upload_file_id": entry.upload_file_id,
+            "original_upload_file_id": entry.original_upload_file_id,
             "source": entry.source,
             "origin": entry.origin,
             "url": (info or {}).get("url"),
             "size": (info or {}).get("size"),
             "created_at": entry.created_at,
+            "knowledge_references": refs,
+            "in_my_assets": any(
+                ref.get("knowledge_base_created_from") == "my_assets"
+                for ref in refs
+            ),
         }
 
     def list_all_files(
-        self, *, account_id, page: int = 1, page_size: int = 20, keyword: str = ""
+        self,
+        *,
+        account_id,
+        page: int = 1,
+        page_size: int = 20,
+        keyword: str = "",
+        source: str = "",
     ) -> dict:
-        """「全部文件」视图：账号下已入树的文件节点（分页，支持按名称搜索）。"""
+        """「全部文件」统一资产视图：整理记录 + 未入树知识库素材（按物理文件去重）。"""
         import math
 
         from internal.lib.helper import escape_like_pattern
 
         page = max(int(page or 1), 1)
         page_size = max(min(int(page_size or 20), 100), 1)
-        query = db.session.query(FileCenterEntry).filter(
-            FileCenterEntry.account_id == account_id,
-            FileCenterEntry.is_folder.is_(False),
-        )
-        # 账号级搜索：此前前端只过滤当前分页的 24 条，文件在第 2 页就搜不到。
+        source_filter = str(source or "").strip().lower()
+        if source_filter not in {"", "all", "upload", "knowledge", "artifact", "render"}:
+            raise ValidateErrorException("不支持的文件来源筛选")
         kw = (keyword or "").strip()
+        union_sub = self._all_files_union_subquery(account_id)
+        query = db.session.query(union_sub)
+        if source_filter == "knowledge":
+            query = query.filter(union_sub.c.has_knowledge.is_(True))
+        elif source_filter == "upload":
+            query = query.filter(
+                union_sub.c.kind == "entry", union_sub.c.source == "upload"
+            )
+        elif source_filter == "artifact":
+            query = query.filter(
+                union_sub.c.kind == "entry", union_sub.c.source == "artifact"
+            )
+        elif source_filter == "render":
+            query = query.filter(
+                union_sub.c.kind == "entry",
+                union_sub.c.source.in_(["render", "render_output"]),
+            )
         if kw:
             query = query.filter(
-                FileCenterEntry.name.ilike(f"%{escape_like_pattern(kw)}%")
+                union_sub.c.name.ilike(f"%{escape_like_pattern(kw)}%")
             )
         total = query.count()
         rows = (
-            query.order_by(FileCenterEntry.created_at.desc())
+            query.order_by(union_sub.c.created_at.desc(), union_sub.c.name.asc())
             .offset((page - 1) * page_size)
             .limit(page_size)
             .all()
         )
-        info_map = self._file_info_map(row.upload_file_id for row in rows)
-        items = []
-        for row in rows:
-            info = info_map.get(str(row.upload_file_id)) if row.upload_file_id else None
-            items.append(
-                {
-                    "entry_id": str(row.id),
-                    "upload_file_id": str(row.upload_file_id) if row.upload_file_id else None,
-                    "name": row.name,
-                    "source": row.source,
-                    "origin": row.origin,
-                    "organized": True,
-                    "url": (info or {}).get("url"),
-                    "size": (info or {}).get("size"),
-                    "created_at": row.created_at,
-                }
-            )
+        items = self._build_all_file_items(account_id, rows)
         return {
             "items": items,
             "total": total,
@@ -149,6 +190,340 @@ class FileCenterService:
             "total_pages": math.ceil(total / page_size) if total else 0,
             "total_record": total,
         }
+
+    def _build_all_file_items(self, account_id, rows):
+        if not rows:
+            return []
+        data = [dict(row._mapping) for row in rows]
+        upload_ids = []
+        for item in data:
+            upload_ids.append(item.get("upload_file_id"))
+            upload_ids.append(item.get("original_upload_file_id"))
+        info_map = self._file_info_map(upload_ids)
+        refs_map = self._knowledge_references_for_upload_ids(account_id, upload_ids)
+        items = []
+        for item in data:
+            upload_file_id = item.get("upload_file_id")
+            original_id = item.get("original_upload_file_id")
+            refs = []
+            seen_docs = set()
+            for candidate in (upload_file_id, original_id):
+                for ref in refs_map.get(str(candidate), []):
+                    doc_id = ref.get("document_id")
+                    if doc_id in seen_docs:
+                        continue
+                    seen_docs.add(doc_id)
+                    refs.append(ref)
+            info = info_map.get(str(upload_file_id)) if upload_file_id else None
+            items.append(
+                {
+                    "entry_id": str(item["entry_id"]) if item.get("entry_id") else None,
+                    "upload_file_id": str(upload_file_id) if upload_file_id else None,
+                    "name": item.get("name") or "",
+                    "source": item.get("source") or "",
+                    "origin": item.get("origin"),
+                    "organized": item.get("kind") == "entry",
+                    "read_only": item.get("kind") != "entry",
+                    "knowledge_references": refs,
+                    "in_my_assets": any(
+                        ref.get("knowledge_base_created_from") == "my_assets"
+                        for ref in refs
+                    ),
+                    "url": (info or {}).get("url"),
+                    "size": (info or {}).get("size"),
+                    "created_at": item.get("created_at"),
+                    "document_id": (
+                        str(item["document_id"]) if item.get("document_id") else None
+                    ),
+                    "knowledge_base_id": (
+                        str(item["knowledge_base_id"])
+                        if item.get("knowledge_base_id")
+                        else None
+                    ),
+                }
+            )
+        return items
+
+    def _knowledge_references_for_upload_ids(self, account_id, upload_file_ids):
+        ids = []
+        seen = set()
+        for item in upload_file_ids:
+            if item is None:
+                continue
+            key = str(item)
+            if key in seen:
+                continue
+            seen.add(key)
+            ids.append(item)
+        result = {str(item): [] for item in ids}
+        if not ids:
+            return result
+        rows = (
+            db.session.query(
+                KnowledgeDocument.id,
+                KnowledgeDocument.upload_file_id,
+                KnowledgeDocument.name,
+                KnowledgeDocument.source_type,
+                KnowledgeBase.id,
+                KnowledgeBase.name,
+                KnowledgeBase.created_from,
+            )
+            .join(KnowledgeBase, KnowledgeBase.id == KnowledgeDocument.knowledge_base_id)
+            .filter(
+                KnowledgeDocument.owner_account_id == account_id,
+                KnowledgeDocument.upload_file_id.in_(ids),
+            )
+            .order_by(KnowledgeDocument.created_at.asc())
+            .all()
+        )
+        for doc_id, upload_id, doc_name, source_type, kb_id, kb_name, created_from in rows:
+            key = str(upload_id)
+            if key in result:
+                result[key].append(
+                    {
+                        "document_id": str(doc_id),
+                        "document_name": str(doc_name or ""),
+                        "knowledge_base_id": str(kb_id),
+                        "knowledge_base_name": str(kb_name or ""),
+                        "knowledge_base_created_from": str(created_from or ""),
+                        "source_type": str(source_type or ""),
+                    }
+                )
+        return result
+
+    def list_add_to_knowledge_options(self, account, entry_id) -> dict:
+        """可加入的个人知识库选项（排除系统托管库）。"""
+        entry = self._get_owned_entry(account.id, entry_id)
+        if entry.is_folder or not entry.upload_file_id:
+            raise ValidateErrorException("只有文件可以加入知识库")
+        upload_file = self._get_owned_upload_file(account.id, entry.upload_file_id)
+        bases = db.session.query(KnowledgeBase).filter(
+            KnowledgeBase.owner_account_id == account.id,
+            KnowledgeBase.knowledge_scope == KnowledgeScope.USER_CONTENT.value,
+        ).order_by(KnowledgeBase.created_at.desc()).all()
+        excluded = {
+            KnowledgeCreatedFrom.RENDER_OUTPUT.value,
+            KnowledgeCreatedFrom.MY_ASSETS.value,
+        }
+        bases = [b for b in bases if str(b.created_from or "") not in excluded]
+        return self._build_add_options(account, entry, upload_file, bases)
+
+    def _build_add_options(self, account, entry, upload_file, bases) -> dict:
+        existing = {}
+        if bases:
+            rows = (
+                db.session.query(
+                    KnowledgeDocument.knowledge_base_id, KnowledgeDocument.id
+                )
+                .filter(
+                    KnowledgeDocument.knowledge_base_id.in_([b.id for b in bases]),
+                    KnowledgeDocument.upload_file_id == upload_file.id,
+                    KnowledgeDocument.owner_account_id == account.id,
+                )
+                .all()
+            )
+            for base_id, doc_id in rows:
+                existing[str(base_id)] = str(doc_id)
+        options = []
+        for base in bases:
+            key = str(base.id)
+            options.append(
+                {
+                    "id": key,
+                    "name": base.name,
+                    "base_type": base.base_type,
+                    "has_file": key in existing,
+                    "document_id": existing.get(key),
+                }
+            )
+        return {
+            "entry_id": str(entry.id),
+            "upload_file_id": str(upload_file.id),
+            "name": entry.name,
+            "knowledge_bases": options,
+        }
+
+    def add_entry_to_knowledge_base(
+        self,
+        account,
+        entry_id,
+        knowledge_base_id,
+        *,
+        partition_id=None,
+        confirm_duplicate: bool = False,
+    ) -> dict:
+        """把文件中心条目加入个人知识库（不复制文件、不重复扣配额）。"""
+        entry = self._get_owned_entry(account.id, entry_id)
+        if entry.is_folder or not entry.upload_file_id:
+            raise ValidateErrorException("只有文件可以加入知识库")
+        upload_file = self._get_owned_upload_file(account.id, entry.upload_file_id)
+        from app.http.module import injector
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+
+        kb_service = injector.get(KnowledgeBaseService)
+        target = kb_service.get_accessible_base(knowledge_base_id, account)
+        if str(target.created_from or "") in {
+            KnowledgeCreatedFrom.RENDER_OUTPUT.value,
+            KnowledgeCreatedFrom.MY_ASSETS.value,
+        }:
+            raise ValidateErrorException("系统托管知识库不支持手动加入文件")
+        return self._do_add_entry_to_base(
+            account,
+            entry,
+            upload_file,
+            target,
+            kb_service,
+            partition_id=partition_id,
+            confirm_duplicate=confirm_duplicate,
+        )
+
+    def _do_add_entry_to_base(
+        self, account, entry, upload_file, target, kb_service, *,
+        partition_id=None, confirm_duplicate=False,
+    ) -> dict:
+        existing = (
+            db.session.query(KnowledgeDocument)
+            .filter(
+                KnowledgeDocument.knowledge_base_id == target.id,
+                KnowledgeDocument.upload_file_id == upload_file.id,
+                KnowledgeDocument.owner_account_id == account.id,
+            )
+            .order_by(KnowledgeDocument.created_at.desc())
+            .first()
+        )
+        if existing is not None:
+            return {
+                "created": False,
+                "already_exists": True,
+                "document_id": str(existing.id),
+                "knowledge_base_id": str(target.id),
+                "knowledge_base_name": target.name,
+            }
+        other_rows = (
+            db.session.query(KnowledgeBase.name)
+            .join(
+                KnowledgeDocument,
+                KnowledgeDocument.knowledge_base_id == KnowledgeBase.id,
+            )
+            .filter(
+                KnowledgeDocument.upload_file_id == upload_file.id,
+                KnowledgeDocument.owner_account_id == account.id,
+                KnowledgeDocument.knowledge_base_id != target.id,
+            )
+            .all()
+        )
+        other_names = [row[0] for row in other_rows if row and row[0]]
+        if other_names and not confirm_duplicate:
+            raise ValidateErrorException(
+                f"该文件已在知识库「{other_names[0]}」中；"
+                f"再加入「{target.name}」将独立解析并消耗解析资源，请确认后再加入"
+            )
+        document = kb_service.create_document_from_upload_file(
+            knowledge_base_id=target.id,
+            upload_file=upload_file,
+            account=account,
+            partition_id=partition_id,
+            extra_metadata={"file_center_entry_id": str(entry.id)},
+            source_type=KnowledgeCreatedFrom.FILE_CENTER.value,
+            reuse_existing_same_file=True,
+        )
+        return {
+            "created": True,
+            "already_exists": False,
+            "document_id": str(document.id),
+            "knowledge_base_id": str(target.id),
+            "knowledge_base_name": target.name,
+            "partition_id": str(partition_id) if partition_id else None,
+        }
+
+    def _all_files_union_subquery(self, account_id):
+        """构建文件中心整理记录 + 未入树知识库素材的统一查询。"""
+        has_knowledge = (
+            db.session.query(KnowledgeDocument.id)
+            .filter(
+                or_(
+                    KnowledgeDocument.upload_file_id == FileCenterEntry.upload_file_id,
+                    KnowledgeDocument.upload_file_id
+                    == FileCenterEntry.original_upload_file_id,
+                )
+            )
+            .exists()
+        )
+        entry_query = db.session.query(
+            literal("entry").label("kind"),
+            FileCenterEntry.id.label("entry_id"),
+            FileCenterEntry.upload_file_id.label("upload_file_id"),
+            FileCenterEntry.original_upload_file_id.label("original_upload_file_id"),
+            FileCenterEntry.name.label("name"),
+            FileCenterEntry.source.label("source"),
+            FileCenterEntry.origin.label("origin"),
+            FileCenterEntry.created_at.label("created_at"),
+            has_knowledge.label("has_knowledge"),
+            cast(null(), PGUUID).label("document_id"),
+            cast(null(), PGUUID).label("knowledge_base_id"),
+            cast(null(), SAString).label("knowledge_base_name"),
+            cast(null(), SAString).label("document_name"),
+            cast(null(), SAString).label("knowledge_base_created_from"),
+        ).filter(
+            FileCenterEntry.account_id == account_id,
+            FileCenterEntry.is_folder.is_(False),
+        )
+        doc_ranked = (
+            db.session.query(
+                KnowledgeDocument.id.label("document_id"),
+                KnowledgeDocument.upload_file_id.label("upload_file_id"),
+                KnowledgeDocument.name.label("document_name"),
+                KnowledgeDocument.created_at.label("created_at"),
+                KnowledgeBase.id.label("knowledge_base_id"),
+                KnowledgeBase.name.label("knowledge_base_name"),
+                KnowledgeBase.created_from.label("knowledge_base_created_from"),
+                func.row_number()
+                .over(
+                    partition_by=KnowledgeDocument.upload_file_id,
+                    order_by=KnowledgeDocument.created_at.desc(),
+                )
+                .label("rn"),
+            )
+            .join(KnowledgeBase, KnowledgeBase.id == KnowledgeDocument.knowledge_base_id)
+            .filter(
+                KnowledgeDocument.owner_account_id == account_id,
+                KnowledgeDocument.upload_file_id.isnot(None),
+            )
+            .subquery()
+        )
+        return entry_query.union_all(
+            db.session.query(
+                literal("knowledge").label("kind"),
+                cast(null(), PGUUID).label("entry_id"),
+                doc_ranked.c.upload_file_id.label("upload_file_id"),
+                cast(null(), PGUUID).label("original_upload_file_id"),
+                doc_ranked.c.document_name.label("name"),
+                literal("knowledge").label("source"),
+                literal("knowledge_base").label("origin"),
+                doc_ranked.c.created_at.label("created_at"),
+                literal(True).label("has_knowledge"),
+                doc_ranked.c.document_id.label("document_id"),
+                doc_ranked.c.knowledge_base_id.label("knowledge_base_id"),
+                doc_ranked.c.knowledge_base_name.label("knowledge_base_name"),
+                doc_ranked.c.document_name.label("document_name"),
+                doc_ranked.c.knowledge_base_created_from.label(
+                    "knowledge_base_created_from"
+                ),
+            )
+            .filter(
+                doc_ranked.c.rn == 1,
+                ~db.session.query(FileCenterEntry.id)
+                .filter(
+                    FileCenterEntry.account_id == account_id,
+                    or_(
+                        FileCenterEntry.upload_file_id == doc_ranked.c.upload_file_id,
+                        FileCenterEntry.original_upload_file_id
+                        == doc_ranked.c.upload_file_id,
+                    ),
+                )
+                .exists(),
+            )
+        ).subquery()
 
     # ------------------------------------------------------------------ #
     #  组织操作
@@ -234,6 +609,8 @@ class FileCenterService:
             origin=origin,
         )
         db.session.add(entry)
+        db.session.flush()
+        self._stamp_knowledge_documents_entry(entry.id, [upload_file_id])
         db.session.commit()
         return entry
 
@@ -289,6 +666,7 @@ class FileCenterService:
                         original_upload_file_id=original_upload_file_id,
                         deleted_by_type=deleted_by_type,
                         retention_days=retention_days,
+                        exclude_entry_id=_file_id,
                     ),
                 )
             all_entry_ids = folder_ids + [node[0] for node in file_nodes]
@@ -307,6 +685,7 @@ class FileCenterService:
                     original_upload_file_id=entry.original_upload_file_id,
                     deleted_by_type=deleted_by_type,
                     retention_days=retention_days,
+                    exclude_entry_id=entry.id,
                 ),
             )
             db.session.query(FileCenterEntry).filter(
@@ -538,20 +917,21 @@ class FileCenterService:
         if original_missing and previous_id is not None:
             entry.original_upload_file_id = previous_id
         entry.upload_file_id = upload_file.id
+        self._stamp_knowledge_documents_entry(
+            entry.id, [previous_id, entry.original_upload_file_id]
+        )
         db.session.commit()
 
-        # 中间版本（非原始快照）不保留：静默清理对象 + 记录 + 配额
+        # 中间版本（非原始快照）不保留：有知识库引用时先保留，待文档切到新版后再清理
         if previous_id is not None and str(previous_id) != str(entry.original_upload_file_id):
-            previous = (
-                db.session.query(UploadFile)
-                .filter(
-                    UploadFile.id == previous_id,
-                    UploadFile.account_id == account_id,
+            try:
+                self.purge_unreferenced_upload_file(
+                    account_id, previous_id, exclude_entry_id=entry.id
                 )
-                .one_or_none()
-            )
-            if previous is not None:
-                self._purge_upload_file_record(account_id, previous)
+            except Exception:
+                logger.warning(
+                    "清理中间版本失败 upload_file_id=%s", previous_id, exc_info=True
+                )
 
         return {
             "ok": True,
@@ -607,6 +987,75 @@ class FileCenterService:
                 "删除中间版本记录失败 upload_file_id=%s", upload_file.id, exc_info=True
             )
 
+    def _stamp_knowledge_documents_entry(self, entry_id, upload_file_ids) -> None:
+        """给引用这些物理文件的知识文档打上整理记录标记，用于过期检测。"""
+        ids = [i for i in upload_file_ids if i is not None]
+        if not ids:
+            return
+        from internal.model import KnowledgeDocument
+
+        docs = (
+            db.session.query(KnowledgeDocument)
+            .filter(KnowledgeDocument.upload_file_id.in_(ids))
+            .all()
+        )
+        for doc in docs:
+            meta = dict(getattr(doc, "metadata_", None) or {})
+            if str(meta.get("file_center_entry_id") or "") == str(entry_id):
+                continue
+            meta["file_center_entry_id"] = str(entry_id)
+            doc.metadata_ = meta
+
+    def purge_unreferenced_upload_file(
+        self, account_id, upload_file_id, *, exclude_entry_id=None
+    ) -> bool:
+        """清理不再被其他引用持有的旧版本文件；仍有引用时跳过。"""
+        refs = collect_upload_file_references(
+            [upload_file_id],
+            session=db.session,
+            exclude_file_center_entry_ids=(
+                [exclude_entry_id] if exclude_entry_id else None
+            ),
+        )
+        if refs.get(str(upload_file_id), {}).get("referenced"):
+            return False
+        upload_file = db.session.query(UploadFile).filter(
+            UploadFile.id == upload_file_id,
+            UploadFile.account_id == account_id,
+        ).one_or_none()
+        if upload_file is None:
+            return False
+        self._purge_upload_file_record(account_id, upload_file)
+        return True
+
+    def _auto_ingest_artifact(self, account_id, upload_file, entry=None) -> None:
+        """小钰产物自动收录到「我的资产」库；失败只告警，不影响产物本身。"""
+        try:
+            from types import SimpleNamespace
+
+            from app.http.module import injector
+            from internal.model import Account
+            from internal.service.knowledge_base_service import KnowledgeBaseService
+
+            if (
+                db.session.query(Account.id)
+                .filter(Account.id == account_id)
+                .first()
+                is None
+            ):
+                return
+            injector.get(KnowledgeBaseService).store_generated_artifact(
+                SimpleNamespace(id=account_id),
+                upload_file,
+                entry_id=getattr(entry, "id", None),
+            )
+        except Exception:
+            logger.warning(
+                "产物自动收录到我的资产失败 upload_file_id=%s",
+                getattr(upload_file, "id", None),
+                exc_info=True,
+            )
+
     def save_artifact(
         self,
         account_id,
@@ -634,6 +1083,7 @@ class FileCenterService:
             name=upload_file.name,
             source="artifact",
         )
+        self._auto_ingest_artifact(account_id, upload_file, entry)
         return {
             "ok": True,
             "entry_id": str(entry.id),
@@ -675,6 +1125,7 @@ class FileCenterService:
             # 入树失败不影响产物本身返回（对象与记录已落库，可在「全部文件」中导入）
             logger.warning("生成产物入文件中心失败", exc_info=True)
             entry = None
+        self._auto_ingest_artifact(account_id, upload_file, entry)
         return {
             "upload_file": upload_file,
             "entry": entry,
@@ -740,25 +1191,27 @@ class FileCenterService:
         original_upload_file_id,
         deleted_by_type: str,
         retention_days,
+        exclude_entry_id=None,
     ):
         """删除文件节点时的版本清理（双快照模型）。
 
-        - **当前版本**进回收站（用户可恢复）。
-        - **原始快照**不单独进回收站：它不是用户可见版本，且回收站恢复只重建
-          当前版本节点（快照不携带 original_upload_file_id），单独回收会在恢复后
-          留下一个无节点引用、仍占配额的孤儿 UploadFile。因此这里直接物理清理
-          对象 + 记录 + 配额。
-        此前只处理 upload_file_id，编辑过的原始版本行永久残留（2026-10-26 P1）。
+        当前版本被知识库文档或其他整理记录/快照引用时，只移除组织层；
+        原始快照同样仅在完全无引用时才清理。
         """
         current_id = upload_file_id
         original_id = original_upload_file_id
         result = None
         if current_id and self.recycle_bin_service is not None:
-            # 文件中心上传可被「加入知识库」复用同一个 upload_file；此时删文件中心
-            # 节点只能移除组织层，不能把知识库仍引用的底层文件一起回收。
-            if self._is_upload_file_shared_with_knowledge(current_id):
+            refs = collect_upload_file_references(
+                [current_id],
+                session=db.session,
+                exclude_file_center_entry_ids=(
+                    [exclude_entry_id] if exclude_entry_id else None
+                ),
+            )
+            if refs.get(str(current_id), {}).get("referenced"):
                 logger.info(
-                    "文件中心节点与知识库共用底层文件，仅移除节点 upload_file=%s",
+                    "文件中心节点仍被其他引用持有，仅移除组织层 upload_file=%s",
                     current_id,
                 )
             else:
@@ -771,28 +1224,13 @@ class FileCenterService:
                     retention_days=retention_days,
                 )
         if original_id and str(original_id) != str(current_id):
-            self._purge_hidden_version(account_id, original_id)
+            self._purge_hidden_version(
+                account_id, original_id, exclude_entry_id=exclude_entry_id
+            )
         return result
 
-    def _is_upload_file_shared_with_knowledge(self, upload_file_id) -> bool:
-        """判断某 upload_file 是否仍被知识库文档引用。"""
-        if not upload_file_id:
-            return False
-        from internal.model import KnowledgeDocument
-
-        return (
-            db.session.query(KnowledgeDocument.id)
-            .filter(KnowledgeDocument.upload_file_id == upload_file_id)
-            .first()
-            is not None
-        )
-
-    def _purge_hidden_version(self, account_id, upload_file_id) -> None:
-        """物理清理文件节点的隐藏原始版本（对象 + 记录 + 配额）。
-
-        归属/存在性先校验：非本账号或不存在的版本直接跳过（不泄露、不误删）。
-        被知识库引用的版本不清理，避免破坏知识库素材。
-        """
+    def _purge_hidden_version(self, account_id, upload_file_id, *, exclude_entry_id=None) -> None:
+        """物理清理隐藏原始版本；仍被任何整理记录/快照/知识文档引用时跳过。"""
         upload_file = (
             db.session.query(UploadFile)
             .filter(
@@ -803,9 +1241,16 @@ class FileCenterService:
         )
         if upload_file is None:
             return
-        if self._is_upload_file_shared_with_knowledge(upload_file.id):
+        refs = collect_upload_file_references(
+            [upload_file.id],
+            session=db.session,
+            exclude_file_center_entry_ids=(
+                [exclude_entry_id] if exclude_entry_id else None
+            ),
+        )
+        if refs.get(str(upload_file.id), {}).get("referenced"):
             logger.info(
-                "原始版本仍被知识库引用，跳过清理 upload_file=%s", upload_file.id
+                "原始版本仍被引用，跳过清理 upload_file=%s", upload_file.id
             )
             return
         self._purge_upload_file_record(account_id, upload_file)
