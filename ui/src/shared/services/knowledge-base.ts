@@ -77,6 +77,18 @@ export const updateKnowledgeBase = (
   })
 }
 
+// 「我的资产」回填文件中心历史产物
+export const backfillMyAssets = (knowledge_base_id: string) => {
+  return post<
+    BaseResponse<{
+      scanned: number
+      created: number
+      skipped: number
+      missing_source: number
+    }>
+  >(`/space/knowledge-bases/${knowledge_base_id}/backfill-artifacts`, { body: {} })
+}
+
 // 删除用户端知识库（进入回收站，可指定留存天数）
 export const deleteKnowledgeBase = (knowledge_base_id: string, retentionDays?: number) => {
   return post<BaseResponse<Record<string, unknown>>>(`/space/knowledge-bases/${knowledge_base_id}/delete`, {

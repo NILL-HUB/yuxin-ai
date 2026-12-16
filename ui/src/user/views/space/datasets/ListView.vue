@@ -13,6 +13,7 @@ import {
 } from '@/user/hooks/use-knowledge-base'
 import {
   attachKnowledgeBaseTag,
+  backfillMyAssets,
   createKnowledgeTag,
   deleteKnowledgeBase,
   detachKnowledgeBaseTag,
@@ -97,6 +98,21 @@ const confirmDelete = async (retentionDays: number) => {
     Message.error(getErrorMessage(error, t('space.datasets.deleteFailed')))
   } finally {
     deleteLoading.value = false
+  }
+}
+const backfillBusy = ref('')
+const backfillMyAssetsHistory = async (dataset: DatasetListItem) => {
+  if (backfillBusy.value) return
+  backfillBusy.value = String(dataset.id)
+  try {
+    const resp = await backfillMyAssets(String(dataset.id))
+    const created = Number(resp.data?.created || 0)
+    Message.success(t('space.datasets.myAssetsBackfillDone', { count: created }))
+    await loadDatasets(true, search_word.value)
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('space.datasets.myAssetsBackfillFailed')))
+  } finally {
+    backfillBusy.value = ''
   }
 }
 const myAssetsBusy = ref('')
@@ -646,6 +662,19 @@ const handleCardClick = (datasetId: string) => {
                       />
                       <span class="text-muted">{{ t('space.datasets.myAssetsSearchEnabled') }}</span>
                     </label>
+                    <button
+                      type="button"
+                      class="text-[var(--aicss-accent)] hover:underline disabled:opacity-50"
+                      :disabled="backfillBusy === String(dataset.id)"
+                      data-test="my-assets-backfill"
+                      @click.stop="backfillMyAssetsHistory(dataset)"
+                    >
+                      {{
+                        backfillBusy === String(dataset.id)
+                          ? t('space.datasets.myAssetsBackfilling')
+                          : t('space.datasets.myAssetsBackfill')
+                      }}
+                    </button>
                   </div>
                 </div>
                 <a-dropdown position="br" @click.stop>
