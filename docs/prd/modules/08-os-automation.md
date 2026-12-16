@@ -1,6 +1,6 @@
 # 宿主机 OS 自动化
 
-> 更新日期：2026-10-03（新增 `/exec` 终端通道与删除命令守卫、`os_terminal` 工具挂载；上一版 2026-09-19 新增本机渲染路由）
+> 更新日期：2026-12-17（新增 `computer_action` 的 Windows 本机 UIA 快速路径 `ui_*`，见下文「电脑控制：UIA 快速路径」；上一版 2026-10-03 新增 `/exec` 终端通道与删除命令守卫、`os_terminal` 工具挂载）
 >
 > ✅ **实现状态（2026-09-11）**：本文描述的"用户端自然语言提出本机任务 → 平台 Agent 调用宿主机 worker"这条**服务端 → 宿主机方向**的链路**已打通**。桌面端登录后把本机 bridge 地址与随机 token 上报服务端（`desktop_device` 表，按账号存储），服务端经 `resolve_desktop_bridge(account_id, purpose=...)` 动态解析出该账号默认在线设备的 bridge，替代静态 `DESKTOP_BRIDGE_URL/TOKEN`；静态配置仍作回退。容器内 `host.docker.internal` 可达宿主机回环（已实测）。实现细节见 [product-vision.md §4.1](../product-vision.md)。
 >
@@ -171,6 +171,70 @@ worker 必须持有持久页面：
 平台容器运行在 Docker 内，默认不直接接触宿主机磁盘。宿主机侧常驻轻量 HTTP worker，
 以 `Bearer <OS_AUTOMATION_TOKEN>` 鉴权，所有文件操作限制在安全根目录内
 （`OS_AUTOMATION_SAFE_ROOT`，缺省当前用户主目录）。
+
+### 电脑控制：UIA 快速路径（`ui_*`，2026-12-17）
+
+`computer_action` 在既有 cua-driver / pyautogui 之外新增 **Windows 本机 UIA 快速路径**（复用同一 `/control` 路由，bridge 不新增路由、不新增服务）。设计来源与完整实测见 [docs/research/2026-12-16-ui-text-stream-mvp.md](../../research/2026-12-16-ui-text-stream-mvp.md) §6.10–§6.15。
+
+**单一权威模块** `api/scripts/ui_fast_path.py`（仅被 `computer_control_worker.py` 引用；宿主机依赖全部延迟导入 `uiautomation` / `win32gui` / `win32ui` / `PIL`，缺依赖返回结构化错误）：
+
+- 纯逻辑（可单测）：
+  - `clean_label` / `name_key` / `normalize_role`（去零宽字符、压缩空白、casefold、`xxxControl` 去后缀）；
+  - 双指纹：`strict_fingerprint`（整段文本流 sha1，显示值变化即变）与 `structural_fingerprint`（只取可见交互元素 role+name+bbox 排序哈希，忽略显示值/非交互文本）；
+  - `resolve_target(elements, name, action, role)`：按 name 精确解析，`click` 限 `CLICK_ROLES`、`set_value` 限 `VALUE_ROLES`，可选 role 消歧；重名返回 `ambiguous_target`、角色不允许返回 `role_not_allowed`；
+  - `build_stream_from_nodes`：UIA 节点 → 过滤离屏/零尺寸/窗外节点 → `stream_text`（`WINDOW "标题" rect=[...]` + 每行 `[id] Role "name" @x,y,wxh interactive/disabled/val=...`）+ `elements`/`lines`/`stats`；
+  - `parse_ndjson_actions`（逐行一个 JSON 动作，忽略空行与 ``` 围栏；坏行抛带行号的 `ValueError`）；
+  - `LoopGuard(max_repeat=2)`（连续相同变更动作第 3 次拒绝）；`diff_roi(prev, cur, threshold)`（PIL 像素差 > threshold 的包围盒；同尺寸无变化返回 None）；`normalize_ui_action`（`ui_click`/`ui_set_value` → `click`/`set_value`，校验 name/text/长度）。
+- 进程内缓存与基线：
+  - `UiStateCache(max_windows=8, max_layers=2, ttl_seconds=600)`：每窗口保留最近 2 层文本流层（stream_text/elements/lines/双指纹/时间/耗时/version），LRU + TTL 淘汰，`stats()` 可观测；内存结构，不落盘。
+  - `RoiGateStore(max_entries=8, ttl_seconds=300)`：每窗口只保留上一帧 PIL 图做变化基线。
+- 宿主机适配：
+  - `resolve_window_hwnd(hwnd/pid/window_id/title)`：显式句柄（`hwnd` 或整型 `window_id`，按序命中有效 IsWindow 即用）> `pid`（最大可见窗口）> `title`（子串，最大面积）；**显式选择器已给出但解析失败时直接报错，绝不静默回退当前前台窗口**；只有未给任何选择器时才用当前前台窗口。
+  - `observe_window(hwnd=...)`：UIA 树采集 → `build_stream_from_nodes` → `layer`（含 `key=str(hwnd)`、`title`、`window_rect`、`stream_text`、`elements`、`lines`、`fingerprint`、`structural_fingerprint`、`capture_ms`/`serialize_ms`/`truncated`）。
+  - `execute_ui_action(hwnd, action, layer, dry_run=False, wait_time=0.02)`：按缓存层 `path` 重新定位 live 控件 → 校验 live role/name 与包围盒（容差 8px；不一致 = `stale_cache`，不执行）→ `click` 依次尝试 `Invoke(waitTime=0.02)` / `Select` / `Toggle` / `DoDefaultAction`（`TypeError` 时退回无参调用），`set_value` 走 `ValuePattern.SetValue(text, waitTime=0.02)`；`dry_run` 只解析目标并返回 `matched`，不触碰 UIA；错误 code：`invalid_action` / `element_not_found` / `role_not_allowed` / `ambiguous_target` / `stale_cache` / `uia_unavailable` / `execute_failed`。
+  - `window_screenshot(hwnd)`：窗口最小化/尺寸无效直接报错；在窗口 rect 内取 3×3 内缩采样点用 `WindowFromPoint` 所属根窗口判断是否遮挡：
+    - 未遮挡：PIL `ImageGrab.grab(bbox=窗口 rect)` → `capture_method=screen_grab, occluded=false, reliable=true`；
+    - 被遮挡：`PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT=2)` 抓窗口自身内容 → `capture_method=printwindow, occluded=true, reliable=false, warning=...`（不采遮挡窗口；但部分 UWP/硬件加速窗口可能返回滞后帧）；
+    - PrintWindow 失败：退回屏幕抓取并标 `reliable=false` + `warning`。
+  - `screenshot_change(hwnd, store, threshold=12)`：截屏 + 与 `RoiGateStore` 上一帧 diff → `ok/changed/first_frame/bbox/roi_fraction/capture_method/occluded/reliable/warning/capture_ms/diff_ms`。
+
+**Worker 接入**（`api/scripts/computer_control_worker.py`，经 `/control` 路由）：
+
+| 动作 | 参数 | 行为 |
+|---|---|---|
+| `ui_observe` | 窗口选择器（`hwnd`/`pid`/整型 `window_id`/`title`）；`include_stream`（默认 true）、`refresh`（默认 true） | 采集 UIA 文本流并写入 `_UI_CACHE`；返回 `stream_text`、双指纹、`stats`、`capture_ms/serialize_ms/total_ms`、`cache` 统计；`refresh=false` 命中缓存返回 `cache_hit=true`（约 0.1ms）；`include_stream=false` 省去 stream_text |
+| `ui_click` | 窗口选择器 + `name` 必填、`role` 可选、`dry_run`（默认 false） | 优先用缓存层（无则自动先 observe 一次）；解析目标 + live 身份校验 + 快速 Invoke；`dry_run=true` 只返回 `matched` |
+| `ui_set_value` | 窗口选择器 + `name` 必填、`text` 必填（≤4000）、`role` 可选、`dry_run` | `ValuePattern.SetValue(text, waitTime=0.02)` |
+| `ui_execute_plan` | 窗口选择器 + `steps=[{action:"ui_click"|"ui_set_value", name, role?, text?, dry_run?}]` 或 `plan`（NDJSON 字符串）；`dry_run`（默认 false）、`stop_on_error`（默认 true）、`refresh_after`（默认 true）、`include_stream`（默认 true） | 顺序执行计划；整份计划共用同一个缓存层（避免每步重抓）；每个成功且非 dry 的步骤才继续（默认遇错停）；执行后 `refresh_after=true` 重观测并返回 `post_observe` 最新文本流；仅在**执行前**阶段错误 `stale_cache`/`element_not_found`/`ambiguous_target` 时重观测并重试该步一次（`reobserved=true`）；`execute_failed` 可能已生效，不自动重试；超过上限的循环被熔断（`loop_detected`）；`dry_run` 不触发循环熔断、不更新 `post_observe` |
+| `ui_screenshot_change` | 窗口选择器 + `threshold`（0–255，默认 12） | 调用 `screenshot_change(..., _UI_ROI_GATE)`，仅回传变化 ROI/元信息，不返回图像字节 |
+
+- 进程级状态：`_UI_CACHE`、`_UI_LOOP_GUARD`（`max_repeat=2`，签名含 `hwnd + action + name + role`，`set_value` 再含 `text`；同一窗口连续相同变更动作第 3 次拒绝，不同动作/窗口重置计数）、`_UI_ROI_GATE`；`_reset_ui_fast_state()` 清空（测试/排障）。
+- 校验与路由：`ui_*` 动作**必须整批都是 `ui_*`**，与 cua/pyautogui 动作混排校验失败（HTTP 400，`ui_* 快速路径动作不能与其它动作混排`）；不支持 `target=android`；`hwnd`/`pid`/`window_id` 必须为正整数（拒绝 cua 的 UUID 字符串，避免误解后回退前台）；bool 字段做严格解析（`true/false/1/0/yes/no`）。
+- 后台执行语义：`_will_use_foreground` 对 `ui_*` 返回 `False`（UIA 后台，不抢焦点/不移动真实鼠标），不走前台接管闸门、不触发 `computer_action` 轨迹上报；`/control` 与桌面 bridge 路由不变。
+- 错误语义：业务错误 HTTP 200 + `{ok:false, code, error, results}`；校验失败为 HTTP 400；Worker 顶层的 `ok` 取首个失败动作的 `code/error`，`results` 保留逐动作回执。缺依赖（非 Windows/未安装 `uiautomation`/`pywin32`）返回 `code=uia_unavailable`，**不静默降级**到 cua/pyautogui。
+- 工具入口：`computer_action` 的 `ComputerActionInput.actions` 描述、工具 `description`（`computer_action.py`）与 `computer_action.yaml` 均声明 `ui_observe/ui_click/ui_set_value/ui_execute_plan/ui_screenshot_change`、参数与 `dry_run/loop_detected/post_observe/roi_fraction` 等回执；不新增也不放宽审批档位（沿用 medium + 后果授权）。
+- 打包与依赖：`api/scripts/pyinstaller/worker.spec` 通过 `collect_all('uiautomation')`、`collect_all('comtypes')` 收集 UIA（含 `bin/UIAutomationClient*.dll`）并显式收集 `win32gui/win32process/win32api/win32con/win32com/pythoncom/pywintypes`（构建环境缺包时跳过）；`api/requirements-workers.txt` 登记 `uiautomation==2.0.29; platform_system == "Windows"`。**需重打 `yujianwo-worker.exe` 与桌面端安装包后真机生效；只重启服务端不会更新设备侧 worker。**
+
+**实测记录（2026-12-17，Windows 宿主机真实窗口 + 真实 `/control` HTTP）**：
+
+| 场景 | 实测结果 |
+|---|---|
+| Calculator（76 元素 / ~3.1KB 文本流）`ui_observe` | capture 38–120ms、HTTP wall 66–200ms（缓存命中 0.1–0.2ms / HTTP 1.4ms） |
+| Calculator 5 步真实计划（Clear → Seven → Plus → Eight → Equals → 显示 15） | 计划总 210–252ms（HTTP 211–263ms），单步 Invoke 29.8–33.7ms（默认 `waitTime=0.5s` 对照 517ms），`post_observe` capture 53–87ms；`strict_fingerprint` 变化、`structural_fingerprint` 不变；`Display is 15` 正确 |
+| Calculator dry-run / 错误 / 熔断 | dry-run 0.1–0.5ms 不改界面；未知控件 `element_not_found`；第 3 次相同 `Zero` 点击 `steps_ok=2` 且第 3 步 `loop_detected`；混排 HTTP 400 |
+| 变化门控（可见窗口：计算器可见态 + Tk 测试窗） | `screen_grab` 30–59ms + diff 0.6–2.2ms；静态帧 `changed=false`；Tk 标签 0→77 变化 bbox `[166,134,213,167]`、`roi_fraction=0.015368`、`reliable=true` |
+| 变化门控（遮挡窗口：Calculator 在 ZCode 后面） | `printwindow` 13.5–75.6ms、`occluded=true/reliable=false`；稳定帧 `changed=false`（不再把遮挡窗口的终端光标误报为窗口变化）；Calculator 等 UWP 窗口遮挡时 PrintWindow 可能返回滞后帧（已在 warning 标注） |
+| Edge 真实窗口 | `ui_observe` 159 元素 / 8094 字符 / capture 718.9ms（HTTP 721.8ms）；从文本流取可交互 Button 做 `ui_click dry_run` 绑定成功（matched Button id=2，0.3ms，未执行任何点击）；页面内容不落日志 |
+
+**测试**：`api/test/scripts/test_ui_fast_path.py`（纯逻辑 + 假控件 live 身份/执行器 + 截屏元信息 + 窗口选择器防误回退）、`api/test/scripts/test_computer_control_worker_ui_fast.py`（校验/路由/缓存/重观测重试/循环熔断/计划执行）、`api/test/internal/core/tools/test_computer_action_ui_fast.py`（schema/工具描述/透传）+ 既有 `test_computer_control_worker.py` / `test_computer_action_tool.py` 共 139 passed（`python -m pytest ... --noconftest`；另加 `test_worker_spec.py` 共 142 passed，含 `test_worker_super.py`/`test_gui_drivers.py` 的扩展回归 180 passed）；真实冒烟脚本见临时目录 `api/tmp/ui_stream_mvp/ui_fast_path_smoke.py`（gitignored，可重跑）。
+
+**边界与未实现（明确口径）**：
+
+- 仅 Windows + `uiautomation` 可用时生效；非 Windows/缺依赖返回 `uia_unavailable`。
+- 桌面端级「双 Esc 紧急停止、物理接管检测、操作覆盖层排除自身」属于桌面原生钩子，**本轮未实现（愿景设计、未实现）**；本轮实现的护栏是 dry-run、live role/name/bbox 身份校验、循环熔断、遮挡/可靠性标注。
+- 不实现每用户本地 LLM/VLM 与持续云端视频/音频流（多租户成本/部署硬阻塞，见 research §6.15）。
+- UWP/硬件加速窗口（如 Windows 11 计算器）在被遮挡/部分后台场景的截屏像素可能滞后于 UIA 状态，此时返回 `reliable=false` + warning，调用方不得当作可靠帧；可见 GDI 窗口（Win32/Tk 等）截屏正常。
+- Edge 等大窗口 UIA 采集约 0.7s（159 元素）：仍不是「实时流式」，但通过本地缓存层 + `ui_execute_plan` 顺序执行把单步动作压到 30ms 级；模型规划延迟仍占整任务大头（见 research §6.15）。
 
 ## 安全模型
 
