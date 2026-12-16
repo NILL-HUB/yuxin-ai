@@ -113,11 +113,18 @@ for _pkg in (
     # browser worker：playwright 的 driver/（node.exe + package/）是子进程形态，
     # 不进 datas 就会在冻结环境中解析到 _MEI 临时目录（历史断链，见文件头说明）
     'playwright',
-    # UI 快速路径（ui_fast_path 延迟 import）：UIA 树 + uiautomation 的 bin/UIAutomationClient*.dll
-    'uiautomation',
-    'comtypes',
 ):
     _d, _b, _h = collect_all(_pkg)
+    _computer_datas += _d
+    _computer_binaries += _b
+    _computer_hiddenimports += _h
+# UI 快速路径（ui_fast_path 延迟 import，可选）：UIA 树 + uiautomation 的 bin/UIAutomationClient*.dll。
+# 构建环境未安装时跳过（不阻断打包），运行时 ui_* 返回结构化错误 uia_unavailable。
+for _pkg in ('uiautomation', 'comtypes'):
+    try:
+        _d, _b, _h = collect_all(_pkg)
+    except Exception:
+        continue
     _computer_datas += _d
     _computer_binaries += _b
     _computer_hiddenimports += _h
@@ -146,6 +153,8 @@ a = Analysis(
         'scripts.os_disk_defrag',
         'scripts.browser_automation_worker',
         'scripts.computer_control_worker',
+        # 本机 UI 快速路径（UIA 缓存/快速执行/变化门控）：被 computer worker 延迟导入
+        'scripts.ui_fast_path',
         # 本机渲染 worker：作为 render 子命令被 worker_super 动态导入
         'scripts.render_worker',
         # cua-driver 后端客户端：computer worker 探测 daemon 后按其路由到后台控制
