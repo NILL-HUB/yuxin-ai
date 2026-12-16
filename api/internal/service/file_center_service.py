@@ -245,51 +245,14 @@ class FileCenterService:
         return items
 
     def _knowledge_references_for_upload_ids(self, account_id, upload_file_ids):
-        ids = []
-        seen = set()
-        for item in upload_file_ids:
-            if item is None:
-                continue
-            key = str(item)
-            if key in seen:
-                continue
-            seen.add(key)
-            ids.append(item)
-        result = {str(item): [] for item in ids}
-        if not ids:
-            return result
-        rows = (
-            db.session.query(
-                KnowledgeDocument.id,
-                KnowledgeDocument.upload_file_id,
-                KnowledgeDocument.name,
-                KnowledgeDocument.source_type,
-                KnowledgeBase.id,
-                KnowledgeBase.name,
-                KnowledgeBase.created_from,
-            )
-            .join(KnowledgeBase, KnowledgeBase.id == KnowledgeDocument.knowledge_base_id)
-            .filter(
-                KnowledgeDocument.owner_account_id == account_id,
-                KnowledgeDocument.upload_file_id.in_(ids),
-            )
-            .order_by(KnowledgeDocument.created_at.asc())
-            .all()
-        )
-        for doc_id, upload_id, doc_name, source_type, kb_id, kb_name, created_from in rows:
-            key = str(upload_id)
-            if key in result:
-                result[key].append(
-                    {
-                        "document_id": str(doc_id),
-                        "document_name": str(doc_name or ""),
-                        "knowledge_base_id": str(kb_id),
-                        "knowledge_base_name": str(kb_name or ""),
-                        "knowledge_base_created_from": str(created_from or ""),
-                        "source_type": str(source_type or ""),
-                    }
-                )
-        return result
+        from internal.service.upload_file_service import collect_asset_profiles
+
+        profiles = collect_asset_profiles(
+            account_id, upload_file_ids, session=db.session
+        )["by_upload"]
+        return {
+            key: info["knowledge_references"] for key, info in profiles.items()
+        }
 
     def list_add_to_knowledge_options(self, account, entry_id) -> dict:
         """可加入的个人知识库选项（排除系统托管库）。"""
@@ -1142,9 +1105,31 @@ class FileCenterService:
         """
         if self.storage is None:
             raise ValidateErrorException("存储服务不可用")
+        from internal.service.upload_policy_service import (
+            UploadPolicyService,
+            check_extension_allowed,
+            normalize_upload_filename,
+        )
+
+        raw_filename = getattr(file, "filename", "") or ""
+        if self.storage_quota_service is not None:
+            filename, _size = UploadPolicyService(
+                storage_quota_service=self.storage_quota_service
+            ).validate_direct_upload(file, account.id)
+        else:
+            filename = normalize_upload_filename(raw_filename)
+        allowed, _ext, reason = check_extension_allowed(
+            filename, base_type="mixed"
+        )
+        if not allowed:
+            raise ValidateErrorException(reason)
+        try:
+            file.filename = filename
+        except Exception:
+            pass
         # 先校验名称再落盘：否则非法名（.. / 控制字符）会在物理上传成功后才报错，
         # 留下无节点引用的孤儿对象与配额占用。
-        self._validate_name(getattr(file, "filename", "") or "")
+        self._validate_name(filename)
         if parent_id is not None:
             self._get_owned_entry(account.id, parent_id, expect_folder=True)
         upload_file = self.storage.upload_file(file, account=account)

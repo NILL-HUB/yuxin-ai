@@ -3,6 +3,9 @@
 # 而原实现只有全局 200MB，会把整个文件读进内存（OOM 风险）。
 MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_UPLOAD_MB = 10
+# 单次 multipart 直传的存储层硬上限（大文件走分片上传；具体账号单文件上限见套餐权益）
+MAX_DIRECT_UPLOAD_BYTES = 200 * 1024 * 1024
+MAX_DIRECT_UPLOAD_MB = MAX_DIRECT_UPLOAD_BYTES // (1024 * 1024)
 
 # 允许上传的文件类型
 ALLOWED_IMAGE_EXTENSION = ["jpg", "jpeg", "png", "webp", "gif", "svg"]

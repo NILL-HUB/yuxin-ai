@@ -38418,6 +38418,53 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /space/knowledge-bases/{knowledge_base_id}/backfill-artifacts:
+    post:
+      tags:
+      - knowledge_mcp_routes
+      operationId: async_backfill_my_assets
+      summary: 把文件中心历史产物补录进「我的资产」（用户手动触发，幂等）
+      x-auth: user
+      x-handler: async_backfill_my_assets
+      x-source: app/http/knowledge_mcp_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: knowledge_base_id
+        in: path
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /space/knowledge-bases/{knowledge_base_id}/delete:
     post:
       tags:

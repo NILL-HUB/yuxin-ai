@@ -20,7 +20,7 @@ from internal.exception import ConflictException, FailException, NotFoundExcepti
 from internal.model import KnowledgeDocument, KnowledgeSegment, UploadFile
 from internal.service.embeddings_service import EmbeddingsService
 from internal.service.jieba_service import JiebaService
-from internal.service.knowledge_media_extractor_service import KnowledgeMediaExtractorService
+from internal.service.knowledge_media_extractor_service import MediaSegment, KnowledgeMediaExtractorService
 from internal.service.knowledge_vector_service import KnowledgeVectorService
 from internal.service.visual_embedding_service import VisualEmbeddingService
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -171,14 +171,23 @@ class KnowledgeIndexingService(BaseService):
                 self._build_media_document(document)
             else:
                 logger.info("开始解析知识库文档 document_id=%s", document_id)
-                lc_documents = self._parsing(document)
+                reused = self._reuse_text_segments(document)
+                if reused is not None:
+                    source_document_id, lc_segments = reused
+                    logger.info(
+                        "知识库文档复用跨库解析结果 document_id=%s source_document_id=%s",
+                        document_id,
+                        source_document_id,
+                    )
+                else:
+                    lc_documents = self._parsing(document)
 
-                # 重解析/重试时必须先清掉旧分段（含向量）：否则每轮都会追加一份
-                # 重复分段，并把旧向量留在维度分表里（检索出现重复命中）。
-                self._clear_existing_text_segments(document)
+                    # 重解析/重试时必须先清掉旧分段（含向量）：否则每轮都会追加一份
+                    # 重复分段，并把旧向量留在维度分表里（检索出现重复命中）。
+                    self._clear_existing_text_segments(document)
 
-                logger.info("开始分割知识库文档 document_id=%s", document_id)
-                lc_segments = self._splitting(document, lc_documents)
+                    logger.info("开始分割知识库文档 document_id=%s", document_id)
+                    lc_segments = self._splitting(document, lc_documents)
 
                 logger.info("开始构建知识库索引 document_id=%s", document_id)
                 self._indexing(document, lc_segments)
@@ -656,27 +665,139 @@ class KnowledgeIndexingService(BaseService):
                 )
             self.delete(existing)
 
+    def _find_parse_reuse_source(self, document: KnowledgeDocument) -> KnowledgeDocument | None:
+        """查找同一物理文件已完成解析的其他知识文档（跨知识库复用解析结果）。"""
+        if not getattr(document, "upload_file_id", None):
+            return None
+        session = getattr(getattr(self, "db", None), "session", None)
+        if session is None or not hasattr(session, "query"):
+            return None
+        try:
+            source = (
+                session.query(KnowledgeDocument)
+                .filter(
+                    KnowledgeDocument.upload_file_id == document.upload_file_id,
+                    KnowledgeDocument.id != document.id,
+                    KnowledgeDocument.owner_account_id
+                    == getattr(document, "owner_account_id", None),
+                    KnowledgeDocument.status == DocumentStatus.COMPLETED.value,
+                    KnowledgeDocument.media_type
+                    == (
+                        getattr(document, "media_type", None)
+                        or DocumentMediaType.DOCUMENT.value
+                    ),
+                )
+                .order_by(KnowledgeDocument.created_at.asc())
+                .first()
+            )
+            if source is None or str(
+                getattr(source, "upload_file_id", "") or ""
+            ) != str(document.upload_file_id):
+                return None
+            return source
+        except Exception:
+            return None
+
+    def _reuse_media_segments(self, document: KnowledgeDocument):
+        source = self._find_parse_reuse_source(document)
+        if source is None:
+            return None
+        segments = (
+            self.db.session.query(KnowledgeSegment)
+            .filter(KnowledgeSegment.knowledge_document_id == source.id)
+            .order_by(KnowledgeSegment.position.asc())
+            .all()
+        )
+        if not segments:
+            return None
+        return str(source.id), [
+            MediaSegment(
+                content=str(getattr(seg, "content", "") or ""),
+                metadata=dict(getattr(seg, "metadata_", None) or {}),
+            )
+            for seg in segments
+        ]
+
+    def _reuse_text_segments(self, document: KnowledgeDocument):
+        """同一物理文件已在其他知识文档完成切分时，复用其片段文本免去提取/切分。"""
+        source = self._find_parse_reuse_source(document)
+        if source is None:
+            return None
+        source_segments = (
+            self.db.session.query(KnowledgeSegment)
+            .filter(KnowledgeSegment.knowledge_document_id == source.id)
+            .order_by(KnowledgeSegment.position.asc())
+            .all()
+        )
+        if not source_segments:
+            return None
+        self._clear_existing_text_segments(document)
+        lc_segments: list[LCDocument] = []
+        for position, source_segment in enumerate(source_segments, start=1):
+            content = str(getattr(source_segment, "content", "") or "")
+            segment = self.create(
+                KnowledgeSegment,
+                knowledge_base_id=document.knowledge_base_id,
+                knowledge_document_id=document.id,
+                owner_account_id=document.owner_account_id,
+                position=position,
+                content=content,
+                keywords=[],
+                metadata_={},
+                character_count=len(content),
+                token_count=self.embeddings_service.calculate_token_count(content),
+                status=SegmentStatus.WAITING.value,
+                enabled=False,
+            )
+            lc_segments.append(
+                LCDocument(
+                    page_content=content,
+                    metadata={
+                        "segment_id": str(segment.id),
+                        "knowledge_base_id": str(document.knowledge_base_id),
+                        "knowledge_document_id": str(document.id),
+                        "node_id": str(segment.id),
+                    },
+                )
+            )
+        self.update(
+            document,
+            token_count=sum(
+                self.embeddings_service.calculate_token_count(seg.page_content)
+                for seg in lc_segments
+            ),
+            status=DocumentStatus.INDEXING.value,
+        )
+        return str(source.id), lc_segments
+
     def _build_media_document(self, document: KnowledgeDocument) -> None:
         """多模态素材：解析产物即片段，跳过文本切分。"""
         upload_file = self._get_upload_file(document)
-        # 必须把归属信息传下去：视频关键帧要作为 UploadFile 落库（视觉向量的前置），
-        # 不传则帧不留存、frame_url 恒空，视觉索引链路会静默失效。
-        media_segments = self.media_extractor.extract(
-            document,
-            upload_file,
-            account_id=getattr(document, "owner_account_id", None),
-            document_id=document.id,
-        )
-        if not media_segments:
-            raise NotFoundException("素材解析未产出可用内容")
-
         knowledge_base = document.knowledge_base
         if knowledge_base is None:
             raise NotFoundException("知识库不存在")
-
         existing_segments = self.db.session.query(KnowledgeSegment).filter(
             KnowledgeSegment.knowledge_document_id == document.id,
         ).all()
+        reused = self._reuse_media_segments(document)
+        if reused is not None:
+            source_document_id, media_segments = reused
+            logger.info(
+                "多模态素材复用跨库解析结果 document_id=%s source_document_id=%s",
+                getattr(document, "id", None),
+                source_document_id,
+            )
+        else:
+            # 必须把归属信息传下去：视频关键帧要作为 UploadFile 落库（视觉向量的前置），
+            # 不传则帧不留存、frame_url 恒空，视觉索引链路会静默失效。
+            media_segments = self.media_extractor.extract(
+                document,
+                upload_file,
+                account_id=getattr(document, "owner_account_id", None),
+                document_id=document.id,
+            )
+        if not media_segments:
+            raise NotFoundException("素材解析未产出可用内容")
         # 旧帧必须先释放：帧已计入存储配额，若只删片段不删帧文件，
         # 每轮重解析（编辑文档重建索引 / Celery 重试）都会多留一批永不释放的
         # 帧对象与记录，等于持续配额泄漏。
@@ -795,6 +916,25 @@ class KnowledgeIndexingService(BaseService):
     def _count_frames(cls, segments) -> int:
         return len(cls._collect_frames(segments))
 
+    def _frame_shared_elsewhere(self, frame_key: str, *, exclude_document_id=None) -> bool:
+        """帧文件是否仍被其他知识文档引用（跨库解析复用共享帧时不得释放）。"""
+        if not frame_key:
+            return False
+        session = getattr(getattr(self, "db", None), "session", None)
+        if session is None or not hasattr(session, "query"):
+            return False
+        try:
+            query = session.query(KnowledgeSegment.id).filter(
+                KnowledgeSegment.metadata_["frame_url"].astext == str(frame_key)
+            )
+            if exclude_document_id is not None:
+                query = query.filter(
+                    KnowledgeSegment.knowledge_document_id != exclude_document_id
+                )
+            return query.first() is not None
+        except Exception:
+            return False
+
     def _release_stale_frames(self, document, segments) -> None:
         """删除上一轮解析留下的帧对象与 UploadFile 记录，并释放其配额。
 
@@ -811,7 +951,13 @@ class KnowledgeIndexingService(BaseService):
             if metadata.get("frame_is_source"):
                 continue
             frame_url = str(metadata.get("frame_url") or "").strip()
-            if frame_url and frame_url not in keys:
+            if (
+                frame_url
+                and frame_url not in keys
+                and not self._frame_shared_elsewhere(
+                    frame_url, exclude_document_id=getattr(document, "id", None)
+                )
+            ):
                 keys.append(frame_url)
         if not keys:
             return

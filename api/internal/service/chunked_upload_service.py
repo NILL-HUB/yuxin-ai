@@ -30,6 +30,11 @@ from internal.service.storage.local_storage_service import LocalStorageService
 from internal.service.storage.runtime_storage_service import RuntimeStorageProxy
 from internal.service.storage_quota_service import StorageQuotaService
 from internal.service.upload_file_service import UploadFileService
+from internal.service.upload_policy_service import (
+    UploadPolicyService,
+    check_extension_allowed,
+    normalize_upload_filename,
+)
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
@@ -83,7 +88,15 @@ class ChunkedUploadService(BaseService):
         if total_chunks <= 0:
             raise ValidateErrorException("分片数量必须大于 0")
 
-        max_bytes = self.storage_quota_service.resolve_max_file_size_bytes(account.id)
+        filename = normalize_upload_filename(filename)
+        allowed, _ext, reason = check_extension_allowed(
+            filename, base_type="mixed"
+        )
+        if not allowed:
+            raise ValidateErrorException(reason)
+        max_bytes = UploadPolicyService(
+            storage_quota_service=self.storage_quota_service
+        ).resolve_account_file_limit(account.id)
         if total_size > max_bytes:
             raise ValidateErrorException(
                 f"单个文件不能超过 {max_bytes // (1024 * 1024)}MB，请升级套餐后重试",

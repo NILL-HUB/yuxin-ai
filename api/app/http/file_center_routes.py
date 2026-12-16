@@ -421,22 +421,17 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        # 代码层上限（与 CosService/LocalStorageService 的 15MB 同源）：在解析
-        # multipart 之前先按 Content-Length 拒绝，避免把超大请求读进内存。
-        # 直连 API 端口时这是第一道拦截；经 nginx 时超过 15M 会先被 nginx 413
-        # （HTML），代码层无法越过的边界见报告。
-        from internal.service.cos_service import (
-            MAX_UPLOAD_FILE_BYTES,
-            UPLOAD_SIZE_LIMIT_MB,
-        )
+        # 统一上传大小上限：按账号套餐权益（且不超直传硬顶），在解析 multipart 前拦截。
+        from internal.service.upload_policy_service import UploadPolicyService
 
-        if (
-            request.content_length
-            and request.content_length > MAX_UPLOAD_FILE_BYTES + 1024 * 1024
-        ):
+        policy = a._get_service(UploadPolicyService)
+        limit_bytes = await a._to_thread(
+            lambda: policy.resolve_direct_upload_limit(account.id)
+        )
+        if request.content_length and request.content_length > limit_bytes + 1024 * 1024:
             return a._json_resp(
                 code="validate_error",
-                message=f"文件大小不能超过 {UPLOAD_SIZE_LIMIT_MB}MB",
+                message=f"单个文件不能超过 {max(1, limit_bytes // (1024 * 1024))}MB，请升级套餐或使用分片上传",
                 status=400,
             )
 

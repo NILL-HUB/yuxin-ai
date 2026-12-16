@@ -715,6 +715,30 @@ def register_routes(quart_app):
         )
         return _ok_msg("更新知识库成功")
 
+    @quart_app.post("/space/knowledge-bases/<uuid:knowledge_base_id>/backfill-artifacts")
+    async def async_backfill_my_assets(knowledge_base_id) -> Response:
+        """把文件中心历史产物补录进「我的资产」（用户手动触发，幂等）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+        from internal.entity.knowledge_entity import KnowledgeCreatedFrom
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service import KnowledgeBaseService
+
+        service = _get_service(KnowledgeBaseService)
+        try:
+            base = await _to_thread(
+                service.get_user_content_base, knowledge_base_id, account
+            )
+            if str(getattr(base, "created_from", "") or "") != KnowledgeCreatedFrom.MY_ASSETS.value:
+                raise ValidateErrorException("只有「我的资产」支持回填历史产物")
+            result = await _to_thread(service.backfill_my_assets, account)
+        except NotFoundException as exc:
+            return _json_resp(code="not_found", message=str(exc), status=404)
+        except ValidateErrorException as exc:
+            return _json_resp(code="validate_error", message=str(exc), status=400)
+        return _ok(result)
+
     @quart_app.post("/space/knowledge-bases/<uuid:knowledge_base_id>/delete")
     async def async_delete_knowledge_base(knowledge_base_id) -> Response:
         """async 删除知识库（进入回收站，可指定留存天数；agent 代删默认 7 天）。"""
@@ -1550,7 +1574,22 @@ def register_routes(quart_app):
             return err
 
         from internal.service import KnowledgeBaseService
+        from internal.service.upload_policy_service import UploadPolicyService
 
+        limit_bytes = await _to_thread(
+            lambda: _get_service(UploadPolicyService).resolve_direct_upload_limit(
+                account.id
+            )
+        )
+        if request.content_length and request.content_length > limit_bytes + 1024 * 1024:
+            return _json_resp(
+                code="validate_error",
+                message=(
+                    f"单个文件不能超过 {max(1, limit_bytes // (1024 * 1024))}MB，"
+                    "请升级套餐或使用分片上传"
+                ),
+                status=400,
+            )
         files = await request.files
         file = files.get("file")
         if file is None or not file.filename:

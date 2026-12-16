@@ -238,6 +238,25 @@ def _referenced_upload_file_ids(
     return {by_key[key] for key in referenced_keys if key in by_key}
 
 
+def _frame_key_referenced_elsewhere(
+    frame_key: str,
+    *,
+    exclude_document_id=None,
+    exclude_knowledge_base_id=None,
+) -> bool:
+    """帧文件是否仍被其他文档的分段引用（跨知识库解析复用时共享同一帧）。"""
+    if not frame_key:
+        return False
+    query = db.session.query(KnowledgeSegment.id).filter(
+        KnowledgeSegment.metadata_["frame_url"].astext == str(frame_key)
+    )
+    if exclude_document_id is not None:
+        query = query.filter(KnowledgeSegment.knowledge_document_id != exclude_document_id)
+    if exclude_knowledge_base_id is not None:
+        query = query.filter(KnowledgeSegment.knowledge_base_id != exclude_knowledge_base_id)
+    return query.first() is not None
+
+
 def _upload_file_target_referenced(
     data: dict[str, Any], *, include_file_center: bool = True
 ) -> bool:
@@ -338,6 +357,9 @@ def physical_delete_knowledge_base(resource_id) -> None:
         frame.get("id")
         for frame in _collect_document_frame_files(segments)
         if frame.get("id") is not None
+        and not _frame_key_referenced_elsewhere(
+            str(frame.get("key") or ""), exclude_knowledge_base_id=resource_id
+        )
     ]
     db.session.query(KnowledgeSegment).filter(
         KnowledgeSegment.knowledge_base_id == resource_id,
@@ -632,6 +654,11 @@ def physical_delete_knowledge_document(resource_id) -> None:
         for s in segments
     ]
     frame_keys = [key for key in frame_keys if key]
+    deletable_frame_keys = [
+        key
+        for key in frame_keys
+        if not _frame_key_referenced_elsewhere(key, exclude_document_id=doc.id)
+    ]
     db.session.query(KnowledgeSegment).filter(
         KnowledgeSegment.knowledge_document_id == doc.id,
     ).delete(synchronize_session=False)
@@ -648,9 +675,9 @@ def physical_delete_knowledge_document(resource_id) -> None:
             ).delete(synchronize_session=False)
     # 帧 UploadFile 记录独立于主文件，不删会成为永久孤儿记录
     # （无任何入口再引用它们，既占记录也无法在 purge 阶段被找到）。
-    if frame_keys:
+    if deletable_frame_keys:
         db.session.query(UploadFile).filter(
-            UploadFile.key.in_(frame_keys),
+            UploadFile.key.in_(deletable_frame_keys),
         ).delete(synchronize_session=False)
 
 
@@ -810,6 +837,7 @@ def purge_knowledge_document(snapshot: dict[str, Any]) -> None:
         frame
         for frame in (snapshot.get("frames") or [])
         if not _upload_file_target_referenced(frame)
+        and not _frame_key_referenced_elsewhere(str(frame.get("key") or ""))
     )
     _purge_storage_targets(targets, "文档")
 
@@ -840,6 +868,7 @@ def purge_knowledge_base(snapshot: dict[str, Any]) -> None:
             frame
             for frame in (doc_data.get("_frames") or [])
             if not _upload_file_target_referenced(frame)
+            and not _frame_key_referenced_elsewhere(str(frame.get("key") or ""))
         )
     _purge_storage_targets(targets, "知识库")
 

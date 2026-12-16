@@ -2,7 +2,7 @@ import logging
 import mimetypes
 import os
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
 
@@ -58,6 +58,7 @@ from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 from .icon_generator_service import IconGeneratorService
 from .retrieval_service import RetrievalService
+from .upload_policy_service import UploadPolicyService, check_extension_allowed, normalize_upload_filename
 
 
 # 系统预置成品库的固定名称（每用户唯一，系统托管，禁止手动上传）
@@ -85,6 +86,7 @@ class KnowledgeBaseService(BaseService):
     db: SQLAlchemy
     retrieval_service: RetrievalService
     icon_generator_service: IconGeneratorService
+    upload_policy_service: UploadPolicyService | None = field(default=None)
 
     @staticmethod
     def normalize_base_name(raw) -> str:
@@ -653,9 +655,22 @@ class KnowledgeBaseService(BaseService):
             )
 
         # 先校验后上传：被拒绝的文件不应写入存储、不应占用用户配额
-        filename = getattr(file, "filename", "") or ""
+        policy = getattr(self, "upload_policy_service", None)
+        if policy is not None:
+            filename, _size = policy.validate_direct_upload(file, account.id)
+        else:
+            filename = normalize_upload_filename(getattr(file, "filename", "") or "")
+        try:
+            file.filename = filename
+        except Exception:
+            pass
         incoming_extension = filename.rsplit(".", 1)[-1] if "." in filename else ""
-        self._assert_media_type_allowed(knowledge_base, incoming_extension)
+        allowed, _ext, reason = check_extension_allowed(
+            filename, base_type=getattr(knowledge_base, "base_type", None) or "mixed"
+        )
+        if not allowed:
+            self._assert_media_type_allowed(knowledge_base, incoming_extension)
+            raise ValidateErrorException(reason)
 
         # 空文件（0 字节）必须在落存储前拒绝：否则会留下 completed/0 字符的「成功」文档，
         # 既无法解析也无检索价值，用户只能看到一条永远为空的素材。
@@ -883,11 +898,12 @@ class KnowledgeBaseService(BaseService):
         *,
         entry_id=None,
         name: str | None = None,
+        force: bool = False,
     ) -> KnowledgeDocument | None:
         """把小钰生成产物收录进「我的资产」库（复用同一 UploadFile，不复制）。"""
         base = self.get_or_create_my_assets_base(account)
         settings = dict(getattr(base, "settings", None) or {})
-        if not bool(settings.get("auto_collect_artifacts", True)):
+        if not force and not bool(settings.get("auto_collect_artifacts", True)):
             return None
         existing = (
             self.db.session.query(KnowledgeDocument)
@@ -931,6 +947,61 @@ class KnowledgeBaseService(BaseService):
                 "我的资产产物索引派发失败 document_id=%s", document.id, exc_info=True
             )
         return document
+
+    def backfill_my_assets(self, account: Account) -> dict:
+        """把文件中心历史产物（source=artifact）补录进「我的资产」（幂等、忽略自动收录开关）。"""
+        base = self.get_or_create_my_assets_base(account)
+        entries = (
+            self.db.session.query(FileCenterEntry)
+            .filter(
+                FileCenterEntry.account_id == account.id,
+                FileCenterEntry.is_folder.is_(False),
+                FileCenterEntry.source == "artifact",
+                FileCenterEntry.upload_file_id.isnot(None),
+            )
+            .order_by(FileCenterEntry.created_at.asc())
+            .all()
+        )
+        existing_upload_ids = {
+            str(row[0])
+            for row in self.db.session.query(KnowledgeDocument.upload_file_id)
+            .filter(
+                KnowledgeDocument.knowledge_base_id == base.id,
+                KnowledgeDocument.owner_account_id == account.id,
+                KnowledgeDocument.upload_file_id.isnot(None),
+            )
+            .all()
+        }
+        result = {"scanned": len(entries), "created": 0, "skipped": 0, "missing_source": 0}
+        for entry in entries:
+            upload_id_str = str(entry.upload_file_id)
+            if upload_id_str in existing_upload_ids:
+                result["skipped"] += 1
+                continue
+            upload_file = (
+                self.db.session.query(UploadFile)
+                .filter(
+                    UploadFile.id == entry.upload_file_id,
+                    UploadFile.account_id == account.id,
+                )
+                .one_or_none()
+            )
+            if upload_file is None:
+                result["missing_source"] += 1
+                continue
+            document = self.store_generated_artifact(
+                account,
+                upload_file,
+                entry_id=entry.id,
+                name=entry.name,
+                force=True,
+            )
+            if document is not None:
+                existing_upload_ids.add(upload_id_str)
+                result["created"] += 1
+            else:
+                result["skipped"] += 1
+        return result
 
     def _store_local_desktop_artifact(
         self,
@@ -1861,33 +1932,33 @@ class KnowledgeBaseService(BaseService):
                     pass
             if doc.upload_file_id:
                 upload_ids.append(doc.upload_file_id)
-        entries = []
-        conditions = []
-        if entry_ids:
-            conditions.append(FileCenterEntry.id.in_(entry_ids))
-        if upload_ids:
-            conditions.append(FileCenterEntry.upload_file_id.in_(upload_ids))
-            conditions.append(FileCenterEntry.original_upload_file_id.in_(upload_ids))
-        if conditions:
-            entries = (
-                self.db.session.query(FileCenterEntry)
-                .filter(FileCenterEntry.account_id == account.id, or_(*conditions))
-                .all()
-            )
-        by_id = {str(e.id): e for e in entries}
+        from internal.service.upload_file_service import collect_asset_profiles
+
+        profiles = collect_asset_profiles(
+            account.id,
+            upload_ids,
+            entry_ids=list(entry_ids),
+            session=self.db.session,
+        )
+        by_id = profiles["entries_by_id"]
         by_upload = {}
-        for entry in entries:
-            for uid in (entry.upload_file_id, entry.original_upload_file_id):
-                if uid is not None:
-                    by_upload.setdefault(str(uid), entry)
+        for upload_key, info in profiles["by_upload"].items():
+            entries = info["file_center_entries"]
+            if not entries:
+                continue
+            chosen = next(
+                (item for item in entries if item.get("role") == "current"),
+                entries[0],
+            )
+            by_upload[upload_key] = chosen
         for doc in documents:
             meta = getattr(doc, "metadata_", None) or {}
             entry = by_id.get(str(meta.get("file_center_entry_id") or ""))
             if entry is None and doc.upload_file_id is not None:
                 entry = by_upload.get(str(doc.upload_file_id))
-            latest_id = str(entry.upload_file_id) if entry and entry.upload_file_id else ""
+            latest_id = str(entry.get("upload_file_id") or "") if entry else ""
             outdated = bool(entry and latest_id and str(doc.upload_file_id) != latest_id)
-            setattr(doc, "source_entry_id", str(entry.id) if entry else "")
+            setattr(doc, "source_entry_id", str(entry.get("entry_id") or "") if entry else "")
             setattr(doc, "source_outdated", outdated)
             setattr(
                 doc,

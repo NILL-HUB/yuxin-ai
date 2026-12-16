@@ -66,7 +66,10 @@ class TestCosService:
 
     def test_upload_file_should_reject_oversized_file(self, monkeypatch):
         """P2：超过 15MB 上限必须业务错误（代码层统一拦截）。"""
-        from internal.service.cos_service import MAX_UPLOAD_FILE_BYTES
+        from internal.service.cos_service import (
+            MAX_UPLOAD_FILE_BYTES,
+            UPLOAD_SIZE_LIMIT_MB,
+        )
 
         service = self._build_service()
         file = FileStorage(
@@ -75,7 +78,7 @@ class TestCosService:
             content_type="text/plain",
         )
 
-        with pytest.raises(ValidateErrorException, match="15MB"):
+        with pytest.raises(ValidateErrorException, match=f"{UPLOAD_SIZE_LIMIT_MB}MB"):
             service.upload_file(file=file, only_image=False, account=SimpleNamespace(id=uuid4()))
 
     def test_upload_file_should_put_object_and_create_upload_record(self, monkeypatch):

@@ -136,3 +136,114 @@ class UploadFileService(BaseService):
             session=self.db.session,
             **excludes,
         )
+
+
+def collect_asset_profiles(
+    account_id,
+    upload_file_ids: Iterable[Any],
+    *,
+    entry_ids: Iterable[Any] | None = None,
+    session: Any = None,
+) -> dict[str, Any]:
+    """统一资产关联门面：一次返回物理文件的整理记录、知识引用与「我的资产」状态。"""
+    from internal.model import KnowledgeBase
+
+    session = session or default_db.session
+    upload_ids: list[Any] = []
+    seen: set[str] = set()
+    for item in upload_file_ids or []:
+        if item is None:
+            continue
+        key = _uid(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        upload_ids.append(item)
+    by_upload: dict[str, dict[str, Any]] = {
+        _uid(item): {
+            "upload_file_id": item,
+            "file_center_entries": [],
+            "knowledge_references": [],
+            "in_my_assets": False,
+        }
+        for item in upload_ids
+    }
+    entries_by_id: dict[str, dict[str, Any]] = {}
+    entry_conds = []
+    if upload_ids:
+        entry_conds.append(FileCenterEntry.upload_file_id.in_(upload_ids))
+        entry_conds.append(FileCenterEntry.original_upload_file_id.in_(upload_ids))
+    if entry_ids:
+        entry_conds.append(FileCenterEntry.id.in_([x for x in entry_ids if x is not None]))
+    if entry_conds:
+        entries = (
+            session.query(FileCenterEntry)
+            .filter(FileCenterEntry.account_id == account_id, or_(*entry_conds))
+            .all()
+        )
+        for entry in entries:
+            payload = {
+                "entry_id": _uid(entry.id),
+                "name": str(getattr(entry, "name", "") or ""),
+                "upload_file_id": (
+                    _uid(entry.upload_file_id) if entry.upload_file_id is not None else ""
+                ),
+                "original_upload_file_id": (
+                    _uid(entry.original_upload_file_id)
+                    if entry.original_upload_file_id is not None
+                    else ""
+                ),
+                "source": str(getattr(entry, "source", "") or ""),
+                "origin": getattr(entry, "origin", None),
+            }
+            entries_by_id[_uid(entry.id)] = payload
+            if entry.upload_file_id is not None and _uid(entry.upload_file_id) in by_upload:
+                by_upload[_uid(entry.upload_file_id)]["file_center_entries"].append(
+                    {**payload, "role": "current"}
+                )
+            if (
+                entry.original_upload_file_id is not None
+                and _uid(entry.original_upload_file_id) in by_upload
+            ):
+                by_upload[_uid(entry.original_upload_file_id)]["file_center_entries"].append(
+                    {**payload, "role": "original"}
+                )
+    if upload_ids:
+        rows = (
+            session.query(
+                KnowledgeDocument.id,
+                KnowledgeDocument.upload_file_id,
+                KnowledgeDocument.name,
+                KnowledgeDocument.source_type,
+                KnowledgeBase.id,
+                KnowledgeBase.name,
+                KnowledgeBase.created_from,
+            )
+            .join(KnowledgeBase, KnowledgeBase.id == KnowledgeDocument.knowledge_base_id)
+            .filter(
+                KnowledgeDocument.owner_account_id == account_id,
+                KnowledgeDocument.upload_file_id.in_(upload_ids),
+            )
+            .order_by(KnowledgeDocument.created_at.asc())
+            .all()
+        )
+        for doc_id, upload_id, doc_name, source_type, base_id, base_name, created_from in rows:
+            key = _uid(upload_id)
+            if key not in by_upload:
+                continue
+            by_upload[key]["knowledge_references"].append(
+                {
+                    "document_id": _uid(doc_id),
+                    "document_name": str(doc_name or ""),
+                    "knowledge_base_id": _uid(base_id),
+                    "knowledge_base_name": str(base_name or ""),
+                    "knowledge_base_created_from": str(created_from or ""),
+                    "source_type": str(source_type or ""),
+                }
+            )
+    for info in by_upload.values():
+        info["in_my_assets"] = any(
+            ref.get("knowledge_base_created_from") == "my_assets"
+            for ref in info["knowledge_references"]
+        )
+    return {"by_upload": by_upload, "entries_by_id": entries_by_id}

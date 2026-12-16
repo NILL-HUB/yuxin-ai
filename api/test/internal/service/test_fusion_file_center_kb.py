@@ -13,6 +13,7 @@ from internal.model import (
     FileCenterEntry,
     KnowledgeBase,
     KnowledgeDocument,
+    KnowledgeSegment,
     UploadFile,
 )
 from internal.service.file_center_service import FileCenterService
@@ -38,6 +39,7 @@ def env():
         db.session.rollback()
         doc_ids = [d.id for d in created["docs"]]
         if doc_ids:
+            db.session.query(KnowledgeSegment).filter(KnowledgeSegment.knowledge_document_id.in_(doc_ids)).delete(synchronize_session=False)
             db.session.query(KnowledgeDocument).filter(KnowledgeDocument.id.in_(doc_ids)).delete(synchronize_session=False)
         doc_ids_from_db = [
             r[0]
@@ -46,6 +48,7 @@ def env():
             .all()
         ] if created["accounts"] else []
         if doc_ids_from_db:
+            db.session.query(KnowledgeSegment).filter(KnowledgeSegment.knowledge_document_id.in_(doc_ids_from_db)).delete(synchronize_session=False)
             db.session.query(KnowledgeDocument).filter(KnowledgeDocument.id.in_(doc_ids_from_db)).delete(synchronize_session=False)
         if created["bases"]:
             db.session.query(KnowledgeBase).filter(
@@ -111,7 +114,7 @@ def _upload(env, account, name="a.txt"):
     return uf
 
 
-def _doc(env, account, base, uf, name=None, upload_file_id=None, metadata=None, status="completed"):
+def _doc(env, account, base, uf, name=None, upload_file_id=None, metadata=None, status="completed", media_type="document"):
     doc = KnowledgeDocument(
         knowledge_base_id=base.id,
         owner_account_id=account.id,
@@ -120,7 +123,7 @@ def _doc(env, account, base, uf, name=None, upload_file_id=None, metadata=None, 
         source_type="manual_upload",
         source_id=str(upload_file_id or uf.id),
         upload_file_id=upload_file_id or uf.id,
-        media_type="document",
+        media_type=media_type,
         parse_profile={},
         metadata_=metadata or {},
         status=status,
@@ -310,3 +313,104 @@ def test_document_source_state_detects_outdated_and_reparse_switches_version(
     assert str(doc.metadata_.get("upload_file_id")) == str(latest.id)
     assert db.session.query(UploadFile.id).filter(UploadFile.id == old_mid.id).first() is None
     assert db.session.query(UploadFile.id).filter(UploadFile.id == orig.id).first() is not None
+
+
+def test_backfill_my_assets_history_idempotent(env, monkeypatch):
+    from app.http.module import injector
+
+    acc = _account(env)
+    monkeypatch.setattr(
+        KnowledgeBaseService, "_dispatch_document_indexing", lambda self, doc_id, account: True
+    )
+    monkeypatch.setattr(
+        KnowledgeBaseService,
+        "auto_select_embedding_model",
+        lambda self: SimpleNamespace(id=None),
+    )
+    svc = injector.get(KnowledgeBaseService)
+    base = svc.get_or_create_my_assets_base(acc)
+    base = db.session.query(KnowledgeBase).filter(KnowledgeBase.id == base.id).one()
+    settings = dict(base.settings or {})
+    settings["auto_collect_artifacts"] = False
+    base.settings = settings
+    db.session.commit()
+
+    uf = _upload(env, acc, "old-artifact.png")
+    entry = FileCenterEntry(
+        account_id=acc.id,
+        parent_id=None,
+        name="历史产物图.png",
+        is_folder=False,
+        upload_file_id=uf.id,
+        source="artifact",
+    )
+    db.session.add(entry)
+    db.session.commit()
+    env["entries"].append(entry)
+
+    first = svc.backfill_my_assets(acc)
+    assert first == {"scanned": 1, "created": 1, "skipped": 0, "missing_source": 0}
+    doc = (
+        db.session.query(KnowledgeDocument)
+        .filter(
+            KnowledgeDocument.knowledge_base_id == base.id,
+            KnowledgeDocument.upload_file_id == uf.id,
+        )
+        .one()
+    )
+    assert doc.metadata_.get("file_center_entry_id") == str(entry.id)
+    second = svc.backfill_my_assets(acc)
+    assert second["created"] == 0 and second["skipped"] == 1
+
+
+def _segment(env, account, base, doc, content, metadata=None, position=1):
+    seg = KnowledgeSegment(
+        knowledge_base_id=base.id,
+        knowledge_document_id=doc.id,
+        owner_account_id=account.id,
+        position=position,
+        content=content,
+        keywords=[],
+        metadata_=metadata or {},
+        character_count=len(content),
+        token_count=1,
+        status="completed",
+        enabled=True,
+    )
+    db.session.add(seg)
+    db.session.commit()
+    return seg
+
+
+def test_cross_library_parse_reuse_text_and_media(env):
+    from app.http.module import injector
+    from internal.service.knowledge_indexing_service import KnowledgeIndexingService
+
+    acc = _account(env)
+    base1 = _base(env, acc, "源库")
+    base2 = _base(env, acc, "目标库")
+    uf = _upload(env, acc, "reuse.txt")
+    _segment(env, acc, base1, _doc(env, acc, base1, uf, name="源文档"), "已解析的正文内容")
+    target = _doc(env, acc, base2, uf, name="目标文档", status="parsing")
+    svc = injector.get(KnowledgeIndexingService)
+    svc.embeddings_service.calculate_token_count = lambda text: len(str(text))
+    reused = svc._reuse_text_segments(target)
+    assert reused is not None
+    source_id, lc_segments = reused
+    assert source_id
+    assert [seg.page_content for seg in lc_segments] == ["已解析的正文内容"]
+    copied = (
+        db.session.query(KnowledgeSegment)
+        .filter(KnowledgeSegment.knowledge_document_id == target.id)
+        .all()
+    )
+    assert len(copied) == 1 and copied[0].content == "已解析的正文内容"
+
+    uf_img = _upload(env, acc, "reuse.png")
+    src_media = _doc(env, acc, base1, uf_img, name="源图", media_type="image")
+    _segment(env, acc, base1, src_media, "画面描述", {"media_type": "image", "frame_url": "k"})
+    dst_media = _doc(env, acc, base2, uf_img, name="目标图", media_type="image", status="waiting")
+    reused_media = svc._reuse_media_segments(dst_media)
+    assert reused_media is not None
+    assert reused_media[1][0].content == "画面描述"
+    assert reused_media[1][0].metadata.get("frame_url") == "k"

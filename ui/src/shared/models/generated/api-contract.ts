@@ -786,6 +786,7 @@ export type ApiRoute =
   | 'POST /space/knowledge-bases/generate-icon-preview'
   | 'POST /space/knowledge-bases/tags'
   | 'POST /space/knowledge-bases/{knowledge_base_id}'
+  | 'POST /space/knowledge-bases/{knowledge_base_id}/backfill-artifacts'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/delete'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/local-import'
   | 'POST /space/knowledge-bases/{knowledge_base_id}/documents/upload'

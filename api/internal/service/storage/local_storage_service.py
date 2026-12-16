@@ -21,14 +21,14 @@ from urllib.parse import urlencode
 from injector import inject
 from werkzeug.datastructures import FileStorage
 
-from internal.entity.upload_file_entity import (
-    ALLOWED_IMAGE_EXTENSION,
-    allowed_extensions_for_base_type,
-)
 from internal.exception import FailException
 from internal.lib.helper import utc_now_naive
 from internal.model import UploadFile
 from internal.service.upload_file_service import UploadFileService
+from internal.service.upload_policy_service import (
+    check_extension_allowed,
+    normalize_upload_filename,
+)
 
 # 本地存储访问 URL 前缀（与 router.py 中注册的路由保持一致）
 LOCAL_STORAGE_URL_PREFIX = "/storage/local"
@@ -204,15 +204,14 @@ class LocalStorageService:
     # ------------------------------------------------------------------
     def upload_file(self, file: FileStorage, only_image: bool, account) -> UploadFile:
         """上传文件到本地磁盘，并创建 UploadFile 记录。"""
-        filename = file.filename or "unnamed"
-        extension = filename.rsplit(".", 1)[-1] if "." in filename else ""
-        extension_lower = extension.lower()
-
-        allowed_extensions = allowed_extensions_for_base_type("mixed")
-        if extension_lower not in allowed_extensions:
-            raise FailException(f"该.{extension}扩展的文件不允许上传")
-        if only_image and extension_lower not in ALLOWED_IMAGE_EXTENSION:
-            raise FailException(f"该.{extension}扩展的文件不支持上传，请上传正确的图片")
+        filename = normalize_upload_filename(file.filename or "unnamed")
+        file.filename = filename
+        allowed, extension_lower, reason = check_extension_allowed(
+            filename, base_type="mixed", only_image=only_image
+        )
+        if not allowed:
+            raise FailException(reason)
+        extension = extension_lower or (filename.rsplit(".", 1)[-1] if "." in filename else "")
 
         upload_filename = _build_object_key(filename)
         # 与 CosService 共用同一校验（非空 + 15MB 上限），禁止本地实现另写一套

@@ -13,23 +13,16 @@ from injector import inject
 from qcloud_cos import CosS3Client, CosConfig
 from werkzeug.datastructures import FileStorage
 
-from internal.entity.upload_file_entity import (
-    ALLOWED_IMAGE_EXTENSION,
-    allowed_extensions_for_base_type,
-)
+from internal.entity.upload_file_entity import MAX_DIRECT_UPLOAD_BYTES
 from internal.exception import FailException, ValidateErrorException
 from internal.lib.helper import utc_now_naive
 from internal.model import UploadFile, Account
 from .upload_file_service import UploadFileService
+from .upload_policy_service import check_extension_allowed, normalize_upload_filename
 
-# 用户上传的统一硬上限：与 nginx client_max_body_size 15M 对齐
-# （docker/nginx/nginx.conf）。代码层必须自己拦截：直连 API 端口时 nginx
-# 不参与，且超过 nginx 上限的请求会先被 nginx 用 HTML 413 截断——这是
-# 代码层无法越过的部署边界（见报告「遗留/风险」）。
-# 单文件直传上限（2026-11-22 从 15MB 提到 200MB）：视频素材 1080p/30s 常见
-# 30–90MB，15MB 硬顶让「上传素材」这个核心动作对视频场景不可用（实测 413）。
-# 超过该值的超大文件走 chunked_upload_service 的分片通道，不受此限制。
-MAX_UPLOAD_FILE_BYTES = 200 * 1024 * 1024
+# 单文件直传硬上限（与 nginx client_max_body_size 对齐；2026-11-22 提到 200MB，
+# 更大文件走分片上传）；具体账号单文件上限统一由 UploadPolicyService 按套餐解析。
+MAX_UPLOAD_FILE_BYTES = MAX_DIRECT_UPLOAD_BYTES
 UPLOAD_SIZE_LIMIT_MB = MAX_UPLOAD_FILE_BYTES // (1024 * 1024)
 
 # 预签名失败告警只打一次，避免列表页批量生成 URL 时刷屏
@@ -146,21 +139,15 @@ class CosService:
 
     def upload_file(self, file: FileStorage, only_image: bool, account: Account) -> UploadFile:
         """上传文件到腾讯云cos对象存储，上传后返回文件的信息"""
-        # 1.提取文件扩展名并检测是否可以上传
-        filename = file.filename
-        extension = filename.rsplit(".", 1)[-1] if "." in filename else ""
+        # 1.提取文件扩展名并检测是否可以上传（统一策略入口）
+        filename = normalize_upload_filename(file.filename)
+        file.filename = filename
+        allowed, extension, reason = check_extension_allowed(
+            filename, base_type="mixed", only_image=only_image
+        )
         extension_lower = extension.lower()
-        # 安装包（apk/exe/dmg…）单列放行：它们不并入 mixed（避免用户把安装包
-        # 当知识库素材上传），但管理员上传 App 安装包必须能过。
-        from internal.entity.upload_file_entity import ALLOWED_PACKAGE_EXTENSION
-
-        allowed_extensions = allowed_extensions_for_base_type("mixed")
-        if extension_lower in ALLOWED_PACKAGE_EXTENSION:
-            allowed_extensions = list(allowed_extensions) + list(ALLOWED_PACKAGE_EXTENSION)
-        if extension_lower not in allowed_extensions:
-            raise FailException(f"该.{extension}扩展的文件不允许上传")
-        elif only_image and extension_lower not in ALLOWED_IMAGE_EXTENSION:
-            raise FailException(f"该.{extension}扩展的文件不支持上传，请上传正确的图片")
+        if not allowed:
+            raise FailException(reason)
 
         # 3.生成一个随机的名字
         upload_filename = self._build_object_key(filename)
