@@ -28,6 +28,7 @@ import io
 import json
 import logging
 import os
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -35,6 +36,11 @@ try:
     from scripts import cua_driver_client
 except ImportError:  # PyInstaller / 直接脚本运行场景
     import cua_driver_client  # type: ignore
+
+try:
+    from scripts import ui_fast_path
+except ImportError:  # PyInstaller / 直接脚本运行场景
+    import ui_fast_path  # type: ignore
 
 
 logger = logging.getLogger("computer_control_worker")
@@ -45,6 +51,13 @@ MAX_TEXT_LENGTH = 2000
 MAX_COORDINATE = 100000
 MAX_ACTIONS = 50
 MAX_MULTI_TARGETS = 20
+
+# 本机 UIA 快速路径进程级状态（只在 worker 内存中，不落盘、不外发）
+_UI_CACHE = ui_fast_path.UiStateCache()
+_UI_LOOP_GUARD = ui_fast_path.LoopGuard(max_repeat=2)
+_UI_ROI_GATE = ui_fast_path.RoiGateStore()
+_UI_FAST_ACTIONS = ui_fast_path.UI_FAST_ACTIONS
+_UI_RETRYABLE_BEFORE_EXECUTE = frozenset({"stale_cache", "element_not_found", "ambiguous_target"})
 
 # ---------------------------------------------------------------------------
 # 电脑接管（2026-12-10）：前台降级许可 + 动作轨迹上报
@@ -197,7 +210,7 @@ _CUA_ONLY_ACTIONS = frozenset(
         "wait_for", "focus_window", "resize_window",
     }
 )
-_ALLOWED_ACTIONS = _FOREGROUND_ACTIONS | _CUA_ONLY_ACTIONS
+_ALLOWED_ACTIONS = _FOREGROUND_ACTIONS | _CUA_ONLY_ACTIONS | _UI_FAST_ACTIONS
 _ALLOWED_KEYS = frozenset(
     {
         "enter", "tab", "esc", "escape", "space", "backspace", "delete",
@@ -241,6 +254,141 @@ _ANDROID_ALLOWED_ACTIONS = frozenset({
 })
 
 
+def _ui_bool_field(raw: dict[str, Any], key: str, default: bool, prefix: str) -> tuple[bool, str]:
+    value = raw.get(key)
+    if value is None:
+        return default, ""
+    if isinstance(value, bool):
+        return value, ""
+    if isinstance(value, (int, float)):
+        return bool(value), ""
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {"true", "1", "yes"}:
+            return True, ""
+        if text in {"false", "0", "no"}:
+            return False, ""
+    return default, f"{prefix} 的 {key} 需为布尔值"
+
+
+def _ui_selector_fields(raw: dict[str, Any], prefix: str) -> tuple[dict[str, Any], str]:
+    item: dict[str, Any] = {}
+    for key in ("hwnd", "pid"):
+        value = raw.get(key)
+        if value in (None, ""):
+            continue
+        if isinstance(value, bool):
+            return {}, f"{prefix} 的 {key} 需为整数"
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return {}, f"{prefix} 的 {key} 需为整数"
+        if number <= 0:
+            return {}, f"{prefix} 的 {key} 需为正整数"
+        item[key] = number
+    window_id = raw.get("window_id")
+    if window_id not in (None, ""):
+        if isinstance(window_id, bool):
+            return {}, f"{prefix} 的 window_id 需为整数"
+        try:
+            window_handle = int(window_id)
+        except (TypeError, ValueError):
+            return {}, f"{prefix} 的 window_id 需为整数（ui_* 快速路径用窗口句柄）"
+        if window_handle <= 0:
+            return {}, f"{prefix} 的 window_id 需为正整数"
+        item["window_id"] = window_handle
+    title = raw.get("title")
+    if title not in (None, ""):
+        cleaned = ui_fast_path.clean_label(title, 200)
+        if not cleaned:
+            return {}, f"{prefix} 的 title 不能为空"
+        item["title"] = cleaned
+    return item, ""
+
+
+def _validate_ui_fast_action(raw: dict[str, Any], action: str, index: int) -> tuple[dict[str, Any] | None, str]:
+    prefix = f"actions[{index}]"
+    item: dict[str, Any] = {"action": action}
+    selector, error = _ui_selector_fields(raw, prefix)
+    if error:
+        return None, error
+    item.update(selector)
+    if action == "ui_observe":
+        for key, default in (("include_stream", True), ("refresh", True)):
+            value, error = _ui_bool_field(raw, key, default, prefix)
+            if error:
+                return None, error
+            item[key] = value
+        return item, ""
+    if action in {"ui_click", "ui_set_value"}:
+        normalized, error = ui_fast_path.normalize_ui_action(raw)
+        if error or normalized is None:
+            return None, f"{prefix} {error}"
+        dry_run, error = _ui_bool_field(raw, "dry_run", False, prefix)
+        if error:
+            return None, error
+        normalized["dry_run"] = dry_run
+        item.update(normalized)
+        item["action"] = action
+        return item, ""
+    if action == "ui_execute_plan":
+        bools: dict[str, bool] = {}
+        for key, default in (
+            ("dry_run", False), ("stop_on_error", True), ("refresh_after", True), ("include_stream", True),
+        ):
+            value, error = _ui_bool_field(raw, key, default, prefix)
+            if error:
+                return None, error
+            bools[key] = value
+        raw_plan = raw.get("plan")
+        raw_steps = raw.get("steps") if raw.get("steps") is not None else raw.get("actions")
+        if raw_plan not in (None, ""):
+            if isinstance(raw_plan, list):
+                raw_list = raw_plan
+            else:
+                try:
+                    raw_list = ui_fast_path.parse_ndjson_actions(str(raw_plan))
+                except ValueError as exc:
+                    return None, f"{prefix} 的 plan 解析失败: {exc}"
+        elif isinstance(raw_steps, list):
+            raw_list = raw_steps
+        else:
+            return None, f"{prefix} 的 ui_execute_plan 需要 plan（NDJSON 字符串）或 steps 列表"
+        if not raw_list:
+            return None, f"{prefix} 的 ui_execute_plan 至少需要一个步骤"
+        if len(raw_list) > MAX_ACTIONS:
+            return None, f"{prefix} 的 ui_execute_plan 步骤数超过上限 {MAX_ACTIONS}"
+        steps: list[dict[str, Any]] = []
+        for step_index, raw_step in enumerate(raw_list):
+            step_prefix = f"{prefix}.steps[{step_index}]"
+            if not isinstance(raw_step, dict):
+                return None, f"{step_prefix} 必须是对象"
+            normalized, error = ui_fast_path.normalize_ui_action(raw_step)
+            if error or normalized is None:
+                return None, f"{step_prefix} {error}"
+            step_dry, error = _ui_bool_field(raw_step, "dry_run", False, step_prefix)
+            if error:
+                return None, error
+            normalized["dry_run"] = step_dry
+            steps.append(normalized)
+        item.update(bools)
+        item["steps"] = steps
+        return item, ""
+    if action == "ui_screenshot_change":
+        raw_threshold = raw.get("threshold", 12)
+        if isinstance(raw_threshold, bool):
+            return None, f"{prefix} 的 threshold 需为整数"
+        try:
+            threshold = int(raw_threshold)
+        except (TypeError, ValueError):
+            return None, f"{prefix} 的 threshold 需为整数"
+        if threshold < 0 or threshold > 255:
+            return None, f"{prefix} 的 threshold 需在 0-255 之间"
+        item["threshold"] = threshold
+        return item, ""
+    return None, f"{prefix} 不支持的 ui 快速路径动作: {action}"
+
+
 def _validate_actions(actions: Any, *, target: str = "") -> tuple[list[dict[str, Any]], str]:
     """校验动作序列，返回 (规范化动作, 错误信息)。
 
@@ -261,6 +409,14 @@ def _validate_actions(actions: Any, *, target: str = "") -> tuple[list[dict[str,
                 return [], f"actions[{index}] 不支持的 Android 动作: {action or '(空)'}"
             normalized_android.append({**raw, "action": action})
         return normalized_android, ""
+    # ui_* 快速路径动作独立执行语义，禁止与 cua/pyautogui 动作混排
+    ui_flags = [
+        isinstance(raw, dict)
+        and str(raw.get("action") or "").strip().lower() in _UI_FAST_ACTIONS
+        for raw in actions
+    ]
+    if any(ui_flags) and not all(ui_flags):
+        return [], "ui_* 快速路径动作不能与其它动作混排（每次请求只执行 ui_* 动作）"
     normalized: list[dict[str, Any]] = []
     for index, raw in enumerate(actions):
         if not isinstance(raw, dict):
@@ -268,6 +424,12 @@ def _validate_actions(actions: Any, *, target: str = "") -> tuple[list[dict[str,
         action = str(raw.get("action") or "").strip().lower()
         if action not in _ALLOWED_ACTIONS:
             return [], f"不支持的计算机操作: {action}"
+        if action in _UI_FAST_ACTIONS:
+            ui_item, ui_error = _validate_ui_fast_action(raw, action, index)
+            if ui_error or ui_item is None:
+                return [], ui_error
+            normalized.append(ui_item)
+            continue
         item: dict[str, Any] = {"action": action}
         # 通用可选字段：后端与 cua 定向参数（pid/window_id/element_token/delivery_mode）
         backend = str(raw.get("backend") or "").strip().lower()
@@ -864,6 +1026,363 @@ def _run_actions_pyautogui(actions: list[dict[str, Any]]) -> dict[str, Any]:
     return {"ok": True, "backend": "pyautogui", "results": results, "screenshot_base64": screenshot_base64}
 
 
+def _reset_ui_fast_state() -> None:
+    """清空本机 UIA 缓存 / 循环熔断 / 变化门控基线（测试与排障用）。"""
+    _UI_CACHE.clear()
+    _UI_LOOP_GUARD.reset()
+    _UI_ROI_GATE.clear()
+
+
+def _ui_error(code: str, error: str, **extra: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "ok": False,
+        "code": code,
+        "error": error,
+        "action_source": "uia_fast",
+        "backend": "uia_fast",
+    }
+    out.update(extra)
+    return out
+
+
+def _ui_resolve_hwnd(item: dict[str, Any]) -> tuple[int | None, str]:
+    return ui_fast_path.resolve_window_hwnd(
+        hwnd=item.get("hwnd"),
+        pid=item.get("pid"),
+        window_id=item.get("window_id"),
+        title=item.get("title"),
+    )
+
+
+def _ui_layer_for(hwnd: int, *, force_observe: bool = False) -> tuple[dict[str, Any] | None, bool, str]:
+    key = str(hwnd)
+    if not force_observe:
+        cached = _UI_CACHE.current(key)
+        if cached is not None:
+            return cached, True, ""
+    layer, error = ui_fast_path.observe_window(hwnd=hwnd)
+    if layer is None:
+        return None, False, error
+    stored = _UI_CACHE.put(str(layer.get("key") or key), layer)
+    return stored, False, ""
+
+
+def _ui_layer_response(layer: dict[str, Any], *, include_stream: bool = True) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "ok": True,
+        "hwnd": layer.get("hwnd"),
+        "title": layer.get("title") or "",
+        "window_rect": layer.get("window_rect"),
+        "strict_fingerprint": layer.get("fingerprint") or "",
+        "structural_fingerprint": layer.get("structural_fingerprint") or "",
+        "stats": layer.get("stats") or {},
+        "version": layer.get("version"),
+        "truncated": bool(layer.get("truncated")),
+        "capture_ms": layer.get("capture_ms"),
+        "serialize_ms": layer.get("serialize_ms"),
+    }
+    if include_stream:
+        out["stream_text"] = layer.get("stream_text") or ""
+    return out
+
+
+def _ui_step_payload(source: dict[str, Any], *, force_action: str = "") -> dict[str, Any]:
+    raw_action = force_action or str(source.get("action") or "")
+    if raw_action in {"ui_click", "click"}:
+        action = "click"
+    elif raw_action in {"ui_set_value", "set_value"}:
+        action = "set_value"
+    else:
+        action = raw_action
+    payload: dict[str, Any] = {
+        "action": action,
+        "name": str(source.get("name") or ""),
+        "dry_run": bool(source.get("dry_run")),
+    }
+    role = str(source.get("role") or "")
+    if role:
+        payload["role"] = role
+    if action == "set_value":
+        payload["text"] = str(source.get("text") or "")
+    return payload
+
+
+def _ui_action_signature(hwnd: int, payload: dict[str, Any]) -> str:
+    base = {
+        "hwnd": int(hwnd),
+        "action": payload.get("action"),
+        "name": ui_fast_path.name_key(payload.get("name")),
+        "role": payload.get("role") or "",
+    }
+    if payload.get("action") == "set_value":
+        base["text"] = str(payload.get("text") or "")
+    return json.dumps(base, ensure_ascii=False, sort_keys=True)
+
+
+def _ui_execute_with_reobserve(
+    hwnd: int,
+    payload: dict[str, Any],
+    layer: dict[str, Any],
+    *,
+    dry_run: bool,
+) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    """执行动作；仅在尚未执行即失败的缓存过期类错误时重观测并重试一次。"""
+    result = ui_fast_path.execute_ui_action(hwnd, payload, layer, dry_run=dry_run)
+    if dry_run or result.get("ok") or result.get("code") not in _UI_RETRYABLE_BEFORE_EXECUTE:
+        return result, layer, False
+    fresh, error = ui_fast_path.observe_window(hwnd=hwnd)
+    if fresh is None:
+        enriched = dict(result)
+        enriched["reobserve_error"] = error
+        return enriched, layer, False
+    stored = _UI_CACHE.put(str(fresh.get("key") or hwnd), fresh)
+    retry = ui_fast_path.execute_ui_action(hwnd, payload, stored, dry_run=False)
+    retry["reobserved"] = True
+    return retry, stored, True
+
+
+def _ui_observe_item(item: dict[str, Any]) -> dict[str, Any]:
+    started = time.perf_counter()
+    hwnd, error = _ui_resolve_hwnd(item)
+    if hwnd is None:
+        return _ui_error("window_not_found", error, action="ui_observe")
+    include_stream = bool(item.get("include_stream", True))
+    if not bool(item.get("refresh", True)):
+        cached = _UI_CACHE.current(str(hwnd))
+        if cached is not None:
+            out = _ui_layer_response(cached, include_stream=include_stream)
+            out.update({
+                "action": "ui_observe",
+                "action_source": "uia_fast",
+                "backend": "uia_fast",
+                "hwnd": hwnd,
+                "cache_hit": True,
+                "cache": _UI_CACHE.stats(),
+                "total_ms": round((time.perf_counter() - started) * 1000.0, 1),
+            })
+            return out
+    layer, error = ui_fast_path.observe_window(hwnd=hwnd)
+    if layer is None:
+        return _ui_error("uia_failed", error, action="ui_observe", hwnd=hwnd)
+    stored = _UI_CACHE.put(str(layer.get("key") or hwnd), layer)
+    out = _ui_layer_response(stored, include_stream=include_stream)
+    out.update({
+        "action": "ui_observe",
+        "action_source": "uia_fast",
+        "backend": "uia_fast",
+        "hwnd": hwnd,
+        "cache_hit": False,
+        "cache": _UI_CACHE.stats(),
+        "total_ms": round((time.perf_counter() - started) * 1000.0, 1),
+    })
+    return out
+
+
+def _ui_mutate_item(item: dict[str, Any]) -> dict[str, Any]:
+    started = time.perf_counter()
+    hwnd, error = _ui_resolve_hwnd(item)
+    if hwnd is None:
+        return _ui_error("window_not_found", error, action=item["action"], name=item.get("name"))
+    dry_run = bool(item.get("dry_run"))
+    payload = _ui_step_payload(item)
+    if not dry_run and not _UI_LOOP_GUARD.allow(_ui_action_signature(hwnd, payload)):
+        return _ui_error(
+            "loop_detected",
+            "连续重复相同 ui 操作超过上限（疑似循环），已熔断；请先 ui_observe 确认界面状态",
+            action=item["action"],
+            name=item.get("name"),
+        )
+    layer, cache_hit, error = _ui_layer_for(hwnd)
+    if layer is None:
+        return _ui_error("uia_failed", error, action=item["action"], hwnd=hwnd)
+    result, used_layer, reobserved = _ui_execute_with_reobserve(hwnd, payload, layer, dry_run=dry_run)
+    record = dict(result)
+    record.update({
+        "action": item["action"],
+        "ui_action": payload["action"],
+        "action_source": "uia_fast",
+        "backend": "uia_fast",
+        "hwnd": hwnd,
+        "layer_version": used_layer.get("version"),
+        "cache_hit": cache_hit,
+        "reobserved": bool(reobserved or result.get("reobserved")),
+        "total_ms": round((time.perf_counter() - started) * 1000.0, 1),
+    })
+    return record
+
+
+def _ui_plan_finish(
+    hwnd: int,
+    item: dict[str, Any],
+    results: list[dict[str, Any]],
+    *,
+    ok: bool,
+    error: str = "",
+    code: str = "",
+    started: float | None = None,
+    executed_real: bool = False,
+    cache_hit: bool = False,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "ok": ok,
+        "action": "ui_execute_plan",
+        "action_source": "uia_fast",
+        "backend": "uia_fast",
+        "dry_run": bool(item.get("dry_run")),
+        "hwnd": hwnd,
+        "cache_hit": bool(cache_hit),
+        "steps_total": len(item.get("steps") or []),
+        "steps_ok": sum(1 for r in results if r.get("ok")),
+        "results": results,
+    }
+    if error:
+        out["error"] = error
+    if code:
+        out["code"] = code
+    if executed_real and bool(item.get("refresh_after", True)):
+        fresh, observe_error = ui_fast_path.observe_window(hwnd=hwnd)
+        if fresh is None:
+            out["post_observe_error"] = observe_error
+        else:
+            stored = _UI_CACHE.put(str(fresh.get("key") or hwnd), fresh)
+            post = _ui_layer_response(stored, include_stream=bool(item.get("include_stream", True)))
+            post["cache_hit"] = False
+            out["post_observe"] = post
+    out["cache"] = _UI_CACHE.stats()
+    if started is not None:
+        out["total_ms"] = round((time.perf_counter() - started) * 1000.0, 1)
+    return out
+
+
+def _ui_execute_plan_item(item: dict[str, Any]) -> dict[str, Any]:
+    started = time.perf_counter()
+    hwnd, error = _ui_resolve_hwnd(item)
+    if hwnd is None:
+        return _ui_error("window_not_found", error, action="ui_execute_plan")
+    layer, cache_hit, error = _ui_layer_for(hwnd)
+    if layer is None:
+        return _ui_error("uia_failed", error, action="ui_execute_plan", hwnd=hwnd)
+    plan_dry = bool(item.get("dry_run"))
+    stop_on_error = bool(item.get("stop_on_error", True))
+    results: list[dict[str, Any]] = []
+    executed_real = False
+    for step_index, step in enumerate(item.get("steps") or []):
+        step_dry = plan_dry or bool(step.get("dry_run"))
+        payload = _ui_step_payload(step, force_action=str(step.get("action") or ""))
+        action_name = "ui_click" if payload["action"] == "click" else "ui_set_value"
+        if not step_dry and not _UI_LOOP_GUARD.allow(_ui_action_signature(hwnd, payload)):
+            record = {
+                "step": step_index,
+                "ok": False,
+                "action": action_name,
+                "ui_action": payload["action"],
+                "name": payload.get("name"),
+                "code": "loop_detected",
+                "error": "连续重复相同 ui 操作超过上限（疑似循环），已熔断",
+                "action_source": "uia_fast",
+                "backend": "uia_fast",
+            }
+            results.append(record)
+            return _ui_plan_finish(
+                hwnd, item, results,
+                ok=False, error=record["error"], code="loop_detected",
+                started=started, executed_real=executed_real, cache_hit=cache_hit,
+            )
+        result, layer, reobserved = _ui_execute_with_reobserve(hwnd, payload, layer, dry_run=step_dry)
+        record = dict(result)
+        record.update({
+            "step": step_index,
+            "action": action_name,
+            "ui_action": payload["action"],
+            "action_source": "uia_fast",
+            "backend": "uia_fast",
+            "name": payload.get("name"),
+            "reobserved": bool(reobserved or result.get("reobserved")),
+        })
+        results.append(record)
+        if step_dry:
+            continue
+        if record.get("ok"):
+            executed_real = True
+            continue
+        if stop_on_error:
+            return _ui_plan_finish(
+                hwnd, item, results,
+                ok=False,
+                error=str(record.get("error") or "ui_execute_plan 步骤执行失败"),
+                code=str(record.get("code") or "execute_failed"),
+                started=started,
+                executed_real=executed_real,
+                cache_hit=cache_hit,
+            )
+    ok = bool(results) and all(r.get("ok") for r in results)
+    if not ok:
+        failed = next((r for r in results if not r.get("ok")), {})
+        return _ui_plan_finish(
+            hwnd, item, results,
+            ok=False,
+            error=str(failed.get("error") or "ui_execute_plan 部分步骤失败"),
+            code=str(failed.get("code") or "execute_failed"),
+            started=started,
+            executed_real=executed_real,
+            cache_hit=cache_hit,
+        )
+    return _ui_plan_finish(
+        hwnd, item, results, ok=True, started=started, executed_real=executed_real, cache_hit=cache_hit,
+    )
+
+
+def _ui_screenshot_change_item(item: dict[str, Any]) -> dict[str, Any]:
+    hwnd, error = _ui_resolve_hwnd(item)
+    if hwnd is None:
+        return _ui_error("window_not_found", error, action="ui_screenshot_change")
+    result = ui_fast_path.screenshot_change(hwnd, _UI_ROI_GATE, threshold=int(item.get("threshold", 12)))
+    out = dict(result)
+    out.update({
+        "action": "ui_screenshot_change",
+        "action_source": "uia_fast",
+        "backend": "uia_fast",
+        "hwnd": hwnd,
+    })
+    if not out.get("ok") and not out.get("error"):
+        out["error"] = "截屏变化门控失败"
+    return out
+
+
+def _run_ui_fast_actions(actions: list[dict[str, Any]]) -> dict[str, Any]:
+    results: list[dict[str, Any]] = []
+    for item in actions:
+        action = item["action"]
+        if action == "ui_observe":
+            result = _ui_observe_item(item)
+        elif action in {"ui_click", "ui_set_value"}:
+            result = _ui_mutate_item(item)
+        elif action == "ui_execute_plan":
+            result = _ui_execute_plan_item(item)
+        elif action == "ui_screenshot_change":
+            result = _ui_screenshot_change_item(item)
+        else:
+            result = _ui_error("unsupported_ui_action", f"不支持的 ui 快速路径动作: {action}", action=action)
+        results.append(result)
+        if not result.get("ok"):
+            return {
+                "ok": False,
+                "error": result.get("error") or "ui 快速路径动作失败",
+                "code": result.get("code") or "ui_action_failed",
+                "action_source": "uia_fast",
+                "backend": "uia_fast",
+                "results": results,
+                "screenshot_base64": "",
+            }
+    return {
+        "ok": True,
+        "action_source": "uia_fast",
+        "backend": "uia_fast",
+        "results": results,
+        "screenshot_base64": "",
+    }
+
+
 def _is_android_target(target: str) -> bool:
     return str(target or "").strip().lower().startswith("android")
 
@@ -879,6 +1398,13 @@ def _run_actions(
     `target="android"` / `"android:<serial>"` 走 Android 驱动（ADB，开发/测试通道；
     P1 的原生无障碍 agent 复用同一驱动协议与动作词汇）；其余走桌面 cua/pyautogui。
     """
+    ui_items = [item for item in actions if item.get("action") in _UI_FAST_ACTIONS]
+    if ui_items:
+        if len(ui_items) != len(actions):
+            return {"ok": False, "error": "ui_* 快速路径动作不能与其它动作混排（每次请求只执行 ui_* 动作）"}
+        if _is_android_target(target):
+            return {"ok": False, "error": "Android 目标不支持 ui_* 快速路径动作"}
+        return _run_ui_fast_actions(actions)
     if _is_android_target(target):
         from gui_drivers import AdbDriver
 
@@ -916,6 +1442,8 @@ def _will_use_foreground(actions: list[dict[str, Any]], *, target: str = "") -> 
     - 含 cua-only 动作或解析为 cua：后台控制，不算前台；
     - 其余（显式 backend=pyautogui 或 auto 且 cua 不可用）：算前台。
     """
+    if actions and all(item.get("action") in _UI_FAST_ACTIONS for item in actions):
+        return False
     if _is_android_target(target):
         return False
     if any(item.get("action") in _CUA_ONLY_ACTIONS for item in actions):

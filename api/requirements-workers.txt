@@ -3,6 +3,8 @@ playwright==1.55.0
 pillow==11.1.0
 pyautogui==0.9.54
 psutil==7.2.2
+# Windows 本机 UI 快速路径（ui_fast_path：UIA 树采集 / 快速动作执行）
+uiautomation==2.0.29; platform_system == "Windows"
 
 # 桌面唤醒词（真机/桌面端启用，容器镜像默认不装）
 # sounddevice==0.5.2

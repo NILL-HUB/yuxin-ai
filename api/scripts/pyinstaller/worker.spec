@@ -113,11 +113,24 @@ for _pkg in (
     # browser worker：playwright 的 driver/（node.exe + package/）是子进程形态，
     # 不进 datas 就会在冻结环境中解析到 _MEI 临时目录（历史断链，见文件头说明）
     'playwright',
+    # UI 快速路径（ui_fast_path 延迟 import）：UIA 树 + uiautomation 的 bin/UIAutomationClient*.dll
+    'uiautomation',
+    'comtypes',
 ):
     _d, _b, _h = collect_all(_pkg)
     _computer_datas += _d
     _computer_binaries += _b
     _computer_hiddenimports += _h
+# pywin32 模块（uiautomation 依赖；构建环境未安装时跳过，运行时返回 uia_unavailable）
+try:
+    import importlib.util as _spec_importlib_util
+
+    if _spec_importlib_util.find_spec('win32gui') is not None:
+        _computer_hiddenimports += [
+            'win32gui', 'win32process', 'win32api', 'win32con', 'win32com', 'win32com.client', 'pythoncom', 'pywintypes',
+        ]
+except Exception:
+    pass
 
 a = Analysis(
     ['../worker_super.py'],
