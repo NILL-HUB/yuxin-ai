@@ -502,7 +502,7 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
   - 与知识库共用的底层文件只移除节点、不回收文件；原始快照仍被知识库引用时跳过清理。
 - **名称校验**：先校验名称再落盘；拒绝空名、超长（`_MAX_NAME_LEN`）、`.`/`..`、控制字符、`/`/`\`。
 
-**与知识库的关系**：`KnowledgeDocument.upload_file_id` 对应文件**不复制**，共用底层 `UploadFile` 与同一套 `StorageQuotaService` 配额。**2026-12-16 已落地融合一期/二期**：文件中心「全部文件」聚合知识库来源只读素材（按物理文件去重、来源筛选、引用信息），支持「加入知识库」（复用同一 `UploadFile`、同库幂等、跨库确认）、统一引用保护（当前整理记录/原始快照/知识文档三处检查，见 `UploadFileService.collect_upload_file_references`）、版本过期提示与最新版重新解析；Agent 产物经统一入口自动收录到「我的资产」系统库（可关闭自动收录/检索）。融合语义与边界见 [02-knowledge-base.md §11.23](./02-knowledge-base.md#1123-文件中心--知识库融合一二期已落地2026-12-16) 与 [file-center-knowledge-fusion.md](../../superpowers/plans/file-center-knowledge-fusion.md)；三期统一资产门面/索引层未实施。
+**与知识库的关系**：`KnowledgeDocument.upload_file_id` 对应文件**不复制**，共用底层 `UploadFile` 与同一套 `StorageQuotaService` 配额。**2026-12-16 已落地融合一期/二期**：文件中心「全部文件」聚合知识库来源只读素材（按物理文件去重、来源筛选、引用信息），支持「加入知识库」（复用同一 `UploadFile`、同库幂等、跨库确认）、统一引用保护（当前整理记录/原始快照/知识文档三处检查，见 `UploadFileService.collect_upload_file_references`）、版本过期提示与最新版重新解析；Agent 产物经统一入口自动收录到「我的资产」系统库（可关闭自动收录/检索）。融合语义与边界见 [02-knowledge-base.md §11.23](./02-knowledge-base.md) 与 [file-center-knowledge-fusion.md](../../superpowers/plans/file-center-knowledge-fusion.md)；上传文件名规范化/扩展名白名单/账号单文件上限统一收敛到 `UploadPolicyService`（`cos_service.py` / `local_storage_service.py` / `file_center_service.py` / `knowledge_base_service.py` / `chunked_upload_service.py` 共用）；跨知识库解析复用与「我的资产」历史产物回填亦已落地（2026-12-17），统一资产关联门面 `UploadFileService.collect_asset_profiles` 配合迁移 `f9c8b7a6d5e4` 的引用查询索引，不建冗余索引表。
 
 **前端页面**（`ui/src/user/views/space/files/ListView.vue`，路由 `/files`，侧边栏「文件中心」入口）：
 - 双视图：「我的文件」（目录浏览：面包屑 + 网格卡片 + 新建文件夹/刷新）与「全部文件」（`GET /space/files/all` 平铺分页，卡片点击直接打开文件）；

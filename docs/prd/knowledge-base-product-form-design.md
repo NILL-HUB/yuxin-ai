@@ -640,4 +640,4 @@ L2 深度解析（按需 / 后台空闲） → 目标：素材"能被精细修�
 
 **入口**：文件中心「全部文件」来源筛选（全部/我的上传/来自知识库/小钰产物/成品）与来源只读卡片；文件卡片「加入知识库」；知识库素材详情来源标签、「在文件中心查看」、过期提示与最新版重新解析；知识库列表「我的资产」系统库与开关。后端主要入口：`UploadFileService.collect_upload_file_references`（统一引用查询）、`GET/POST /space/files/<entry_id>/knowledge-options|add-to-knowledge-base`、`KnowledgeBaseService.reparse_document`、`store_generated_artifact`、`get_or_create_my_assets_base`。
 
-**未做（三期）**：统一资产关联门面/索引层、跨库重复解析复用、历史上传口径统一等仅在跨层复杂度需要时再评估；不合并主表、不迁历史数据；管理端系统知识库不进入用户文件中心。详细落地记录见 `docs/archive/superpowers-plans/2026-12-16-file-center-knowledge-fusion-implementation.md` 与 `modules/02-knowledge-base.md §11.23`。
+**剩余补齐（2026-12-17 已落地）**：统一资产关联门面 `collect_asset_profiles`（配合迁移 `f9c8b7a6d5e4` 的引用查询索引，文件中心与知识库来源检测共用）；跨知识库解析复用（同一 `upload_file_id` 已有 completed 文档时复用文本/多模态解析产物，共享帧受引用保护）；统一上传策略 `UploadPolicyService`（文件名规范化、白名单统一、按账号套餐解析单文件上限，文件中心/知识库/分片入口共同校验）；「我的资产」历史产物回填入口 `POST /space/knowledge-bases/<uuid>/backfill-artifacts` 与知识库卡片按钮（幂等）。仍保持的安全/产品边界：不合并三表、不复制文件、不重复扣配额、来源只读不可改删、管理端系统知识库不进入用户文件中心、展示名分层独立。详细落地记录见 `docs/archive/superpowers-plans/2026-12-16-file-center-knowledge-fusion-implementation.md` 与 `modules/02-knowledge-base.md §11.23`。

@@ -1241,7 +1241,7 @@ cues，transcript Segment 的来源 `source=platform_subtitle`（省 ASR 转写�
 - **API 契约**：重新生成并 `check` 通过（837 routes / 377 schemas）。
 - **边界**：查询改写依赖公共 AI 功能开关与可用模型，慢模型会 8s 超时 fail-open；说话人分离为本地声学聚类，效果受音质与话轮重叠影响，不等同云端 diarization；OCR 依赖本地 RapidOCR/ONNX Runtime（需按 `requirements.txt` 安装）；自动打标需用户点击并确认；多图关联仅追加组关系，不改变文档解析/检索主语义。
 
-### 11.23 文件中心 × 知识库融合：一期/二期已落地（2026-12-16）
+### 11.23 文件中心 × 知识库融合：一期/二期/三期补强已落地（2026-12-17）
 
 **结论：不合并三张表，以 `UploadFile` 为唯一物理主干，文件中心与知识库各自保留为一个语义层。**
 
@@ -1262,7 +1262,9 @@ cues，transcript Segment 的来源 `source=platform_subtitle`（省 ASR 转写�
 
 **验证**：`test_fusion_file_center_kb.py` 5 项集成测试、`test_file_center_routes.py` 9 项路由测试通过；真实容器 HTTP 冒烟全链 PASS；API 契约 839 routes / 377 schemas check OK；前端 `vue-tsc` 通过、7 文件 48 tests 通过、主端/移动端构建守门通过。实施记录归档于 `docs/archive/superpowers-plans/2026-12-16-file-center-knowledge-fusion-implementation.md`。
 
-**明确未做（三期）**：统一资产关联门面/索引层、跨知识库重复解析缓存、历史上传口径统一等，仅在跨层复杂度上来后评估；不合并主表、不迁移历史数据；管理端系统知识库不进入用户文件中心。
+**剩余补齐（2026-12-17 已落地）**：① 统一资产关联门面 `UploadFileService.collect_asset_profiles` 一次聚合「物理文件 → 整理记录/原始快照/知识引用/我的资产」状态，文件中心与知识库来源过期检测共用同一份关联结果（配套迁移 `f9c8b7a6d5e4` 的 `file_center_entry(original_upload_file_id)` / `knowledge_document(upload_file_id)` 查询索引）；② 跨知识库解析复用：`KnowledgeIndexingService._reuse_text_segments` / `_reuse_media_segments` 在同一 `upload_file_id` 已有 completed 知识文档时直接复用其解析产物（文本片段/多模态片段），新知识文档仅重新建段与向量索引；共享帧在重新解析与回收站删除/销毁时受引用检查保护；③ 统一上传策略 `UploadPolicyService`：文件名统一规范（去路径/控制字符/保留扩展名截断）、扩展名白名单统一（去重 Cos/Local 的重复实现）、单文件大小上限按账号套餐权益解析（直传额外受 `MAX_DIRECT_UPLOAD_BYTES` 硬顶约束；文件中心/知识库/分片三条入口共用同一策略并在解析 multipart 前校验）；④ 「我的资产」历史产物回填：`KnowledgeBaseService.backfill_my_assets` + `POST /space/knowledge-bases/<uuid>/backfill-artifacts`（幂等，用户手动触发且不受自动收录开关影响），知识库卡片增加「回填历史产物」入口。
+
+**仍保持的安全/产品边界（不是待办）**：不合并 `upload_file` / `file_center_entry` / `knowledge_document` 三表、不复制物理文件、不重复扣配额；文件中心不改写来源为知识库的只读条目；管理端系统知识库不进入用户文件中心；上传文件名规范化已统一，但文件中心展示名与知识库文档名仍分层独立（改名互不静默联动）。
 
 ---
 
