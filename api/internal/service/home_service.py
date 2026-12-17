@@ -12,6 +12,7 @@ from internal.exception import FailException
 from internal.model import Account, Message
 from pkg.sqlalchemy import SQLAlchemy
 
+from .agent_pool_service import CrossPoolAgentSubsetBuilder
 from .base_service import BaseService
 from .billing_metering_service import BillingUsageAggregator
 from .cost_policy_service import CostPolicyService
@@ -33,7 +34,7 @@ class HomeService(BaseService):
     # 2026-12-05 审计：首页推荐此前裸用 AgentCandidateCollector，绕过了治理。
     # 声明为可注入依赖（而非方法内 injector.get），便于测试注入替身——
     # 手工构造 HomeService 时该字段可为 None，方法内会回退 injector。
-    agent_subset_builder: Any = None
+    agent_subset_builder: CrossPoolAgentSubsetBuilder | None = None
 
     RECENT_MESSAGES_LIMIT = 8
     RECENT_MEMORIES_LIMIT = 10
@@ -249,7 +250,6 @@ class HomeService(BaseService):
             if builder is None:
                 # 手工构造路径（测试/脚本）：回退 injector 取生产实例
                 from app.http.module import injector
-                from .agent_pool_service import CrossPoolAgentSubsetBuilder
 
                 builder = injector.get(CrossPoolAgentSubsetBuilder)
             built = builder.build(
