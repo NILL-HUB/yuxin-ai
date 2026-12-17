@@ -225,6 +225,7 @@ worker 必须持有持久页面：
 | 变化门控（可见窗口：计算器可见态 + Tk 测试窗） | `screen_grab` 30–59ms + diff 0.6–2.2ms；静态帧 `changed=false`；Tk 标签 0→77 变化 bbox `[166,134,213,167]`、`roi_fraction=0.015368`、`reliable=true` |
 | 变化门控（遮挡窗口：Calculator 在 ZCode 后面） | `printwindow` 13.5–75.6ms、`occluded=true/reliable=false`；稳定帧 `changed=false`（不再把遮挡窗口的终端光标误报为窗口变化）；Calculator 等 UWP 窗口遮挡时 PrintWindow 可能返回滞后帧（已在 warning 标注） |
 | Edge 真实窗口 | `ui_observe` 159 元素 / 8094 字符 / capture 718.9ms（HTTP 721.8ms）；从文本流取可交互 Button 做 `ui_click dry_run` 绑定成功（matched Button id=2，0.3ms，未执行任何点击）；页面内容不落日志 |
+| Frozen worker exe（按 `worker.spec` 本地重建，约 339MB） | `yujianwo-worker.exe computer --port 8798` 真实 `/control`：`ui_observe` 81 元素/3355 字符、HTTP 211ms（capture 139.5ms）；`ui_click dry-run` 0.7ms；`ui_execute_plan` Clear 187.2ms（Invoke 70.5ms、post_observe capture 114.7ms）——确认 `scripts.ui_fast_path` / `uiautomation` / `pywin32` 已随包收集。桌面端已安装的旧 worker 需重新打包安装包后才生效 |
 
 **测试**：`api/test/scripts/test_ui_fast_path.py`（纯逻辑 + 假控件 live 身份/执行器 + 截屏元信息 + 窗口选择器防误回退）、`api/test/scripts/test_computer_control_worker_ui_fast.py`（校验/路由/缓存/重观测重试/循环熔断/计划执行）、`api/test/internal/core/tools/test_computer_action_ui_fast.py`（schema/工具描述/透传）+ 既有 `test_computer_control_worker.py` / `test_computer_action_tool.py` 共 139 passed（`python -m pytest ... --noconftest`；另加 `test_worker_spec.py` 共 142 passed，含 `test_worker_super.py`/`test_gui_drivers.py` 的扩展回归 180 passed）；真实冒烟脚本见临时目录 `api/tmp/ui_stream_mvp/ui_fast_path_smoke.py`（gitignored，可重跑）。
 
