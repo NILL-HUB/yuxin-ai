@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message, Modal } from '@arco-design/web-vue'
 import AppButton from '@/shared/components/AppButton.vue'
@@ -44,6 +44,8 @@ let offRealtimeSignal: (() => void) | null = null
 // （实测：任务坞「运行中 0:06」连续 60 秒不动，用户以为任务卡死）。
 const clockTick = ref(0)
 let clockTimer: ReturnType<typeof setInterval> | null = null
+let positionRaf: number | null = null
+let anchorObserver: ResizeObserver | null = null
 
 const count = computed(() => items.value.length)
 const ACTIVE_STATUSES = [
@@ -202,7 +204,6 @@ const maybeAutoOpen = () => {
   if (!signature || open.value) return
   if (dismissedSignatures.value.has(signature)) return
   open.value = true
-  updatePanelPosition()
   schedulePolling()
 }
 
@@ -212,7 +213,6 @@ const toggle = () => {
     return
   }
   open.value = true
-  updatePanelPosition()
   schedulePolling()
 }
 
@@ -263,6 +263,34 @@ const updatePanelPosition = () => {
         width: `${width}px`,
         zIndex: '2147483000',
       }
+}
+
+const cancelScheduledPanelPosition = () => {
+  if (positionRaf !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(positionRaf)
+  }
+  positionRaf = null
+}
+
+/**
+ * 等本次 DOM 更新完成后再测锚点：任务胶囊首次出现时会让输入区整体上移，
+ * 在同一 tick 里读 triggerRef 拿到的是胶囊插入前的旧 bottom → 面板会压住输入框
+ * （2026-12-17 用户反馈：首次自动展开位置错，关闭再打开才对）。
+ * nextTick 后先算一次，下一帧再校准一次（字体/布局稳定）。
+ */
+const schedulePanelPosition = () => {
+  if (typeof window === 'undefined') return
+  void nextTick(() => {
+    if (!open.value) return
+    updatePanelPosition()
+    if (typeof requestAnimationFrame === 'function') {
+      cancelScheduledPanelPosition()
+      positionRaf = requestAnimationFrame(() => {
+        positionRaf = null
+        if (open.value) updatePanelPosition()
+      })
+    }
+  })
 }
 
 const onDocumentKeydown = (event: KeyboardEvent) => {
@@ -329,17 +357,29 @@ watch(
   },
 )
 
-watch(open, (value) => {
-  if (typeof window === 'undefined') return
-  schedulePolling()
-  if (value) {
-    updatePanelPosition()
-    window.addEventListener('resize', updatePanelPosition)
-    window.addEventListener('scroll', updatePanelPosition, true)
-  } else {
-    window.removeEventListener('resize', updatePanelPosition)
-    window.removeEventListener('scroll', updatePanelPosition, true)
-  }
+watch(
+  open,
+  (value) => {
+    if (typeof window === 'undefined') return
+    schedulePolling()
+    cancelScheduledPanelPosition()
+    if (value) {
+      // flush:'post'：等任务胶囊/浮层插入 DOM 后再测锚点；schedule 再做下一帧校准
+      updatePanelPosition()
+      schedulePanelPosition()
+      window.addEventListener('resize', updatePanelPosition)
+      window.addEventListener('scroll', updatePanelPosition, true)
+    } else {
+      window.removeEventListener('resize', updatePanelPosition)
+      window.removeEventListener('scroll', updatePanelPosition, true)
+    }
+  },
+  { flush: 'post' },
+)
+
+// 胶囊数量变化（新增终端/任务）会改变输入区高度与锚点位置：展开中同步重算
+watch(taskSignature, () => {
+  if (open.value) schedulePanelPosition()
 })
 
 onMounted(() => {
@@ -351,6 +391,13 @@ onMounted(() => {
   offRealtimeSignal = subscribeRealtimeSignal(({ signal }) => {
     if (signal === 'running_tasks' || signal === 'conversations') taskPoller.wake()
   })
+  // 锚点尺寸变化（胶囊出现/增减、字体或布局变化）时重算浮层位置
+  if (typeof ResizeObserver !== 'undefined' && triggerRef.value) {
+    anchorObserver = new ResizeObserver(() => {
+      if (open.value) schedulePanelPosition()
+    })
+    anchorObserver.observe(triggerRef.value)
+  }
   // 秒表与数据轮询解耦：耗时每秒刷新，不受退避影响
   clockTimer = setInterval(() => {
     clockTick.value += 1
@@ -362,6 +409,9 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onDocumentKeydown)
   offRealtimeSignal?.()
   offRealtimeSignal = null
+  cancelScheduledPanelPosition()
+  anchorObserver?.disconnect()
+  anchorObserver = null
   if (clockTimer) clearInterval(clockTimer)
   clockTimer = null
   stopPolling()
@@ -378,6 +428,7 @@ onBeforeUnmount(() => {
       <div
         v-if="open"
         ref="panelRef"
+        data-test="task-dock-panel"
         class="max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-border-c/70 bg-surface shadow-lg"
         :style="panelStyle"
         @click.stop
