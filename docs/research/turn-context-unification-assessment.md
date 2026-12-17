@@ -2,15 +2,15 @@
 
 > 调研/评估快照（非权威）。评估对象：把「人格 + 记忆 + 用户目标 + 会话历史/摘要 + 待办与
 > 未完成事项 + 主动式事件 + 定时/后台任务 + 时间/执行位置」收敛成每轮唯一的 `TurnContext` 装配。
-> 本文只给收益/代价与分阶段建议，**未实施**。
+> 本文只给收益/代价与分阶段建议。**实施状态（2026-12-18）：方案 A 已落地主体，方案 B 未实施**（见第 7 节）。
 
 ## 1. 现状核实（代码级）
 
 | 上下文来源 | 当前装配位置 | 问题 |
 |---|---|---|
 | 会话历史 + 摘要 + token 预算 | `internal/core/context/orchestrator.py::ContextOrchestrator.build_turn`（assistant/debug/app/openapi/wechat 共用） | 只管历史/摘要/预算，不含记忆/目标/时间/主动事项 |
-| 长期记忆 + 用户记忆 + 当前时间 | `internal/core/agent/turn_context.py::build_turn_context` | 被 `FunctionCallAgent._llm_node` 与 `DirectAnswerExecutor` 拼到当前用户消息；`ReACTAgent` / `DeepThinkingAgent` 却把长记忆/用户记忆/时间拼进 **system prompt**（路径不一致，同时破坏 provider 前缀缓存） |
-| 活跃用户目标 | `assistant_agent_service._chat_impl` 里在记忆召回后调用 `UserGoalService.build_context(account.id)` 手工拼进 `user_memory_text` | 仅首页助手链路；应用运行时/`AppRuntimeService` 只传 `long_term_memory/user_memory`，没有目标上下文 |
+| 长期记忆 + 用户记忆 + 当前时间 | `internal/core/agent/turn_context.py::build_turn_context` | 被 `FunctionCallAgent._llm_node` 与 `DirectAnswerExecutor` 拼到当前用户消息；`ReACTAgent` / `DeepThinkingAgent` 曾把长记忆/用户记忆/时间拼进 **system prompt**（路径不一致，同时破坏 provider 前缀缓存）；**方案 A 已统一修复（见第 7 节）** |
+| 活跃用户目标 | `assistant_agent_service._chat_impl` 里在记忆召回后调用 `UserGoalService.build_context(account.id)` 手工拼进 `user_memory_text` | 仅首页助手链路；应用运行时/`AppRuntimeService` 只传 `long_term_memory/user_memory`，没有目标上下文；**方案 A 已拆为独立 TurnContext section 并全链透传，应用入口仍默认空（见第 7 节）** |
 | 定时任务 / 主动式事件 / 未完成工作项 / 后台任务 / 工作台产物 | `schedule_execution_service` 拼时间和计划 prompt；`proactive_event_service` 独立研判；`work_item_service` 通过 run/入口触发；后台任务走 watcher 与进度事件 | 没有统一的「本轮相关事项」上下文；主要靠各入口自己的 prompt，用户常感到“偶尔记得/偶尔失忆” |
 | 执行位置 / 附件 / 子代理 / 业务时区 | `execution_target_context.py`、`attachment_context.py`、`subagent_context.py`、`business_time.py`、`conductor_service._build_user_context_section` | 分别装配，`context_orchestrator` 不感知 |
 
@@ -38,12 +38,12 @@
 
 ## 4. 方案分级与建议（先评估后实施）
 
-### 方案 A（推荐先做，低风险）：统一现有动态上下文契约
+### 方案 A（2026-12-18 已落地主体）：统一现有动态上下文契约
 
-- 把 `turn_context.py` 升级为 `TurnContext` 模型/构建器：统一纳入 `long_term_memory / user_memory / goals / current_time`，所有 section 以 `(kind, owner, source, budget, text)` 表示；按 `ConversationProfile` 过滤并保留 `<用户长期记忆>`/`<长期记忆>` 兼容标签（同时更新 `strip_turn_context`）；
-- 把 ReAct/DeepThinking 的动态记忆/时间也迁到用户消息（保持前缀缓存）；`ContextOrchestrator` 继续负责历史/摘要/预算，两者边界清晰；
-- 加 `context_ledger` 记录 section 明细与丢弃原因；对方法/入口补一致性测试与真实多轮验证；
-- 收益：立刻消除路径不一致、补齐应用运行时的目标上下文、为后续来源扩展提供骨架；风险主要在回归测试与缓存，范围可控。
+- 已把 `turn_context.py` 升级为 `TurnContext` 模型/构建器：统一纳入 `long_term_memory / user_memory / user_goals / current_time`，section 以 `(kind, tag, text, source)` 表示；按 `ConversationProfile.memory_scope` 过滤并保留 `<用户长期记忆>`/`<长期记忆>`/`<用户长期目标>` 标签（同步更新 `strip_turn_context` / `strip_empty_memory_blocks`）；
+- 已把 ReAct/DeepThinking 的动态记忆/时间迁到用户消息（保持前缀缓存）；`ContextOrchestrator` 继续负责历史/摘要/预算，两者边界清晰；
+- **未落地**：`context_ledger` 持久化 section 明细与丢弃原因（当前只有 `TurnContext.trace()` debug 日志）
+- 收益：立刻消除路径不一致、把目标从记忆文本拆成独立 section、为后续来源扩展提供骨架；风险主要在回归测试与缓存，范围可控。
 
 ### 方案 B（中高风险，分阶段）：扩展新来源
 
@@ -59,10 +59,27 @@
 
 - **收益**：对“私人助理连贯性”（跨轮记得目标、待办、主动事件）与架构一致性有明显价值，且能修掉现有 ReAct/Deep 的动态上下文写 system 的缓存问题；**但它是跨模块中大型重构，不是 prompt 层小修**。
 - **成本/风险**：token/延迟与缓存回归、跨模块测试面、隐私隔离是主要风险；必须分阶段、按 profile 过滤、带 context ledger 与评测基线推进。
-- **建议**：先把方案 A 作为下一项独立计划（先写计划 + 测量基线再改代码）；方案 B 的每类来源单独立项，先评测收益再全量接入。不要在未测前一次性“全塞进每轮上下文”。
+- **建议**：方案 A 已于 2026-12-18 落地主体（范围与未落地边界见第 7 节）；方案 B 的每类来源单独立项，先补第 6 节基线评测、再全量接入。不要在未测前一次性“全塞进每轮上下文”。
 
 ## 6. 待补基线（启动前必须测）
 
 - 各入口当前上下文 token/字符分布、前缀缓存命中率、首 token/整轮延迟；
 - 当前跨轮“目标/待办/主动事件”使用失败案例样本（用户说“我上次说的…”时实际召回情况）；
 - 与方案 A/B 对照的评测矩阵：记忆引用准确率、任务正确率、无关历史污染率、隐私/机密越权为 0。
+
+## 7. 方案 A 落地状态（2026-12-18）
+
+已落地（`turn_context` 单一权威 + 入口 profile 过滤）：
+
+- `turn_context.py` 升级为 `TurnContext` / `TurnContextSection`（kind / tag / text / source），`TurnContext.build()` 按 `ConversationProfile.memory_scope` 过滤 section：记忆允许 `USER_ACCOUNT / APP_OWNER_OR_CALLER / DEBUG_RECALL`，用户长期目标仅 `USER_ACCOUNT`，当前时间始终保留；section 顺序固定为长期记忆 → 用户长期记忆 → 用户长期目标 → 当前时间。`render()` 是唯一渲染口径；`trace()` 返回不含正文的 kind/tag/source/chars 元数据并写 debug 日志。
+- `strip_turn_context` / `strip_empty_memory_blocks` 同步识别 `<用户长期目标>`。
+- `FunctionCallAgent`、`ReACTAgent`、`DeepThinkingAgent`、`DirectAnswerExecutor` 统一经 TurnContext 把动态内容写到**当前用户消息**；ReAct/Deep 不再把记忆/时间拼进 system（`deep_thinking_system_prompt` 保留占位符供格式校验，运行时以空占位格式化后 `strip_empty_memory_blocks`；`DeepThinkingAgent._build_deep_system_prompt` 独立可测）。
+- 用户目标从 `user_memory_text` 拆出：`assistant_agent_service` 产出独立 `user_goals_text`，经直答/单 Agent/多 Agent 执行器、`SubagentHostContext` 与 `AgentTaskExecutor` 的 `AgentState.user_goals` 全链透传；`DirectAnswerExecutor._memory_progress_sse` 不再混入目标。`AppRuntimeService.build_agent_state` 支持可选 `user_goals`（默认空，暂无应用目标来源）。
+- 测试覆盖：TurnContext 模型/顺序/过滤/trace/strip、FunctionCall 与 ReAct 的 system 不含动态内容 + user message 注入、profile 过滤（`web_app` 不注入目标）、DirectAnswer 目标独立与进度载荷隔离、Deep system 稳定性、assistant service 目标拆分与直答转发；本轮相关定向回归 306 passed。
+
+未落地 / 保留边界：
+
+- `ContextOrchestrator` 仍只负责历史/摘要/token 预算与自身 ledger；TurnContext **未**并入持久化 `ContextLedger`，当前仅 debug 日志 trace，没有持久化 section 明细/丢弃原因。
+- 方案 B 新来源（未完成工作项/待办/日程、后台任务最近结果、主动式动态、工作台产物等）**未接入**；`AppRuntimeService` 仍没有目标来源（默认空）。
+- `build_subagent_resume_host` 的审批复活子代理仍不继承主对话记忆/目标（沿用「子代理 prompt 自包含」既有约定，见方法 docstring）；主链路派发的子代理已继承 `long_term_memory/user_memory/user_goals`。
+- 尚未跑方案 A/B 的 AB 基线评测（token/延迟/缓存命中/任务正确率/隐私不泄漏）。

@@ -1070,7 +1070,7 @@ class AssistantAgentService(BaseService):
             f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
         )
 
-    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", invoke_from: str = "", cancel_token: CancelToken | None = None, history: list | None = None, distant_summary: str = "", attachment_text: str = "", attachment_document_names: list[str] | None = None):
+    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", user_goals_text: str = "", invoke_from: str = "", cancel_token: CancelToken | None = None, history: list | None = None, distant_summary: str = "", attachment_text: str = "", attachment_document_names: list[str] | None = None):
         """direct_answer 路径：真流式 LLM 调用，逐 token yield SSE 事件。
 
         如果指挥官已给出 direct_answer 内容（routing_decision.task_plan_summary.direct_answer），
@@ -1136,6 +1136,10 @@ class AssistantAgentService(BaseService):
                 len(history or []),
                 len(distant_summary or ""),
             )
+            from internal.core.agent.conversation_profiles import (
+                entry_kind_for_invoke_from,
+            )
+
             executor = DirectAnswerExecutor(
                 language_model_service=self.language_model_service,
                 credit_service=self.credit_service,
@@ -1144,6 +1148,10 @@ class AssistantAgentService(BaseService):
                 tools=tools or [],
                 system_prompt_override=self._build_assistant_system_prompt(routing_decision),
                 user_memory_text=user_memory_text,
+                user_goals_text=user_goals_text,
+                turn_context_entry_kind=entry_kind_for_invoke_from(
+                    invoke_from or "assistant_agent"
+                ),
                 image_urls=req.image_urls.data,
                 history=history or [],
                 distant_summary=distant_summary,
@@ -1397,7 +1405,7 @@ class AssistantAgentService(BaseService):
 
     def _stream_single_agent(
         self, req, account, conversation, message, routing_decision, llm, tools, history, reasoning_effort,
-        distant_summary="", user_memory_text="", invoke_from: str | None = None,
+        distant_summary="", user_memory_text="", user_goals_text="", invoke_from: str | None = None,
         cancel_token: CancelToken | None = None,
         checkpoint_thread_id: str = "",
         pre_authorized_tools: list[str] | None = None,
@@ -1489,6 +1497,7 @@ class AssistantAgentService(BaseService):
                 attachment_text=attachment_text,
                 long_term_memory=distant_summary,
                 user_memory=user_memory_text,
+                user_goals=user_goals_text,
                 subtask_registry=self.subtask_registry_service,
                 cancel_token=cancel_token,
                 plan_repairer=self._build_plan_repairer(),
@@ -1535,6 +1544,7 @@ class AssistantAgentService(BaseService):
                     execution_target=execution_target,
                     long_term_memory=distant_summary,
                     user_memory=user_memory_text,
+                    user_goals=user_goals_text,
                     # 子代理 prompt 自包含：不继承主对话历史，避免串味/挤占上下文
                     history=[],
                     cancel_token=cancel_token,
@@ -1728,7 +1738,7 @@ class AssistantAgentService(BaseService):
 
     def _stream_multi_agent(
         self, req, account, conversation, message, routing_decision, llm, tools, history,
-        distant_summary="", user_memory_text="", invoke_from: str | None = None,
+        distant_summary="", user_memory_text="", user_goals_text="", invoke_from: str | None = None,
         cancel_token: CancelToken | None = None,
         tool_context: dict[str, str] | None = None,
         execution_target: ExecutionTarget | None = None,
@@ -1794,6 +1804,7 @@ class AssistantAgentService(BaseService):
                 attachment_text=attachment_text,
                 long_term_memory=distant_summary,
                 user_memory=user_memory_text,
+                user_goals=user_goals_text,
                 subtask_registry=self.subtask_registry_service,
                 cancel_token=cancel_token,
                 plan_repairer=self._build_plan_repairer(),
@@ -4511,9 +4522,11 @@ class AssistantAgentService(BaseService):
         except Exception:
             logger.debug("召回等待指标上报失败（忽略）", exc_info=True)
         user_memory_text = memory_recall.text
+        user_goals_text = ""
         # P1-7：活跃长期目标进入上下文，让 Agent 能围绕目标主动对齐。
-        # 外部资讯查询（新闻/天气/搜索等）不注入目标：否则目标进展会被拼进
-        # user_memory_text，前端过程区误显示成「我记得你…」，与任务无关。
+        # 外部资讯查询（新闻/天气/搜索等）不注入目标。
+        # 2026-12-18 起目标作为 TurnContext 独立 section，不再拼进 user_memory_text
+        # （否则它会进入记忆召回文本与「回忆 N 条」进度载荷，混淆语义）。
         try:
             from internal.service.memory.recall_policy import MemoryRecallPolicy
             from app.http.app import injector
@@ -4525,9 +4538,7 @@ class AssistantAgentService(BaseService):
             if plan.include_goals:
                 goals_context = injector.get(UserGoalService).build_context(account.id)
                 if goals_context:
-                    user_memory_text = "\n\n".join(
-                        part for part in (user_memory_text, goals_context) if part
-                    )
+                    user_goals_text = str(goals_context or "").strip()
         except Exception:
             logger.warning("注入长期目标上下文失败（不影响对话）", exc_info=True)
         # 模糊提问（rerank top1 < 1%，召回里最相关那条也是错的）：不硬猜，
@@ -4545,6 +4556,8 @@ class AssistantAgentService(BaseService):
                 "本轮**先反问确认**，不要猜着回答：用一句话问清他指的是哪件事，"
                 "并列出这两个选项：" + " / ".join(labels) + "。"
             )
+            # 与旧行为一致：指代不明时不同时注入长期目标，避免模型猜错方向
+            user_goals_text = ""
             yield self._memory_clarify_frame(memory_recall)
         elif memory_recall.needs_confirmation:
             # 命中机密记忆（身份证/手机号/密码等）且未获授权：先发结构化确认卡片，
@@ -4729,7 +4742,7 @@ class AssistantAgentService(BaseService):
                 )
                 return
             if execution_mode == "direct_answer":
-                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text, invoke_from=invoke_from or "", cancel_token=cancel_token, history=history, distant_summary=distant_summary, attachment_text=attachment_text, attachment_document_names=attachment_document_names)
+                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text, user_goals_text=user_goals_text, invoke_from=invoke_from or "", cancel_token=cancel_token, history=history, distant_summary=distant_summary, attachment_text=attachment_text, attachment_document_names=attachment_document_names)
                 # 与 single_agent 分支一致：从 message._collected_thoughts 读取流式期间
                 # 收集的 AgentThought（推理链/工具调用等），避免 reload 时思考内容丢失
                 collected_thoughts = getattr(message, '_collected_thoughts', None) or []
@@ -4760,6 +4773,7 @@ class AssistantAgentService(BaseService):
                         req, account, conversation, message, routing_decision, llm, tools, history,
                         distant_summary=distant_summary,
                         user_memory_text=user_memory_text,
+                        user_goals_text=user_goals_text,
                         invoke_from=invoke_from,
                         cancel_token=cancel_token,
                         tool_context=tool_context,
@@ -4879,6 +4893,7 @@ class AssistantAgentService(BaseService):
                 req, account, conversation, message, routing_decision, llm, tools, history, reasoning_effort,
                 distant_summary=distant_summary,
                 user_memory_text=user_memory_text,
+                user_goals_text=user_goals_text,
                 invoke_from=invoke_from,
                 cancel_token=cancel_token,
                 checkpoint_thread_id=checkpoint_thread_id,

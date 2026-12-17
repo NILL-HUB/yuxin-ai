@@ -45,7 +45,7 @@ class DirectAnswerExecutor:
     # 工具调用最大轮数（首轮可能出工具，随后带工具结果再请求，最多再请求 2 次）
     MAX_TOOL_ROUNDS = 2
 
-    def __init__(self, language_model_service=None, credit_service=None, account_id=None, llm=None, tools=None, system_prompt_override=None, user_memory_text="", image_urls=None, history=None, distant_summary="", attachment_text=""):
+    def __init__(self, language_model_service=None, credit_service=None, account_id=None, llm=None, tools=None, system_prompt_override=None, user_memory_text="", user_goals_text="", turn_context_entry_kind="assistant_agent", image_urls=None, history=None, distant_summary="", attachment_text=""):
         self.language_model_service = language_model_service
         self.credit_service = credit_service
         self.account_id = account_id
@@ -57,6 +57,10 @@ class DirectAnswerExecutor:
         self.system_prompt_override = system_prompt_override
         # 外层召回的长期记忆文本：拼进用户消息（system 保持稳定前缀）
         self.user_memory_text = str(user_memory_text or "").strip()
+        # 活跃用户长期目标（独立 TurnContext section，不混进记忆召回文本/进度行）
+        self.user_goals_text = str(user_goals_text or "").strip()
+        # 入口类型：TurnContext 按 ConversationProfile.memory_scope 过滤 section
+        self.turn_context_entry_kind = str(turn_context_entry_kind or "assistant_agent")
         # 会话历史（ContextOrchestrator 的 recent_messages）：直答路径同样必须带。
         # 历史缺陷：指挥官把「上一轮你列出的第一个文件是什么」判成 direct_answer，
         # 而这里从未接收历史 → 模型只看当前问题，答「没拿到上一轮内容」（2026-11-14 实测）。
@@ -152,6 +156,8 @@ class DirectAnswerExecutor:
         return build_turn_context(
             long_term_memory=self.distant_summary,
             user_memory=self.user_memory_text,
+            user_goals=self.user_goals_text,
+            entry_kind=self.turn_context_entry_kind,
         )
 
     def _build_user_content(self, query: str, llm):

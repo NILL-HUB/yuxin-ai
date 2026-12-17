@@ -59,6 +59,7 @@ class SubagentHostContext:
     # 共享记忆（子代理只读继承，不写回）
     long_term_memory: str = ""
     user_memory: str = ""
+    user_goals: str = ""
     history: list = field(default_factory=list)
     # 取消令牌：父 run 取消时子代理一并收口
     cancel_token: Any = None

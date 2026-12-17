@@ -21,7 +21,7 @@ from internal.core.agent.prompt_cache import (
     supports_explicit_prompt_cache,
 )
 from internal.core.agent.turn_context import (
-    build_turn_context,
+    build_turn_context_model,
     prepend_turn_context,
     strip_empty_memory_blocks,
 )
@@ -217,6 +217,19 @@ class FunctionCallAgent(BaseAgent):
 
         return {"messages": []}
 
+    def _turn_context_entry_kind(self) -> str:
+        """本轮 TurnContext 的入口类型（决定 ConversationProfile 的 section 过滤）。"""
+        from internal.core.agent.conversation_profiles import (
+            entry_kind_for_invoke_from,
+        )
+
+        raw = getattr(
+            self.agent_config.invoke_from,
+            "value",
+            self.agent_config.invoke_from,
+        ) or ""
+        return entry_kind_for_invoke_from(str(raw))
+
     def _long_term_memory_recall_node(self, state: AgentState) -> AgentState:
         """长期记忆召回节点"""
         # 1.根据传递的智能体配置判断是否需要召回长期记忆
@@ -289,17 +302,20 @@ class FunctionCallAgent(BaseAgent):
             # 5.拼接历史消息
             preset_messages.extend(history)
 
-        # 6.拼接当前用户的提问信息：记忆与时间放在本轮用户消息里，
-        # 使 system + history 成为稳定前缀（缓存命中的前提）。
+        # 6.拼接当前用户的提问信息：记忆/目标与时间统一由 TurnContext 放在本轮
+        # 用户消息里，使 system + history 成为稳定前缀（缓存命中的前提）。
         human_message = state["messages"][-1]
+        turn_context = build_turn_context_model(
+            long_term_memory=long_term_memory,
+            user_memory=user_memory,
+            user_goals=str(state.get("user_goals") or ""),
+            entry_kind=self._turn_context_entry_kind(),
+        )
         preset_messages.append(
             HumanMessage(
                 content=prepend_turn_context(
                     human_message.content,
-                    build_turn_context(
-                        long_term_memory=long_term_memory,
-                        user_memory=user_memory,
-                    ),
+                    turn_context.render(),
                 )
             )
         )

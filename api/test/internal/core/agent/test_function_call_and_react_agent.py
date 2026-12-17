@@ -275,6 +275,34 @@ def test_function_call_agent_long_term_memory_recall_should_validate_history_sha
     assert isinstance(skip_result["messages"][1], SystemMessage)
 
 
+def test_function_call_agent_turn_context_injects_goals_only_for_user_persona_entry():
+    task_id = uuid4()
+    base_state = {
+        "task_id": task_id,
+        "messages": [HumanMessage(content="q")],
+        "history": [],
+        "long_term_memory": "memory",
+        "user_memory": "pref",
+        "user_goals": "goal-x",
+    }
+
+    web_agent = _new_function_call_agent(_NodeLLM(features=[]), _build_agent_config(invoke_from=InvokeFrom.WEB_APP, enable_long_term_memory=True))
+    web_result = web_agent._long_term_memory_recall_node(base_state)
+    web_system = web_result["messages"][1].content
+    web_user = web_result["messages"][-1].content
+    assert "pref" in web_user and "goal-x" not in web_user
+    assert "pref" not in web_system and "goal-x" not in web_system
+
+    user_agent = _new_function_call_agent(_NodeLLM(features=[]), _build_agent_config(invoke_from=InvokeFrom.ASSISTANT_AGENT, enable_long_term_memory=True))
+    user_result = user_agent._long_term_memory_recall_node(base_state)
+    user_system = user_result["messages"][1].content
+    user_text = user_result["messages"][-1].content
+    assert "<用户长期记忆>" in user_text and "pref" in user_text
+    assert "<用户长期目标>" in user_text and "goal-x" in user_text
+    assert "pref" not in user_system and "goal-x" not in user_system
+    assert "当前时间" not in user_system and "当前时间" in user_text
+
+
 class _UsageChunk:
     """流式 chunk，携带真实 usage（含 provider 缓存命中数）。"""
 
@@ -1686,6 +1714,12 @@ def test_react_agent_should_delegate_and_cover_message_and_tool_json_branches(mo
     )
     assert isinstance(recall_with_memory["messages"][1], SystemMessage)
     assert isinstance(recall_with_memory["messages"][2], HumanMessage)
+    react_system = recall_with_memory["messages"][1].content
+    react_user = recall_with_memory["messages"][-1].content
+    assert "remember this" not in react_system
+    assert "当前时间" not in react_system
+    assert "remember this" in react_user
+    assert "当前时间" in react_user
     assert react_agent.agent_queue_manager.published[0][1].event == QueueEvent.LONG_TERM_MEMORY_RECALL
 
     no_tool_llm = _NodeLLM(

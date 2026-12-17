@@ -238,6 +238,46 @@ class TestDirectAnswerExecutor:
         assert "用户偏好简洁回答" in invoked_user
         assert invoked_user.endswith("你好")
 
+    def test_stream_should_keep_user_goals_out_of_memory_progress_and_system(self):
+        """长期目标作为独立 section 注入用户消息，不混入记忆召回进度载荷。"""
+        llm = MagicMock()
+        llm.client.create.return_value = [_FakeChunk(content="好的")]
+        executor = DirectAnswerExecutor(
+            llm=llm,
+            user_memory_text="用户偏好简洁回答",
+            user_goals_text="## 用户长期目标\n- 完成周报",
+            turn_context_entry_kind="assistant_agent",
+        )
+
+        with _patch_prompts():
+            events = list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
+
+        invoked_system = llm.client.create.call_args.kwargs["messages"][0]["content"]
+        invoked_user = llm.client.create.call_args.kwargs["messages"][-1]["content"]
+        assert "<用户长期目标>" not in invoked_system
+        assert "<用户长期目标>" in invoked_user
+        assert "完成周报" in invoked_user
+        progress_events = [e for e in events if "event: agent_progress" in e]
+        assert all("完成周报" not in e for e in progress_events)
+
+        goals_only = DirectAnswerExecutor(llm=MagicMock(), user_goals_text="目标X")
+        assert goals_only._memory_progress_sse("m", "c") == ""
+
+    def test_stream_should_not_inject_user_goals_for_app_runtime_profile(self):
+        llm = MagicMock()
+        llm.client.create.return_value = [_FakeChunk(content="好的")]
+        executor = DirectAnswerExecutor(
+            llm=llm,
+            user_goals_text="## 用户长期目标\n- 完成周报",
+            turn_context_entry_kind="web_app",
+        )
+
+        with _patch_prompts():
+            list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
+
+        invoked_user = llm.client.create.call_args.kwargs["messages"][-1]["content"]
+        assert "<用户长期目标>" not in invoked_user
+
     def test_stream_should_omit_memory_block_without_user_memory(self):
         """无召回记忆时不得注入空的 <用户长期记忆> 区段"""
         llm = MagicMock()

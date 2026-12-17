@@ -203,6 +203,7 @@ class AppRuntimeService(BaseService):
         history: list[Any] | None = None,
         long_term_memory: str = "",
         user_memory: str = "",
+        user_goals: str = "",
     ) -> dict[str, Any]:
         """应用运行时 AgentState 统一构造（所有入口同一消息/上下文结构）。"""
         return {
@@ -212,6 +213,7 @@ class AppRuntimeService(BaseService):
             "history": list(history or []),
             "long_term_memory": str(long_term_memory or ""),
             "user_memory": str(user_memory or ""),
+            "user_goals": str(user_goals or ""),
         }
 
     @staticmethod
@@ -1102,6 +1104,7 @@ class AppRuntimeService(BaseService):
                 "messages": [llm.convert_to_human_message(normalized_query, [])],
                 "history": [],
                 "long_term_memory": "",
+                "user_goals": "",
             }
         )
         return str(getattr(agent_result, "answer", "") or "").strip() or "子应用已处理完成，但未返回文本答案"

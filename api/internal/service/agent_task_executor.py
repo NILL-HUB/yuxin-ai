@@ -57,6 +57,7 @@ class AgentTaskExecutor:
         image_urls=None,
         long_term_memory="",
         user_memory="",
+        user_goals="",
         event_emitter: Optional[Callable[[AgentThought], None]] = None,
         # 申请追加工具的 provider：(query, reason, current_tools) -> (说明文本, 新工具列表)。
         # 由上层（assistant_agent_service）注入；为 None 时不挂载 request_more_tools。
@@ -78,6 +79,7 @@ class AgentTaskExecutor:
         self.image_urls = list(image_urls or [])
         self.long_term_memory = long_term_memory
         self.user_memory = user_memory
+        self.user_goals = user_goals
         # 实时事件回调：每次从 agent.stream() 收到 AgentThought 时调用一次
         # 用于把推理/工具调用/记忆召回等中间事件实时推给前端
         self.event_emitter = event_emitter
@@ -244,6 +246,7 @@ class AgentTaskExecutor:
                     "history": self.history,
                     "long_term_memory": self.long_term_memory,
                     "user_memory": self.user_memory,
+                    "user_goals": self.user_goals,
                 })
             for thought in stream_iter:
                 thought_objects.append(thought)

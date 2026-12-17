@@ -8,11 +8,15 @@ import tiktoken
 from langchain_core.messages import SystemMessage, messages_to_dict, HumanMessage, RemoveMessage, AIMessage
 from langchain_core.tools import render_text_description_and_args
 
-from internal.core.agent.business_time import build_current_time_context
 from internal.core.agent.entities.agent_entity import (
     AgentState,
     get_agent_system_prompt_template,
     get_max_iteration_response,
+)
+from internal.core.agent.turn_context import (
+    build_turn_context_model,
+    prepend_turn_context,
+    strip_empty_memory_blocks,
 )
 from internal.core.agent.entities.queue_entity import QueueEvent, AgentThought
 from internal.core.agent.user_progress import build_memory_progress_thought
@@ -53,34 +57,29 @@ class ReACTAgent(FunctionCallAgent):
             if memory_progress is not None:
                 self.agent_queue_manager.publish(state["task_id"], memory_progress)
 
-        # 3.检测是否支持AGENT_THOUGHT，如果不支持，则使用没有工具描述的prompt
+        # 3.检测是否支持AGENT_THOUGHT，如果不支持，则使用没有工具描述的prompt。
+        # system 只保留每轮稳定内容；记忆/目标/时间由 TurnContext 放到用户消息，
+        # 避免动态内容进入 system 破坏 provider 前缀缓存（与 FunctionCallAgent 一致）。
         user_memory = state.get("user_memory", "") or ""
         if ModelFeature.AGENT_THOUGHT.value not in (getattr(self.llm, "features", None) or []):
-            preset_messages = [
-                SystemMessage(
-                    get_agent_system_prompt_template("agent_system_prompt_template").format(
-                        preset_prompt=self.agent_config.preset_prompt,
-                        long_term_memory=long_term_memory,
-                        user_memory=user_memory,
-                    )
-                    + "\n\n"
-                    + build_current_time_context()
+            system_prompt = strip_empty_memory_blocks(
+                get_agent_system_prompt_template("agent_system_prompt_template").format(
+                    preset_prompt=self.agent_config.preset_prompt,
+                    long_term_memory="",
+                    user_memory="",
                 )
-            ]
+            )
         else:
             # 4.支持智能体推理，则使用REACT模板并添加工具描述
-            preset_messages = [
-                SystemMessage(
-                    get_agent_system_prompt_template("react_agent_system_prompt_template").format(
-                        preset_prompt=self.agent_config.preset_prompt,
-                        long_term_memory=long_term_memory,
-                        user_memory=user_memory,
-                        tool_description=render_text_description_and_args(self.agent_config.tools),
-                    )
-                    + "\n\n"
-                    + build_current_time_context()
+            system_prompt = strip_empty_memory_blocks(
+                get_agent_system_prompt_template("react_agent_system_prompt_template").format(
+                    preset_prompt=self.agent_config.preset_prompt,
+                    long_term_memory="",
+                    user_memory="",
+                    tool_description=render_text_description_and_args(self.agent_config.tools),
                 )
-            ]
+            )
+        preset_messages = [SystemMessage(system_prompt)]
 
         # 5.将短期历史消息添加到消息列表中
         history = state["history"]
@@ -95,9 +94,22 @@ class ReACTAgent(FunctionCallAgent):
             # 7.拼接历史消息
             preset_messages.extend(history)
 
-        # 8.拼接当前用户的提问消息
+        # 8.拼接当前用户的提问消息：动态上下文（记忆/目标/时间）由 TurnContext 统一拼在用户消息前
         human_message = state["messages"][-1]
-        preset_messages.append(HumanMessage(human_message.content))
+        turn_context = build_turn_context_model(
+            long_term_memory=long_term_memory,
+            user_memory=user_memory,
+            user_goals=str(state.get("user_goals") or ""),
+            entry_kind=self._turn_context_entry_kind(),
+        )
+        preset_messages.append(
+            HumanMessage(
+                content=prepend_turn_context(
+                    human_message.content,
+                    turn_context.render(),
+                )
+            )
+        )
 
         # 9.处理预设消息，将预设消息添加到用户消息前，先去删除用户的原始消息，然后补充一个新的代替
         return {

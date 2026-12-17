@@ -607,6 +607,7 @@ class SubagentControlService:
                 query=prompt,
                 long_term_memory=host.long_term_memory,
                 user_memory=host.user_memory,
+                user_goals=host.user_goals,
                 event_emitter=_emit,
                 identity=identity,
                 is_subagent=True,

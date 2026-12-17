@@ -308,6 +308,7 @@ class TestMultiAgentExecutor:
             llm="host-llm",
             long_term_memory=None,
             user_memory=None,
+            user_goals=None,
             subtask_registry=None,
             query="q",
         )
@@ -354,6 +355,7 @@ class TestMultiAgentExecutor:
             llm="host-llm",
             long_term_memory=None,
             user_memory=None,
+            user_goals=None,
             subtask_registry=None,
             query="q",
         )
@@ -377,6 +379,7 @@ class TestMultiAgentExecutor:
             llm="host-llm",
             long_term_memory=None,
             user_memory=None,
+            user_goals=None,
             subtask_registry=None,
             query="q",
             subtask_tool_resolver=resolver,

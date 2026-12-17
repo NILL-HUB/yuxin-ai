@@ -546,6 +546,29 @@ class TestAgentConfig:
         assert "用户偏好 Python" in filled
 
 
+def test_build_deep_system_prompt_keeps_dynamic_memory_out():
+    """深度思考 system 只保留稳定内容；记忆/目标/时间由 TurnContext 写入用户消息。"""
+    agent = DeepThinkingAgent(llm=_make_llm(), agent_config=_make_agent_config())
+    template = get_agent_system_prompt_template("deep_thinking_system_prompt")
+    with patch(
+        "internal.service.system_prompt_library_service.SystemPromptLibraryService.get_prompt_or_default",
+        side_effect=lambda key: template
+        if key == "deep_thinking_system_prompt"
+        else "约束 {sandbox_status} {artifact_root}",
+    ):
+        prompt = agent._build_deep_system_prompt(
+            sandbox_enabled=False,
+            artifact_root="/workspace/artifacts/t1",
+        )
+
+    assert "你是测试助手" in prompt
+    assert "长期记忆" not in prompt
+    assert "用户长期记忆" not in prompt
+    assert "当前时间" not in prompt
+    assert "约束 否 /workspace/artifacts/t1" in prompt
+    assert "当前未提供沙箱执行能力" in prompt
+
+
 # ============================================================
 #  Unit Tests: QueueEvent
 # ============================================================

@@ -74,6 +74,8 @@ class MultiAgentExecutor:
     attachment_text: str = ""
     long_term_memory: str = ""
     user_memory: str = ""
+    # 活跃用户长期目标（TurnContext 独立 section；非用户入口由 TurnContext 策略过滤）
+    user_goals: str = ""
     subtask_registry: object = None
     cancel_token: object = None
     collected_thoughts: list = field(default_factory=list)
@@ -905,6 +907,7 @@ class _SubtaskTaskExecutor:
                 image_urls=getattr(self.host, "image_urls", None) or [],
                 long_term_memory=self.host.long_term_memory,
                 user_memory=self.host.user_memory,
+                user_goals=self.host.user_goals,
                 event_emitter=_event_emitter_with_activity,
                 extra_tool_provider=getattr(self.host, "extra_tool_provider", None),
                 identity=identity,

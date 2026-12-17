@@ -1668,10 +1668,28 @@ class TestAssistantAgentService:
             "internal.service.executors.single_agent_executor.SingleAgentExecutor",
             _FakeSingleAgentExecutor,
         )
+        monkeypatch.setattr(
+            service,
+            "_start_user_memory_recall",
+            lambda **_kwargs: SimpleNamespace(
+                result=lambda timeout=None: SimpleNamespace(
+                    text="偏好记忆",
+                    needs_clarify=False,
+                    needs_confirmation=False,
+                )
+            ),
+        )
+        monkeypatch.setattr(
+            "internal.service.user_goal_service.UserGoalService.build_context",
+            lambda self, account_id: "## 用户长期目标\n- 完成周报",
+        )
 
         with app.app_context():
             events = list(service.chat(req, account))
 
+        assert executor_capture["kwargs"]["user_memory"] == "偏好记忆"
+        assert executor_capture["kwargs"]["user_goals"] == "## 用户长期目标\n- 完成周报"
+        assert "完成周报" not in executor_capture["kwargs"]["user_memory"]
         assert create_calls[0][0] is Message
         assert create_calls[0][1]["app_id"] == assistant_agent_id
         assert create_calls[0][1]["conversation_id"] == conversation.id
@@ -1852,7 +1870,8 @@ class TestAssistantAgentService:
                 return _Sse()
 
         class _FakeExecutor:
-            def __init__(self, **_kwargs):
+            def __init__(self, **kwargs):
+                captured["executor_kwargs"] = kwargs
                 self.last_answer = "答案"
                 self.last_token_usage = {
                     "prompt_tokens": 100,
@@ -1905,6 +1924,8 @@ class TestAssistantAgentService:
                 _chat_started_at=0,
                 llm=None,
                 tools=[],
+                user_goals_text="## 用户长期目标\n- 完成周报",
+                invoke_from="assistant_agent",
             )
         )
 
@@ -1913,6 +1934,8 @@ class TestAssistantAgentService:
         assert frames[0].startswith("event: billing_started")
         assert "model_tokens" in captured
         assert captured["model_tokens"]["moment"] is not None
+        assert captured["executor_kwargs"]["user_goals_text"] == "## 用户长期目标\n- 完成周报"
+        assert captured["executor_kwargs"]["turn_context_entry_kind"] == "assistant_agent"
 
     def test_chat_should_execute_deep_thinking_when_commander_decides(
         self, monkeypatch, app

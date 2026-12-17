@@ -20,7 +20,6 @@ from langgraph.graph.state import CompiledStateGraph
 from internal.context import is_active_app
 
 from internal.core.agent.agents.function_call_agent import FunctionCallAgent
-from internal.core.agent.business_time import build_current_time_context
 from internal.core.agent.agents.deep_thinking_utils import (
     build_completion_summary,
     build_document_fragment_stem,
@@ -1540,7 +1539,6 @@ class DeepThinkingAgent(FunctionCallAgent):
                         task_id=task_id,
                         route_decision=route_decision,
                         timeline=timeline,
-                        state=state,
                     )
                 except Exception as e:
                     logger.warning("deepagents 子 Agent 构建失败，降级为普通模式: %s", e)
@@ -1899,13 +1897,36 @@ class DeepThinkingAgent(FunctionCallAgent):
             summary=summary,
         )
 
+    def _build_deep_system_prompt(self, *, sandbox_enabled: bool, artifact_root: str) -> str:
+        """构建深度思考稳定的 system prompt（记忆/目标/时间由 TurnContext 写入用户消息）。"""
+        from internal.core.agent.turn_context import strip_empty_memory_blocks
+
+        system_prompt = strip_empty_memory_blocks(
+            get_agent_system_prompt_template("deep_thinking_system_prompt").format(
+                preset_prompt=self.agent_config.preset_prompt,
+                long_term_memory="",
+                user_memory="",
+            )
+        )
+        from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+        constraints_template = SystemPromptLibraryService().get_prompt_or_default(
+            "deep_thinking_run_constraints"
+        )
+        system_prompt += "\n\n" + constraints_template.format(
+            sandbox_status="是" if sandbox_enabled else "否",
+            artifact_root=artifact_root,
+        )
+        if not sandbox_enabled:
+            system_prompt += "\n- 当前未提供沙箱执行能力，不要调用 execute 解决任务。"
+        return system_prompt
+
     def _build_deep_agent(
         self,
         *,
         task_id,
         route_decision: DeepRouteDecision,
         timeline: DeepTimelineMiddleware,
-        state: AgentState | None = None,
     ):
         from deepagents import create_deep_agent  # noqa: PLC0415
         from deepagents.backends import StateBackend  # noqa: PLC0415
@@ -1983,30 +2004,12 @@ class DeepThinkingAgent(FunctionCallAgent):
                 tool="state_backend",
             )
 
-        # 长期记忆注入：从 AgentState 读取（与 FunctionCallAgent 一致），
-        # 避免深度思考子 Agent 丢失用户长期记忆
-        long_term_memory = ""
-        user_memory = ""
-        if state is not None:
-            long_term_memory = str(state.get("long_term_memory", "") or "")
-            user_memory = str(state.get("user_memory", "") or "")
-        system_prompt = get_agent_system_prompt_template("deep_thinking_system_prompt").format(
-            preset_prompt=self.agent_config.preset_prompt,
-            long_term_memory=long_term_memory,
-            user_memory=user_memory,
-        )
-        # 时间注入（单一文案源，与 admin Agent 提示词、current_time 工具同一时区事实源）
-        system_prompt += "\n\n" + build_current_time_context()
-        from internal.service.system_prompt_library_service import SystemPromptLibraryService
-        constraints_template = SystemPromptLibraryService().get_prompt_or_default(
-            "deep_thinking_run_constraints"
-        )
-        system_prompt += "\n\n" + constraints_template.format(
-            sandbox_status="是" if sandbox_enabled else "否",
+        # 长期记忆/用户目标/当前时间由继承的 FunctionCallAgent 记忆节点经
+        # TurnContext 统一写入当前用户消息，system 只保留稳定内容（前缀缓存）。
+        system_prompt = self._build_deep_system_prompt(
+            sandbox_enabled=sandbox_enabled,
             artifact_root=artifact_root,
         )
-        if not sandbox_enabled:
-            system_prompt += "\n- 当前未提供沙箱执行能力，不要调用 execute 解决任务。"
 
         deepagent_model = self._resolve_deepagents_model()
         # 待办单一权威：排除库内置 write_todos（详见函数 docstring）

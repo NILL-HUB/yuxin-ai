@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from internal.core.agent.turn_context import (
+    TurnContext,
     build_turn_context,
+    build_turn_context_model,
     prepend_turn_context,
     strip_empty_memory_blocks,
+    strip_turn_context,
 )
 
 
@@ -64,3 +67,57 @@ def test_prepend_turn_context_should_handle_multimodal_content():
 
     assert result[0] == {"type": "text", "text": "动态上下文"}
     assert result[1:] == original
+
+
+def test_turn_context_model_orders_sections_and_exposes_trace():
+    context = build_turn_context_model(
+        entry_kind="assistant_agent",
+        long_term_memory="远期摘要",
+        user_memory="用户偏好：中文",
+        user_goals="## 用户长期目标\n- 完成周报",
+        current_time="## 当前时间（重要）\n- 现在：2026-12-18 03:00",
+    )
+
+    rendered = context.render()
+    assert rendered.index("<长期记忆>") < rendered.index("<用户长期记忆>")
+    assert rendered.index("<用户长期记忆>") < rendered.index("<用户长期目标>")
+    assert rendered.index("<用户长期目标>") < rendered.index("当前时间")
+
+    trace = context.trace()
+    assert [item["kind"] for item in trace] == [
+        "long_term_memory",
+        "user_memory",
+        "user_goals",
+        "current_time",
+    ]
+    assert all("chars" in item and "source" in item for item in trace)
+    # trace 不携带正文，避免日志泄漏用户内容
+    assert all("text" not in item for item in trace)
+
+
+def test_turn_context_profile_filters_goals_for_app_runtime():
+    context = TurnContext.build(
+        entry_kind="web_app",
+        long_term_memory="L",
+        user_memory="U",
+        user_goals="G",
+        current_time="T",
+    )
+    assert [item.kind for item in context.sections] == [
+        "long_term_memory",
+        "user_memory",
+        "current_time",
+    ]
+    assert "用户长期目标" not in context.render()
+
+
+def test_strip_turn_context_removes_goals_and_memory_blocks():
+    content = (
+        "<长期记忆>L</长期记忆>\n\n"
+        "<用户长期记忆>U</用户长期记忆>\n\n"
+        "<用户长期目标>G</用户长期目标>\n\n"
+        "## 当前时间（重要）\n- 现在：12:00\n\n"
+        "原始问题"
+    )
+
+    assert strip_turn_context(content) == "原始问题"
