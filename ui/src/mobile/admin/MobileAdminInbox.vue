@@ -207,9 +207,8 @@ onMounted(load)
 
 .ma-filters {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 2px;
 }
 
 .ma-chip {
@@ -277,6 +276,7 @@ onMounted(load)
   margin: 0;
   font-size: 14px;
   color: var(--color-text-1);
+  overflow-wrap: anywhere;
 }
 
 .ma-summary {
@@ -285,10 +285,12 @@ onMounted(load)
   line-height: 1.55;
   color: var(--color-text-2);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .ma-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 4px;

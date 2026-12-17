@@ -55,6 +55,7 @@ import type {
   MyDistribution,
 } from '@/shared/models/distribution'
 import { getErrorMessage } from '@/shared/utils/error'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 
@@ -966,6 +967,7 @@ onMounted(loadAll)
               <p class="list-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>下级列表 <span class="count">{{ subordinateCount }}</span></p>
               <span class="dist-block-meta">共 {{ subTotal }} 位</span>
             </div>
+            <AppTableScroll>
             <div class="table-wrap">
               <table v-if="subordinates.length > 0" class="table dist-table">
                 <thead>
@@ -983,6 +985,7 @@ onMounted(loadAll)
               </table>
               <p v-else class="hint pad-hint">暂无下级，分享推荐码邀请好友加入</p>
             </div>
+            </AppTableScroll>
             <div v-if="subTotal > SUB_PAGE_SIZE" class="pager">
               <button type="button" class="btn-ghost" :disabled="subPage <= 1 || subLoading" @click="loadSubordinates(subPage - 1)">上一页</button>
               <span class="pager-info">{{ subPage }} / {{ Math.ceil(subTotal / SUB_PAGE_SIZE) }}</span>
@@ -996,6 +999,7 @@ onMounted(loadAll)
               <p class="list-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 17.5v-11"/></svg>佣金记录</p>
               <span class="dist-block-meta">共 {{ commissionTotal }} 笔</span>
             </div>
+            <AppTableScroll>
             <div class="table-wrap">
               <table v-if="commissions.length > 0" class="table dist-table">
                 <thead>
@@ -1012,6 +1016,7 @@ onMounted(loadAll)
               </table>
               <p v-else class="hint pad-hint">暂无佣金记录</p>
             </div>
+            </AppTableScroll>
             <div v-if="commissionTotal > COMMISSION_PAGE_SIZE" class="pager">
               <button type="button" class="btn-ghost" :disabled="commissionPage <= 1 || commissionLoading" @click="loadCommissions(commissionPage - 1)">上一页</button>
               <span class="pager-info">{{ commissionPage }} / {{ Math.ceil(commissionTotal / COMMISSION_PAGE_SIZE) }}</span>
@@ -1027,6 +1032,7 @@ onMounted(loadAll)
           <h2 class="serif card-title">我的订单</h2>
           <p class="card-sub">套餐与充值订单记录</p>
         </div>
+        <AppTableScroll>
         <div class="table-wrap">
           <table class="table orders">
             <thead>
@@ -1053,6 +1059,7 @@ onMounted(loadAll)
             </tbody>
           </table>
         </div>
+        </AppTableScroll>
       </section>
 
       <!-- ===== 兑换记录表 ===== -->
@@ -1061,6 +1068,7 @@ onMounted(loadAll)
           <h2 class="serif card-title">兑换记录</h2>
           <p class="card-sub">卡密兑换历史与算力到账明细</p>
         </div>
+        <AppTableScroll>
         <div class="table-wrap">
           <table class="table">
             <thead>
@@ -1077,6 +1085,7 @@ onMounted(loadAll)
             </tbody>
           </table>
         </div>
+        </AppTableScroll>
       </section>
 
       <!-- ===== 算力流水表 ===== -->
@@ -1088,6 +1097,7 @@ onMounted(loadAll)
           </div>
           <span v-if="creditTxConsumed" class="badge badge-soft">累计消耗 {{ creditFlowTotalConsumed }} 算力</span>
         </div>
+        <AppTableScroll>
         <div class="table-wrap">
           <table class="table credit-flow-table">
             <thead>
@@ -1112,6 +1122,7 @@ onMounted(loadAll)
             </tbody>
           </table>
         </div>
+        </AppTableScroll>
         <div v-if="creditTxTotal > creditTxPageSize" class="pager-row">
           <button
             type="button"

@@ -203,10 +203,11 @@ onMounted(() => {
     <!-- 中间列表区域 -->
     <a-spin
       :loading="loading"
-      class="block h-full w-full scrollbar-w-none overflow-scroll"
+      class="block h-full w-full scrollbar-thin overflow-y-auto overflow-x-hidden"
       @scroll="handleScroll"
     >
       <!-- 片段列表 -->
+      <div class="px-2.5">
       <a-row :gutter="[20, 20]">
         <!-- 有数据的UI状态 -->
         <a-col
@@ -297,6 +298,7 @@ onMounted(() => {
           />
         </a-col>
       </a-row>
+      </div>
       <!-- 加载器 -->
       <a-row v-if="paginator.total_page >= 2">
         <!-- 加载数据中 -->

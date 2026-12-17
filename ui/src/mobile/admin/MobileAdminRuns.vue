@@ -150,8 +150,10 @@ onMounted(load)
 }
 
 .mr-card-head strong {
+  min-width: 0;
   font-size: 14px;
   color: var(--color-text-1);
+  overflow-wrap: anywhere;
 }
 
 .mr-status {
@@ -184,5 +186,6 @@ onMounted(load)
   font-size: 11px;
   color: var(--aicss-danger);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 </style>

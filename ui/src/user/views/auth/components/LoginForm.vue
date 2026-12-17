@@ -2199,6 +2199,17 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
   margin-bottom: 16px;
 }
 
+/* 窄屏（<=420px）压缩 tab 间距，避免登录/注册方式 tab 出现横向滚动箭头 */
+@media (max-width: 420px) {
+  .auth-tabs :deep(.arco-tabs-tab) {
+    margin-left: 6px;
+    margin-right: 6px;
+  }
+  .auth-tabs :deep(.arco-tabs-header-title) {
+    font-size: 13px;
+  }
+}
+
 .auth-tabs :deep(.arco-tabs-header-title) {
   font-size: 14px;
   color: var(--aicss-muted);

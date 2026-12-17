@@ -16,6 +16,7 @@ import { getErrorMessage } from '@/shared/utils/error'
 import CreateOrUpdateApiKeyModal from './components/CreateOrUpdateApiKeyModal.vue'
 import { formatTimestampDate } from '@/shared/utils/time-formatter'
 import { useI18n } from 'vue-i18n'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 // 1.定义页面所需基础数据
 const route = useRoute()
@@ -106,7 +107,7 @@ watch(
 </script>
 
 <template>
-  <div class="h-[calc(100vh-160px)] overflow-scroll scrollbar-w-none">
+  <div class="h-full min-h-0 overflow-y-auto overflow-x-hidden scrollbar-thin">
     <!-- 未登录状态 -->
     <div
       v-if="!isLoggedIn"
@@ -153,8 +154,10 @@ watch(
     </div>
 
     <!-- 表格内容 -->
-    <div v-else class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+    <div v-else class="bg-white rounded-lg border border-gray-200 overflow-clip">
+      <AppTableScroll>
       <a-table
+        :scroll="{ x: 1060 }"
         :pagination="{
           total: paginator.total_record,
           current: paginator.current_page,
@@ -324,6 +327,7 @@ watch(
           </a-table-column>
         </template>
       </a-table>
+      </AppTableScroll>
     </div>
 
     <!-- 新增or重命名模态窗 -->

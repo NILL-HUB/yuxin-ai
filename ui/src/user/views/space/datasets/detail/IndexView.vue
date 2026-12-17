@@ -51,8 +51,8 @@ const onDeleted = () => {
 
     <UsagePanel />
 
-    <div class="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)] gap-4 overflow-hidden rounded-2xl border border-border-c bg-surface shadow-sm">
-      <aside class="min-h-0 overflow-y-auto border-r border-border-c pt-2">
+    <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden rounded-2xl border border-border-c bg-surface shadow-sm lg:grid-cols-[220px_minmax(0,1fr)]">
+      <aside class="min-h-0 max-h-56 overflow-y-auto border-b border-border-c pt-2 lg:max-h-none lg:border-b-0 lg:border-r">
         <PartitionTreeNav :knowledge-base-id="knowledgeBaseId" @select="currentPartition = $event" />
       </aside>
       <section class="min-h-0 p-4">

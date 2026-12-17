@@ -104,7 +104,7 @@ watch(
       class="storage-kb-list flex flex-col divide-y divide-border-c/60"
     >
       <div
-        class="grid grid-cols-[minmax(0,1fr)_110px_110px] gap-3 py-2 text-[11px] font-semibold text-muted"
+        class="grid grid-cols-[minmax(0,1fr)_84px_84px] sm:grid-cols-[minmax(0,1fr)_110px_110px] gap-3 py-2 text-[11px] font-semibold text-muted"
       >
         <span>{{ t('storageUsage.knowledgeDetail.columns.name') }}</span>
         <span class="text-right">{{ t('storageUsage.knowledgeDetail.columns.exclusive') }}</span>
@@ -113,7 +113,7 @@ watch(
       <div
         v-for="item in items"
         :key="item.id"
-        class="grid grid-cols-[minmax(0,1fr)_110px_110px] items-center gap-3 py-2.5 text-xs"
+        class="grid grid-cols-[minmax(0,1fr)_84px_84px] sm:grid-cols-[minmax(0,1fr)_110px_110px] items-center gap-3 py-2.5 text-xs"
       >
         <div class="min-w-0">
           <div class="truncate font-medium text-text">{{ item.name }}</div>

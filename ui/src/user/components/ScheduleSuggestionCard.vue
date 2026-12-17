@@ -328,7 +328,7 @@ const closeWizard = () => {
 
       <a-form layout="vertical" class="mb-4" :model="{}">
         <a-form-item v-if="triggerType !== 'once'" :label="t('space.schedules.cronLabel')">
-          <div class="grid grid-cols-6 gap-2">
+          <div class="grid grid-cols-3 gap-2 sm:grid-cols-6">
             <div v-for="(part, index) in cronParts" :key="index">
               <a-input v-model="cronParts[index]" class="w-full text-center" />
               <div class="mt-1 text-center text-xs text-gray-400">

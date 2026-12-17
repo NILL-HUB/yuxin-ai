@@ -168,7 +168,7 @@ onMounted(() => {
       </div>
 
       <div class="flex flex-col gap-4 mb-6">
-        <div class="flex items-center gap-2 overflow-x-auto scrollbar-hide pb-1">
+        <div class="flex flex-wrap items-center gap-2">
           <span class="text-sm text-muted mr-1 whitespace-nowrap">
             {{ t('publicApps.list.tags') }}
           </span>
@@ -190,7 +190,7 @@ onMounted(() => {
         />
       </div>
 
-      <div class="flex-1 overflow-y-auto overflow-x-hidden scrollbar-hide" @scroll="handleScroll">
+      <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-thin px-2.5" @scroll="handleScroll">
         <a-row :gutter="[20, 20]">
           <a-col v-for="app in apps" :key="app.id" :xs="24" :sm="12" :md="8" :lg="6">
             <a-card hoverable class="h-full rounded-lg flex flex-col" :body-style="{ padding: '16px' }">

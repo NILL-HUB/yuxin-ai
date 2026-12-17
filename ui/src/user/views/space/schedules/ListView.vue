@@ -22,6 +22,7 @@ import AppPagination from '@/shared/components/AppPagination.vue'
 import { usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -276,7 +277,8 @@ onMounted(() => {
           </div>
 
           <!-- 表格 -->
-          <div v-else class="overflow-x-auto">
+          <AppTableScroll v-else>
+          <div class="overflow-x-auto">
             <table class="w-full min-w-[1080px] text-sm">
               <thead>
                 <tr class="border-b border-border-c bg-surface-2">
@@ -448,6 +450,7 @@ onMounted(() => {
               </tbody>
             </table>
           </div>
+          </AppTableScroll>
 
           <!-- 分页 -->
           <div

@@ -1030,8 +1030,11 @@ onMounted(() => {
 
 .file-toolbar__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+  min-width: 0;
 }
 
 /* 隐藏的原生文件选择器（由「上传文件」按钮触发） */
@@ -1042,7 +1045,9 @@ onMounted(() => {
 /* 搜索框（工具栏内定宽，窄屏自适应） */
 .file-search {
   width: 200px;
-  max-width: 40vw;
+  max-width: 100%;
+  min-width: 0;
+  flex: 0 1 200px;
 }
 
 .file-source-filter {

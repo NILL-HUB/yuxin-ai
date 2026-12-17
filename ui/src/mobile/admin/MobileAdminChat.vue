@@ -242,9 +242,7 @@ onMounted(loadAgents)
 .mc-agent-main small {
   font-size: 11px;
   color: var(--color-text-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .mc-arrow {

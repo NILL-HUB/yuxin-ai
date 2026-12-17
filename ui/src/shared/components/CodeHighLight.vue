@@ -5,6 +5,7 @@ import hljs from 'highlight.js/lib/common'
 import { useI18n } from 'vue-i18n'
 import { copyTextToClipboard } from '@/shared/utils/clipboard'
 import 'highlight.js/styles/github.css'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 // 1.定义自定义组件所需数据
 const props = defineProps({
@@ -34,9 +35,11 @@ const copyCode = async () => {
 
 <template>
   <div class="relative group mb-4">
-    <pre
-      class="!mb-0"
-    ><code ref="codeElement" :class="`language-${props.language} whitespace-pre`"><slot></slot></code></pre>
+    <AppTableScroll scroller-selector="code">
+      <pre
+        class="!mb-0"
+      ><code ref="codeElement" :class="`language-${props.language} whitespace-pre`"><slot></slot></code></pre>
+    </AppTableScroll>
     <button
       v-if="copyable"
       @click="copyCode"

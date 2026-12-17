@@ -12,6 +12,7 @@ import {
   getStreamApiOutput,
   getStreamApiShell,
 } from '@/user/views/openapi/quick-start'
+import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 
 // 动态获取当前域名
 const currentOrigin = computed(() => {
@@ -49,8 +50,8 @@ const continueConversationStreamOutput = computed(() =>
 </script>
 
 <template>
-  <div class="pb-6">
-    <div class="bg-white p-6 rounded-lg h-[calc(100vh-160px)] overflow-scroll scrollbar-w-none">
+  <AppPageScroll padding="md" gap="none">
+    <div class="bg-white p-4 sm:p-6 rounded-lg">
       <h2 class="text-xl text-gray-900 font-bold mb-4">{{ t('openapi.quickStart.overviewTitle') }}</h2>
       <p class="text-gray-700 mb-6 leading-relaxed">
         {{ t('openapi.quickStart.overviewDescription') }}
@@ -314,7 +315,7 @@ const continueConversationStreamOutput = computed(() =>
         </div>
       </div>
     </div>
-  </div>
+  </AppPageScroll>
 </template>
 
 <style scoped></style>

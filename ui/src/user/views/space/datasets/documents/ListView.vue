@@ -23,6 +23,7 @@ import {
 import { isDesktopClient } from '@/shared/config'
 import { importLocalKnowledgeDocuments } from '@/shared/services/knowledge-base'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 type DocumentRecord = Record<string, unknown>
 
@@ -385,7 +386,7 @@ watch(
 <template>
  <AppPageScroll class="bg-surface-2" padding="lg">
  <div
- class="flex min-h-full flex-col overflow-hidden rounded-2xl border border-border-c bg-surface shadow-sm"
+ class="flex min-h-full flex-col overflow-clip rounded-2xl border border-border-c bg-surface shadow-sm"
  >
  <div class="border-b border-border-c px-5 py-4">
  <div class="flex flex-col gap-2">
@@ -524,7 +525,8 @@ watch(
  </div>
 
  <div class="min-h-0 flex-1 pb-4">
- <a-table
+ <AppTableScroll>
+<a-table
  row-key="id"
  hoverable
  :pagination="{
@@ -705,6 +707,7 @@ watch(
  />
  </template>
  </a-table>
+ </AppTableScroll>
  </div>
  </div>
 
