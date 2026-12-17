@@ -112,6 +112,10 @@ export type TaskProgressPayload = {
   stage: string
   status: string
   event_id?: string
+  /** Work Log 行契约：稳定行 id / 所属轮次 / 行类型（后端统一补齐） */
+  row_id?: string
+  turn_id?: string
+  row_kind?: string
   tool_label?: string
   agent_id?: string
   agent_name?: string
@@ -513,6 +517,8 @@ const appendAskNarration = (
     stage: 'ask',
     status: 'pending',
     event_id: eventId,
+    row_id: eventId,
+    row_kind: 'ask',
     narration: { kind: 'ask', status: 'pending', ...narration },
   }
   const existing = thoughts.find(

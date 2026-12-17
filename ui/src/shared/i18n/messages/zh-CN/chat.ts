@@ -114,54 +114,22 @@ export default  {
       showDetails: '展开工作细节',
       hideDetails: '收起工作细节',
     },
+    worklog: {
+      thought: '思考',
+      thinking: '思考中',
+      memory: '回忆',
+      memoryCount: '{count} 条',
+      plan: '步骤',
+      planProgress: '已完成 {done}/{total}',
+      subagent: '子任务',
+      subagentSteps: '{count} 个步骤',
+      ask: '待你确认',
+      tool: '工具',
+      stoppedHint: '已停止生成，等待你的新指令',
+    },
     narration: {
-      title: '过程',
-      thought: '{text}',
-      // 无模型前言时的动作句：接上「干一段→报一句」的节奏
-      thoughtNext: '接下来用 {tool}',
-      // 前缀键：Markdown 叙述把模板前缀与模型文本拆开渲染
-      // （整段拼接时，模型首行以 `- ` 开头会被并进前缀那一行，列表不解析）
-      thoughtPrefix: '',
-      // 记忆召回只报条数、不展示条目原文（原文可能是对话流水，读起来像复读机）。
-      // 必须带 {count} 占位符：组件一直在传 count，模板缺占位符会被 i18n 静默忽略，
-      // 用户既看不到内容也看不到条数（2026-12-04 审计发现）。
-      memory: '翻了翻之前的记录（{count} 条）',
-      plan: '{steps}',
-      planSingle: '{step}',
-      toolRunning: '{tool} 运行中',
-      toolRunningWithSummary: '{tool} 运行中：{summary}',
-      toolRunningPrefix: '{tool} 运行中：',
-      toolSuccess: '{summary}',
-      toolSuccessPrefix: '',
-      // 无执行摘要时不要只写「完成」：四个工具连着来就是四个一模一样的「完成」，
-      // 用户看不出发生了什么（2026-11-15 NILL 实测截图）。至少报出工具名。
-      toolSuccessNoSummary: '{tool}',
-      // 连续多个「无摘要的成功工具」合并成一句，避免逐条刷屏
-      toolGroup: '{tools} 都跑完了',
-      toolError: '重试了一下（{summary}）',
-      toolPending: '准备 {tool}',
-      dispatch: '{count} 项并行',
-      agentRunning: '{name} 运行中',
-      agentSuccess: '{name} 完成',
-      agentError: '{name} 未完成，已接手',
+      // 进度旁白已由行式工作日志承载；这里只保留工具确认用的兜底问句。
       ask: '需要你确认',
-      askClarify: '需要你确认一下',
-      askAction: '需要你操作',
-      askMemory: '读取这 {count} 条机密记忆需要你确认',
-      expand: '展开过程',
-      collapse: '收起过程',
-      labels: {
-        thought: '思路',
-        progress: '进展',
-        memory: '回忆',
-        plan: '步骤',
-        tool: '运行',
-        toolDone: '完成',
-        toolError: '重试',
-        dispatch: '并行',
-        agent: '子任务',
-        ask: '待确认',
-      },
     },
     // 应用调试会话的上下文属于「应用编排」，不在会话列表里打开
     debugConversationNotOpenable: '应用调试会话请在「应用编排」中打开',
@@ -214,15 +182,9 @@ export default  {
     cards: {
       expand: '展开',
       collapse: '收起',
-      agentFallback: '子智能体',
-      todoSummary: '已完成 {done}/{total}',
     },
     progress: {
-      title: '任务进度',
-      inProgress: '进行中',
       thinking: '小钰正在思考',
-      planTitle: '任务拆解',
-      dispatchTitle: '已派发 {count} 个智能体',
       status: {
         pending: '待执行',
         running: '进行中',
@@ -230,11 +192,6 @@ export default  {
         error: '未完成',
         cancelled: '已取消',
       },
-      reason: {
-        error: '执行时出错了',
-      },
-      subagentRunning: '正在处理子任务',
-      subagentSuccess: '子任务已完成',
       actionLoginHint: '需要先登录{platform}，我才能读你账号里的作品（或帮你发布）。',
       actionLoginButton: '打开登录',
       actionLoginQrAlt: '登录二维码',
@@ -246,12 +203,6 @@ export default  {
       actionLoginDesktopOnly: '扫码登录需要在桌面客户端里完成（登录态保存在你自己的电脑上）。',
       fallbackTool: '工具',
       batchIndex: '同批 {index}/{total}',
-      overview: {
-        running: '还在弄，稍等',
-        stepProgress: '进度 {done}/{total}',
-        finished: '做完了',
-        finishedWithErrors: '有 {count} 步没成，我在换办法',
-      },
       terminal: {
         running: '正在执行命令',
         success: '命令已完成',
@@ -277,13 +228,6 @@ export default  {
         overBudget: '已超预期时长，可随时停止',
       },
       clarifyFreeText: '也可以直接在下方输入你的答案。',
-      agentSummary: {
-        pending: '等待中',
-        running: '运行中 · {count} 个步骤',
-        success: '已完成 · {count} 个步骤',
-        error: '失败 · {count} 个步骤',
-        cancelled: '已取消 · {count} 个步骤',
-      },
       tasks: {
         open: '查看任务详情',
         title: '任务详情',

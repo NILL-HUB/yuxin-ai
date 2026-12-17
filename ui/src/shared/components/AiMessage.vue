@@ -48,7 +48,7 @@ const openArtifactPreview = (part: { name?: string; url?: string; extension?: st
 }
 import DeepAgentTimeline from './DeepAgentTimeline.vue'
 import DeepThinkingPanel from './DeepThinkingPanel.vue'
-import ChatProgressCards from './chat/ChatProgressCards.vue'
+import ChatWorkLog from './chat/ChatWorkLog.vue'
 import AiThinkingState from './ai-chat-ui/AiThinkingState.vue'
 import AiStreamingText from './ai-chat-ui/AiStreamingText.vue'
 import { QueueEvent } from '@/shared/config'
@@ -548,14 +548,13 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
         >
           <ai-thinking-state :label="thinkingLabel" compact />
         </div>
-        <!-- 任务进度：用户面唯一进度面（ZCode 风格内联折叠卡：任务清单 / 工具步骤 /
-             子代理卡片）。不随 show_technical_details 隐藏——技术细节是给管理端的，
-             进度是给用户的；技术细节开启时卡片展开区额外显示参数与原始结果。
-             磁盘作业卡（清理/搬家/整理）的操作按钮把用户选择变成一条对话指令发回，
-             与建议问题走同一条「点击 → 发送消息」链路。 -->
-        <chat-progress-cards
+        <!-- 任务进度：用户面唯一进度面（行式工作日志：思考/回忆/步骤/工具按时间
+             交错的单行条目）。不随 show_technical_details 隐藏——技术细节是给管理端的，
+             进度是给用户的。交互型特例（澄清/登录/磁盘面板）保留原交互组件。 -->
+        <chat-work-log
           :thoughts="taskProgressThoughts"
           :conversation-id="props.conversation_id"
+          :message-id="props.message_id"
           :technical="props.show_technical_details"
           :drawer-width="props.progress_drawer_width"
           :stopped="props.stopped"

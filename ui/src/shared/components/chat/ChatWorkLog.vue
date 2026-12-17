@@ -1,36 +1,29 @@
 <script setup lang="ts">
 /**
- * 进度卡片装配器（对话 UI 组件层）。
+ * 用户面工作日志（对话 UI 组件层）。
  *
- * 把 `agent_progress` 事件流渲染为 ZCode 风格的内联折叠卡：
- * 任务清单（plan）→ 主智能体步骤（tool/subagent/memory）→ 子代理卡片（agent）。
- * 归组与合并逻辑在 `@/shared/views/chat-progress`（单一权威），本组件只负责渲染。
+ * 把 `agent_progress` 事件流渲染为**按时间交错的单行日志**：顶部一行状态/用时/步数，
+ * 下方每条思考、回忆、步骤、工具、子任务各占一行，点击行展开详情；不再用卡片堆叠
+ * 与固定模板旁白。归组逻辑全部在 `@/shared/views/work-log`（唯一权威）。
  */
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createAdaptivePolling } from '@/shared/hooks/use-adaptive-polling'
-import ChatTodoCard from './ChatTodoCard.vue'
-import ChatStepCard from './ChatStepCard.vue'
-import ChatAgentCard from './ChatAgentCard.vue'
-import ChatDiskToolCard from './ChatDiskToolCard.vue'
-import ChatNarration from './ChatNarration.vue'
-import ChatReasoningBlock from './ChatReasoningBlock.vue'
-import ChatRunActivityCapsule from './ChatRunActivityCapsule.vue'
+import ChatWorkLogRow from './ChatWorkLogRow.vue'
 import ChatTaskDetail from './ChatTaskDetail.vue'
-import ChatTaskOverview from './ChatTaskOverview.vue'
 import {
   getBackgroundTaskStatus,
   getConversationTaskDetail,
   getConversationTasks,
 } from '@/shared/services/assistant-agent'
 import {
-  buildProgressTimeline,
   buildRunActivity,
   collectProgressEntries,
-  extractReasoningEntries,
-  groupProgressEntries,
+  formatRunDuration,
   type ProgressEntry,
+  type RunActivityStatus,
 } from '@/shared/views/chat-progress'
+import { buildWorkLogRows } from '@/shared/views/work-log'
 import type { TaskProgressPayload } from '@/shared/views/chat-stream'
 
 const props = withDefaults(
@@ -38,22 +31,25 @@ const props = withDefaults(
     thoughts: Array<Record<string, unknown>>
     /** 当前会话 id（任务详情接口需要） */
     conversationId?: string
-    /** 管理端调试面：工具卡展开显示参数/原始结果 */
+    /** 当前助手消息 id（历史回放时的 turn_id） */
+    messageId?: string
+    /** 管理端调试面：工具行展开显示参数/原始结果 */
     technical?: boolean
     /** 任务详情抽屉宽度（移动端传 100vw，桌面保持 560） */
     drawerWidth?: number | string
     /** 消息已停止/中断：仍在 running 的步骤按已取消渲染，避免永远转圈 */
     stopped?: boolean
-    /** 本轮是否仍在流式生成（决定活动胶囊「执行中」与细节默认展开） */
+    /** 本轮是否仍在流式生成（决定细节默认展开） */
     loading?: boolean
     /** 整轮耗时（秒，消息 latency） */
     latency?: number
-    /** 最终回答摘要（活动胶囊展示） */
+    /** 最终回答摘要（保留字段，用于标题提示） */
     summary?: string
   }>(),
   {
     technical: false,
     conversationId: '',
+    messageId: '',
     drawerWidth: 560,
     stopped: false,
     loading: false,
@@ -62,19 +58,15 @@ const props = withDefaults(
   },
 )
 
-/** 磁盘卡按钮 → 一条对话指令（由上层转成用户消息发回给小钰）。 */
 const emit = defineEmits<{ (e: 'send', text: string): void }>()
 
 const { t } = useI18n()
 
-// ── 任务详情（只读回看）────────────────────────────────────────────────────
-// 子任务卡片上的「查看任务详情」：先按 task_id 找 task_session，再取详情。
-// inline 任务从父消息轨迹回看；detached 任务额外返回子会话消息。
+// ── 任务详情（子任务行「查看任务详情」）────────────────────────────────────
 const taskDrawerOpen = ref(false)
 const taskLoading = ref(false)
 const taskError = ref('')
 const taskDetail = ref<Record<string, unknown> | null>(null)
-/** 抽屉宽度按视口收敛：组件窗口（约 616px）里固定 560 会贴边，长内容也挤 */
 const taskDrawerWidth = ref<number | string>(560)
 
 const openTaskDetail = async (taskId: string) => {
@@ -112,28 +104,15 @@ const openTaskDetail = async (taskId: string) => {
   }
 }
 
-
-// 记忆召回的用户面表达**只有一处**：ChatNarration 的 memory 叙述行
-// （带真实条目时才显示）。这里不再有「已回忆相关信息」的通用回退文案——
-// 2026-11-15 NILL 实测：后端无内容时也发过一个空 memory 帧，前端据此显示
-// 「已回忆相关信息」，而正文根本没用到记忆，读起来像人机复读。
-
 const entries = computed(() =>
   collectProgressEntries(props.thoughts, { stopped: props.stopped }),
 )
-const grouped = computed(() => groupProgressEntries(entries.value, { stopped: props.stopped }))
 
-// ── 后台任务轮询：SSE 结束后卡片仍能继续更新到终态 ──────────────────────────
-//
-// 后台任务可能在本轮回答结束之后才完成（那时 SSE 已关闭）。这里对仍在运行的
-// 后台卡按 2s 轮询 `/assistant-agent/background-tasks/<task_id>`，把返回的同构
-// progress 载荷合并到卡片上；完成后停止轮询。刷新页面时终态已由后端补写入消息，
-// 即使不在页面上也不会丢结果。
+// ── 后台任务轮询：SSE 结束后行仍能继续更新到终态 ─────────────────────────
 const backgroundOverrides = ref<Record<string, Record<string, unknown>>>({})
 const finishedTaskIds = ref<Set<string>>(new Set())
 const backgroundFailures = new Map<string, number>()
 let polling = false
-// 只在有 running 后台任务时启动；2s 起，连续无变化退到 8s；页面隐藏暂停。
 const backgroundPoller = createAdaptivePolling({
   run: () => pollBackgroundTasks(),
   activeMs: 2000,
@@ -151,18 +130,15 @@ const effectiveEntries = computed<ProgressEntry[]>(() =>
   entries.value.map((entry) => ({ ...entry, payload: effectivePayload(entry) })),
 )
 
-// 时间线：叙述与工具按顺序交替，同一批工具不再出现两份（叙述层 + 步骤卡）
-const timeline = computed(() => buildProgressTimeline(effectiveEntries.value))
-// 思考行独立于工具时间线（ZCode reasoning 行）：不和技术细节混排
-const reasoningEntries = computed(() => extractReasoningEntries(effectiveEntries.value))
-const hasContent = computed(
-  () =>
-    timeline.value.length > 0 ||
-    grouped.value.agentCards.length > 0 ||
-    reasoningEntries.value.length > 0,
+const rows = computed(() =>
+  buildWorkLogRows(effectiveEntries.value, {
+    turnId: props.messageId,
+    stopped: props.stopped,
+  }),
 )
 
-// 活动胶囊（完成卡）：状态 / 用时 / 步数 / 摘要，全部来自既有事件与消息字段
+const hasContent = computed(() => rows.value.length > 0)
+
 const activity = computed(() =>
   buildRunActivity(effectiveEntries.value, {
     loading: props.loading,
@@ -172,8 +148,27 @@ const activity = computed(() =>
   }),
 )
 
-// 工作细节默认展开（进行中）；终态默认收起，只留「完成胶囊 + 最终回答」
-const detailsExpanded = ref(true)
+const statusLabel = computed(() => {
+  const key = `chat.activity.status.${activity.value.status}`
+  const label = t(key)
+  return label === key ? t('chat.activity.status.completed') : label
+})
+
+const durationText = computed(() =>
+  activity.value.durationSeconds > 0
+    ? formatRunDuration(activity.value.durationSeconds, t)
+    : '',
+)
+const stepText = computed(() => {
+  if (!activity.value.stepCount) return ''
+  return t('chat.activity.steps', {
+    steps: activity.value.stepCount,
+    tools: activity.value.toolCount,
+  })
+})
+
+// 工作细节默认展开（进行中）；终态默认收起，只留一行状态 + 最终回答
+const detailsExpanded = ref(false)
 watch(
   () => [props.loading, props.stopped],
   ([loading, stopped]) => {
@@ -183,10 +178,18 @@ watch(
 )
 
 // 思考耗时：首次出现思考行开始计时，loading 结束时定格（历史消息不显示秒数）
+const thoughtEntryCount = computed(
+  () =>
+    entries.value.filter((entry) => {
+      const kind = String(entry.payload.row_kind || entry.payload.stage || '')
+      const narrationKind = String(entry.payload.narration?.kind || '')
+      return kind === 'thought' || narrationKind === 'thought'
+    }).length,
+)
 const reasoningStartedAt = ref<number | null>(null)
 const reasoningDuration = ref(0)
 watch(
-  () => reasoningEntries.value.length,
+  () => thoughtEntryCount.value,
   (count) => {
     if (count > 0 && reasoningStartedAt.value === null) {
       reasoningStartedAt.value = Date.now()
@@ -206,9 +209,6 @@ watch(
     }
   },
 )
-const reasoningStreaming = computed(
-  () => props.loading && !props.stopped && reasoningEntries.value.length > 0,
-)
 
 const runningBackgroundTaskIds = computed(() => {
   const ids = new Set<string>()
@@ -216,10 +216,10 @@ const runningBackgroundTaskIds = computed(() => {
     const payload = entry.payload
     const taskId = String(payload.task_id || '')
     if (
-      payload.background &&
-      taskId &&
-      String(payload.status) === 'running' &&
-      !finishedTaskIds.value.has(taskId)
+      payload.background
+      && taskId
+      && String(payload.status) === 'running'
+      && !finishedTaskIds.value.has(taskId)
     ) {
       ids.add(taskId)
     }
@@ -252,7 +252,6 @@ const pollBackgroundTasks = async (): Promise<boolean> => {
         } catch {
           const failures = (backgroundFailures.get(taskId) || 0) + 1
           backgroundFailures.set(taskId, failures)
-          // 连续失败（任务过期/设备离线）就停止轮询，避免页面常驻时无限重试
           if (failures >= 3) {
             finishedTaskIds.value = new Set([...finishedTaskIds.value, taskId])
           }
@@ -280,57 +279,57 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div v-if="hasContent" class="chat-progress-cards" data-test="chat-progress-cards">
-    <!-- 活动胶囊（ZCode 风格完成卡）：状态 + 用时 + 步数 + 摘要；点击展开/收起工作细节 -->
-    <ChatRunActivityCapsule
-      :activity="activity"
-      :expanded="detailsExpanded"
-      @toggle="detailsExpanded = !detailsExpanded"
-    />
-
-    <div v-show="detailsExpanded" class="chat-progress-cards__details">
-      <!-- 总览条：进行中 / 子代理并行数 / 步骤完成度（数据全部来自既有进度事件） -->
-      <ChatTaskOverview :entries="effectiveEntries" />
-
-      <!-- 思考行：进行中「思考中」→ 结束后「思考了 N 秒」，默认折叠可展开 -->
-      <ChatReasoningBlock
-        :entries="reasoningEntries"
-        :duration-seconds="reasoningDuration"
-        :streaming="reasoningStreaming"
+  <div v-if="hasContent" class="chat-worklog" data-test="chat-worklog">
+    <button
+      type="button"
+      class="chat-worklog__summary"
+      data-test="chat-worklog-summary"
+      :aria-expanded="detailsExpanded"
+      @click="detailsExpanded = !detailsExpanded"
+    >
+      <span
+        class="chat-worklog__dot"
+        :class="`is-${activity.status as RunActivityStatus}`"
+        aria-hidden="true"
       />
+      <span class="chat-worklog__status" :class="`is-${activity.status}`">
+        {{ statusLabel }}
+      </span>
+      <span v-if="durationText" class="chat-worklog__meta">
+        {{ t('chat.activity.duration', { duration: durationText }) }}
+      </span>
+      <span v-if="stepText" class="chat-worklog__meta">{{ stepText }}</span>
+      <span class="chat-worklog__spacer" />
+      <span class="chat-worklog__hint">
+        {{ detailsExpanded ? t('chat.activity.hideDetails') : t('chat.activity.showDetails') }}
+      </span>
+      <svg
+        class="chat-worklog__chevron"
+        :class="{ 'is-open': detailsExpanded }"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M6 9l6 6 6-6" />
+      </svg>
+    </button>
 
-      <!-- 时间线：叙述（记忆/计划汇报）与工具步骤按发生顺序混排；工具只出现一次 -->
-      <template v-for="(item, index) in timeline" :key="item.key">
-        <ChatNarration
-          v-if="item.type === 'narration'"
-          :entries="item.entries"
-          :show-header="index === 0"
-        />
-        <ChatTodoCard
-          v-else-if="item.type === 'plan'"
-          :steps="item.payload.steps || []"
-          :status="String(item.payload.status || 'success')"
-        />
-        <ChatDiskToolCard
-          v-else-if="item.type === 'step' && item.payload.disk_card"
-          :payload="item.payload"
-          @send="(text: string) => emit('send', text)"
-        />
-        <ChatStepCard
-          v-else-if="item.type === 'step'"
-          :payload="item.payload"
-          :technical="props.technical"
-          :show-stop="true"
-          :repeat="item.repeat"
-          @send="(text: string) => emit('send', text)"
-        />
-      </template>
+    <div class="chat-worklog__stopped" v-if="stopped">
+      {{ t('chat.worklog.stoppedHint') }}
+    </div>
 
-      <ChatAgentCard
-        v-for="card in grouped.agentCards"
-        :key="card.id"
-        :card="card"
-        :technical="props.technical"
+    <div v-show="detailsExpanded" class="chat-worklog__rows" data-test="chat-worklog-rows">
+      <ChatWorkLogRow
+        v-for="row in rows"
+        :key="row.id"
+        :row="row"
+        :technical="technical"
+        :reasoning-duration-seconds="reasoningDuration"
+        @send="(text: string) => emit('send', text)"
         @open="openTaskDetail"
       />
     </div>
@@ -352,17 +351,110 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.chat-progress-cards {
+.chat-worklog {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
   width: 100%;
+  min-width: 0;
 }
-.chat-progress-cards__details {
+.chat-worklog__summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--aicss-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-worklog__summary:hover {
+  background: var(--aicss-surface-2);
+}
+.chat-worklog__dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--aicss-success);
+}
+.chat-worklog__dot.is-failed {
+  background: var(--aicss-danger);
+}
+.chat-worklog__dot.is-stopped {
+  background: var(--aicss-warning);
+}
+.chat-worklog__dot.is-running {
+  background: var(--aicss-accent);
+  animation: chat-worklog-pulse 1.2s ease-in-out infinite;
+}
+.chat-worklog__status {
+  flex: 0 0 auto;
+  font-weight: 700;
+  color: var(--aicss-text);
+}
+.chat-worklog__status.is-failed {
+  color: var(--aicss-danger);
+}
+.chat-worklog__status.is-stopped {
+  color: var(--aicss-warning);
+}
+.chat-worklog__meta {
+  flex: 0 0 auto;
+  color: var(--aicss-muted);
+}
+.chat-worklog__spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.chat-worklog__hint {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--aicss-muted);
+}
+.chat-worklog__chevron {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  transition: transform 0.16s ease;
+}
+.chat-worklog__chevron.is-open {
+  transform: rotate(180deg);
+}
+.chat-worklog__stopped {
+  padding: 0 6px;
+  color: var(--aicss-warning);
+  font-size: 12px;
+  line-height: 18px;
+}
+.chat-worklog__rows {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 1px;
   width: 100%;
+  min-width: 0;
 }
-
+@media (max-width: 640px) {
+  .chat-worklog__hint {
+    display: none;
+  }
+}
+@keyframes chat-worklog-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
 </style>

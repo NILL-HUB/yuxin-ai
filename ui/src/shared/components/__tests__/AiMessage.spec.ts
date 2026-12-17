@@ -274,13 +274,14 @@ describe('AiMessage.vue', () => {
     expect(wrapper.text()).toContain('1秒')
   })
 
-  it('renders user-facing progress cards for agent_progress events', () => {
+  it('renders the work log for agent_progress events', () => {
     const wrapper = mountAiMessage({
       answer: '',
       loading: true,
       agent_thoughts: [
         {
           id: 'progress-1',
+          position: 1,
           event: QueueEvent.agentProgress,
           tool: 'search_knowledge_base',
           tool_input: {
@@ -288,6 +289,8 @@ describe('AiMessage.vue', () => {
               stage: 'tool',
               status: 'running',
               event_id: 'progress-1',
+              row_id: 'progress-1',
+              row_kind: 'tool',
               tool_label: '知识库检索',
             },
           },
@@ -295,7 +298,8 @@ describe('AiMessage.vue', () => {
       ],
     })
 
-    expect(wrapper.find('[data-test="chat-progress-cards"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="chat-worklog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="chat-progress-cards"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('知识库检索')
   })
 

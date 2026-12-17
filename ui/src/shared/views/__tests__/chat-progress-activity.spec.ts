@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  buildProgressTimeline,
   buildRunActivity,
-  extractReasoningEntries,
   formatRunDuration,
   type ProgressEntry,
 } from '@/shared/views/chat-progress'
@@ -48,36 +46,7 @@ const zh = (key: string) =>
     'chat.duration.seconds': '秒',
   })[key] ?? key
 
-describe('chat-progress reasoning/activity', () => {
-  it('extractReasoningEntries 只取 narration.kind=thought', () => {
-    const entries = [
-      thoughtEntry('先理一下需求', 0),
-      toolEntry('success', 1),
-      entry(
-        { stage: 'plan', status: 'success', narration: { kind: 'plan', steps: ['a'] } },
-        2,
-      ),
-    ]
-
-    const reasoning = extractReasoningEntries(entries)
-
-    expect(reasoning).toHaveLength(1)
-    expect(reasoning[0].payload.narration?.text).toBe('先理一下需求')
-  })
-
-  it('时间线不再把思考行混进叙述段（避免与技术细节重复）', () => {
-    const timeline = buildProgressTimeline([
-      thoughtEntry('先理一下需求', 0),
-      entry(
-        { stage: 'tool', status: 'success', narration: { kind: 'tool', status: 'success' } },
-        1,
-      ),
-    ])
-
-    expect(timeline.some((item) => item.type === 'narration')).toBe(false)
-    expect(timeline.some((item) => item.type === 'step')).toBe(true)
-  })
-
+describe('chat-progress activity', () => {
   it('buildRunActivity：进行中 / 停止 / 失败 / 完成', () => {
     const entries = [toolEntry('success', 0), toolEntry('error', 1)]
 
