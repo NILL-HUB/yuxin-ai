@@ -161,6 +161,26 @@ describe('work-log 行模型', () => {
     expect(rows[0].status).toBe('cancelled')
   })
 
+  it('skips thought rows without any displayable text', () => {
+    const rows = rowsOf([
+      progressThought('thought-empty', {
+        stage: 'thought',
+        status: 'success',
+        row_kind: 'thought',
+        narration: { kind: 'thought', status: 'success', text: '' },
+      }, 1),
+      progressThought('thought-text', {
+        stage: 'thought',
+        status: 'success',
+        row_kind: 'thought',
+        narration: { kind: 'thought', status: 'success', text: '换个方式再找找' },
+      }, 2),
+    ])
+
+    expect(rows).toHaveLength(1)
+    expect(rows[0].payload.narration?.text).toBe('换个方式再找找')
+  })
+
   it('uses the turnId option when payload lacks turn_id', () => {
     const rows = rowsOf([
       progressThought('tool-1', { stage: 'tool', status: 'success', row_kind: 'tool', tool_label: '知识库检索' }, 1),

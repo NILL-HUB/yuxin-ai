@@ -86,7 +86,6 @@ describe('ChatWorkLog.vue', () => {
 
     const summary = wrapper.get('[data-test="chat-worklog-summary"]')
     expect(summary.text()).toContain('已停止')
-    expect(wrapper.text()).toContain('已停止生成，等待你的新指令')
 
     await summary.trigger('click')
     const row = wrapper.get('[data-test="worklog-row"]')

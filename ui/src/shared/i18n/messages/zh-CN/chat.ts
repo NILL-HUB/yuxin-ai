@@ -125,7 +125,6 @@ export default  {
       subagentSteps: '{count} 个步骤',
       ask: '待你确认',
       tool: '工具',
-      stoppedHint: '已停止生成，等待你的新指令',
     },
     narration: {
       // 进度旁白已由行式工作日志承载；这里只保留工具确认用的兜底问句。

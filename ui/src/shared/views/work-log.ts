@@ -121,6 +121,12 @@ const buildFlatRows = (
       continue
     }
 
+    // 无文本的 thought 事件在新 UI 里没有可展示内容（旧模板「接下来用 X」已退场），
+    // 直接跳过，避免出现只有「思考」两个字的空行。
+    if (kind === 'thought' && !String(payload.narration?.text || payload.text || '').trim()) {
+      continue
+    }
+
     if (kind === 'tool') {
       const identity = stepIdentity(payload)
       if (

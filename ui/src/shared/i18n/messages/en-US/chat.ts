@@ -127,7 +127,6 @@ export default  {
       subagentSteps: '{count} steps',
       ask: 'Needs your confirmation',
       tool: 'Tool',
-      stoppedHint: 'Generation stopped. Waiting for your next instruction.',
     },
     narration: {
       ask: 'Needs your confirmation',

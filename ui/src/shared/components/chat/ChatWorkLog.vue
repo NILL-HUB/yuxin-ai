@@ -318,10 +318,6 @@ onUnmounted(() => {
       </svg>
     </button>
 
-    <div class="chat-worklog__stopped" v-if="stopped">
-      {{ t('chat.worklog.stoppedHint') }}
-    </div>
-
     <div v-show="detailsExpanded" class="chat-worklog__rows" data-test="chat-worklog-rows">
       <ChatWorkLogRow
         v-for="row in rows"
@@ -427,12 +423,6 @@ onUnmounted(() => {
 }
 .chat-worklog__chevron.is-open {
   transform: rotate(180deg);
-}
-.chat-worklog__stopped {
-  padding: 0 6px;
-  color: var(--aicss-warning);
-  font-size: 12px;
-  line-height: 18px;
 }
 .chat-worklog__rows {
   display: flex;
