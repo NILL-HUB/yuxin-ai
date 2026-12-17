@@ -81,7 +81,7 @@
   Macintosh 伪装识别）；② Capacitor 原生壳；③ 显式 `?shell=mobile`；
   `?shell=desktop` 可强制留在桌面端。**H5 与 App 加载同一份前端**，因此内容与
   功能完全一致（App 仅为容器）。
-- **复用**（逻辑层 100% 共用）：`services/`、`models/`、`i18n`、组件基座（AppButton/AppCard/…）、**对话组件层**（AiMessage/HumanMessage/ChatComposer/ChatProgressCards…）、共享流处理 `views/shared/chat-stream.ts`；主动动态的 WebSocket 与未读状态已上移到 `shared/hooks/`，桌面侧栏与移动端共用同一实现。
+- **复用**（逻辑层 100% 共用）：`services/`、`models/`、`i18n`、组件基座（AppButton/AppCard/…）、**对话组件层**（AiMessage/HumanMessage/ChatComposer/ChatWorkLog…）、共享流处理 `views/shared/chat-stream.ts`；主动动态的 WebSocket 与未读状态已上移到 `shared/hooks/`，桌面侧栏与移动端共用同一实现。
 - **导航（2026-11-17 收敛，2026-12-06 修正入口落点）**：**只保留「极简首屏 + 二级页返回」一种形态**——`MobileShell` 仅渲染 `router-view` 与首次引导跳转，不再有 tabbar / drawer / `nav` 偏好；所有二级页统一用 `MobileTopBar`（返回 + 标题 + 右侧动作），返回走 `router.back()`，直接深链打开时回落到各页 `backTo`（会话记录 `/m/home`、审批/设备/设置 `/m/home`、管理页 `/m/chat`）。`/m` 默认重定向 `/m/home`；`/m/chat`、`/m/approvals`、`/m/devices`、`/m/mine`、`/m/settings`、`/m/sessions/manage` 保留（深链/推送直达）。主题复用 `useTheme`（四套皮肤与网页端同键持久化）。
 
   **站外入口落点（2026-12-06 修）**：手机/平板浏览器（H5）或 Capacitor 原生壳打开**站点根路径**（`/` 或 `/home`）时，全局守卫（`ui/src/router/index.ts` 的 `shouldUseMobileShell()` 分支）落到 **`/m/home`**，与会话列表 `/m/chat` 区分。历史上该分支曾指向 `/m/chat`，导致新用户首次打开网址直接看到会话列表，§1.2 的首屏能力（按住说话、`home-route` 指代路由、环境选择）在首次入口上完全用不到。守卫测试：`ui/src/router/__tests__/mobile-shell-entry.spec.ts`（4 条，含「管理端两个 `/admin/m` 分流点未被误改」的反向断言）。**管理端** `/admin` 在移动壳下仍分流到 `/admin/m`，不受此改动影响。

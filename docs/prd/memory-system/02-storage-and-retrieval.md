@@ -1159,8 +1159,7 @@ class StorageTier(enum.IntEnum):
 >   可展示条目时返回 `None`，`function_call_agent` / `react_agent` / `direct_answer_executor`
 >   三个调用方都不发帧。否则前端会在 `stage=memory` 事件上渲染「已回忆相关信息」，
 >   而正文根本没用到记忆——用户看到「它说回忆了，答得却牛头不对马嘴」。
->   用户面的记忆表达**只有一处**：`ChatNarration` 的 memory 叙述行
->   （「翻了翻之前的记录」，带真实条目时才显示）；`ChatProgressCards` 里的通用回忆文案已删除。
+>   用户面的记忆表达**只有一处**：行式工作日志的「回忆 N 条」行（`ChatWorkLogRow`，带真实条目时才显示）；旧 `ChatNarration` 模板句与 `ChatProgressCards` 通用回忆文案已删除。
 > - **日记只记用户侧（2026-11-15）**：`_write_diary` 的 content 改为 `用户问过：{query}`，
 >   **不再拼助手回答**（助手回答是生成结果，注入 system prompt 后模型会复述
 >   「我记得你之前提到过：用户：…；助手：…」）。日记召回同时收窄到

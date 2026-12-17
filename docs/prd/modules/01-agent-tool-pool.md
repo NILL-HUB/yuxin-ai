@@ -2952,9 +2952,7 @@ spawn 恒返回「当前链路不支持派单」。正确做法沿用 `execution
   注入本轮实时 SSE：`stage=dispatch`（名册）+ `stage=agent`（状态/摘要），都带
   `agent_id`；**原始子代理 thought 不转发**（其工具步骤没有 agent_id，会在主消息里
   串台成主智能体步骤）。
-- 会话内：`ChatAgentCard` 实时渲染（pending/running/success/error/cancelled），
-  图标为小钰专属符号 `XiaoyuMark`（玉环：完整=成事、转动=运转、虚线+呼吸点=等人、
-  缺口=失败、细灰环=取消；状态映射在纯函数 `ui/src/shared/views/xiaoyu-mark.ts`）。
+- 会话内：用户面工作日志以 `subagent` 行呈现（`ChatWorkLog` + `ChatWorkLogRow`，待执行/运行中/成功/失败/取消；展开后为嵌套子行，2026-12-17 取代旧 `ChatAgentCard`）。
 - 任务坞：`RunningTaskService` 把名册并入 `subtask` 语义（`detail.source="agent_control"`），
   会话级与账号级（收起态）都可见；终止/恢复按 kind 分派到
   `SubagentControlService.cancel / resume`。运行中条目的「终止」按钮带二次确认
@@ -3052,28 +3050,21 @@ langgraph async checkpointer）。
 （当前 `iteration_count`）、异步摘要 `schedule_turn_summary`（同迭代 id，避免用更高
 revision 覆盖历史轮次）。
 
-### 2. 展示层：无文本但有下一步工具 → 动作句
+### 2. 展示层：思考行只展示模型/异步摘要文本（无文本跳过）
 
-`ChatNarration.renderLine` 对 `thought`：
-- 有模型前言/推理摘要（`text`）→ 正常显示；`source=async_summary` 直接整段；
-- 无文本但 `tool_label` 有值 → 显示「接下来用 X」（zh）/ "Next: X"（en），
-  接住节奏且不说空话；
-- 两者都无 → 静默（「先理一下你的需求」这类机械句仍不显示）。
+`ChatWorkLogRow` 对 `thought` 行（2026-12-17 起取代旧 `ChatNarration` 模板过程流）：
+- 有模型前言/推理摘要（`text`）→ 单行摘要展示，点击展开原文；`source=async_summary` 直接整段展示，不加「我想了一下」前缀；
+- 无文本 → 该行跳过（旧「接下来用 X」动作句模板与空 thought 行已删除，避免「思考」空行噪音）。
 
 ### 已知边界
 
-`multi_agent` 路径的叙述经 `stamp_agent_progress` 盖 `agent_id` 后归入子代理卡明细
-（不进主时间线）——并行任务的过程在卡片里看，主线只有汇总。并行请求已归一为
-`single_agent + spawn_subagent`，主路径（含 `multi_agent_sequential` 之外的常规任务）
-走向上叙述。
+`multi_agent` 路径的叙述经 `stamp_agent_progress` 盖 `agent_id` 后归入 `subagent` 行的嵌套子行（不进主时间线的平面行）——并行任务的过程在子任务行内展开看，主线只保留子任务摘要。主路径（含 `single_agent + spawn_subagent`）仍走上叙述。
 
 ### 实测
 
-- 单链路多步任务：落库 4 条 thought / 3 个不同 event_id（修复前同一 id），
-  前端 4 行叙述（含「接下来用 统一网页搜索」动作句 + 两段异步摘要口语）；
+- 单链路多步任务：落库 4 条 thought / 3 个不同 event_id（修复前同一 id），新工作日志可按行展示带文本的思考与工具行；
 - 探针流：17 条叙述 / 9 个 event_id、8 条带真实口语汇报；
-- 测试：后端 `test_user_progress` +2（按迭代唯一、同迭代稳定）；前端
-  `ChatNarration` +3（动作句 / 静默 / 多轮各占一行）。
+- 测试：后端 `test_user_progress` +2（按迭代唯一、同迭代稳定）与 `test_work_log_contract.py`（行契约/历史补齐）；前端 `work-log.spec.ts` / `ChatWorkLog.spec.ts`（时间顺序、空思考跳过、无旧模板旁白、行展开与后台轮询）。
 
 ## 外部工具目录、获取提案与生命周期治理（2026-11-27 管理端重做）
 

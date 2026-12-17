@@ -524,7 +524,7 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
   避免会话列表、记忆、计费、检索被任务过程污染。
 - **只读详情**：`GET /conversations/<root>/tasks/<id>`；inline 从
   `message_agent_thought`（按父消息）回看，detached 额外返回子会话消息。
-  前端卡片「查看任务详情」打开右侧抽屉（`ChatProgressCards` + `ChatAgentCard`）。
+  前端子任务行的「查看任务详情」打开右侧抽屉（`ChatWorkLog` + `ChatWorkLogRow`，`ChatTaskDetail`）。
 - **按需提升**：`POST /conversations/<root>/tasks/<id>/detach` 创建 `session_kind=sub_agent`
   的子会话（depth ≤ 2，幂等）；长任务（>60s）完成后自动提升并把结果写入子会话供回看。
   当前子任务不会在 detach 后实时改跑子会话，实时执行仍发生在主会话链路。
@@ -1428,24 +1428,27 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 | `stage` | `thought` / `plan` / `dispatch` / `tool` / `subagent` / `agent` / `memory` | 进度阶段 |
 | `status` | `pending` / `running` / `success` / `error` | 同一 `event_id` 原地更新（running → 终态） |
 | `event_id` | UUID 字符串 | 稳定分组键；载荷内自带，落库刷新后前端仍能合并同一事件的多行 |
+| `row_id` | UUID 字符串 | Work Log 行稳定 id（与 `event_id` 一致；2026-12-17 起由 `work_log.py` 写入/补齐） |
+| `turn_id` | 字符串 | 所属轮次 id（实时流=agent task_id；历史回放读取 schema 时=目标消息 id） |
+| `row_kind` | `thought` / `memory` / `plan` / `tool` / `ask` / `dispatch` / `agent` / `subagent` 等 | 行类型（`internal/core/agent/work_log.py::resolve_progress_row_kind` 单一权威） |
 | `tool_label` | 中文名 | 由 `resolve_tool_label` 解析 |
 | `agent_id` / `agent_name` | 子任务 id / 标题 | 多智能体卡片归属 |
 | `steps` | `[{text, status}]` | 任务拆解清单 |
 | `agents` | `[{id, name, order}]` | 派发 roster（卡片列表初始化） |
 | `reason` | `blocked` / `cancelled` / `timeout` / `redirected` / `interrupted` / `replayed` / `error` | 终态原因，前端映射为口语化说明 |
 | `text` / `duration_ms` | 字符串 / 整数 | 子任务结果摘要、单步耗时 |
-| `narration` | 结构化对象 | 第一人称叙述事实：`{kind, status, tool_label, summary, steps, memory_items, agent_name, agent_count, agent_names, text}`；前端按 zh/en 模板组织口语，不展示 JSON/参数 |
+| `narration` | 结构化对象 | 叙述事实：`{kind, status, tool_label, summary, steps, memory_items, agent_name, agent_count, agent_names, text, source, revision}`；工作日志行直接展示工具摘要 / 模型或异步摘要文本，不展示 JSON/参数 |
 
-**第一人称叙述层（2026-10-23）**：卡片不再是唯一叙事，`ChatNarration.vue` 在卡片上方渲染一条口语化过程流，按 `narration.kind` 显示「思考 / 记忆 / 计划 / 执行 / 汇报 / 调整 / 分工 / 帮手」：
+**行式工作日志（2026-12-17，取代旧 `ChatNarration` 过程流与卡片栈）**：
 
-- **思考**：`_llm_node` 每轮先发 `thought/running`（`partial=True`，只走 SSE），流结束发 `thought/success`；文本优先取模型对用户说的前言（如「让我先查一下…」），其次取含中文的 `reasoning_content`，并剔除代码块/JSON。没有前言/推理摘要时显示「我已经想清楚了」，保证纯问答也能看到一次思考收口。
-- **记忆**：`build_memory_progress_thought(memory_text=..., long_term_memory=...)` 从 `user_memory`/会话摘要抽取 1~2 条**已脱敏、截断**的 `memory_items`（保持注入顺序、不再优先 bullet；跳过摘要标题/占位行与 `## 用户长期目标` 段），前端说「我记得你之前提到过：…」。外部资讯查询（新闻/天气/搜索）只召回与主题匹配的**画像偏好**（如「新闻要简洁三条、优先 AI、附深度解读」），不注入 episode/diary 与目标上下文；无主题命中时不产生该叙述。直答路径由 `DirectAnswerExecutor._memory_progress_sse` 在流首补发同一事件。
-- **计划/分工/帮手**：由 plan/dispatch/agent 事件自动派生；plan 步骤只在本轮 `todo` 真的更新时收尾（`todo_steps_updated`），记忆节点每轮开始清空 checkpoint 带回的 `todo_steps`，避免新问题重发旧计划卡。
-- **执行/汇报/调整**：工具 `running/success/error` 自动派生 `tool` 叙述；`summary` 为空时回退「已经处理好了」，失败时说明「这一步没成功，我换个办法继续」。工具参数/原始输出仍只在下方的 `ChatStepCard`/`ChatToolCallCard` 折叠区（技术面才展开）。
-- **确认/提问**：`tool_confirmation_required` / `memory_confirmation_required` 到达时，`chat-stream.ts` 追加一条 `kind=ask` 的合成叙述（工具确认通用文案、记忆确认带 `count`），与下方确认卡同屏；`ToolConfirmationCard` 默认展示「我准备这样做」+ 人话风险等级（低/中/高/敏感/危险），工具名与 JSON 参数收进「查看技术细节」，确认后同一字段改标「执行结果」。
-- **主动澄清（0 额外调用）**：`request_clarification` 元工具（`meta_tools/clarification_tool.py`）产出 `user_action.type=clarify`（question + 最多 4 个 options），`_tools_node` 置 `clarification_pending=True` 并结束本轮（同批剩余工具不执行）；直答路径 `DirectAnswerExecutor` 也识别该工具并立即收口；指挥官的 `reject_or_confirm`（`task_plan_summary.clarification_question`）由 `_stream_reject_or_confirm` 直接补同形 `ask` 进度，不再只有一段文字。前端在 `ChatToolCallCard` 渲染问题与可点选项，点击走既有 `send` 链路成为下一条用户消息；无选项时提示直接输入。提示词 seed：`clarification_instruction`（信息不足/有歧义时必须先调用，不许只用文字问）。**跨轮上下文（2026-11-03）**：三个生产点（FunctionCallAgent / DirectAnswerExecutor / reject_or_confirm）发出问题后都写入 `ClarificationContextService`（Redis，按会话、TTL 30 分钟）；下一轮 chat 取出一次，作为 Conductor/Agent 的执行 query 前缀（消息落库与记忆写入仍用原话），解决「上一轮问确认删除、用户回复确认却被当新任务再问一遍」。
-- **异步思考摘要（非阻塞）**：`turn_narration_summarizer.py` 在**每批工具全部执行完后**都会触发（2026-11-03 起不再以“模型本批没有前言/推理”为前提——即使模型自己说了前言，也用摘要统一成口语旁白，避免前言与系统播报混排）；快照取**整轮 `narration_actions` 台账**（同一批的工具调用 + 写文件都会包含，失败也包含），交给 `thought_summary` 公共 AI 功能（默认 tier 1、不计费）在独立线程池生成 1 句中文旁白。返回后用稳定 `thought` event_id + 单调 `revision` 更新；前端只接受更高 revision，旧摘要不会覆盖新摘要。后续批次会用全量台账再补一次，避免“第一次只总结工具调用、漏掉后面的写文件”。摘要不参与主回答，也不阻塞 LLM 回流；失败静默降级。
-- **默认视图**：优先保留思考/记忆/计划/分工/帮手（各最多 4 条），工具只取最近 3 条；超过时「展开过程」查看全部。只有记忆/思考时隐藏 `ChatTaskOverview`，不显示「已处理 0 项」这类机械总览。
+- **行契约**：`user_progress.build_progress_thought` 写入 `row_id` / `turn_id` / `row_kind`；历史回放由消息 schema 读取时调用 `internal/core/agent/work_log.py::enrich_work_log_tool_input` 补齐（`assistant_agent_schema` / `conversation_schema` / `app_schema` 三出口），前端消费 `row_kind` 而不凭 `stage` 猜卡片类型。
+- **思考**：`_llm_node` 每轮先发 `thought/running`（`partial=True`，只走 SSE），流结束发 `thought/success`；文本优先取模型对用户说的前言，其次取含中文的 `reasoning_content`，并剔除代码块/JSON。工作日志思考行直接展示模型/异步摘要文本；**无文本的 thought 事件不渲染空行**（旧模板「我已经想清楚了 / 接下来用 X」已退场）。
+- **记忆**：`build_memory_progress_thought(memory_text=..., long_term_memory=...)` 从 `user_memory`/会话摘要抽取 1~2 条**已脱敏、截断**的 `memory_items`（保持注入顺序，跳过摘要标题/占位行与 `## 用户长期目标` 段）；无条目不发帧。外部资讯查询只召回与主题匹配的画像偏好；直答路径由 `DirectAnswerExecutor._memory_progress_sse` 在流首补发同一事件。行界面只显示「回忆 N 条」事实，不展示模板句与条目原文。
+- **计划 / 分工 / 帮手**：plan/dispatch/agent 事件产出 `plan` 行与带嵌套子行的 `subagent` 行；plan 只在本轮 `todo` 真的更新时收尾（`todo_steps_updated`），记忆节点每轮开始清空 checkpoint 带回的 `todo_steps`；子代理明细不再物化成父级多张卡片。
+- **执行 / 汇报 / 调整**：工具 `running/success/error/cancelled` 行按时间交错；连续同名工具合并为 `×N` 行，状态按批内任一步失败/运行聚合。`summary` 为空时行只显示工具名/状态（不再套「已经处理好了」模板）；命令、输出预览、技术 detail 仅在展开行时显示。
+- **确认 / 提问**：`tool_confirmation_required` / `memory_confirmation_required` 到达时，`chat-stream.ts` 追加 `kind=ask` 的合成事件；工具/记忆确认仍走既有确认卡。`request_clarification` 元工具与指挥官 `reject_or_confirm` 的 `user_action` 保留在 `ChatToolCallCard` 中渲染问题与可点选项（点击走 `send` 链路）；`ClarificationContextService` 跨轮上下文不变。
+- **异步思考摘要（非阻塞）**：`turn_narration_summarizer.py` 在每批工具全部执行完后触发，快照取整轮 `narration_actions` 台账，交 `thought_summary` 公共 AI 功能（默认 tier 1、不计费）在独立线程池生成 1 句中文旁白；用稳定 thought event_id + 单调 `revision` 更新，旧摘要不覆盖新摘要；不参与主回答、不阻塞 LLM 回流、失败静默降级。
+- **旧默认视图已退场**：旧版「优先保留思考/记忆/计划/分工/帮手 + 工具最近 3 条 + ChatTaskOverview 总览」随卡片栈组件删除；新行式日志展示全部有事实内容的行。
 
 **发射点接线**（逐个点名入口）：
 
@@ -1467,14 +1470,12 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - 落库白名单两处新增 `AGENT_PROGRESS`：`ConversationService.save_agent_thoughts`、`PublicAgentA2AService._save_public_agent_thoughts`（不落库则刷新后用户面进度整段丢失）。
 - 多智能体路径：子代理原始事件（含 `agent_message` 正文）**不再进入主流**（避免把子任务草稿混进主答案气泡，主答案只由合成结果产出），但**全量进 `collected_thoughts` 落库**供管理端查看。
 
-**前端**（2026-10-09 起改为 ZCode 风格内联折叠卡，见 §15.10）：
+**前端**（2026-12-17 起为行式工作日志，见 §15.10）：
 
-- 数据装配单一权威 `ui/src/shared/views/chat-progress.ts`（`collectProgressEntries` 按 `progress.event_id` 合并同一事件的多行 + `groupProgressEntries` 归组）；
-  渲染由对话 UI 组件层承担：`ChatProgressCards.vue` 装配 + `ChatNarration.vue`（第一人称过程流，优先记忆/思考/计划，工具取最近 3 条）+ 任务清单卡 / 工具调用卡 / 子代理卡。
-- **思考行 + 活动胶囊（2026-11-28，对齐 ZCode）**：
-  - 思考行 `ChatReasoningBlock.vue`：`agent_progress` 的 `narration.kind=thought` 独立成行——进行中显示「思考中」（渐变文字），结束后「思考了 N 秒」（`formatRunDuration` 小时/分钟/秒），默认折叠、点击展开全文；不再和工具卡混排。
-  - 活动胶囊 `ChatRunActivityCapsule.vue`：每轮显示「已完成 / 已停止 / 失败 · 用时 X · N 步 · M 个工具 · 摘要」，点击展开/收起工作细节；**进行中「执行中」且细节默认展开，终态默认收起**——用户只看到「完成胶囊 + 最终回答」，不必在刷屏过程卡里找信息。
-  - 数据口径：`extractReasoningEntries` / `buildRunActivity`（状态、消息 `latency` 用时、步数/工具数、摘要；摘要优先最终回答首段）/ `formatRunDuration`；全部来自既有事件与消息字段，无新增后端字段。
+- 数据装配 `ui/src/shared/views/chat-progress.ts`：`collectProgressEntries` 按 `event_id` 合并同一事件多行 + `buildRunActivity` / `formatRunDuration` 提供头部状态/用时/步数。
+- 唯一行投影 `ui/src/shared/views/work-log.ts`：`buildWorkLogRows` 按位置排序并赋 `seq`；连续同名工具合并为 `×N` 行并聚合状态；子代理聚合为 `subagent` 行 + 嵌套子行；无文本 thought 跳过；`turn_id` 优先取载荷、缺省取消息 id。
+- 渲染：`ChatWorkLog.vue`（顶部一行状态/用时/步数 + 展开收起、行列表、任务详情抽屉、后台任务轮询）+ `ChatWorkLogRow.vue`（单行摘要/状态点/耗时/chevron，点击展开详情；终端/输出/后台停止继续/澄清登录/磁盘面板保留）。
+- 旧卡片栈与模板旁白已删除：`ChatProgressCards.vue`、`ChatNarration.vue`、`ChatReasoningBlock.vue`、`ChatRunActivityCapsule.vue`、`ChatTaskOverview.vue`、`ChatTodoCard.vue`、`ChatAgentCard.vue`、`ChatStepCard.vue`、`ChatTerminalCard.vue`，以及 `chat.narration.*` / `chat.progress.overview.*` 等模板键；回归测试 `work-log.spec.ts` + `ChatWorkLog.spec.ts`。
 - `AiMessage.show_technical_details` 默认 **false**（用户面不渲染 CoT/深度轨迹），管理端调试面（`PreviewDebugChat` 的 `adminMode`）显式传 true 保留技术细节。
 - 事件名归一：`chat-stream.ts` 的 `resolveThoughtEvent` 在 payload 无 `event` 字段时回填 SSE 事件行的事件名——单/多智能体执行器的 payload 不含 `event`，此前实时流期间按事件类型过滤的渲染（深度轨迹/产物/进度）认不出类型（仅刷新后正常）。
 - 旧页面级子任务看板 `SubtaskProgressPanel.vue` 及其状态（`StreamState.subtasks` / `taskPlan`）已删除；`subtask_started/running/completed` 事件仅保留在协议面（`GET /subtasks/<request_id>` 实时状态查询），前端显式识别并忽略，不再落进 `agent_thoughts`。
@@ -1488,14 +1489,12 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
   匹配屏幕尺寸（`Screenshot Original Size` / `Visible Displays`），输出
   「截了一张 2560×1440 的屏幕」；拿不到尺寸时「看了一眼屏幕」。尺寸不依赖 JSON 解析成功
   —— 落库/截断后的包装串解析会失败，但尺寸文本仍在。
-- **无摘要的工具也要报出工具名**（`toolSuccessNoSummary: '{tool}'`），并把**连续多个无摘要的成功工具
-  合并成一句**（「屏幕快照；本机终端；文件中心 都跑完了」），不再刷出多个一模一样的「完成」。
+- **无摘要的工具行直接显示工具名**：行标题取中文 `tool_label`，不再刷出多个「完成」播报（旧 `toolSuccessNoSummary` 模板键已删除）。
 - **远端 MCP 工具名中文化**：`resolve_tool_label` 按 `mcp__<server>__<Tool>` 的**末段小写**查
   `_INTERNAL_TOOL_LABELS`（screenshot→截屏、snapshot→屏幕快照、powershell→本机终端）；
   末段查不到时仍用元数据标签，不把可读名字降级成「工具」。
-- **追问不复述**：`ask_kind=clarify` 的过程区只报「需要你确认一下」——问题全文已由正文与
-  `ChatClarifyCard` 展示过，再贴一遍就是复读机。
-- **单步/纯成功不播报「做完了」**：`ChatTaskOverview` 只在「还在跑 / 有任务拆解 / 有失败」时显示。
+- **追问不复述**：clarify 问题全文只在 `ChatClarifyCard` / `ChatToolCallCard` 展示一次，工作日志行仅标「待你确认」。
+- **过程总览退场**：`ChatTaskOverview` 及其模板总览（「做完了 / 有 N 步没成，我在换办法」）已删除；最新状态由工作日志顶部「状态 · 用时 · 步数」事实行承担。
 
 ### 15.8 流末尾持久化 N× 缺陷修复（2026-10-09，前端「卡在回答中」）
 
@@ -1594,17 +1593,17 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 | 组件 | 职责 |
 | --- | --- |
-| `ChatCollapsibleCard.vue` | 折叠卡基座：状态点 + 图标 + 标题 + 摘要 + 耗时 + chevron；`defaultOpen` 支持运行中自动展开。视觉与动效集中在此，业务卡只填内容 |
-| `ChatToolCallCard.vue` | 工具调用卡：中文工具名 + 口语化状态 + 耗时；`technical`（管理端）时展开区显示参数/原始结果 |
-| `ChatAgentCard.vue` | 子代理卡：任务名 + 状态标签 + 卡内实时明细 + 完成摘要（运行中默认展开） |
-| `ChatTodoCard.vue` | 任务清单卡：步骤勾选态（待执行/进行中/已完成） |
-| `ChatProgressCards.vue` | 装配器：进度条目 → 上述卡片（归组逻辑在 `chat-progress.ts`） |
+| `ChatCollapsibleCard.vue` | 折叠卡基座：保留给交互型卡（工具动作卡/磁盘作业卡等）；普通进度行不再用卡片 |
+| `ChatToolCallCard.vue` | 工具交互卡：澄清 / 平台登录 / 确认等 `user_action` 特例；`technical`（管理端）时展开区显示参数/原始结果 |
+| `ChatDiskToolCard.vue` | 磁盘作业面板卡（清理 / 搬迁 / 整理交互特例） |
+| `ChatWorkLog.vue` | 用户面工作日志装配器：顶部事实行（状态/用时/步数）+ 展开收起 + 行列表 + 任务详情抽屉 + 后台任务轮询 |
+| `ChatWorkLogRow.vue` | 单行日志渲染器：思考 / 回忆 / 步骤 / 工具 / 子任务单行摘要 + 详情展开；子代理嵌套子行；终端输出与后台停止/继续 |
 | `ChatTurnNavigator.vue` | 轮次导航（ZCode turn navigator 同款）：左侧竖排短横线，悬停按距离逐级展开、右侧浮出该轮问答预览，点击跳到对应轮次；宽度 <880px 由宿主隐藏 |
 
 **交互与视觉对齐点**：
 
 - 助手回复**无气泡**直出 markdown（`AiMessage` 去玻璃拟态）；用户消息为中性 token 气泡（`HumanMessage` 去硬编码粉色 rgba/渐变/blur）。
-- 思考/工具/子代理/任务清单均为**内联可折叠卡**（默认折叠、一行摘要、点击展开）；运行中的卡片自动展开显示实时明细。
+- 工作过程为**行式工作日志**（2026-12-17 起）：默认一行状态 + 按时间交错的单行条目（思考/回忆/步骤/工具/子任务），点击某行展开详情；运行中细节默认展开、终态默认收起；交互型特例（澄清/登录/磁盘面板）保留折叠卡。
 - 输入区改为 ZCode 布局（`ChatComposer`）：容器内自上而下 = 附件预览 → 文本域 → 工具行（左：上传/语音/清空；右：发送）；**流式中发送按钮变停止**（`streaming` prop + `@stop` 事件），各入口的页面级「停止响应」按钮块随之移除。
 - **「我的应用」面板补齐停止能力（2026-10-09）**：此前 `/my/apps` 只有 chat 没有 stop，面板流式中只能禁用发送。
   - **实测结论**：应用调试侧的 `/apps/<app_id>/conversations/tasks/<task_id>/stop` 对普通用户返回 **403「该接口仅管理员可用」**（`app/http/support.py` 的 `_is_user_api_blocked` 把 `/apps/*` 用户端路径判为管理员专用），因此「我的应用」必须有自己的停止入口，不能复用调试侧路由。
@@ -1618,9 +1617,9 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - **会话轮次导航（2026-11-03）**：首页历史会话原来的右侧圆点记录点，改为左侧 `ChatTurnNavigator`（ZCode turn navigator 同款）——静默态为等长短横线（当前轮次更亮），悬停/聚焦时以指针项为中心按距离逐级展开（2.6 / 1.7 / 1.25 / 1 倍宽，透明度 1 / 0.86 / 0.72 / 0.58），150ms ease-out；右侧浮层展示该轮用户问题（2 行）与助手回答（3 行）。显隐由 `HomeView` 用 ResizeObserver 观察对话区宽度控制（<1580px 隐藏，工作台开合即时响应），不使用 `container-type`，避免 layout containment 改变 fixed 按钮的包含块。导航贴**主内容卡片左缘**（列表内距 36px），不跟随居中内容列偏移。
 - **布局比例对齐 ZCode 截图（2026-11-03）**：1920 宽屏下参考比例 ≈ 左栏 244 / 中间卡片 916 / 右栏 760。工作台默认宽度按视口 40% 取 480–760px（1920 → 760px，替代旧的固定 520px；未手动拖拽时随窗口缩放，双击重置并清持久化）；中间对话内容列上限为 `max-w-[1530px]`（在 760 基础上加宽约一倍）——工作台展开时被中间卡片自适应压缩，关闭时居中留白；输入区（`ChatComposer` / 语音面板）与内容列同宽（1530px），窄屏统一 `w-full` 收缩。导航需要内容卡片预留约 79px（内距 36 + 展开后条宽约 55，落在内容列 padding 内不压正文），因此卡片 <1580px 时隐藏。
 
-**被取代的实现（已删除）**：`TaskProgressTimeline.vue`（渲染改由 `ChatProgressCards` 承担）、`AiMessage` 的 `.glass-message-bubble` / `.aicss-message-bubble` 气泡实现、各入口的 `.glass-message-bubble` 样式覆盖块、未使用的 `stop*ChatLoading` 变量。
+**被取代的实现（已删除）**：`TaskProgressTimeline.vue`（旧渲染）、旧卡片栈组件（`ChatProgressCards` / `ChatNarration` / `ChatReasoningBlock` / `ChatRunActivityCapsule` / `ChatTaskOverview` / `ChatTodoCard` / `ChatAgentCard` / `ChatStepCard` / `ChatTerminalCard`，2026-12-17 改行式日志时删除）、`AiMessage` 的 `.glass-message-bubble` / `.aicss-message-bubble` 气泡实现、各入口的 `.glass-message-bubble` 样式覆盖块、未使用的 `stop*ChatLoading` 变量。
 
-**回归测试**：`chat-progress.spec.ts`（合并/归组）、`ChatProgressCards.spec.ts`（卡片渲染与折叠交互 9 例）、`ChatComposer.spec.ts`（停止按钮 2 例）、`ChatTurnNavigator.spec.ts`（显隐/点击跳转/磁吸展开/离开复位/预览内容 6 例）、`AiMessage` / `HumanMessage` spec 按新契约更新。
+**回归测试**：`chat-progress.spec.ts`（合并/停止终态）、`chat-progress-activity.spec.ts`（运行活动汇总/时长）、`work-log.spec.ts`（行投影/连续工具合并/失败聚合/子代理嵌套/停止/空思考跳过）、`ChatWorkLog.spec.ts`（行式日志渲染/展开/后台轮询/无旧卡片栈）、`ChatComposer.spec.ts`（停止按钮 2 例）、`ChatTurnNavigator.spec.ts`（显隐/点击跳转/磁吸展开/离开复位/预览内容 6 例）、`AiMessage` / `HumanMessage` spec 按新契约更新。
 
 ### 15.11 沙箱/高风险工具审批链路复通（2026-10-09 实测修复）
 

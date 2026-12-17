@@ -177,7 +177,7 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 | --- | --- | --- |
 | 模型生成内容、文档正文、摘要、描述、理由、通知正文 | `@/shared/components/markdown/MarkdownContent.vue` | 默认 `variant="full"`；卡片内用 `variant="compact"`；禁止再手写 `v-html` 或各自 `new MarkdownIt()` |
 | 用户输入、系统错误、日志、需要保留换行的纯文本 | `@/shared/components/markdown/PlainTextBlock.vue` | `white-space: pre-wrap; overflow-wrap: anywhere`；用户输入**不得**当 Markdown 渲染 |
-| 结构化 JSON、工具参数/结果、终端输出 | `<pre>` 等宽块（`ChatTerminalCard` / `ChatToolCallCard` technical） | JSON 用 2 空格缩进；不把 JSON 塞进 Markdown 段落 |
+| 结构化 JSON、工具参数/结果、终端输出 | `<pre>` 等宽块（`ChatWorkLogRow` / `ChatToolCallCard` technical） | JSON 用 2 空格缩进；不把 JSON 塞进 Markdown 段落 |
 | Markdown 文件预览 | `FilePreviewPanel` → `MarkdownContent` | 与对话同源渲染与代码复制 |
 | 流式回答 | `AiMessage` → `MarkdownContent` | rAF 节流；禁止每个 token 同步全量重渲染 |
 

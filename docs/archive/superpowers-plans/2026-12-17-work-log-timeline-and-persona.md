@@ -1,7 +1,7 @@
 # 工作日志时间线（Turn / Row）与用户端表达层实施计划
 
 - 日期：2026-12-17
-- 状态：**未实现，待审核**
+- 状态：**已落地（2026-12-17）**——Phase 0–2、Phase 4 真机验收与 Phase 3 的「用户端模板旁白退场」已完成；主模型人格提示词单一权威接入属**愿景设计、未实现**（见文末验收清单）。
 - 相关模块：`api/internal/core/agent/user_progress.py`、`api/internal/core/agent/agents/function_call_agent.py`、`api/internal/task/assistant_agent_tasks.py`、`ui/src/shared/views/chat-progress.ts`、`ui/src/shared/views/chat-stream.ts`、`ui/src/shared/components/chat/*`、`ui/src/shared/i18n/messages/*/chat.ts`、`ui/src/user/views/chat/*`、`api/internal/core/prompts/*`
 
 ## 1. 问题事实（2026-12-17 核对）
@@ -108,9 +108,10 @@
 
 ## 4. 验收清单
 
-- [ ] 截图中的旧卡片栈/模板旁白从用户路径消失，单行工作日志可在真实安装版客户端看到
-- [ ] 实时流与历史回放的 rows 顺序、状态、耗时一致
-- [ ] 后端只有一份 timeline 投影/排序实现，前端只有一套用户端工作日志渲染
-- [ ] 失败、停止、并发工具批、子任务场景都有自动化测试与真实 E2E 证据
-- [ ] `user_assistant` 可用人格表达；admin/开发者入口守卫通过
-- [ ] 相关架构文档与 `docs/README.md` 导航同步；完成任务后 graphify 更新
+- [x] 截图中的旧卡片栈/模板旁白从用户路径消失，单行工作日志在真实安装版客户端可见（2026-12-17 Dev 0.1.60：历史停止/失败会话 + 实时终端工具会话，均验证无 `chat-progress-cards`）
+- [x] 实时流与历史回放走同一 `buildWorkLogRows` 投影；单测覆盖顺序/状态，真机两场景均可见行日志
+- [x] 后端单一 `work_log.py` 行契约/历史补齐 helper（三个消息 schema 出口），前端单一 `work-log.ts` 投影与 `ChatWorkLog` 渲染
+- [x] 失败、停止、连续工具批、子代理场景有自动化测试（后端 work_log 契约 7 项、前端 work-log/ChatWorkLog 等；全量前端 1433 passed）与真机截图证据
+- [x] 用户端模板旁白退场（删除旧卡片组件与 `chat.narration.*`/`chat.progress.overview.*` 模板键；思考行直接显示模型/异步摘要文本）；管理端/开发者端保持工具化中性
+- [ ] `user_assistant` 主模型人格提示词单一权威接入与记忆自然化改造（**愿景设计、未实现**；本次只完成前端模板旁白退场，既有 `ConversationProfile` 人格隔离守卫保留）
+- [x] 相关架构文档与 `docs/README.md` 导航同步；完成后 graphify 更新

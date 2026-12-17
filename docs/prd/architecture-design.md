@@ -216,7 +216,7 @@
 | App 工具绑定 | `AppConfig.mcp_bindings` | 可作为第一阶段兼容工具装载方式 |
 | 深度思考 Agent | `A2ADeepThinkingAgent`、`DeepThinkingAgent` | 可作为复杂任务执行路径 |
 | SSE 事件 | `agent_message`、`agent_action`、`deep_step` 等；2026-10-31 起对话走「run + Celery + Redis 事件日志 + SSE 订阅」，断线只取消订阅、任务继续，支持 `after` 回放；停止经 Redis 停止标记跨进程收口（Celery 内的 `CancelToken.external_check`） | 可扩展为调度过程可观测事件 |
-| 用户面任务进度 | `agent_progress` 事件（单一权威 `internal/core/agent/user_progress.py`，载荷在 `tool_input.progress`）：口语化步骤清单 + 多智能体卡片实时明细；技术细节（CoT/英文工具名/参数/原始结果）只走管理端 | 用户面与调试面彻底分离，进度叙述可扩展为调度可观测事件（见 [03 模块 §15.7](modules/03-orchestration-infra.md)） |
+| 用户面任务进度 | `agent_progress` 事件（单一权威 `internal/core/agent/user_progress.py`，载荷在 `tool_input.progress`）：口语化步骤清单 + Work Log 行契约（`row_kind`/`row_id`/`turn_id`）+ 历史回放 schema 读取补齐；技术细节（CoT/英文工具名/参数/原始结果）只走管理端 | 用户面与调试面彻底分离；前端以行式工作日志（`ChatWorkLog` + `work-log.ts`）消费，见 [03 模块 §15.7](modules/03-orchestration-infra.md) |
 | 执行目标 | `ExecutionTarget`（`internal/entity/execution_target_entity.py`）：`conversation.desktop_device_id NULL=cloud / 非空=device`；经 `AgentConfig.execution_target` + `execution_target_context` 传给工具/解析器。云端只允许浏览器走容器，OS/电脑控制明确 `device_required`；设备离线不回退。工具装配侧同源过滤：`sub_pool_definition(pool_type='tool', name='local_device')` + `tool_sub_pool_member` 标记本机工具，云端装配整池剔除（`internal/service/tool_sub_pool_service.py` 的 `filter_tools_for_execution_target`），设备执行保持全量 | 云端/设备彻底解耦，工具不再隐式挑选默认设备，也不会在云端把本机工具暴露给模型；Web 默认云端、桌面客户端默认本机 |
 | 配置中心 | `/space/*` | 管理员配置 Agent、工具、知识库、工作流 |
 | 我的 AI | `/my-ai`、`/my/apps` | 普通用户显式使用本人从应用商店添加（fork）的应用；`GET /my/apps` 仅返回 `status=published` 的应用（草稿不上架）。管理员分配应用功能已下线 |
@@ -582,7 +582,7 @@ checkpoint 有 TTL（默认 3 天）+ 单线程保留最近 50 个，会话彻�
 | 发送点 | `ChatRunService.create / mark_running / update_progress(conversation_id 首次回填) / finish / force_finish / request_cancel`；`ChatQueueService.enqueue / pop_next / push_front / claim_next`；`ToolConfirmationService.create_confirmation / notify_confirmation_resolved` | 状态真正变化处推送；`update_progress` 只在会话首绑时推，避免逐帧风暴 |
 | 前端连接 | `ui/src/shared/services/realtime-signal.ts` | 全局单例、每窗口一条 Socket.IO 连接；只在 `App.vue` 建立/断开（凭证或 realm 变化时重连）；组件用 `subscribeRealtimeSignal(handler)` 订阅，不各自建连 |
 | 前端轮询基座 | `ui/src/shared/hooks/use-adaptive-polling.ts`（`createAdaptivePolling` / `useAdaptivePolling`） | 所有状态类轮询统一用它：页面隐藏自动暂停、`run` 返回 `false` 表示无变化则连续 `idleAfter` 次后从 `activeMs` 退避到 `idleMs`、`wake()` 立即刷新、`setTimeout` 递归防请求堆叠、`inFlight` 期间的 `wake` 记为 `pendingWake` 并在本轮结束后补拉 |
-| 前端接入 | WidgetShell / TaskDock / MobileChat / HomeView / web-apps IndexView / MyAppChatPanel / approvals ListView / MobileAdminShell / use-chat-queue / ChatProgressCards / `useApprovalsLive`（桌面侧栏 + 移动端审批角标） / 两个通知轮询兜底 | 收到对应信号调用 `wake()`；未收到时按 30–60s 兜底。状态可见性由推送保证，兜底只为断线/丢失收敛 |
+| 前端接入 | WidgetShell / TaskDock / MobileChat / HomeView / web-apps IndexView / MyAppChatPanel / approvals ListView / MobileAdminShell / use-chat-queue / ChatWorkLog / `useApprovalsLive`（桌面侧栏 + 移动端审批角标） / 两个通知轮询兜底 | 收到对应信号调用 `wake()`；未收到时按 30–60s 兜底。状态可见性由推送保证，兜底只为断线/丢失收敛 |
 
 实测（2026-11-22，测试账号，75s 窗口，注入桌面 bridge 的 /widget）：
 - 空转 `running-tasks` 请求从 5s/次（≈15 次）降到 1 次（无任务时）；
