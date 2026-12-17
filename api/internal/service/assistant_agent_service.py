@@ -6117,10 +6117,21 @@ class AssistantAgentService(BaseService):
         """
         user_name = (account.name or "").strip()
         display_name = user_name if user_name else "朋友"
-        # 开场介绍人设从系统提示词库读取（可管理，YAML 兜底），避免硬编码在代码中
+        # 开场介绍只保留本场景的格式/字数契约；人格身份与口吻走 PromptPolicy
+        # 单一权威（USER_PERSONA 表达层，不注入记忆块指导）。
+        from internal.core.agent.prompt_policy import persona_system_prompt
         from internal.service.system_prompt_library_service import SystemPromptLibraryService
-        intro_template = SystemPromptLibraryService().get_prompt_or_default("assistant_agent_introduction")
-        prompt_messages = [SystemMessage(content=intro_template.format(display_name=display_name))]
+
+        intro_template = SystemPromptLibraryService().get_prompt_or_default(
+            "assistant_agent_introduction"
+        )
+        intro_task = intro_template.format(display_name=display_name)
+        system_content = persona_system_prompt(
+            "assistant_agent",
+            task_prompt=intro_task,
+            include_memory_guidance=False,
+        )
+        prompt_messages = [SystemMessage(content=system_content)]
 
         context_lines: list[str] = []
         if summary:

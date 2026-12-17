@@ -162,6 +162,66 @@ def test_assistant_system_prompt_layers_persona_before_operational_rules(monkeyp
     assert "系统知识库（必须遵守）" not in prompt
 
 
+def test_persona_system_prompt_reuses_expression_without_memory_by_default():
+    prompt = prompt_policy.persona_system_prompt(
+        "assistant_agent", task_prompt="TASK_BODY"
+    )
+    assert "小钰表达纪律正文" in prompt
+    assert "TASK_BODY" in prompt
+    assert "记忆自然表达正文" not in prompt
+
+    non_user = prompt_policy.persona_system_prompt(
+        "web_app", task_prompt="TASK_BODY"
+    )
+    assert non_user == "TASK_BODY"
+    assert "小钰" not in non_user
+
+
+def test_intro_prompt_template_has_no_hardcoded_persona():
+    from pathlib import Path
+
+    import yaml
+    import internal.core
+
+    path = Path(internal.core.__file__).parent / "prompts" / "system_prompts.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    prompts = {item["key"]: str(item.get("content") or "") for item in data["prompts"]}
+    intro = prompts["assistant_agent_introduction"]
+
+    assert "你是小钰" not in intro
+    assert "Markdown" in intro
+    assert "优先" in intro
+
+
+def test_intro_prompt_messages_consume_prompt_policy(monkeypatch):
+    from types import SimpleNamespace
+
+    from internal.service.assistant_agent_service import AssistantAgentService
+    from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+    monkeypatch.setattr(
+        SystemPromptLibraryService,
+        "get_prompt_or_default",
+        lambda self, key: (
+            "INTRO_TASK {display_name}"
+            if key == "assistant_agent_introduction"
+            else ""
+        ),
+    )
+    messages = AssistantAgentService._build_introduction_prompt_messages(
+        account=SimpleNamespace(name="小测"),
+        summary="近期偏好",
+        messages=[],
+    )
+    system_content = messages[0].content
+
+    assert "## 小钰表达纪律（主回答与进度旁白统一）" in system_content
+    assert "小钰表达纪律正文" in system_content
+    assert "INTRO_TASK 小测" in system_content
+    # 开场介绍是一次性格式模板，不注入记忆块指导
+    assert "记忆自然表达正文" not in system_content
+
+
 def test_function_call_agent_wires_narrator_entry_kind():
     import inspect
 

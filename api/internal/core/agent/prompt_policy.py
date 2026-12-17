@@ -95,6 +95,40 @@ def memory_expression_guidance(
     return _load_policy_prompt(MEMORY_EXPRESSION_PROMPT_KEY)
 
 
+def persona_system_prompt(
+    entry_kind: str,
+    *,
+    task_prompt: str = "",
+    include_memory_guidance: bool = False,
+    expression_prompt: str | None = None,
+    system_knowledge: str = "",
+) -> str:
+    """把 PromptPolicy 人格层与任务提示词组合（仅用户端入口附加人格层）。
+
+    用于进度旁白、首页开场介绍等独立 system prompt：模式相同的用户端入口
+    共享表达纪律，其它入口只保留任务提示词。``include_memory_guidance=False``
+    时跳过记忆表达层（如一次性的开场介绍无需记忆块指导）。
+    """
+    base = str(task_prompt or "").strip()
+    if not base:
+        return ""
+    if not _allows_user_persona(entry_kind):
+        return base
+    layers = persona_prompt_layers(
+        entry_kind,
+        system_knowledge=system_knowledge,
+        expression_prompt=expression_prompt,
+        memory_guidance=None if include_memory_guidance else "",
+    )
+    sections = [
+        f"{heading}\n{content}".strip()
+        for heading, content in layers
+        if str(content or "").strip()
+    ]
+    sections.append(base)
+    return "\n\n".join(sections)
+
+
 def narrator_system_prompt(
     entry_kind: str,
     *,
@@ -105,15 +139,9 @@ def narrator_system_prompt(
     base = str(task_prompt or "").strip()
     if not base:
         base = _load_policy_prompt(NARRATOR_TASK_PROMPT_KEY)
-    if not base:
-        return ""
-    if not _allows_user_persona(entry_kind):
-        return base
-    expression = (
-        _load_policy_prompt(USER_PERSONA_EXPRESSION_PROMPT_KEY)
-        if expression_prompt is None
-        else str(expression_prompt or "").strip()
+    return persona_system_prompt(
+        entry_kind,
+        task_prompt=base,
+        include_memory_guidance=False,
+        expression_prompt=expression_prompt,
     )
-    if not expression:
-        return base
-    return f"{expression}\n\n{base}"
