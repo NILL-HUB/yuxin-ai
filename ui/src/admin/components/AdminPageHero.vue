@@ -32,7 +32,7 @@ withDefaults(
 <style scoped>
 .aph {
   position: relative;
-  overflow: hidden;
+  overflow: clip;
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;

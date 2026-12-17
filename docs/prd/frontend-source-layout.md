@@ -217,3 +217,32 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 - **`name` 必须已定义**：所有 `router-link :to`、`router.push/replace/resolve` 的 `name` 必须在 `src/router/index.ts` 定义。指向不存在的路由名会在**渲染期**抛 `No match for ...`，直接中断整棵组件树——表现为「内容区白屏、侧边菜单还在」。2026-11-27 事故：管理端应用详情页的 `PresetPromptTextarea` 写死 `space-apps-prompt-compare`（该路由名从未定义），点开应用详情即白屏。
 - **跨端组件用对 realm 的 name**：管理端组件禁止引用 `space-*`（用户端）路由；共享组件（`shared/`）如确需跨端跳转，必须按 `isAdminRoute(route.path, route.meta)` 分支到对应 realm 的路由名。工作流编辑器仅在管理端可用，其「创建工具」统一指向 `admin-tools`。
 - **守卫**：`src/router/__tests__/route-names.spec.ts` 静态扫描全仓 `name: 'kebab-case'` 引用，未定义或管理端引用 `space-*` 直接失败；非路由的 kebab 值（如技能 `source_key` 示例 `my-skill-v1`）集中在测试的 `NON_ROUTE_NAMES` 白名单维护。新增/重命名路由时必须同步跑该测试。
+
+## 十二、窗口大小适配（响应式与常驻横向滚动，强制）
+
+小窗口（1024×700、800×600、390×844）下不得出现「内容被裁掉、必须把长页面滚到底才能拖横向滚动条、固定宽弹层溢出屏幕」三类问题。2026-12-17 全站路由浏览器审计后的落地约定如下。
+
+### 1. 布局基座（`admin/layouts/AdminLayout.vue`）
+
+- 视口宽度 ≤ **1180px**：管理端侧栏自动收起为 72px 图标栏（可点收起按钮临时展开），内容区获得完整宽度；≤ **1023px** 收紧顶栏与内容区 padding；≤ **768px**（`is-mobile`）侧栏改为左侧抽屉（顶栏出现菜单按钮、遮罩点击关闭），主区单列。
+- 顶栏允许换行（`flex-wrap`），账号信息文字 `min-width: 0` 省略；页面内容区 `.admin-content` 保持唯一纵向滚动容器。
+- 任何页面根容器若是 `display: grid` 且内部有宽表格/长内容，必须写 `grid-template-columns: minmax(0, 1fr)`（否则隐式 `auto` 轨道会被子项 min-content 撑宽，导致整页出现横向滚动条）。
+- 用户端页面级滚动继续统一走 `AppPageScroll`；页面自带的列表内滚动区（如商店列表）用 `scrollbar-thin` 显示可见细滚动条，**禁止 `scrollbar-w-none` / `scrollbar-hide` 隐藏。**
+
+### 2. 宽表格横向滚动壳（`shared/components/AppTableScroll.vue`）
+
+- **用途**：解决「长表格的横向滚动条被压在表格最底部，不滚到页面底部就拖不到」。把宽表格（普通 `<table>` 的 `overflow-x-auto` 包装，或 Arco `<a-table :scroll="{ x }">`）包进 `<AppTableScroll>`，组件会自动识别内部真正的横向滚动容器，隐藏其原生横向滚动条，并在下方渲染一条 `position: sticky; bottom: 0` 的常驻滚动条，与内容区滚动位置双向同步；滚动到表格任意位置都能直接拖动。
+- **必须接到 `AppTableScroll`**：凡是列宽在窄窗口会超出容器的表格都应收敛到该组件（现有页面：用户/客户管理、审计日志、路由日志、任务质量、模型池、OpenAPI 契约、套餐/订单/退款/对账、回收站/存储、工具凭证/计费、路由建议、模型供应商、子池定义/Agent 路由/工具治理、知识库文档列表、定时任务、会员中心、公开应用 API Key 列表等）。
+- **祖先不能截断 sticky**：包裹层若需要裁剪越界内容，使用 Tailwind `overflow-clip`（`overflow: clip` 不建立滚动容器）替代 `overflow-hidden`；Arco Tabs 内容区在 `main.css` 已全局改为 `overflow: clip` 且激活 pane `overflow: visible`，放在 Tab 内的表格同样生效。
+- **表格列宽不能被挤成一字一行**：Arco 表格要给短列显式 `width` 并把 `:scroll.x` 设为列宽合计；原生表格给 `min-w-[...]` 与必要列的 `whitespace-nowrap`（长文本列保留换行/截断）。`arco-spin` 上写 `class="block"` 会因 Arco 未分层样式压过 Tailwind 工具类而保持 `inline-block`，已在 `main.css` 统一纠正，不要在页面另写补丁。
+
+### 3. 弹层 / 抽屉视口钳制（`shared/assets/styles/main.css`）
+
+- 全局兜底：`.arco-modal { max-width: calc(100vw - 32px) }`、`.arco-modal-body { max-height: calc(100vh - 220px) }`、`.arco-drawer { max-width: calc(100vw - 24px) }`；≤640px 进一步收紧（弹窗左右 16px、抽屉满宽、body `calc(100vh - 140px)`）。
+- 页面自建 `fixed inset-0` 弹层（如公共 AI 配置、提示词对比/模型配置、优化建议浮层）必须在面板 class 上写 `max-w-[calc(100vw-32px)]` 并限制 `max-h` 内部滚动；不得只给固定 `w-[480px]` / `w-[620px]`。
+- 窄屏下多栏页面按断点堆叠并保留块级滚动（应用详情编辑页 ≤1180 堆叠；数据集详情 ≤1024 分区导航置顶可滚动；应用发布页 `table-fixed` + 列宽百分比 + 操作区 `flex-wrap`；应用商店/登录页等表单与卡片工具栏 `flex-wrap`）。
+
+### 4. 审计与回归
+
+- 改动布局/表格/弹层后，用浏览器在 1024×700、800×600、390×844 覆盖用户端、管理端、移动端主路由，检查：页面根 `scrollWidth` 是否超出视口、`overflow-x: hidden` 是否裁切真实内容、原生横向滚动是否仅出现在 `AppTableScroll` 常驻条处理不到的短条（可改为 `flex-wrap`），以及 `.app-table-scroll` 的滚动条在滚动到表格时是否吸附在视口底部并与内容同步。
+- 新增共享组件/工具：`shared/utils/horizontal-scroll.ts`（滚动容器探测纯逻辑）、`shared/components/AppTableScroll.vue`；单测在 `shared/utils/__tests__/horizontal-scroll.spec.ts`、`shared/components/__tests__/AppTableScroll.spec.ts`。

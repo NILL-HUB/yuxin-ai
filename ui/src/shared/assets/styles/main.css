@@ -109,3 +109,59 @@
     padding: 0;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   布局与组件适配（非 @layer：需覆盖 Arco 组件自带的未分层样式）
+   --------------------------------------------------------------------------- */
+
+/* Arco Spin 默认 inline-block，会压过 Tailwind 的 block 类；
+   页面里 `a-spin class="block"` 依赖块级铺满宽度，这里统一纠正。 */
+.arco-spin.block {
+  display: block;
+}
+
+/* 弹窗 / 抽屉视口钳制：固定宽度（如 980px / 1080px）在小窗口里不得溢出屏幕 */
+.arco-modal {
+  max-width: calc(100vw - 32px);
+}
+.arco-modal-body {
+  max-height: calc(100vh - 220px);
+}
+.arco-drawer {
+  max-width: calc(100vw - 24px);
+}
+@media (max-width: 640px) {
+  .arco-modal {
+    max-width: calc(100vw - 16px);
+  }
+  .arco-modal-body {
+    max-height: calc(100vh - 140px);
+  }
+  .arco-drawer {
+    max-width: 100vw;
+  }
+}
+
+/* 标签页内容区改为 clip（裁剪但不建立滚动容器）：
+   既保留 Arco 原生的越界裁剪，又让内部 AppTableScroll 的 sticky 滚动条
+   能吸附到页面滚动视口底部。 */
+.arco-tabs {
+  overflow: clip;
+}
+.arco-tabs-content {
+  overflow: clip;
+}
+.arco-tabs-content .arco-tabs-content-item.arco-tabs-content-item-active {
+  overflow: visible;
+}
+
+/* AppTableScroll：接管横向滚动后隐藏内部容器原生滚动条 */
+.app-table-scroll__native-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.app-table-scroll__native-hidden::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}

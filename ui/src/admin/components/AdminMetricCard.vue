@@ -32,7 +32,7 @@ withDefaults(
 <style scoped>
 .amc {
   position: relative;
-  overflow: hidden;
+  overflow: clip;
   display: flex;
   flex-direction: column;
   gap: 6px;

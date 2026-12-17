@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
@@ -26,10 +26,56 @@ const passwordLoading = ref(false)
 const passwordForm = ref({ currentPassword: '', newPassword: '', confirmPassword: '' })
 
 const collapsed = ref(storage.get('admin_sidebar_collapsed', false))
+// 窄屏适配：<=1180 自动收起为图标栏（可手动展开）；<=768 侧栏改为抽屉，顶栏出现菜单按钮
+const isNarrowViewport = ref(false)
+const isMobileViewport = ref(false)
+const narrowExpanded = ref(false)
+const mobileSidebarOpen = ref(false)
+let narrowQuery: MediaQueryList | null = null
+let mobileQuery: MediaQueryList | null = null
+
+const effectiveCollapsed = computed(() => {
+  if (isMobileViewport.value) return false
+  if (isNarrowViewport.value) return !narrowExpanded.value
+  return collapsed.value
+})
+
+const syncViewport = () => {
+  isNarrowViewport.value = Boolean(narrowQuery?.matches)
+  isMobileViewport.value = Boolean(mobileQuery?.matches)
+  if (!isMobileViewport.value) mobileSidebarOpen.value = false
+  if (!isNarrowViewport.value) narrowExpanded.value = false
+}
+
+onMounted(() => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+  narrowQuery = window.matchMedia('(max-width: 1180px)')
+  mobileQuery = window.matchMedia('(max-width: 768px)')
+  narrowQuery.addEventListener('change', syncViewport)
+  mobileQuery.addEventListener('change', syncViewport)
+  syncViewport()
+})
+
+onBeforeUnmount(() => {
+  narrowQuery?.removeEventListener('change', syncViewport)
+  mobileQuery?.removeEventListener('change', syncViewport)
+})
+
 const toggleSidebar = () => {
+  if (isMobileViewport.value) {
+    mobileSidebarOpen.value = false
+    return
+  }
+  if (isNarrowViewport.value) {
+    narrowExpanded.value = !narrowExpanded.value
+    return
+  }
   collapsed.value = !collapsed.value
 }
 watch(collapsed, (val) => storage.set('admin_sidebar_collapsed', val))
+watch(() => route.fullPath, () => {
+  mobileSidebarOpen.value = false
+})
 
 // 侧边栏分组折叠状态：记录"用户手动折叠的组"，未记录的组（含新增菜单）默认展开
 const _storedCollapsed = storage.get('admin_collapsed_groups', null) as string[] | null
@@ -41,7 +87,7 @@ const isGroupExpanded = (title: string) => {
   return !collapsedGroups.value.has(title)
 }
 const toggleGroup = (title: string) => {
-  if (collapsed.value) return
+  if (effectiveCollapsed.value) return
   const set = new Set(collapsedGroups.value || [])
   if (set.has(title)) {
     set.delete(title)
@@ -245,14 +291,28 @@ const handleLogout = async () => {
 </script>
 
 <template>
-  <section class="admin-layout" :class="{ collapsed, 'admin-dark': adminIsDark }">
+  <section
+    class="admin-layout"
+    :class="{
+      collapsed: effectiveCollapsed,
+      'admin-dark': adminIsDark,
+      'is-narrow': isNarrowViewport,
+      'is-mobile': isMobileViewport,
+      'mobile-sidebar-open': mobileSidebarOpen,
+    }"
+  >
+    <div
+      v-if="isMobileViewport && mobileSidebarOpen"
+      class="admin-sidebar-mask"
+      @click="mobileSidebarOpen = false"
+    />
     <aside class="admin-sidebar">
       <div class="sidebar-header">
         <router-link class="admin-brand" to="/admin">
           <IconYujianwo type="full" :size="38" class="brand-mark" />
           <span class="brand-text">钰见我Admin</span>
         </router-link>
-        <button class="collapse-btn" :title="collapsed ? t('admin.adminLayout.expandSidebar') : t('admin.adminLayout.collapseSidebar')" @click="toggleSidebar">
+        <button class="collapse-btn" :title="effectiveCollapsed ? t('admin.adminLayout.expandSidebar') : t('admin.adminLayout.collapseSidebar')" @click="toggleSidebar">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M15 18l-6-6 6-6" />
           </svg>
@@ -262,7 +322,7 @@ const handleLogout = async () => {
         <div v-for="group in menuGroups" :key="group.title" class="menu-group">
           <!-- 展开状态：可点击的分组头部 -->
           <a-tooltip
-            v-if="collapsed"
+            v-if="effectiveCollapsed"
             :content="group.title"
             position="right"
             :mini="true"
@@ -274,7 +334,7 @@ const handleLogout = async () => {
             </div>
           </a-tooltip>
           <!-- 收起状态不显示子项 -->
-          <template v-if="!collapsed">
+          <template v-if="!effectiveCollapsed">
             <div class="group-header" @click="toggleGroup(group.title)">
               <svg class="group-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path :d="group.icon" />
@@ -298,28 +358,43 @@ const handleLogout = async () => {
           </template>
         </div>
       </nav>
-      <div class="sidebar-download" :class="{ 'is-collapsed': collapsed }">
+      <div class="sidebar-download" :class="{ 'is-collapsed': effectiveCollapsed }">
         <ClientDownloadButton :collapsed="collapsed" />
       </div>
-      <div class="sidebar-footer" :class="{ 'is-collapsed': collapsed }">
+      <div class="sidebar-footer" :class="{ 'is-collapsed': effectiveCollapsed }">
         <ThemePicker scope="admin" variant="popover" />
-        <span v-if="!collapsed" class="sidebar-theme-label">{{ t('home.theme.label') }}</span>
+        <span v-if="!effectiveCollapsed" class="sidebar-theme-label">{{ t('home.theme.label') }}</span>
       </div>
     </aside>
     <main class="admin-main">
       <header class="admin-topbar">
-        <div>
-          <p class="topbar-kicker">Management Console</p>
-          <h1>{{ t('admin.adminLayout.adminConsole') }}</h1>
+        <div class="topbar-heading">
+          <button
+            v-if="isMobileViewport"
+            type="button"
+            class="mobile-menu-btn"
+            :aria-label="t('admin.adminLayout.expandSidebar')"
+            @click="mobileSidebarOpen = true"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
+          <div class="topbar-heading-text">
+            <p class="topbar-kicker">Management Console</p>
+            <h1>{{ t('admin.adminLayout.adminConsole') }}</h1>
+          </div>
         </div>
         <div class="admin-account">
           <div class="admin-avatar">{{ adminDisplayName.slice(0, 1) || 'A' }}</div>
-          <div>
+          <div class="admin-account-meta">
             <strong>{{ adminDisplayName }}</strong>
             <p>{{ adminSubTitle }}</p>
           </div>
-          <a-button type="outline" @click="passwordModalVisible = true">{{ t('admin.adminLayout.changePassword') }}</a-button>
-          <a-button type="outline" @click="handleLogout">{{ t('admin.adminLayout.logout') }}</a-button>
+          <div class="admin-account-actions">
+            <a-button type="outline" @click="passwordModalVisible = true">{{ t('admin.adminLayout.changePassword') }}</a-button>
+            <a-button type="outline" @click="handleLogout">{{ t('admin.adminLayout.logout') }}</a-button>
+          </div>
         </div>
       </header>
       <section class="admin-content scrollbar-thin" :class="{ 'admin-content--fluid': isFluidRoute }">
@@ -600,15 +675,28 @@ const handleLogout = async () => {
 }
 
 .admin-topbar {
-  min-height: 86px;
+  min-height: 72px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 22px 32px;
+  gap: 12px;
+  padding: 16px 24px;
   border-bottom: 1px solid var(--admin-topbar-border);
   background: var(--admin-topbar-bg);
   backdrop-filter: blur(12px);
   flex-shrink: 0;
+}
+
+.topbar-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.topbar-heading-text {
+  min-width: 0;
 }
 
 .topbar-kicker {
@@ -627,8 +715,44 @@ h1 {
 
 .admin-account {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.admin-account-meta {
+  min-width: 0;
+  max-width: 220px;
+}
+
+.admin-account-meta strong,
+.admin-account-meta p {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mobile-menu-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border: 1px solid var(--admin-topbar-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--admin-text);
+  cursor: pointer;
 }
 
 .admin-account p {
@@ -638,6 +762,7 @@ h1 {
 }
 
 .admin-avatar {
+  flex-shrink: 0;
   width: 38px;
   height: 38px;
   display: grid;
@@ -687,6 +812,18 @@ h1 {
 .sidebar-footer.is-collapsed {
   justify-content: center;
   padding: 14px 0 18px;
+}
+
+/* 收起态只保留主题色点：整颗触发器缩到侧栏宽度内，避免被裁掉半截 */
+.collapsed .sidebar-footer :deep(.tp-trigger) {
+  width: 38px;
+  padding: 0;
+  justify-content: center;
+}
+
+.collapsed .sidebar-footer :deep(.tp-trigger__label),
+.collapsed .sidebar-footer :deep(.tp-trigger__caret) {
+  display: none;
 }
 
 .sidebar-download {
@@ -749,5 +886,76 @@ h1 {
 }
 .admin-layout.admin-dark :deep(.admin-content .bg-slate-900) {
   background: #1e293b !important;
+}
+
+/* ---- 窄屏 / 移动端适配 ---- */
+@media (max-width: 1279px) {
+  .admin-content {
+    padding: 16px 20px 32px;
+  }
+}
+
+@media (max-width: 1023px) {
+  .admin-topbar {
+    padding: 14px 16px;
+    min-height: 64px;
+  }
+  .admin-content {
+    padding: 12px 14px 24px;
+  }
+}
+
+@media (max-width: 768px) {
+  .admin-layout.is-mobile {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .admin-layout.is-mobile .admin-sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 252px;
+    max-width: 85vw;
+    z-index: 60;
+    transform: translateX(-100%);
+    transition: transform 0.22s ease;
+    box-shadow: var(--aicss-shadow-card);
+  }
+  .admin-layout.is-mobile.mobile-sidebar-open .admin-sidebar {
+    transform: translateX(0);
+  }
+  .admin-sidebar-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: var(--color-mask-bg);
+  }
+  .admin-layout.is-mobile .admin-main {
+    grid-column: 1;
+    width: 100%;
+  }
+  .admin-layout.is-mobile .admin-topbar {
+    min-height: 56px;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .admin-layout.is-mobile .mobile-menu-btn {
+    display: inline-flex;
+  }
+  .admin-layout.is-mobile .topbar-kicker {
+    display: none;
+  }
+  .admin-layout.is-mobile h1 {
+    font-size: 18px;
+  }
+  .admin-layout.is-mobile .admin-account {
+    gap: 6px 8px;
+  }
+  .admin-layout.is-mobile .admin-account-meta {
+    display: none;
+  }
+  .admin-layout.is-mobile .admin-content {
+    padding: 10px 10px 20px;
+  }
 }
 </style>
