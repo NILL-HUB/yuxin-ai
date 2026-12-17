@@ -591,6 +591,9 @@ background subagent）；进程重启后未收尾任务由 `sweep_orphans` 收�
   - 进度旁白：`FunctionCallAgent._schedule_turn_narration` 用 `entry_kind_for_invoke_from`（已覆盖
     assistant_agent / schedule / sms / debugger / web_app / service_api）传 `entry_kind`，`thought_summary_system_prompt`
     改为中性任务说明；用户端在其前注入同一表达纪律，应用/调试/管理端只保留中性旁白；
+  - 首页开场介绍：`assistant_agent_introduction` 不再写死「你是小钰」，`_build_introduction_prompt_messages`
+    通过 `persona_system_prompt("assistant_agent", include_memory_guidance=False)` 复用同一表达层；模板只保留
+    Markdown/字数格式契约，且明确格式要求优先于通用表达纪律的格式偏好；其他入口仍返回中性任务 prompt；
   - 其它 policy（`APP_PRESET` / `APP_DRAFT_PRESET` / `PROMPT_COMPARE` / `ADMIN_TOOL_PROMPT`）：`persona_prompt_layers`
     与 `narrator_system_prompt` 不注入人格层；记忆自然表达指导同样只对用户端注入。提示词正文仍走
     `SystemPromptLibraryService`（DB 可管理 > YAML 兜底），管理端可编辑覆盖。

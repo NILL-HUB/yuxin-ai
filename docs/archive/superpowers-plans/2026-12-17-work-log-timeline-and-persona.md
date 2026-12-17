@@ -113,5 +113,5 @@
 - [x] 后端单一 `work_log.py` 行契约/历史补齐 helper（三个消息 schema 出口），前端单一 `work-log.ts` 投影与 `ChatWorkLog` 渲染
 - [x] 失败、停止、连续工具批、子代理场景有自动化测试（后端 work_log 契约 7 项、前端 work-log/ChatWorkLog 等；全量前端 1433 passed）与真机截图证据
 - [x] 用户端模板旁白退场（删除旧卡片组件与 `chat.narration.*`/`chat.progress.overview.*` 模板键；思考行直接显示模型/异步摘要文本）；管理端/开发者端保持工具化中性
-- [x] `user_assistant` 主模型人格提示词单一权威接入与记忆自然化改造（2026-12-18）：`core/agent/prompt_policy.py` 消费 `ConversationProfile.prompt_policy`；主提示词人格层置顶（身份认知 → 表达纪律 → 记忆自然表达 → Markdown/实时/工具规则）；旁白摘要按 `entry_kind` 共享表达层/其它入口保持中性；管理端/开发者端隔离守卫通过
+- [x] `user_assistant` 主模型人格提示词单一权威接入与记忆自然化改造（2026-12-18）：`core/agent/prompt_policy.py` 消费 `ConversationProfile.prompt_policy`；主提示词人格层置顶（身份认知 → 表达纪律 → 记忆自然表达 → Markdown/实时/工具规则）；旁白摘要按 `entry_kind` 共享表达层/其它入口保持中性；首页开场介绍 `assistant_agent_introduction` 也接入 `prompt_policy`（表达层注入、模板只留格式契约、`include_memory_guidance=False`）；管理端/开发者端隔离守卫通过
 - [x] 相关架构文档与 `docs/README.md` 导航同步；完成后 graphify 更新

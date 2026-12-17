@@ -92,6 +92,7 @@
   - [渲染架构与多租户扩容方案评估](research/render-distribution-and-multi-tenant-scaling.md)：渲染算力成本模型、官方分布式方案、桌面端本机渲染可行性（设计稿）
   - [配置治理：admin 统一化审计清单](research/config-inventory.md)：env 读取点分级（已修复/死代码/合理保留/待评估），存储 configs 接入入口；**F 节（2026-10-11）**记录 env 覆盖点清理（视觉/超时/转写优先级反转）、`runtime_limits` 收编、死 env 清理与未迁项待办
   - [**ZCode 工作日志实现源码审计（2026-12-17）**](research/zcode-work-log-source-audit.md)：从本机 ZCode 客户端 `resources/app.asar` 只读提取 `workSegments`/`row_kind` 实现片段（GitHub 当前 DNS 不可达），确认 Turn → workSegments → orderedRows 行模型与 `row_kind` 校验；仅作调研快照，本次采用/不采用项见文内
+  - [**TurnContext 跨模块统一评估（2026-12-18）**](research/turn-context-unification-assessment.md)：现状核实（历史/摘要由 `ContextOrchestrator`；记忆+时间由 `turn_context` 注入用户消息，但 ReAct/Deep 仍写 system；目标仅首页助手手工拼入；定时/主动式/工作项/后台各自为政）+ 统一收益（一致性/可扩展/隐私可审计/缓存可控/可观测）与代价（token 膨胀/跨模块改造/缓存回归/隐私/主题漂移/回归成本）+ 分阶段建议（先方案 A 统一现有动态契约，方案 B 新来源单独立项并配评测）；**评估快照，未实施**
 - [已完成计划的归档](archive/)：已落地的 roadmap / 执行历史 / 计划与规格（orchestration / knowledge / admin-refactor / memory-system execution / superpowers-plans / superpowers-specs / research-completed）
 - [superpowers plans & specs](superpowers/)：**仅保留尚未落地或仍在途**的实现计划与规格
   - [**记忆系统闭环与抗退化设计（2026-11-05）**](superpowers/plans/2026-11-05-memory-closed-loop.md)：**P0 已落地**——召回预算分档（开放式 10s/普通 6s/外部 5s，按启动时刻起算）、query embedding Redis 缓存（实测 p50 秒级→75–160ms）、超预算返回已就绪 Digest、`memory_recall_timeout_total` 与 `/memory/health.recall` 快照；P1 在途：热集合硬上限+强制冷归档、容量快照、按 p95 自适应预算、阶段级 deadline、embedding 故障切换；P2：评估集/索引重建/冷数据 TTL
