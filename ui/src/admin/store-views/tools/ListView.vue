@@ -98,9 +98,9 @@ onMounted(() => {
         </div>
       </div>
       <!-- 插件分类+搜索框 -->
-      <div class="flex items-center justify-between mb-6">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
         <!-- 左侧分类 -->
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <a-button
             :type="category === 'all' ? 'secondary' : 'text'"
             class="rounded-lg !text-gray-700 px-3"
@@ -121,14 +121,14 @@ onMounted(() => {
         <a-input-search
           v-model="search_word"
           :placeholder="t('store.tools.searchPlaceholder')"
-          class="w-[240px] bg-white rounded-lg border-gray-300"
+          class="w-full sm:w-[240px] bg-white rounded-lg border-gray-300"
         />
       </div>
       <!-- 底部插件列表 -->
-      <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-w-none">
+      <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-thin px-2.5">
         <a-row :gutter="[20, 20]">
           <!-- 有数据的UI状态 -->
-          <a-col v-for="(builtinTool, idx) in filterBuiltinTools" :key="builtinTool.name" :span="6">
+          <a-col v-for="(builtinTool, idx) in filterBuiltinTools" :key="builtinTool.name" :xs="24" :sm="12" :md="8" :lg="8" :xl="6">
             <a-card hoverable class="cursor-pointer rounded-lg" @click="showIdx = Number(idx)">
               <!-- 顶部提供商名称 -->
               <div class="flex items-center gap-3 mb-3">
@@ -146,8 +146,8 @@ onMounted(() => {
                   />
                 </a-avatar>
                 <!-- 右侧工具信息 -->
-                <div class="flex flex-col">
-                  <div class="text-base text-gray-900 font-bold">{{ builtinTool.label }}</div>
+                <div class="flex min-w-0 flex-1 flex-col">
+                  <div class="text-base text-gray-900 font-bold break-words">{{ builtinTool.label }}</div>
                   <div class="text-xs text-gray-500 line-clamp-1">
                     {{ t('store.tools.providerSummary', { name: builtinTool.name, count: builtinTool.tools.length }) }}
                   </div>

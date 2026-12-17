@@ -6,6 +6,7 @@ import type { BillingReconciliation, MarginSummary, MarginSummaryItem } from '@/
 import { getMarginSummary, listReconciliations } from '@/admin/services/admin-billing-reconciliation'
 import { getErrorMessage } from '@/shared/utils/error'
 import { semanticLabel } from '@/admin/utils/semantic-labels'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 
@@ -179,6 +180,7 @@ onMounted(() => {
 
     <section class="panel mt-4">
       <h3 class="panel-title">{{ t('admin.reconcile.settleRecords') }}</h3>
+      <AppTableScroll>
       <a-table :data="reconciliations" :loading="loading" :pagination="false" :scroll="{ x: 1200 }" row-key="id">
         <template #columns>
           <a-table-column :title="t('admin.reconcile.columns.taskId')" data-index="task_id">
@@ -198,6 +200,7 @@ onMounted(() => {
           </a-table-column>
         </template>
       </a-table>
+      </AppTableScroll>
       <p v-if="reconciliations.length === 0" class="empty-text">{{ t('admin.reconcile.emptyRecords') }}</p>
     </section>
   </section>
@@ -206,6 +209,7 @@ onMounted(() => {
 <style scoped>
 .billing-reconciliation-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
 

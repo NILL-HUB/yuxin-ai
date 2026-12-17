@@ -245,7 +245,7 @@ onMounted(async () => {
 
 <template>
   <a-spin :loading="loading" class="block h-full w-full">
-    <div class="p-6 flex flex-col h-full">
+    <div class="p-6 flex flex-col h-full min-h-0 overflow-hidden">
       <div class="flex items-center justify-between mb-6 flex-wrap gap-2">
         <div class="flex items-center gap-2">
           <a-avatar :size="32" class="bg-blue-700">
@@ -288,7 +288,7 @@ onMounted(async () => {
       <card-grid-skeleton v-if="loading && providers.length === 0" :count="8" />
       <div
         v-else
-        class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide"
+        class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-thin px-2"
         @scroll="handleScroll"
       >
         <a-row :gutter="[16, 16]">

@@ -19,6 +19,7 @@ import { semanticLabel } from '@/admin/utils/semantic-labels'
 import { useAdminStore } from '@/shared/stores/admin'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -94,14 +95,14 @@ const isSuperAdmin = (record: AdminUser) => {
 }
 
 const columns = computed(() => [
-  { title: t('admin.adminUsers.username'), slotName: 'username' },
-  { title: t('admin.adminUsers.name'), slotName: 'name' },
-  { title: t('admin.adminUsers.email'), slotName: 'email' },
-  { title: t('admin.adminUsers.role'), slotName: 'role' },
-  { title: t('admin.adminUsers.status'), slotName: 'status' },
-  { title: t('admin.adminUsers.onlineStatus'), slotName: 'online_status' },
-  { title: t('admin.adminUsers.createdAt'), slotName: 'created_at' },
-  { title: t('admin.adminUsers.lastLogin'), slotName: 'last_login_at' },
+  { title: t('admin.adminUsers.username'), slotName: 'username', width: 180 },
+  { title: t('admin.adminUsers.name'), slotName: 'name', width: 130 },
+  { title: t('admin.adminUsers.email'), slotName: 'email', width: 230 },
+  { title: t('admin.adminUsers.role'), slotName: 'role', width: 170 },
+  { title: t('admin.adminUsers.status'), slotName: 'status', width: 96 },
+  { title: t('admin.adminUsers.onlineStatus'), slotName: 'online_status', width: 110 },
+  { title: t('admin.adminUsers.createdAt'), slotName: 'created_at', width: 190 },
+  { title: t('admin.adminUsers.lastLogin'), slotName: 'last_login_at', width: 190 },
   { title: t('admin.adminUsers.actions'), slotName: 'actions', width: 280 },
 ])
 
@@ -345,12 +346,13 @@ onMounted(async () => {
       </div>
     </div>
 
+    <AppTableScroll>
     <a-table
       :loading="loading"
       :data="admins"
       :columns="columns"
       :pagination="false"
-      :scroll="{ x: 1200 }"
+      :scroll="{ x: 1580 }"
       :bordered="{ wrapper: true, cell: true }"
       row-key="id"
     >
@@ -415,6 +417,7 @@ onMounted(async () => {
         </a-table-column>
       </template>
     </a-table>
+    </AppTableScroll>
 
     <div class="flex justify-end">
       <AppPagination

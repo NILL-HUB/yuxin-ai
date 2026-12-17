@@ -20,6 +20,7 @@ import { useAdminStore } from '@/shared/stores/admin'
 import { listSubPoolDefinitions, type SubPoolDefinition } from '@/admin/services/sub-pool-definition'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 
@@ -486,11 +487,13 @@ onMounted(loadAll)
           </a-button>
         </div>
       </header>
+      <AppTableScroll>
       <a-table
         class="mt-3"
         :data="diagnostics?.tools || []"
         row-key="tool"
         :pagination="false"
+        :scroll="{ x: 860 }"
         :bordered="{ wrapper: true, cell: true }"
       >
         <template #empty>{{ $t('admin.toolGovernance.runtimeDiagnostics.empty') }}</template>
@@ -505,6 +508,7 @@ onMounted(loadAll)
           <a-table-column :title="$t('admin.toolGovernance.runtimeDiagnostics.columns.maxMs')" data-index="max_ms" :width="100" />
         </template>
       </a-table>
+      </AppTableScroll>
       <div class="mt-3">
         <p class="text-xs font-medium text-gray-600">{{ $t('admin.toolGovernance.runtimeDiagnostics.recent') }}</p>
         <div v-if="diagnostics?.recent?.length" class="mt-1 space-y-1">
@@ -579,8 +583,10 @@ onMounted(loadAll)
           </div>
         </div>
         <a-spin :loading="loading" class="block">
-          <div class="overflow-hidden rounded-lg border bg-white">
+          <AppTableScroll>
+          <div class="overflow-clip rounded-lg border bg-white">
             <a-table
+              :scroll="{ x: 1080 }"
               :data="policies"
               row-key="id"
               :row-selection="{ type: 'checkbox', showCheckedAll: true, width: 60 }"
@@ -651,7 +657,8 @@ onMounted(loadAll)
                 </a-table-column>
               </template>
             </a-table>
-          </div>
+            </div>
+            </AppTableScroll>
         </a-spin>
         <div class="mt-3 flex justify-end">
           <AppPagination

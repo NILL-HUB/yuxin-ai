@@ -10,6 +10,7 @@ import {
   setModelKeyStatus,
 } from '@/admin/services/admin-model-pool'
 import { getErrorMessage } from '@/shared/utils/error'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 
@@ -134,6 +135,7 @@ onMounted(load)
       </div>
     </div>
     <a-spin :loading="loading" class="block">
+      <AppTableScroll>
       <div class="overflow-x-auto rounded-lg border bg-white">
         <table class="w-full min-w-[960px] text-left text-sm">
           <thead class="bg-gray-50 text-gray-500">
@@ -171,6 +173,7 @@ onMounted(load)
           </tbody>
         </table>
       </div>
+      </AppTableScroll>
     </a-spin>
 
     <a-modal v-model:visible="modalVisible" :title="t('admin.models.apiToolKey.title')" :ok-loading="saving" :mask-closable="false" @ok="submit">

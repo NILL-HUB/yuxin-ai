@@ -159,7 +159,7 @@ onMounted(() => {
       <icon-down />
     </div>
     <template #content>
-      <div class="bg-white px-6 py-5 shadow rounded-lg w-[460px]">
+      <div class="bg-white px-6 py-5 shadow rounded-lg w-[460px] max-w-[calc(100vw-32px)]">
         <!-- 标题 -->
         <div class="text-gray-700 text-base font-semibold mb-3">{{ t('appStudio.modelConfig.title') }}</div>
         <!-- 模型选择 -->

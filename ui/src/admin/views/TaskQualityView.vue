@@ -14,6 +14,7 @@ import type {
   AdminTaskQualityOverview,
   AdminTaskQualityTrendPoint,
 } from '@/admin/models/admin-quality-insight'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 import {
   getAdminTaskQualityDistribution,
   getAdminTaskQualityOverview,
@@ -330,6 +331,7 @@ onMounted(loadAll)
 
     <section class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
       <h2 class="text-base font-semibold text-slate-900">{{ t('admin.taskQuality.table.title') }}</h2>
+      <AppTableScroll>
       <div class="mt-3 overflow-x-auto">
         <table class="w-full min-w-[960px] text-left text-sm">
           <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -378,6 +380,7 @@ onMounted(loadAll)
           </tbody>
         </table>
       </div>
+      </AppTableScroll>
       <AppPagination
         class="mt-4"
         :total="paginator.total_record"

@@ -143,11 +143,11 @@ watch(
 
 <template>
   <div class="flex flex-1 min-h-0 w-full flex-col bg-white">
-    <div class="grid flex-1 min-h-0 grid-cols-[minmax(0,26fr)_minmax(0,14fr)] w-full overflow-hidden">
+    <div class="app-detail-grid grid flex-1 min-h-0 grid-cols-[minmax(0,26fr)_minmax(0,14fr)] w-full overflow-hidden">
       <!-- 左侧应用编排 -->
-      <div class="bg-gray-50 flex min-h-0 flex-col min-w-0 overflow-hidden">
+      <div class="app-detail-left bg-gray-50 flex min-h-0 flex-col min-w-0 overflow-hidden">
         <!-- 顶部标题 -->
-        <div class="flex items-center h-16 border-b p-4 gap-4">
+        <div class="app-detail-left-header flex items-center h-16 border-b p-4 gap-4">
           <div class="text-lg text-gray-700">{{ t('appStudio.detail.title') }}</div>
           <!-- 图标重生成：管理端唯一入口（用户端同名端点对两种 JWT 都不可达） -->
           <a-tooltip v-if="isAdminContext" :content="t('admin.apps.regenerateIconHint')">
@@ -166,9 +166,9 @@ watch(
             v-model:model_config="draftAppConfigForm.model_config" :app_id="String(route.params?.app_id)" />
         </div>
         <!-- 底部编排区域 -->
-        <div class="grid flex-1 min-h-0 grid-cols-[minmax(0,13fr)_minmax(0,12fr)] overflow-hidden">
+        <div class="app-detail-main-grid grid flex-1 min-h-0 grid-cols-[minmax(0,13fr)_minmax(0,12fr)] overflow-hidden">
           <!-- 左侧人设与回复逻辑 -->
-          <div class="border-r py-4 min-w-0 overflow-hidden">
+          <div class="app-detail-prompt border-r py-4 min-w-0 overflow-hidden">
             <preset-prompt-textarea
               class="min-w-0"
               v-model:preset_prompt="draftAppConfigForm.preset_prompt"
@@ -176,6 +176,7 @@ watch(
           </div>
           <!-- 右侧应用能力 -->
           <agent-app-ability
+            class="app-detail-ability"
             v-model:draft_app_config="draftAppConfigForm"
             :app_id="String(route.params?.app_id)"
             @reload-draft-app-config="refreshDraftAppConfig"
@@ -183,7 +184,7 @@ watch(
         </div>
       </div>
       <!-- 右侧调试与会话 -->
-      <div class="min-w-[404px] flex min-h-0 flex-col overflow-hidden">
+      <div class="app-detail-debug flex min-h-0 flex-col overflow-hidden">
         <!-- 头部信息 -->
         <preview-debug-header :app_id="String(route.params?.app_id)"
           :long_term_memory="draftAppConfigForm.long_term_memory"
@@ -205,4 +206,46 @@ watch(
   </div>
 </template>
 
-<style scoped></style>
+<style scoped>
+/* 顶栏内容（标题 / 图标重生成 / 模型配置）在窄屏允许换行 */
+.app-detail-left-header {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 4rem;
+}
+
+/* 右侧调试栏在宽屏下保底宽度（404 -> 360，给左侧编排留出更多空间） */
+.app-detail-debug {
+  min-width: 360px;
+}
+
+/* 窄屏：左右两栏改为上下堆叠并可滚动，
+   每块保留独立高度，避免三栏平分后把提示词/能力面板挤成一条 */
+@media (max-width: 1180px) {
+  .app-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+    gap: 8px;
+  }
+  .app-detail-left {
+    height: 70vh;
+    min-height: 420px;
+  }
+  .app-detail-main-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    overflow-y: auto;
+  }
+  .app-detail-prompt {
+    border-right: none;
+    border-bottom: 1px solid var(--color-neutral-3);
+  }
+  .app-detail-debug {
+    min-width: 0;
+    height: 70vh;
+    min-height: 420px;
+    flex: 0 0 auto;
+    border-top: 1px solid var(--color-neutral-3);
+  }
+}
+</style>

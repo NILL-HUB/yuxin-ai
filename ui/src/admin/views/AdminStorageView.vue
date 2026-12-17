@@ -28,6 +28,7 @@ import { useAdminStore } from '@/shared/stores/admin'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import AdminStorageUsageCard from '@/admin/components/AdminStorageUsageCard.vue'
 import { usePagination } from '@/shared/hooks/use-pagination'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -607,7 +608,8 @@ onMounted(() => {
       </div>
 
       <!-- 迁移文件列表 -->
-      <div class="mt-4 overflow-hidden rounded-lg border border-slate-200">
+      <div class="mt-4 overflow-clip rounded-lg border border-slate-200">
+        <AppTableScroll>
         <a-table
           :data="migrationFiles"
           :loading="migrationLoading"
@@ -691,6 +693,7 @@ onMounted(() => {
             </div>
           </template>
         </a-table>
+        </AppTableScroll>
       </div>
 
       <footer class="mt-4 flex flex-wrap items-center justify-between gap-3">

@@ -8,6 +8,7 @@ import { type AdminPurchaseOrder } from '@/shared/models/commerce'
 import { getErrorMessage } from '@/shared/utils/error'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -154,6 +155,7 @@ onMounted(loadOrders)
     </section>
 
     <section class="panel">
+      <AppTableScroll>
       <a-table :loading="loading" :data="orders" :pagination="false" :scroll="{ x: 1200 }" :bordered="{ wrapper: true, cell: true }" row-key="id">
         <template #columns>
           <a-table-column :title="t('admin.orders.orderNo')" data-index="order_no" />
@@ -216,6 +218,7 @@ onMounted(loadOrders)
           </a-table-column>
         </template>
       </a-table>
+      </AppTableScroll>
       <div class="pager">
         <AppPagination
           :total="total"
@@ -249,6 +252,7 @@ onMounted(loadOrders)
 <style scoped>
 .orders-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
 }
 

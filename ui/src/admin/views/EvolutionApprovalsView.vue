@@ -661,9 +661,7 @@ onMounted(() => {
 
 .proposal-row__title {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-size: 13px;
   font-weight: 500;
   color: var(--aicss-text);

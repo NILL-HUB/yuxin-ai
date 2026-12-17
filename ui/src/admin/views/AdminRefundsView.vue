@@ -8,6 +8,7 @@ import { type RefundRecord } from '@/shared/models/commerce'
 import { getErrorMessage } from '@/shared/utils/error'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -132,6 +133,7 @@ onMounted(loadRefunds)
     </section>
 
     <section class="panel">
+      <AppTableScroll>
       <a-table :loading="loading" :data="refunds" :pagination="false" :scroll="{ x: 1200 }" :bordered="{ wrapper: true, cell: true }" row-key="id">
         <template #columns>
           <a-table-column :title="t('admin.refunds.user')" data-index="account_id">
@@ -183,6 +185,7 @@ onMounted(loadRefunds)
           </a-table-column>
         </template>
       </a-table>
+      </AppTableScroll>
       <div class="pager">
         <AppPagination
           :total="total"
@@ -220,6 +223,7 @@ onMounted(loadRefunds)
 <style scoped>
 .refunds-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
 }
 

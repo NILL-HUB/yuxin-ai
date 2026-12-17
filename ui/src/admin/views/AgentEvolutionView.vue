@@ -907,9 +907,7 @@ onMounted(() => {
 .evo-title {
   margin: 0;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-size: 14px;
   font-weight: 700;
   color: var(--aicss-text);
@@ -933,9 +931,7 @@ onMounted(() => {
 }
 .evo-signature {
   margin: 6px 0 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-size: 11px;
   color: var(--aicss-subtle);
 }

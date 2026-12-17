@@ -16,6 +16,7 @@ import {
 import type { AgentMetadata } from '@/shared/models/app'
 import { getErrorMessage } from '@/shared/utils/error'
 import { useAdminStore } from '@/shared/stores/admin'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -188,7 +189,8 @@ onMounted(() => {
       </a-button>
     </div>
 
-    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+<AppTableScroll>
+        <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
       <table class="w-full text-left text-sm">
         <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
           <tr>
@@ -259,6 +261,7 @@ onMounted(() => {
         </tbody>
       </table>
     </div>
+    </AppTableScroll>
 
     <div class="flex justify-end">
       <AppPagination

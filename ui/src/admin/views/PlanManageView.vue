@@ -6,6 +6,7 @@ import { useAdminStore } from '@/shared/stores/admin'
 import { createPlan, deletePlan, getBillingConfig, listPlans, setPlanStatus, updateBillingConfig, updatePlan } from '@/admin/services/admin-billing'
 import { type BillingConfig, type BillingStatus, type Plan, type PlanEntitlement, type PlanType } from '@/shared/models/billing'
 import { getErrorMessage } from '@/shared/utils/error'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -409,6 +410,7 @@ onMounted(async () => {
     </section>
 
     <section class="panel table-panel">
+      <AppTableScroll>
       <a-table
         :data="plans"
         :loading="loading"
@@ -502,6 +504,7 @@ onMounted(async () => {
           <a-empty :description="t('admin.plans.emptyText')" />
         </template>
       </a-table>
+      </AppTableScroll>
     </section>
 
     <a-drawer
@@ -637,6 +640,7 @@ onMounted(async () => {
 <style scoped>
 .plans-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
 

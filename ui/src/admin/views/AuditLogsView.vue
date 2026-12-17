@@ -13,6 +13,7 @@ import { getErrorMessage } from '@/shared/utils/error'
 import { semanticLabel } from '@/admin/utils/semantic-labels'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -994,7 +995,7 @@ const topAdminRows = computed<DistRow[]>(() =>
         </a-button>
       </div>
 
-      <article class="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+      <article class="overflow-clip rounded-lg border border-slate-200 bg-white shadow-sm">
         <div v-if="listLoading && !logs.length" class="p-8 text-center text-sm text-slate-400">
           {{ t('admin.auditLogs.loading') }}
         </div>
@@ -1002,6 +1003,7 @@ const topAdminRows = computed<DistRow[]>(() =>
           {{ t('admin.auditLogs.noData') }}
         </div>
         <template v-else>
+          <AppTableScroll>
           <div class="overflow-x-auto">
             <table class="w-full text-left text-sm">
               <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -1093,6 +1095,7 @@ const topAdminRows = computed<DistRow[]>(() =>
               </tbody>
             </table>
           </div>
+          </AppTableScroll>
           <footer class="flex justify-end border-t border-slate-100 px-4 py-3">
             <AppPagination
               :total="total"

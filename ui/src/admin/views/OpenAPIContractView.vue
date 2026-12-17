@@ -21,6 +21,7 @@ import {
   paramSummary,
   type ContractRow,
 } from '@/admin/views/openapi-contract/helpers'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 
@@ -160,8 +161,8 @@ onMounted(loadContract)
 
     <AppEmpty v-if="!loading && !filtered.length" :title="t('admin.openapiContract.empty')" variant="inline" />
 
+    <AppTableScroll v-else>
     <a-table
-      v-else
       :data="filtered"
       :loading="loading"
       :pagination="{ pageSize: 20, showTotal: true }"
@@ -198,6 +199,7 @@ onMounted(loadContract)
         </a-table-column>
       </template>
     </a-table>
+    </AppTableScroll>
 
     <a-drawer
       v-model:visible="detailVisible"
@@ -243,6 +245,7 @@ onMounted(loadContract)
               {{ t('admin.openapiContract.detail.params') }}
               <span class="ml-1 font-normal text-gray-400">{{ paramSummary(selected.operation) }}</span>
             </p>
+            <AppTableScroll>
             <a-table
               :data="detailParams"
               :pagination="false"
@@ -273,6 +276,7 @@ onMounted(loadContract)
                 </a-table-column>
               </template>
             </a-table>
+            </AppTableScroll>
             <p v-if="!(selected.operation.parameters || []).length" class="text-xs text-gray-500">
               {{ t('admin.openapiContract.detail.noParams') }}
             </p>

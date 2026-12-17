@@ -18,6 +18,7 @@ import { useAdminStore } from '@/shared/stores/admin'
 import AppConfirmModal from '@/shared/components/AppConfirmModal.vue'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -62,10 +63,10 @@ const formatTime = (value: number | null) => {
 }
 
 const columns = computed(() => [
-  { title: t('admin.customerUsers.user'), slotName: 'user' },
-  { title: t('admin.customerUsers.status'), slotName: 'status' },
-  { title: t('admin.customerUsers.onlineStatus'), slotName: 'online_status' },
-  { title: t('admin.customerUsers.lastLogin'), slotName: 'last_login' },
+  { title: t('admin.customerUsers.user'), slotName: 'user', width: 260 },
+  { title: t('admin.customerUsers.status'), slotName: 'status', width: 96 },
+  { title: t('admin.customerUsers.onlineStatus'), slotName: 'online_status', width: 110 },
+  { title: t('admin.customerUsers.lastLogin'), slotName: 'last_login', width: 190 },
   { title: t('admin.customerUsers.actions'), slotName: 'actions', width: 480 },
 ])
 
@@ -329,11 +330,13 @@ onMounted(async () => {
     </div>
 
     <!-- 用户表格 -->
+    <AppTableScroll>
     <a-table
       :loading="loading"
       :data="users"
       :columns="columns"
       :pagination="false"
+      :scroll="{ x: 1140 }"
       :bordered="{ wrapper: true, cell: true }"
       row-key="id"
     >
@@ -425,6 +428,7 @@ onMounted(async () => {
         </a-table-column>
       </template>
     </a-table>
+    </AppTableScroll>
 
     <!-- 分页 -->
     <div class="flex justify-end">

@@ -101,7 +101,7 @@ describe('store tools list', () => {
 
     const scrollContainer = wrapper.find('.overflow-y-auto')
     expect(scrollContainer.exists()).toBe(true)
-    expect(scrollContainer.classes()).toContain('scrollbar-w-none')
+    expect(scrollContainer.classes()).toContain('scrollbar-thin')
     expect(scrollContainer.text()).toContain('搜索工具')
     expect(scrollContainer.text()).toContain('代码工具')
   })

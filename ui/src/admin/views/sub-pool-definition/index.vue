@@ -17,6 +17,7 @@ import { getErrorMessage } from '@/shared/utils/error'
 import { getAgentAvatarStyle, getAgentAvatarText } from '@/admin/utils/admin-agent-display'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 
@@ -275,7 +276,8 @@ onMounted(loadList)
     </section>
 
     <a-spin :loading="loading" class="block">
-      <div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
+<AppTableScroll>
+            <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table class="w-full text-left text-sm">
           <thead class="bg-slate-50 text-slate-500">
             <tr>
@@ -366,6 +368,7 @@ onMounted(loadList)
           </tbody>
         </table>
       </div>
+      </AppTableScroll>
     </a-spin>
 
     <div class="flex justify-end">

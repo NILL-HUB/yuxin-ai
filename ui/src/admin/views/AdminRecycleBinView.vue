@@ -18,6 +18,7 @@ import { getErrorMessage } from '@/shared/utils/error'
 import { useAdminStore } from '@/shared/stores/admin'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { usePagination } from '@/shared/hooks/use-pagination'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -561,6 +562,7 @@ onMounted(() => {
       </div>
     </section>
 
+    <AppTableScroll>
     <a-table
       :data="items"
       :loading="loading"
@@ -662,6 +664,7 @@ onMounted(() => {
         </div>
       </template>
     </a-table>
+    </AppTableScroll>
 
     <footer class="flex flex-wrap items-center justify-between gap-3">
       <span class="text-xs text-slate-400">

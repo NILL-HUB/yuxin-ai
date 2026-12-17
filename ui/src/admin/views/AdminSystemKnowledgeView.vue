@@ -1034,7 +1034,7 @@ onBeforeUnmount(() => {
           <section class="flex flex-wrap items-center justify-between gap-3">
             <a-select
               v-model="promptCategoryFilter"
-              class="w-48"
+              style="width: 192px; max-width: 100%"
               :placeholder="t('admin.systemKnowledge.prompt.categories.all')"
               :options="promptCategoryOptions"
             />

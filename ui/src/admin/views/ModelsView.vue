@@ -25,6 +25,7 @@ import { perKToPerM, perMToPerK } from '@/admin/utils/pricing-unit'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import AppButton from '@/shared/components/AppButton.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 type ModelRecord = {
   id: string
@@ -1354,13 +1355,13 @@ onMounted(() => {
 
     <a-tabs v-model:active-key="activeTab" type="rounded">
       <a-tab-pane key="models" :title="t('admin.models.tabs.modelConfig')">
-        <div class="mb-3 flex items-center justify-between gap-3">
-          <div class="flex items-center gap-2">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
             <a-select
               v-model="filterModelType"
               allow-clear
               :placeholder="t('admin.models.modelType')"
-              style="width: 180px"
+              style="width: 180px; max-width: 100%"
             >
               <a-option value="">{{ t('admin.models.filterTierAll') }}</a-option>
               <a-option v-for="type in MODEL_ONLY_TYPES" :key="type" :value="type">
@@ -1372,7 +1373,7 @@ onMounted(() => {
               allow-clear
               allow-search
               :placeholder="t('admin.models.filterTierPlaceholder')"
-              style="width: 240px"
+              style="width: 240px; max-width: 100%"
             >
               <a-option value="">{{ t('admin.models.filterTierAll') }}</a-option>
               <a-option v-for="tier in tiers" :key="tier.tier_code" :value="tier.tier_code">
@@ -1383,8 +1384,9 @@ onMounted(() => {
           <a-button type="primary" @click="openCreateModel">{{ t('admin.models.actions.createModel') }}</a-button>
         </div>
         <a-spin :loading="loading" class="block">
+          <AppTableScroll>
           <div class="overflow-x-auto rounded-lg border bg-white">
-            <table class="w-full min-w-[1280px] text-left text-sm">
+            <table class="models-table w-full min-w-[1280px] text-left text-sm">
               <thead class="bg-gray-50 text-gray-500">
                 <tr>
                   <th class="p-3">{{ t('admin.models.columns.provider') }}</th>
@@ -1476,6 +1478,7 @@ onMounted(() => {
               </tbody>
             </table>
           </div>
+          </AppTableScroll>
         </a-spin>
         <div class="mt-3 flex justify-end">
           <AppPagination
@@ -2324,5 +2327,16 @@ onMounted(() => {
   .pricing-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+.models-table th,
+.models-table td {
+  white-space: nowrap;
+}
+/* 显示名 / 描述 / 能力标签列允许换行，避免把表格撑得过宽 */
+.models-table td:nth-child(3),
+.models-table td:nth-child(4),
+.models-table td:nth-child(8) {
+  white-space: normal;
 }
 </style>

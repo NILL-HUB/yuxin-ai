@@ -639,16 +639,61 @@ onMounted(() => {
 
 @media (max-width: 900px) {
   .stage-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
 
+  .stage-grid > * {
+    min-width: 0;
+  }
+
   .brand-panel {
-    padding: 48px 24px 8px;
+    padding: 28px 20px 4px;
+  }
+
+  /* 小窗/窄屏压缩品牌区：隐藏装饰性说明面板并收紧间距，让登录表单尽早出现在首屏 */
+  .brand-mark {
+    margin-bottom: 14px;
+  }
+
+  .hero-eyebrow {
+    margin-bottom: 10px;
+  }
+
+  .hero-title {
+    font-size: clamp(28px, 8vw, 44px);
+  }
+
+  .hero-desc {
+    margin-bottom: 12px;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+
+  .hero-tags {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .hero-panel {
+    display: none;
   }
 
   .login-panel {
     padding: 0 24px 32px;
+  }
+
+  /* 窄屏改为文档流：下载入口与备案不再 fixed 压住表单/按钮 */
+  .admin-login-download {
+    position: static;
+    display: flex;
+    justify-content: center;
+    padding: 4px 16px 0;
+  }
+
+  .admin-login-filing {
+    position: static;
+    padding: 8px 16px 24px;
   }
 
   .login-panel-overlay {
@@ -665,17 +710,69 @@ onMounted(() => {
     mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.96) 16%);
   }
 
-  .hero-title {
-    font-size: clamp(38px, 11vw, 64px);
+  .form-card {
+    width: 100%;
+    max-width: 100%;
+    margin-left: 0;
+    padding: 28px 20px 24px;
   }
 
-  .hero-panel {
-    margin-top: 28px;
+  .form-title {
+    font-size: 24px;
+  }
+}
+
+/* 矮窗（如 800×600）：进一步压缩品牌区与表单间距，保证登录按钮在首屏可见 */
+@media (max-width: 900px) and (max-height: 720px) {
+  .stage-grid {
+    gap: 4px;
+  }
+
+  .brand-panel {
+    padding: 16px 20px 0;
+  }
+
+  .brand-mark {
+    margin-bottom: 8px;
+  }
+
+  .hero-eyebrow,
+  .hero-desc,
+  .hero-tags {
+    display: none;
+  }
+
+  .hero-title {
+    font-size: clamp(24px, 6vw, 34px);
+  }
+
+  .login-panel {
+    padding: 0 20px 16px;
   }
 
   .form-card {
-    width: 100%;
-    margin-left: 0;
+    padding: 20px 20px 16px;
+    border-radius: 20px;
+  }
+
+  .form-header {
+    margin-bottom: 14px;
+  }
+
+  .header-badge {
+    margin-bottom: 8px;
+  }
+
+  .form-title {
+    font-size: 22px;
+  }
+
+  .form-subtitle {
+    display: none;
+  }
+
+  .form-body {
+    gap: 12px;
   }
 }
 </style>

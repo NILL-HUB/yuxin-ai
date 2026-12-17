@@ -10,6 +10,7 @@ import {
   updateModelProvider,
 } from '@/admin/services/admin-model-providers'
 import { getErrorMessage } from '@/shared/utils/error'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 type ProviderRecord = {
   id: string
@@ -249,7 +250,8 @@ onMounted(loadAll)
     </div>
 
     <a-spin :loading="loading" class="block">
-      <div class="overflow-hidden rounded-lg border bg-white">
+      <AppTableScroll>
+      <div class="overflow-x-auto rounded-lg border bg-white">
         <table class="w-full text-left text-sm">
           <thead class="bg-gray-50 text-gray-500">
             <tr>
@@ -299,6 +301,7 @@ onMounted(loadAll)
           </tbody>
         </table>
       </div>
+      </AppTableScroll>
     </a-spin>
 
     <a-modal

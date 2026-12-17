@@ -190,7 +190,7 @@ watch(
     </a-alert>
     <!-- 发布渠道列表 -->
     <a-spin :loading="getPublishedConfigLoading" class="w-full">
-      <table class="w-full">
+      <table class="w-full table-fixed">
         <thead>
           <tr class="h-10 bg-gray-100">
             <th class="font-normal text-left px-4 text-gray-700 border-r border-white">{{ t('appStudio.published.columns.channel') }}</th>
@@ -200,7 +200,7 @@ watch(
         </thead>
         <tbody>
           <tr class="border-b">
-            <td class="py-3 px-4 w-2/3">
+            <td class="py-3 px-4 w-[30%] xl:w-2/3">
               <div class="flex items-center gap-2">
                 <a-avatar :size="36" shape="square" class="bg-blue-100">
                   <icon-compass :size="18" class="text-blue-700" />
@@ -211,7 +211,7 @@ watch(
                 </div>
               </div>
             </td>
-            <td class="py-3 px-4 w-1/12">
+            <td class="py-3 px-4 w-[18%] xl:w-1/12">
               <a-tag v-if="published_config?.web_app?.status !== 'published'" color="gray" bordered>
                 <template #icon>
                   <icon-minus-circle />
@@ -226,11 +226,11 @@ watch(
               </a-tag>
             </td>
             <td class="py-3 px-4">
-              <div class="flex items-center gap-3">
+              <div class="flex flex-wrap items-center gap-3">
                 <!-- 左侧URL链接 -->
-                <div class="flex items-center">
+                <div class="flex min-w-0 flex-1 items-center">
                   <div
-                    class="bg-gray-100 h-8 leading-8 px-3 rounded-tl-lg rounded-bl-lg text-gray-700 w-[300px] max-w-[360px] line-clamp-1 break-all">
+                    class="bg-gray-100 h-8 leading-8 px-3 rounded-tl-lg rounded-bl-lg text-gray-700 min-w-[140px] flex-1 max-w-[300px] line-clamp-1 break-all">
                     <template v-if="published_config?.web_app?.status === 'published'">
                       {{ webAppUrl }}
                     </template>
@@ -263,7 +263,7 @@ watch(
             </td>
           </tr>
           <tr class="border-b">
-            <td class="py-3 px-4 w-2/3">
+            <td class="py-3 px-4 w-[30%] xl:w-2/3">
               <div class="flex items-center gap-2">
                 <a-avatar :size="36" shape="square" class="bg-purple-100">
                   <icon-apps :size="18" class="text-purple-700" />
@@ -274,7 +274,7 @@ watch(
                 </div>
               </div>
             </td>
-            <td class="py-3 px-4 w-1/12">
+            <td class="py-3 px-4 w-[18%] xl:w-1/12">
               <a-tag v-if="!published_config?.is_public" color="gray" bordered>
                 <template #icon>
                   <icon-minus-circle />
@@ -289,7 +289,7 @@ watch(
               </a-tag>
             </td>
             <td class="py-3 px-4">
-              <div class="flex items-center gap-3">
+              <div class="flex flex-wrap items-center gap-3">
                 <a-button v-if="!published_config?.is_public" type="primary" class="rounded-lg px-2"
                   @click="handleShowShareToSquareModal">
                   <template #icon>
@@ -315,7 +315,7 @@ watch(
             </td>
           </tr>
           <tr class="border-b">
-            <td class="py-3 px-4 w-2/3">
+            <td class="py-3 px-4 w-[30%] xl:w-2/3">
               <div class="flex items-center gap-2">
                 <a-avatar :size="36" shape="square" class="bg-green-100">
                   <icon-wechat :size="18" class="text-green-700" />
@@ -326,7 +326,7 @@ watch(
                 </div>
               </div>
             </td>
-            <td class="py-3 px-4 w-1/12">
+            <td class="py-3 px-4 w-[18%] xl:w-1/12">
               <a-tag v-if="wechat_config?.status !== 'configured'" color="gray" bordered>
                 <template #icon>
                   <icon-minus-circle />
@@ -341,7 +341,7 @@ watch(
               </a-tag>
             </td>
             <td class="py-3 px-4">
-              <div class="flex items-center gap-3">
+              <div class="flex flex-wrap items-center gap-3">
                 <!-- 立即配置 -->
                 <a-button :loading="getWechatConfigLoading" type="primary" class="rounded-lg px-2"
                   @click="handleShowWechatConfigModal">
@@ -357,7 +357,7 @@ watch(
       </table>
     </a-spin>
     <!-- 微信公众号配置模态窗 -->
-    <a-modal :visible="wechatConfigModalVisible" hide-title :footer="false" modal-class="rounded-xl w-[600px]"
+    <a-modal :visible="wechatConfigModalVisible" hide-title :footer="false" modal-class="rounded-xl w-[600px] max-w-[calc(100vw-32px)]"
       @cancel="handleCancelWechatConfigModal">
       <!-- 顶部标题 -->
       <div class="flex items-center justify-between">
@@ -427,7 +427,7 @@ watch(
       </div>
     </a-modal>
     <!-- 共享到广场模态窗 -->
-    <a-modal :visible="shareToSquareModalVisible" hide-title :footer="false" modal-class="rounded-xl w-[500px]"
+    <a-modal :visible="shareToSquareModalVisible" hide-title :footer="false" modal-class="rounded-xl w-[500px] max-w-[calc(100vw-32px)]"
       @cancel="handleCancelShareToSquareModal">
       <!-- 顶部标题 -->
       <div class="flex items-center justify-between mb-4">

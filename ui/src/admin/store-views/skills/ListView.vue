@@ -255,7 +255,7 @@ onMounted(async () => {
       </div>
 
       <card-grid-skeleton v-if="loading && skills.length === 0" :count="8" />
-      <div v-else class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide" @scroll="handleScroll">
+      <div v-else class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-thin px-2" @scroll="handleScroll">
         <a-row :gutter="[16, 16]">
           <a-col v-for="skill in skills" :key="skill.id" :xs="24" :sm="12" :md="8" :lg="6" :xl="6">
             <a-card

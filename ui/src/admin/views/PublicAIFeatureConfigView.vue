@@ -418,7 +418,7 @@ onMounted(() => {
 
 <!-- 编辑弹层 -->
     <div v-if="editingKey" class="fixed inset-0 bg-black/40 flex items-center justify-center z-50" @click.self="cancelEdit">
-      <div class="modal-panel w-[480px]">
+      <div class="modal-panel w-[480px] max-w-[calc(100vw-32px)] max-h-[85vh] overflow-y-auto">
         <h2 class="text-xl font-bold mb-4">{{ t('admin.publicAIFeature.edit') }}</h2>
         <div class="space-y-4">
           <!-- 绑定模型下拉框 -->
@@ -480,7 +480,7 @@ onMounted(() => {
 
     <!-- 一键配置弹层：按模型类型批量绑定目标模型 -->
     <div v-if="batchModalVisible" class="fixed inset-0 bg-black/40 flex items-center justify-center z-50" @click.self="batchModalVisible = false">
-      <div class="modal-panel w-[620px] max-h-[85vh] overflow-y-auto">
+      <div class="modal-panel w-[620px] max-w-[calc(100vw-32px)] max-h-[85vh] overflow-y-auto">
         <h2 class="text-xl font-bold mb-1">{{ t('admin.publicAIFeature.batchBindBtn') }}</h2>
         <p class="text-sm text-[var(--aicss-muted)] mb-4">{{ t('admin.publicAIFeature.batchBindDesc') }}</p>
 

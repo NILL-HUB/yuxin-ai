@@ -9,9 +9,11 @@ const { t } = useI18n()
 
 <template>
   <div class="flex h-full flex-col">
-    <a-alert type="info" :show-icon="true" class="mx-6 mt-6">
-      {{ t('admin.storeOps.unsupportedNotice') }}
-    </a-alert>
+    <div class="px-6 pt-6">
+      <a-alert type="info" :show-icon="true">
+        {{ t('admin.storeOps.unsupportedNotice') }}
+      </a-alert>
+    </div>
     <div class="min-h-0 flex-1">
       <slot />
     </div>

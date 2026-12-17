@@ -56,7 +56,7 @@ const handleApply = () => {
       {{ props.buttonLabel || t('chat.promptOptimize.button') }}
     </a-button>
     <template #content>
-      <a-card class="rounded-lg w-[422px]">
+      <a-card class="rounded-lg w-[422px] max-w-[calc(100vw-32px)]">
         <div class="flex flex-col">
           <div v-if="optimize_prompt" class="mb-4 flex flex-col">
             <div class="max-h-[321px] overflow-scroll scrollbar-w-none mb-2 text-gray-700 whitespace-pre-line">

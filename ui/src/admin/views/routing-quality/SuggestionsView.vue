@@ -17,6 +17,7 @@ import {
 import { getErrorMessage } from '@/shared/utils/error'
 import { isUuidLike, semanticLabel, truncateId } from '@/admin/utils/semantic-labels'
 import PolicyChangePreviewModal from './PolicyChangePreviewModal.vue'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 const { t } = useI18n()
 const loading = ref(false)
@@ -221,7 +222,8 @@ onMounted(() => {
       <p class="mt-1 text-sm text-gray-500">{{ t('policyChange.suggestions') }}</p>
     </header>
 
-    <div class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+    <div class="bg-white rounded-lg border border-gray-200 overflow-clip">
+      <AppTableScroll>
       <a-table
         :loading="loading"
         :bordered="false"
@@ -363,15 +365,17 @@ onMounted(() => {
           </a-table-column>
         </template>
       </a-table>
+      </AppTableScroll>
     </div>
 
-    <div class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+    <div class="bg-white rounded-lg border border-gray-200 overflow-clip">
       <div class="flex items-center justify-between border-b border-gray-100 px-4 py-3">
         <h2 class="text-base font-semibold text-gray-900">{{ t('policyChange.policyChanges') }}</h2>
         <a-button size="small" :loading="draftsLoading" @click="loadDrafts">
           {{ t('common.actions.refresh') }}
         </a-button>
       </div>
+      <AppTableScroll>
       <a-table
         :loading="draftsLoading"
         :bordered="false"
@@ -413,6 +417,7 @@ onMounted(() => {
           </a-table-column>
         </template>
       </a-table>
+      </AppTableScroll>
     </div>
 
     <PolicyChangePreviewModal

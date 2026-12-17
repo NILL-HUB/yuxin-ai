@@ -29,6 +29,7 @@ import {
 } from '@/admin/utils/semantic-labels'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import AppTableScroll from '@/shared/components/AppTableScroll.vue'
 
 type DistributionRow = RoutingLogDistributionItem & { dimension: string }
 
@@ -1113,7 +1114,7 @@ onMounted(() => {
         </div>
       </article>
 
-      <article class="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+      <article class="overflow-clip rounded-lg border border-slate-200 bg-white shadow-sm">
         <div v-if="listLoading" class="p-8 text-center text-sm text-slate-400">
           {{ t('admin.routingLogs.loading') }}
         </div>
@@ -1121,6 +1122,7 @@ onMounted(() => {
           {{ t('admin.routingLogs.noData') }}
         </div>
         <template v-else>
+          <AppTableScroll>
           <div class="overflow-x-auto">
             <table class="w-full text-left text-sm">
               <thead class="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -1200,6 +1202,7 @@ onMounted(() => {
               </tbody>
             </table>
           </div>
+          </AppTableScroll>
           <footer class="flex items-center justify-between border-t border-slate-100 px-4 py-3">
             <span class="text-xs text-slate-400">
               {{ t('admin.routingLogs.total', { count: totalRecord }) }}
