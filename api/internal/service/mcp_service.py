@@ -427,7 +427,7 @@ class McpService(BaseService):
             updated_at=provider.updated_at,
             include_tools=include_tools,
             task_keywords=list(provider.task_keywords or []),
-            tool_schema=dict(provider.tool_schema or {}),
+            tool_schema=dict(getattr(provider, "tool_schema", None) or {}),
             sync_status=getattr(provider, "sync_status", "") or "",
             sync_error=getattr(provider, "sync_error", "") or "",
             last_synced_at=getattr(provider, "last_synced_at", None),
