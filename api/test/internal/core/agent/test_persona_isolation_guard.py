@@ -35,6 +35,8 @@ FORBIDDEN_USER_PERSONA_SOURCES = (
     "_get_system_knowledge_context",
     "_build_assistant_system_prompt",
     "seed_identity_persona",
+    "persona_prompt_layers",
+    "user_persona_expression_guidance",
 )
 
 

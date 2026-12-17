@@ -2054,15 +2054,31 @@ class AssistantAgentService(BaseService):
     def _build_assistant_system_prompt(
         self, routing_decision: dict | None = None, *, include_subagents: bool = False
     ) -> str:
-        """组装首页助手提示词：Markdown 规范 + 系统知识库 + 工具获取指引。
+        """组装首页助手提示词：PromptPolicy 人格层 → Markdown 规范 → 系统规则 → 工具指引。
+
+        人格/表达/记忆层由 `ConversationProfile.prompt_policy=USER_PERSONA` 统一决定
+        （`internal.core.agent.prompt_policy`），身份原文仍来自系统知识库「身份认知」
+        （admin 可编辑）；它们排在所有操作型规则之前，避免小钰人格被 155KB 规则稀释。
 
         ``routing_decision`` 携带工具池产出的「近失候选 + 能力域目录」，据此追加
         工具获取指引：让 Agent 知道"平台还有什么、怎么拿"，避免缺能力时用通用工具
         （沙箱/终端）绕远路，也让工具预算从"硬天花板"变成"软提示"。
         """
-        preset = _get_markdown_preset_prompt()
-        parts = [preset]
+        from internal.core.agent.prompt_policy import persona_prompt_layers
         from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+        system_knowledge = _get_system_knowledge_context(self.db)
+        parts: list[str] = []
+        for heading, content in persona_prompt_layers(
+            "assistant_agent", system_knowledge=system_knowledge
+        ):
+            section = f"{heading}\n{content}".strip()
+            if section:
+                parts.append(section)
+
+        preset = _get_markdown_preset_prompt()
+        if preset:
+            parts.append(preset)
 
         # 实时信息规范：直答与单 Agent 共用同一段 system prompt（direct_answer
         # 会把本方法结果作为 override），确保任何执行路径都不会用训练数据
@@ -2072,9 +2088,6 @@ class AssistantAgentService(BaseService):
         )
         if freshness:
             parts.append("## 实时信息（必须检索）\n" + freshness.strip())
-        system_knowledge = _get_system_knowledge_context(self.db)
-        if system_knowledge:
-            parts.append(f"## 系统知识库（必须遵守）\n{system_knowledge}")
         tool_awareness = self._build_tool_awareness_section(routing_decision)
         if tool_awareness:
             parts.append(tool_awareness)

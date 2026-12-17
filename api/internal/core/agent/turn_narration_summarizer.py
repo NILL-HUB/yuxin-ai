@@ -44,6 +44,9 @@ class TurnSummaryRequest:
     plan_steps: list[str] = field(default_factory=list)
     actions: list[dict[str, Any]] = field(default_factory=list)
     revision: int = 0
+    # 入口类别（ConversationProfile.entry_kind）：仅用户端助手注入人格表达层，
+    # 应用运行时/调试保持中性旁白。
+    entry_kind: str = "assistant_agent"
     publisher: Callable[[str, str, int], None] = field(default=lambda *_args: None)
 
 
@@ -79,12 +82,14 @@ def _facts(request: TurnSummaryRequest) -> dict[str, Any]:
 def _generate(request: TurnSummaryRequest) -> str:
     from langchain_core.messages import HumanMessage, SystemMessage
 
+    from internal.core.agent.prompt_policy import narrator_system_prompt
     from internal.service.language_model_service import LanguageModelService
     from internal.service.system_prompt_library_service import SystemPromptLibraryService
 
-    prompt = SystemPromptLibraryService().get_prompt_or_default(
+    base_prompt = SystemPromptLibraryService().get_prompt_or_default(
         "thought_summary_system_prompt"
     )
+    prompt = narrator_system_prompt(request.entry_kind, task_prompt=base_prompt)
     if not prompt:
         return ""
     llm = LanguageModelService.get_feature_model("thought_summary")
@@ -141,6 +146,7 @@ def schedule_turn_summary(
     plan_steps: list[str] | None = None,
     actions: list[dict[str, Any]] | None = None,
     revision: int = 0,
+    entry_kind: str = "assistant_agent",
     publisher: Callable[[str, str, int], None],
 ) -> None:
     """调度一次异步摘要；调用方应只在「本批没有模型前言/推理」时调用。"""
@@ -153,6 +159,7 @@ def schedule_turn_summary(
         plan_steps=list(plan_steps or []),
         actions=list(actions or []),
         revision=max(int(revision or 0), 1),
+        entry_kind=str(entry_kind or "assistant_agent"),
         publisher=publisher,
     )
     _submit(request)

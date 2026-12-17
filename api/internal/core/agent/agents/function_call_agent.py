@@ -1894,6 +1894,16 @@ class FunctionCallAgent(BaseAgent):
                     ),
                 )
 
+            from internal.core.agent.conversation_profiles import (
+                entry_kind_for_invoke_from,
+            )
+
+            invoke_from_value = getattr(
+                self.agent_config.invoke_from,
+                "value",
+                self.agent_config.invoke_from,
+            ) or ""
+            entry_kind = entry_kind_for_invoke_from(str(invoke_from_value))
             schedule_turn_summary(
                 task_id=state["task_id"],
                 event_id=summary_event_id,
@@ -1901,6 +1911,7 @@ class FunctionCallAgent(BaseAgent):
                 plan_steps=plan_steps,
                 actions=narration_actions,
                 revision=narration_revision,
+                entry_kind=entry_kind,
                 publisher=_publish_summary,
             )
         except Exception:

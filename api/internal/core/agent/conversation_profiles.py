@@ -215,8 +215,10 @@ PROFILES_BY_ENTRY_KIND: dict[str, ConversationProfile] = {
 _INVOKE_FROM_TO_ENTRY_KIND: dict[str, str] = {
     "assistant_agent": "assistant_agent",
     "schedule": "assistant_agent",
+    "sms": "assistant_agent",
     "debugger": "app_debug",
     "web_app": "web_app",
+    "service_api": "openapi",
 }
 
 
