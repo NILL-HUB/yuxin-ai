@@ -1295,6 +1295,9 @@ api/internal/core/prompts/
   `accumulate_agent_thought` / `format_agent_event_frame` / `iter_agent_stream` / `apply_governance_tool_subset`），
   WebApp / 微信 / OpenAPI / 分身 / A2A 不再各写一套工具-状态-流帧装配；对话提交 payload 统一
   `ChatRunDispatchService.build_task_payload` + `send_run_task`（HTTP 主入口 / 队列 / 邮件回复 / 后台唤醒 / 工作项恢复共用）。
+  **2026-12-18 运行时消费补齐**：`internal/core/agent/prompt_policy.py` 按 `ConversationProfile.prompt_policy` 为
+  `assistant_agent` 置顶注入 身份与人格（系统知识库）→ 表达纪律 → 记忆自然表达，再拼操作规则；进度旁白按
+  `entry_kind` 仅在用户端共享表达纪律，应用/调试/管理端只保留中性任务说明。
 - **断点续传（2026-11-17）**：`GET /runs/<id>/stream?after=N` 按原始帧下标回放，引导 ping 帧标记
   `synthetic: true` 不占游标；前端 `connectRunStream` 统一维护游标、指数退避重连（最多 3 次）。
   手动发送（拿到 run_id 后）与自动派发的外部 run 接管共用该能力；发送请求本身失败不自动重发（防重复扣费）。

@@ -583,6 +583,17 @@ background subagent）；进程重启后未收尾任务由 `sweep_orphans` 收�
   `preset_prompt`；`developer_debug`（应用调试 / 管理端调试 / 提示词对比）用草稿 preset + `technical` 展示；
   `admin_agent` 用 `admin_agent/*.yaml` 工具化中性提示词（权限 / 板块 / 自动化策略）。守卫测试锁定：
   非用户入口源码不得引用人格注入入口、`admin_agent` YAML 不含小钰/身份认知内容。
+- **PromptPolicy 运行时消费（2026-12-18）**：`internal/core/agent/prompt_policy.py` 是 `ConversationProfile.prompt_policy`
+  的唯一运行时消费方：
+  - `PromptPolicy.USER_PERSONA`（仅 `assistant_agent`）：`_build_assistant_system_prompt` 将人格层置于所有操作规则之前——
+    身份与人格（系统知识库「身份认知」原文）→ 小钰表达纪律（`user_persona_expression_guidance`）→ 记忆的自然表达
+    （`memory_expression_guidance`）→ Markdown 规范 / 实时信息 / 工具指引；
+  - 进度旁白：`FunctionCallAgent._schedule_turn_narration` 用 `entry_kind_for_invoke_from`（已覆盖
+    assistant_agent / schedule / sms / debugger / web_app / service_api）传 `entry_kind`，`thought_summary_system_prompt`
+    改为中性任务说明；用户端在其前注入同一表达纪律，应用/调试/管理端只保留中性旁白；
+  - 其它 policy（`APP_PRESET` / `APP_DRAFT_PRESET` / `PROMPT_COMPARE` / `ADMIN_TOOL_PROMPT`）：`persona_prompt_layers`
+    与 `narrator_system_prompt` 不注入人格层；记忆自然表达指导同样只对用户端注入。提示词正文仍走
+    `SystemPromptLibraryService`（DB 可管理 > YAML 兜底），管理端可编辑覆盖。
 - **run 底座覆盖全部会话入口**：`ChatRunDispatchService` 队列派发支持
   `assistant_agent / app_debug / web_app / admin_debug / admin_agent`；管理端 Agent 对话改用 run 帧
   （`/admin/chat-runs/*` 状态 / 重连 / 停止；`admin_agent` run 的 `account_id=admin:<id>` 仅发起管理员可访问；

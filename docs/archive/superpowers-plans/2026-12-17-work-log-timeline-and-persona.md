@@ -1,7 +1,7 @@
 # 工作日志时间线（Turn / Row）与用户端表达层实施计划
 
 - 日期：2026-12-17
-- 状态：**已落地（2026-12-17）**——Phase 0–2、Phase 4 真机验收与 Phase 3 的「用户端模板旁白退场」已完成；主模型人格提示词单一权威接入属**愿景设计、未实现**（见文末验收清单）。
+- 状态：**已落地（2026-12-17；人格层/记忆自然化 2026-12-18 补齐）**——Phase 0–4 全部完成：行式工作日志、真机验收、模板旁白退场，以及主模型人格提示词单一权威接入与记忆自然化表达。
 - 相关模块：`api/internal/core/agent/user_progress.py`、`api/internal/core/agent/agents/function_call_agent.py`、`api/internal/task/assistant_agent_tasks.py`、`ui/src/shared/views/chat-progress.ts`、`ui/src/shared/views/chat-stream.ts`、`ui/src/shared/components/chat/*`、`ui/src/shared/i18n/messages/*/chat.ts`、`ui/src/user/views/chat/*`、`api/internal/core/prompts/*`
 
 ## 1. 问题事实（2026-12-17 核对）
@@ -113,5 +113,5 @@
 - [x] 后端单一 `work_log.py` 行契约/历史补齐 helper（三个消息 schema 出口），前端单一 `work-log.ts` 投影与 `ChatWorkLog` 渲染
 - [x] 失败、停止、连续工具批、子代理场景有自动化测试（后端 work_log 契约 7 项、前端 work-log/ChatWorkLog 等；全量前端 1433 passed）与真机截图证据
 - [x] 用户端模板旁白退场（删除旧卡片组件与 `chat.narration.*`/`chat.progress.overview.*` 模板键；思考行直接显示模型/异步摘要文本）；管理端/开发者端保持工具化中性
-- [ ] `user_assistant` 主模型人格提示词单一权威接入与记忆自然化改造（**愿景设计、未实现**；本次只完成前端模板旁白退场，既有 `ConversationProfile` 人格隔离守卫保留）
+- [x] `user_assistant` 主模型人格提示词单一权威接入与记忆自然化改造（2026-12-18）：`core/agent/prompt_policy.py` 消费 `ConversationProfile.prompt_policy`；主提示词人格层置顶（身份认知 → 表达纪律 → 记忆自然表达 → Markdown/实时/工具规则）；旁白摘要按 `entry_kind` 共享表达层/其它入口保持中性；管理端/开发者端隔离守卫通过
 - [x] 相关架构文档与 `docs/README.md` 导航同步；完成后 graphify 更新
