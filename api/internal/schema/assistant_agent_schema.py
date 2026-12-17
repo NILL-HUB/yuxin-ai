@@ -12,6 +12,7 @@ from internal.core.backend_privacy import (
     sanitize_progress_payload,
     sanitize_tool_observation,
 )
+from internal.core.agent.work_log import enrich_work_log_tool_input
 from internal.model import Conversation, Message
 from pkg.paginator import PaginatorReq
 from .schema import ListField
@@ -187,9 +188,13 @@ class GetAssistantAgentMessagesWithPageResp(Schema):
                         "tool": neutralize_tool_name(agent_thought.tool),
                         # 历史进度载荷可能写于黑盒约束之前（tool_label=千问文生图）：
                         # 读取时统一去供应商名，避免刷新旧会话又看到后端信息。
-                        "tool_input": sanitize_progress_payload(
-                            agent_thought.tool_input,
-                            tool_name=str(agent_thought.tool or ""),
+                        "tool_input": enrich_work_log_tool_input(
+                            sanitize_progress_payload(
+                                agent_thought.tool_input,
+                                tool_name=str(agent_thought.tool or ""),
+                            ),
+                            turn_id=str(data.id),
+                            row_id=str(agent_thought.id),
                         ),
                         "latency": agent_thought.latency,
                         "created_at": datetime_to_timestamp(agent_thought.created_at),

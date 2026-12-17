@@ -8,6 +8,7 @@ from internal.lib.asset_url_resolver import refresh_asset_urls_in_text
 from internal.lib.task_query_display import display_task_query
 from internal.lib.helper import datetime_to_timestamp
 from internal.lib.helper import build_input_parts, build_output_payload
+from internal.core.agent.work_log import enrich_work_log_tool_input
 from internal.model import Message
 from pkg.paginator import PaginatorReq
 
@@ -119,7 +120,11 @@ class GetConversationMessagesWithPageResp(Schema):
                 "thought": agent_thought.thought,
                 "observation": agent_thought.observation,
                 "tool": agent_thought.tool,
-                "tool_input": agent_thought.tool_input,
+                "tool_input": enrich_work_log_tool_input(
+                    agent_thought.tool_input,
+                    turn_id=str(data.id),
+                    row_id=str(agent_thought.id),
+                ),
                 "latency": agent_thought.latency,
                 "created_at": datetime_to_timestamp(agent_thought.created_at),
             } for agent_thought in data.agent_thoughts],

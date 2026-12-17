@@ -41,6 +41,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
+from internal.core.agent.work_log import apply_work_log_contract
 
 logger = logging.getLogger(__name__)
 
@@ -991,6 +992,12 @@ def build_progress_thought(
         from internal.core.backend_privacy import sanitize_narration
 
         progress["narration"] = sanitize_narration(narration_payload, tool_name=tool_name)
+
+    progress = apply_work_log_contract(
+        progress,
+        turn_id=str(task_id) if task_id else "",
+        row_id=str(thought_id),
+    )
 
     return AgentThought(
         id=thought_id,
