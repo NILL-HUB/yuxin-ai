@@ -78,6 +78,11 @@ export default {
       description:
         'Segment compaction buffer, number of recent tool-result groups kept, checkpoint retention, and request-level snapshot slimming/deletion days. Long-session performance is controlled here.',
     },
+    turnContext: {
+      title: 'Dynamic Context Sources',
+      description:
+        'Xiaoyu can inject relevant summaries from unfinished work items, upcoming schedules, background/scheduled task results, proactive feed items, and the current conversation workbench drafts. Each source has its own switch and character cap, bounded by a total budget and a relevance gate.',
+    },
     modelRouting: {
       title: 'Model routing & tool disclosure',
       description: 'Fallback tier for the main model and the tool catalog budget shown to the model',
@@ -220,6 +225,23 @@ export default {
       'A segment can close on any of: message count, tokens, or idle hours (0 disables that condition). A larger recall scan makes earlier content easier to retrieve. Automatic rotation hands off the fact ledger, latest summary and device binding to the new conversation without the user noticing. Thought prompts are slimmed to empty first, then deleted after the retention period.',
     contextBudgetInvalid: 'Context governance values must be integers greater than 0',
     contextBudgetZeroInvalid: 'Segment/rotation thresholds must be integers greater than or equal to 0',
+    turnContextWorkItemsEnabled: 'Enable unfinished work items',
+    turnContextWorkItemsMaxChars: 'Work items char cap',
+    turnContextSchedulesEnabled: 'Enable upcoming schedules',
+    turnContextSchedulesMaxChars: 'Upcoming schedules char cap',
+    turnContextBackgroundTasksEnabled: 'Enable background/scheduled task results',
+    turnContextBackgroundTasksMaxChars: 'Background/scheduled task char cap',
+    turnContextProactiveFeedEnabled: 'Enable proactive feed',
+    turnContextProactiveFeedMaxChars: 'Proactive feed char cap',
+    turnContextWorkbenchEnabled: 'Enable workbench draft progress',
+    turnContextWorkbenchMaxChars: 'Workbench draft char cap',
+    turnContextMaxItems: 'Max items per source',
+    turnContextWindowHours: 'Time window (hours)',
+    turnContextMinOverlap: 'Min relevance term overlap',
+    turnContextTotalMaxChars: 'Total dynamic-source char cap',
+    turnContextHint:
+      'Sources are injected only for the user-account assistant entry and only when the query is relevant; app runtime, debug and admin entries never read these private sources. The total char cap is consumed in source order, and sources over budget are truncated or dropped. A failed source never breaks the conversation.',
+    turnContextInvalid: 'Dynamic context source values must be positive integers (min relevance overlap must be at least 1)',
     routeConfidenceThreshold: 'Auto-resume confidence threshold (0-1)',
     routeLlmTimeoutMs: 'Judge timeout (ms)',
     routeMaxCandidates: 'Max candidate sessions',

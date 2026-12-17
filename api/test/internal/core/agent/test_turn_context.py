@@ -121,3 +121,88 @@ def test_strip_turn_context_removes_goals_and_memory_blocks():
     )
 
     assert strip_turn_context(content) == "原始问题"
+
+
+def test_turn_context_extra_sections_order_filter_truncate_and_ledger():
+    from internal.core.agent.turn_context import turn_context_section_payload
+
+    extras = [
+        turn_context_section_payload(
+            "workbench", text="草稿C", source="video_draft_service", max_chars=200
+        ),
+        turn_context_section_payload(
+            "work_items", text="待办A", source="work_item_service", max_chars=200
+        ),
+        {"kind": "schedules", "tag": "", "text": "日程B", "source": "schedule_task_service"},
+        {"kind": "unknown_kind", "tag": "未知", "text": "X", "source": "x"},
+    ]
+    context = build_turn_context_model(
+        entry_kind="assistant_agent",
+        user_memory="mem",
+        user_goals="goal",
+        current_time="now",
+        extra_sections=extras,
+        dropped_sections=[
+            {
+                "kind": "background_tasks",
+                "tag": "后台任务",
+                "source": "task_session_service",
+                "chars": 10,
+                "reason": "load_error",
+            }
+        ],
+    )
+
+    assert [section.kind for section in context.sections] == [
+        "user_memory",
+        "user_goals",
+        "work_items",
+        "schedules",
+        "workbench",
+        "current_time",
+    ]
+    assert context.sections[3].tag == "临近日程"
+    reasons = {(drop.kind, drop.reason) for drop in context.dropped}
+    assert ("unknown_kind", "unknown_kind") in reasons
+    assert ("background_tasks", "load_error") in reasons
+    ledger = context.ledger()
+    assert ledger["entry_kind"] == "assistant_agent"
+    assert [item["kind"] for item in ledger["sections"]][0] == "user_memory"
+    assert any(item["reason"] == "load_error" for item in ledger["dropped"])
+    assert all("text" not in item for item in ledger["sections"] + ledger["dropped"])
+
+    truncated = build_turn_context_model(
+        entry_kind="assistant_agent",
+        current_time="now",
+        extra_sections=[
+            turn_context_section_payload(
+                "schedules", text="x" * 50, source="schedule_task_service", max_chars=10
+            )
+        ],
+    )
+    schedule = next(s for s in truncated.sections if s.kind == "schedules")
+    assert len(schedule.text) == 10
+    assert schedule.truncated is True
+    assert truncated.trace()[0]["truncated"] is True
+
+    web = build_turn_context_model(
+        entry_kind="web_app",
+        current_time="now",
+        extra_sections=[turn_context_section_payload("proactive_feed", text="动态", source="x")],
+    )
+    assert [s.kind for s in web.sections] == ["current_time"]
+    assert web.dropped[0].reason == "profile_scope"
+
+
+def test_strip_turn_context_removes_all_new_source_blocks():
+    content = (
+        "<未完成事项>待办</未完成事项>\n\n"
+        "<临近日程>日程</临近日程>\n\n"
+        "<后台任务>后台</后台任务>\n\n"
+        "<小钰动态>动态</小钰动态>\n\n"
+        "<工作台进展>草稿</工作台进展>\n\n"
+        "## 当前时间（重要）\n- 现在：12:00\n\n"
+        "真正的问题"
+    )
+
+    assert strip_turn_context(content) == "真正的问题"

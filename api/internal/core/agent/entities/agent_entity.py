@@ -201,6 +201,7 @@ class AgentState(MessagesState):
     pending_skill_prompts: list[dict[str, Any]]  # 已按需加载、等待在本轮注入的 prompt-only skill 正文
     user_memory: str  # 用户长期记忆召回内容
     user_goals: str  # 活跃用户长期目标（TurnContext 独立 section；由 UserGoalService 提供）
+    turn_context_sections: list[dict[str, Any]]  # 本轮扩展动态来源 section（待办/日程/后台任务/主动动态/工作台）
     # 本轮 LLM 的前言/推理摘要：作为下一条「思考/汇报」叙述与工具卡的口语线索。
     # 由 _llm_node 写入，_tools_node 读取；没有时为空串（前端走通用文案）。
     narration_cue: str

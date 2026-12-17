@@ -150,6 +150,8 @@ class SingleAgentExecutor:
     user_memory: str = ""
     # 活跃用户长期目标（TurnContext 独立 section；非用户入口由 TurnContext 策略过滤）
     user_goals: str = ""
+    # 本轮扩展动态来源 section（待办/日程/后台任务/主动动态/工作台）
+    turn_context_sections: list = field(default_factory=list)
     # 收集流式期间的 AgentThought 对象，供外层持久化（修复 reload 丢失根因）
     collected_thoughts: list = field(default_factory=list)
     # 子任务实时状态注册表（Hermes /agents 实时状态对齐）
@@ -260,6 +262,7 @@ class SingleAgentExecutor:
                         long_term_memory=self.long_term_memory,
                         user_memory=self.user_memory,
                         user_goals=self.user_goals,
+                        turn_context_sections=self.turn_context_sections,
                         event_emitter=_event_emitter,
                         extra_tool_provider=self.extra_tool_provider,
                         resume=self.resume,

@@ -608,6 +608,7 @@ class SubagentControlService:
                 long_term_memory=host.long_term_memory,
                 user_memory=host.user_memory,
                 user_goals=host.user_goals,
+                turn_context_sections=getattr(host, "turn_context_sections", None) or [],
                 event_emitter=_emit,
                 identity=identity,
                 is_subagent=True,

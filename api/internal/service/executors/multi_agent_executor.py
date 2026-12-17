@@ -76,6 +76,8 @@ class MultiAgentExecutor:
     user_memory: str = ""
     # 活跃用户长期目标（TurnContext 独立 section；非用户入口由 TurnContext 策略过滤）
     user_goals: str = ""
+    # 本轮扩展动态来源 section（待办/日程/后台任务/主动动态/工作台）
+    turn_context_sections: list = field(default_factory=list)
     subtask_registry: object = None
     cancel_token: object = None
     collected_thoughts: list = field(default_factory=list)
@@ -908,6 +910,7 @@ class _SubtaskTaskExecutor:
                 long_term_memory=self.host.long_term_memory,
                 user_memory=self.host.user_memory,
                 user_goals=self.host.user_goals,
+                turn_context_sections=getattr(self.host, "turn_context_sections", None) or [],
                 event_emitter=_event_emitter_with_activity,
                 extra_tool_provider=getattr(self.host, "extra_tool_provider", None),
                 identity=identity,

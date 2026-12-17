@@ -225,6 +225,24 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         # 可「shell 下载 → 浏览器上传」）。容器无桥时自动降级到 P0 云端浏览器。
         "browser_in_workspace": True,
     },
+    # TurnContext 新来源（方案 B）：个人来源独立开关/字符上限、时间窗、相关性门槛与总预算。
+    "turn_context": {
+        "enabled": True,
+        "work_items_enabled": True,
+        "work_items_max_chars": 320,
+        "schedules_enabled": True,
+        "schedules_max_chars": 240,
+        "background_tasks_enabled": True,
+        "background_tasks_max_chars": 320,
+        "proactive_feed_enabled": True,
+        "proactive_feed_max_chars": 300,
+        "workbench_enabled": True,
+        "workbench_max_chars": 240,
+        "max_items": 3,
+        "window_hours": 24,
+        "relevance_min_overlap": 1,
+        "total_max_chars": 1200,
+    },
     # 会话上下文治理（2026-10-29）：预算比例、压缩阈值、checkpoint TTL 与
     # 请求级数据保留。所有项都是运行时读取，禁止再散落 env。
     "context_budget": {
@@ -352,6 +370,23 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
     "tool_selector": {
         "vector_recall_enabled": bool,
         "vector_top_k": int,
+    },
+    "turn_context": {
+        "enabled": bool,
+        "work_items_enabled": bool,
+        "work_items_max_chars": int,
+        "schedules_enabled": bool,
+        "schedules_max_chars": int,
+        "background_tasks_enabled": bool,
+        "background_tasks_max_chars": int,
+        "proactive_feed_enabled": bool,
+        "proactive_feed_max_chars": int,
+        "workbench_enabled": bool,
+        "workbench_max_chars": int,
+        "max_items": int,
+        "window_hours": int,
+        "relevance_min_overlap": int,
+        "total_max_chars": int,
     },
     "context_budget": {
         "enabled": bool,
@@ -518,6 +553,7 @@ class GlobalControlConfigService:
     _SECTION_CACHE_TTL = 30.0
     _context_compression_cache: dict = {}
     _tool_selector_cache: dict = {}
+    _turn_context_cache: dict = {}
     _context_budget_cache: dict = {}
     _home_routing_cache: dict = {}
 
@@ -549,9 +585,18 @@ class GlobalControlConfigService:
     def get_tool_selector(cls) -> dict | None:
         """读取 tool_selector 板块（30s 进程内缓存，admin 权威）。
 
-        返回 None 表示 DB 不可用/读取失败——调用方按「向量召回不可用」fail-open。
+        返回 None 表示 DB 不可用/读取失败——由调用方按「向量召回不可用」fail-open。
         """
         return cls._get_section_cached("tool_selector", cls._tool_selector_cache)
+
+    @classmethod
+    def get_turn_context(cls) -> dict:
+        """读取 turn_context 板块（30s 缓存；DB 不可用时回内置默认）。"""
+        value = cls._get_section_cached("turn_context", cls._turn_context_cache)
+        merged = dict(DEFAULT_CONFIGS["turn_context"])
+        if isinstance(value, dict):
+            merged.update({k: v for k, v in value.items() if v is not None})
+        return merged
 
     @classmethod
     def get_context_budget(cls) -> dict:
@@ -683,6 +728,10 @@ class GlobalControlConfigService:
     @classmethod
     def _invalidate_tool_selector_cache(cls) -> None:
         cls._tool_selector_cache.clear()
+
+    @classmethod
+    def _invalidate_turn_context_cache(cls) -> None:
+        cls._turn_context_cache.clear()
 
     @classmethod
     def _invalidate_context_budget_cache(cls) -> None:
@@ -913,6 +962,8 @@ class GlobalControlConfigService:
             self._invalidate_context_compression_cache()
         if section == "tool_selector":
             self._invalidate_tool_selector_cache()
+        if section == "turn_context":
+            self._invalidate_turn_context_cache()
         if section == "routing_log":
             self._invalidate_routing_log_cache()
         if section == "model_routing":

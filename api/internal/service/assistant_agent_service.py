@@ -1070,7 +1070,7 @@ class AssistantAgentService(BaseService):
             f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
         )
 
-    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", user_goals_text: str = "", invoke_from: str = "", cancel_token: CancelToken | None = None, history: list | None = None, distant_summary: str = "", attachment_text: str = "", attachment_document_names: list[str] | None = None):
+    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", user_goals_text: str = "", turn_context_sections: list | None = None, invoke_from: str = "", cancel_token: CancelToken | None = None, history: list | None = None, distant_summary: str = "", attachment_text: str = "", attachment_document_names: list[str] | None = None):
         """direct_answer 路径：真流式 LLM 调用，逐 token yield SSE 事件。
 
         如果指挥官已给出 direct_answer 内容（routing_decision.task_plan_summary.direct_answer），
@@ -1152,6 +1152,7 @@ class AssistantAgentService(BaseService):
                 turn_context_entry_kind=entry_kind_for_invoke_from(
                     invoke_from or "assistant_agent"
                 ),
+                turn_context_sections=turn_context_sections,
                 image_urls=req.image_urls.data,
                 history=history or [],
                 distant_summary=distant_summary,
@@ -1405,7 +1406,7 @@ class AssistantAgentService(BaseService):
 
     def _stream_single_agent(
         self, req, account, conversation, message, routing_decision, llm, tools, history, reasoning_effort,
-        distant_summary="", user_memory_text="", user_goals_text="", invoke_from: str | None = None,
+        distant_summary="", user_memory_text="", user_goals_text="", turn_context_sections: list | None = None, invoke_from: str | None = None,
         cancel_token: CancelToken | None = None,
         checkpoint_thread_id: str = "",
         pre_authorized_tools: list[str] | None = None,
@@ -1498,6 +1499,7 @@ class AssistantAgentService(BaseService):
                 long_term_memory=distant_summary,
                 user_memory=user_memory_text,
                 user_goals=user_goals_text,
+                turn_context_sections=turn_context_sections or [],
                 subtask_registry=self.subtask_registry_service,
                 cancel_token=cancel_token,
                 plan_repairer=self._build_plan_repairer(),
@@ -1545,6 +1547,7 @@ class AssistantAgentService(BaseService):
                     long_term_memory=distant_summary,
                     user_memory=user_memory_text,
                     user_goals=user_goals_text,
+                    turn_context_sections=turn_context_sections or [],
                     # 子代理 prompt 自包含：不继承主对话历史，避免串味/挤占上下文
                     history=[],
                     cancel_token=cancel_token,
@@ -1738,7 +1741,7 @@ class AssistantAgentService(BaseService):
 
     def _stream_multi_agent(
         self, req, account, conversation, message, routing_decision, llm, tools, history,
-        distant_summary="", user_memory_text="", user_goals_text="", invoke_from: str | None = None,
+        distant_summary="", user_memory_text="", user_goals_text="", turn_context_sections: list | None = None, invoke_from: str | None = None,
         cancel_token: CancelToken | None = None,
         tool_context: dict[str, str] | None = None,
         execution_target: ExecutionTarget | None = None,
@@ -1805,6 +1808,7 @@ class AssistantAgentService(BaseService):
                 long_term_memory=distant_summary,
                 user_memory=user_memory_text,
                 user_goals=user_goals_text,
+                turn_context_sections=turn_context_sections or [],
                 subtask_registry=self.subtask_registry_service,
                 cancel_token=cancel_token,
                 plan_repairer=self._build_plan_repairer(),
@@ -4564,6 +4568,50 @@ class AssistantAgentService(BaseService):
             # 用户点「允许读取」后同一批记忆在 TTL 内可直接注入（见 confidential_gate）。
             yield self._memory_confirmation_frame(memory_recall)
 
+        # 5.1 新动态来源（方案 B）：工作项/日程/后台任务/主动动态/工作台草稿。
+        # 统一经 TurnContextSourceService 加载；来源服务在非 USER_ACCOUNT 入口直接短路。
+        turn_context_sections: list[dict] = []
+        turn_context_dropped: list[dict] = []
+        try:
+            from internal.core.agent.conversation_profiles import (
+                entry_kind_for_invoke_from,
+            )
+            from internal.core.context.orchestrator import (
+                ContextOrchestrator as _CoreContextOrchestrator,
+            )
+            from internal.core.agent.turn_context import build_turn_context_model
+            from internal.service.turn_context_source_service import (
+                TurnContextSourceService,
+            )
+
+            raw_invoke = str(getattr(invoke_from, "value", invoke_from) or "assistant_agent")
+            turn_context_entry_kind = entry_kind_for_invoke_from(raw_invoke)
+            if not memory_recall.needs_clarify:
+                turn_context_sections, turn_context_dropped = (
+                    TurnContextSourceService(
+                        db=self.db,
+                        redis_client=getattr(self, "redis_client", None),
+                    ).load_sources(
+                        account_id=account.id,
+                        conversation_id=conversation.id,
+                        query=str(req.query.data or ""),
+                        entry_kind=turn_context_entry_kind,
+                    )
+                )
+            turn_context_ledger = build_turn_context_model(
+                long_term_memory=distant_summary,
+                user_memory=user_memory_text,
+                user_goals=user_goals_text,
+                entry_kind=turn_context_entry_kind,
+                extra_sections=turn_context_sections,
+                dropped_sections=turn_context_dropped,
+            ).ledger()
+            _CoreContextOrchestrator.merge_message_ledger_section(
+                self.db, message.id, "turn_context", turn_context_ledger
+            )
+        except Exception:
+            logger.warning("加载 TurnContext 新来源失败（不影响对话）", exc_info=True)
+
         # 6.构建首页助手运行时工具
         # 平台会话维度上下文随请求绑定：session_id=conversation_id，
         # conversation_turn=该用户消息轮次边界（conversation_id:message_id），
@@ -4742,7 +4790,7 @@ class AssistantAgentService(BaseService):
                 )
                 return
             if execution_mode == "direct_answer":
-                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text, user_goals_text=user_goals_text, invoke_from=invoke_from or "", cancel_token=cancel_token, history=history, distant_summary=distant_summary, attachment_text=attachment_text, attachment_document_names=attachment_document_names)
+                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text, user_goals_text=user_goals_text, turn_context_sections=turn_context_sections, invoke_from=invoke_from or "", cancel_token=cancel_token, history=history, distant_summary=distant_summary, attachment_text=attachment_text, attachment_document_names=attachment_document_names)
                 # 与 single_agent 分支一致：从 message._collected_thoughts 读取流式期间
                 # 收集的 AgentThought（推理链/工具调用等），避免 reload 时思考内容丢失
                 collected_thoughts = getattr(message, '_collected_thoughts', None) or []
@@ -4774,6 +4822,7 @@ class AssistantAgentService(BaseService):
                         distant_summary=distant_summary,
                         user_memory_text=user_memory_text,
                         user_goals_text=user_goals_text,
+                        turn_context_sections=turn_context_sections,
                         invoke_from=invoke_from,
                         cancel_token=cancel_token,
                         tool_context=tool_context,
@@ -4894,6 +4943,7 @@ class AssistantAgentService(BaseService):
                 distant_summary=distant_summary,
                 user_memory_text=user_memory_text,
                 user_goals_text=user_goals_text,
+                turn_context_sections=turn_context_sections,
                 invoke_from=invoke_from,
                 cancel_token=cancel_token,
                 checkpoint_thread_id=checkpoint_thread_id,

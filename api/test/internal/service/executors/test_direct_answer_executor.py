@@ -247,6 +247,14 @@ class TestDirectAnswerExecutor:
             user_memory_text="用户偏好简洁回答",
             user_goals_text="## 用户长期目标\n- 完成周报",
             turn_context_entry_kind="assistant_agent",
+            turn_context_sections=[
+                {
+                    "kind": "schedules",
+                    "tag": "临近日程",
+                    "text": "明早的日程",
+                    "source": "schedule_task_service",
+                }
+            ],
         )
 
         with _patch_prompts():
@@ -257,6 +265,8 @@ class TestDirectAnswerExecutor:
         assert "<用户长期目标>" not in invoked_system
         assert "<用户长期目标>" in invoked_user
         assert "完成周报" in invoked_user
+        assert "<临近日程>" in invoked_user and "明早的日程" in invoked_user
+        assert "明早的日程" not in invoked_system
         progress_events = [e for e in events if "event: agent_progress" in e]
         assert all("完成周报" not in e for e in progress_events)
 
@@ -270,6 +280,14 @@ class TestDirectAnswerExecutor:
             llm=llm,
             user_goals_text="## 用户长期目标\n- 完成周报",
             turn_context_entry_kind="web_app",
+            turn_context_sections=[
+                {
+                    "kind": "schedules",
+                    "tag": "临近日程",
+                    "text": "明早的日程",
+                    "source": "schedule_task_service",
+                }
+            ],
         )
 
         with _patch_prompts():
@@ -277,6 +295,7 @@ class TestDirectAnswerExecutor:
 
         invoked_user = llm.client.create.call_args.kwargs["messages"][-1]["content"]
         assert "<用户长期目标>" not in invoked_user
+        assert "<临近日程>" not in invoked_user
 
     def test_stream_should_omit_memory_block_without_user_memory(self):
         """无召回记忆时不得注入空的 <用户长期记忆> 区段"""

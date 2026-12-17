@@ -284,6 +284,14 @@ def test_function_call_agent_turn_context_injects_goals_only_for_user_persona_en
         "long_term_memory": "memory",
         "user_memory": "pref",
         "user_goals": "goal-x",
+        "turn_context_sections": [
+            {
+                "kind": "work_items",
+                "tag": "未完成事项",
+                "text": "待办A",
+                "source": "work_item_service",
+            }
+        ],
     }
 
     web_agent = _new_function_call_agent(_NodeLLM(features=[]), _build_agent_config(invoke_from=InvokeFrom.WEB_APP, enable_long_term_memory=True))
@@ -291,6 +299,7 @@ def test_function_call_agent_turn_context_injects_goals_only_for_user_persona_en
     web_system = web_result["messages"][1].content
     web_user = web_result["messages"][-1].content
     assert "pref" in web_user and "goal-x" not in web_user
+    assert "<未完成事项>" not in web_user
     assert "pref" not in web_system and "goal-x" not in web_system
 
     user_agent = _new_function_call_agent(_NodeLLM(features=[]), _build_agent_config(invoke_from=InvokeFrom.ASSISTANT_AGENT, enable_long_term_memory=True))
@@ -299,7 +308,9 @@ def test_function_call_agent_turn_context_injects_goals_only_for_user_persona_en
     user_text = user_result["messages"][-1].content
     assert "<用户长期记忆>" in user_text and "pref" in user_text
     assert "<用户长期目标>" in user_text and "goal-x" in user_text
+    assert "<未完成事项>" in user_text and "待办A" in user_text
     assert "pref" not in user_system and "goal-x" not in user_system
+    assert "<未完成事项>" not in user_system
     assert "当前时间" not in user_system and "当前时间" in user_text
 
 
@@ -1690,7 +1701,11 @@ def test_react_agent_should_delegate_and_cover_message_and_tool_json_branches(mo
     llm_react = _NodeLLM(features=[ModelFeature.AGENT_THOUGHT.value])
     react_agent = _new_react_agent(
         llm_react,
-        _build_agent_config(tools=[SimpleNamespace(name="t1")], enable_long_term_memory=True),
+        _build_agent_config(
+            tools=[SimpleNamespace(name="t1")],
+            enable_long_term_memory=True,
+            invoke_from=InvokeFrom.ASSISTANT_AGENT,
+        ),
     )
     recall = react_agent._long_term_memory_recall_node(
         {
@@ -1710,6 +1725,14 @@ def test_react_agent_should_delegate_and_cover_message_and_tool_json_branches(mo
             "messages": [HumanMessage(content="q")],
             "history": [HumanMessage(content="h"), AIMessage(content="a")],
             "long_term_memory": "remember this",
+            "turn_context_sections": [
+                {
+                    "kind": "schedules",
+                    "tag": "临近日程",
+                    "text": "明早的日程",
+                    "source": "schedule_task_service",
+                }
+            ],
         }
     )
     assert isinstance(recall_with_memory["messages"][1], SystemMessage)
@@ -1718,8 +1741,10 @@ def test_react_agent_should_delegate_and_cover_message_and_tool_json_branches(mo
     react_user = recall_with_memory["messages"][-1].content
     assert "remember this" not in react_system
     assert "当前时间" not in react_system
+    assert "<临近日程>" not in react_system
     assert "remember this" in react_user
     assert "当前时间" in react_user
+    assert "<临近日程>" in react_user and "明早的日程" in react_user
     assert react_agent.agent_queue_manager.published[0][1].event == QueueEvent.LONG_TERM_MEMORY_RECALL
 
     no_tool_llm = _NodeLLM(

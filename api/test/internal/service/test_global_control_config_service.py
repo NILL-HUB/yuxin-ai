@@ -355,3 +355,48 @@ def test_get_runtime_limit_returns_none_when_db_unavailable(monkeypatch):
     monkeypatch.setattr(GlobalControlConfigService, "get_config", _boom)
     assert GlobalControlConfigService.get_runtime_limit("schedule_stale_run_hours") is None
     GlobalControlConfigService._runtime_limit_cache.clear()
+
+
+def test_turn_context_section_registered_with_defaults():
+    assert "turn_context" in SUPPORTED_SECTIONS
+    defaults = DEFAULT_CONFIGS["turn_context"]
+    cfg = _service().get_config("turn_context")
+    assert cfg == defaults
+    assert cfg["enabled"] is True
+    assert cfg["work_items_enabled"] is True
+    assert cfg["work_items_max_chars"] > 0
+    assert cfg["total_max_chars"] >= cfg["work_items_max_chars"]
+
+
+def test_update_turn_context_validates_types_and_positive_ints():
+    import pytest
+
+    svc = _service()
+    cfg = svc.update_config(
+        "turn_context",
+        {"schedules_enabled": False, "schedules_max_chars": 180, "max_items": 2},
+    )
+    assert cfg["schedules_enabled"] is False
+    assert cfg["schedules_max_chars"] == 180
+    assert cfg["max_items"] == 2
+    assert svc.session.row.configs["turn_context"]["schedules_max_chars"] == 180
+
+    with pytest.raises(ValueError):
+        svc.update_config("turn_context", {"work_items_enabled": "yes"})
+    with pytest.raises(ValueError):
+        svc.update_config("turn_context", {"work_items_max_chars": 0})
+    with pytest.raises(ValueError):
+        svc.update_config("turn_context", {"relevance_min_overlap": -1})
+    with pytest.raises(ValueError):
+        svc.update_config("turn_context", {"window_hours": 1.5})
+
+
+def test_get_turn_context_returns_defaults_when_db_unavailable(monkeypatch):
+    GlobalControlConfigService._turn_context_cache.clear()
+
+    def _boom(self, _section):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(GlobalControlConfigService, "get_config", _boom)
+    assert GlobalControlConfigService.get_turn_context() == DEFAULT_CONFIGS["turn_context"]
+    GlobalControlConfigService._turn_context_cache.clear()

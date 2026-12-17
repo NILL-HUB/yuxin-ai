@@ -78,6 +78,11 @@ export default {
       description:
         '分段摘要触发缓冲、旧工具结果清理组数、checkpoint 保留时长，以及请求级快照（思考全文）的瘦身与删除天数。长会话性能由这里控制。',
     },
+    turnContext: {
+      title: '动态上下文来源',
+      description:
+        '小钰每轮可从待办工作项、临近日程、后台/定时任务结果、主动动态与当前会话工作台草稿中注入相关摘要；各来源独立开关与字符上限，受总字符预算与相关性门槛约束。',
+    },
     modelRouting: {
       title: '模型路由与工具披露',
       description: '主模型兜底档位，以及给模型看的工具清单预算',
@@ -217,6 +222,23 @@ export default {
       '关段可由消息数 / token / 空闲时间任一条件触发（0 表示关闭该条件）；跨段召回扫描越多越容易取到早期内容。会话自动轮换会把事实台账、最新摘要与设备绑定交接给新会话，用户无感知。思考全文先瘦身为空、再按删除天数物理清理。',
     contextBudgetInvalid: '上下文治理数值必须为大于 0 的整数',
     contextBudgetZeroInvalid: '关段/轮换阈值必须为大于等于 0 的整数',
+    turnContextWorkItemsEnabled: '启用未完成事项',
+    turnContextWorkItemsMaxChars: '未完成事项字符上限',
+    turnContextSchedulesEnabled: '启用临近日程',
+    turnContextSchedulesMaxChars: '临近日程字符上限',
+    turnContextBackgroundTasksEnabled: '启用后台/定时任务结果',
+    turnContextBackgroundTasksMaxChars: '后台/定时任务字符上限',
+    turnContextProactiveFeedEnabled: '启用主动动态',
+    turnContextProactiveFeedMaxChars: '主动动态字符上限',
+    turnContextWorkbenchEnabled: '启用工作台草稿进展',
+    turnContextWorkbenchMaxChars: '工作台草稿字符上限',
+    turnContextMaxItems: '每个来源最多条目数',
+    turnContextWindowHours: '时间窗（小时）',
+    turnContextMinOverlap: '相关性最小重叠词数',
+    turnContextTotalMaxChars: '动态来源总字符上限',
+    turnContextHint:
+      '只有当前入口为用户账户（小钰主页）且查询与来源相关时才注入；应用运行时/调试/管理端不会读取这些私有来源。总字符上限按来源顺序消耗，超过预算的来源会被截断或丢弃；单来源查询失败不影响对话。',
+    turnContextInvalid: '动态上下文来源参数必须为正整数（相关性重叠词数至少为 1）',
     routeConfidenceThreshold: '自动续接置信度阈值（0-1）',
     routeLlmTimeoutMs: '精判超时（毫秒）',
     routeMaxCandidates: '候选会话数上限',

@@ -88,6 +88,25 @@ export interface ContextBudgetConfig {
   agent_thought_days: number
 }
 
+/** TurnContext 动态来源（待办工作项/日程/后台任务/主动动态/工作台） */
+export interface TurnContextConfig {
+  enabled: boolean
+  work_items_enabled: boolean
+  work_items_max_chars: number
+  schedules_enabled: boolean
+  schedules_max_chars: number
+  background_tasks_enabled: boolean
+  background_tasks_max_chars: number
+  proactive_feed_enabled: boolean
+  proactive_feed_max_chars: number
+  workbench_enabled: boolean
+  workbench_max_chars: number
+  max_items: number
+  window_hours: number
+  relevance_min_overlap: number
+  total_max_chars: number
+}
+
 /** 首页会话路由（位置聚合 / 指代续接） */
 export interface HomeRoutingConfig {
   enabled: boolean
@@ -206,6 +225,7 @@ export interface GlobalControlConfigs {
   routing_confidence: RoutingConfidenceConfig
   context_compression: ContextCompressionConfig
   context_budget: ContextBudgetConfig
+  turn_context: TurnContextConfig
   home_routing: HomeRoutingConfig
   tool_selector: ToolSelectorConfig
   runtime_limits: RuntimeLimitsConfig

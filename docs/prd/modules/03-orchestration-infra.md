@@ -97,7 +97,7 @@ Key 池管理（并入模型池体系，`ModelKeyConfig`）：
 **缓存命中与计费（v3，2026-11-03）**：同模型重试/续跑时，LLM 输入前缀不变（重试原样透传 args、不重放），provider 自动缓存可命中。Agent 主链路 token 统计读取 LLM 返回的真实 usage：`usage_utils._extract_cached` 是**唯一解析入口**，按「第一个非零候选」兼容四种 provider 形状——LangChain 标准 `input_token_details.cache_read`（流式主链路）、OpenAI `prompt_tokens_details.cached_tokens`、DeepSeek `prompt_cache_hit_tokens`、Anthropic `cache_read_input_tokens`；`AgentThought.cached_token_count` → `AgentTaskExecutor.metadata.token_usage.cached_input_tokens` → executor billing delta → `billing_aggregator.model_tokens` 透传，最终由 `PricingEngine.plan_usage` 在模型池行级 `cache_pricing_enabled=True` 时按 `input_cached_price_per_1k_tokens` 缓存价计费——缓存命中真实省钱。
 
 **前缀稳定性（缓存命中率的结构前提）**：命中率 = 同一模型 × 同一前缀。为此 prompt 组装遵守「变化频率从低到高」：
-- `FunctionCallAgent._long_term_memory_recall_node` 的 system **只保留每轮不变**的内容（身份模板 + preset + 黑盒约束）；长期记忆、用户记忆、用户长期目标、当前时间统一由 `internal/core/agent/turn_context.py` 的 `TurnContext.build()` 按 `ConversationProfile.memory_scope` 过滤后组成 section，拼到**当前用户消息**里（`prepend_turn_context`，兼容多模态 content），system + history 因此构成稳定前缀。`ReACTAgent` 与 `DeepThinkingAgent` 与主链路一致：system 模板只留空占位后 `strip_empty_memory_blocks`，动态内容不放 system；`TurnContext.trace()` 输出不含正文的 section 元数据（kind/tag/source/chars）供 debug 日志观测。
+- `FunctionCallAgent._long_term_memory_recall_node` 的 system **只保留每轮不变**的内容（身份模板 + preset + 黑盒约束）；长期记忆、用户记忆、用户长期目标、未完成事项、临近日程、后台任务、小钰动态、工作台进展与当前时间统一由 `internal/core/agent/turn_context.py` 的 `TurnContext.build()` 按 `ConversationProfile.memory_scope` 过滤后组成 section，拼到**当前用户消息**里（`prepend_turn_context`，兼容多模态 content），system + history 因此构成稳定前缀。`ReACTAgent` 与 `DeepThinkingAgent` 与主链路一致：system 模板只留空占位后 `strip_empty_memory_blocks`，动态内容不放 system；`TurnContext.trace()` / `ledger()` 输出不含正文的 kind/tag/source/chars 与 dropped 原因，供 debug 日志并合并持久化到 `Message.context_ledger["turn_context"]`。新来源（2026-12-18 方案 B）由 `internal/service/turn_context_source_service.py` 只读装配（`WorkItemService` / `ScheduleTaskService` / `TaskSession` / `ProactiveFeedService` / `VideoDraftService`），仅在 `USER_ACCOUNT` 入口开放，受 admin `global_control_config.turn_context` 的独立开关/字符上限、总字符预算、时间窗与相关性门槛约束，单源失败 fail-open。
 - 工具数组在 `RuntimeToolMountService.mount_tools` 中按 `runtime_name` 稳定排序；首页助手的工具目录只渲染与 query 无关的全量清单（域按名称、域内按工具名排序），不再标注「已挂载」或注入「近失工具」。
 - 历史改为 append-only：`ContextOrchestrator.build_turn` 有分段边界时取边界之后的**全部**消息、无边界时取会话全部消息（`extract_recent*` 的 `limit=None`），不再用固定条数滑动窗口；预算仍由 `ContextBudget` 统一裁剪。
 - prompt-only 技能正文不再作为额外 SystemMessage 插入（那会让其后整段 history 位移），改为 `_inject_pending_skill_prompts` 拼到**当前用户消息**；技能租约回收后不影响 system 前缀。
@@ -449,12 +449,18 @@ UI 展示原则：
    `TokenBufferMemory.extract_recent` / `extract_recent_after` 仍保留 `limit` 参数供轻量入口使用，
    但主链路传 `limit=None`，避免固定 20 条窗口每轮从头部丢消息、前缀逐轮后移。
 2. `_long_term_memory_recall_node` 只把**每轮不变**的内容写进 system（身份/规则/preset + 黑盒约束）；
-   长期记忆、用户长期记忆、用户长期目标与当前时间统一由 `TurnContext.build()`（`turn_context.py`）
+   长期记忆、用户长期记忆、用户长期目标、未完成事项、临近日程、后台任务、小钰动态、工作台进展与当前时间统一由 `TurnContext.build()`（`turn_context.py`）
    按入口 `ConversationProfile.memory_scope` 过滤（记忆 section 允许 USER_ACCOUNT / APP_OWNER_OR_CALLER /
-   DEBUG_RECALL，用户长期目标仅 USER_ACCOUNT；时间始终保留），拼到当前用户消息里，
+   DEBUG_RECALL，用户长期目标与方案 B 私有来源仅 USER_ACCOUNT；时间始终保留），拼到当前用户消息里，
    使 system + history 形成稳定前缀（provider 缓存命中前提）。`FunctionCallAgent` / `ReACTAgent` /
    `DeepThinkingAgent` / `DirectAnswerExecutor` 同一契约；目标文本由 `assistant_agent_service`
-   拆到独立 `user_goals_text` 透传（不再混入 `user_memory_text` 与记忆进度载荷）。
+   拆到独立 `user_goals_text` 透传（不再混入 `user_memory_text` 与记忆进度载荷）；方案 B 的 extra
+   section 经 `AgentState.turn_context_sections` → 各执行器/子代理透传，来源服务 `TurnContextSourceService`
+   在每轮 `_chat_impl` 仅加载一次（澄清分支不加载），配置项在 admin「全局控制配置 → 动态上下文来源」
+   （`global_control_config.turn_context`：五来源开关/字符上限、`max_items`、`window_hours`、
+   `relevance_min_overlap`、`total_max_chars`；30s 缓存、更新即失效）；`TurnContext.ledger()` 经
+   `ContextOrchestrator.merge_message_ledger_section` 合并写入 `Message.context_ledger["turn_context"]`
+   （只含字符数与丢弃原因，不含原文）。
 3. `_llm_node` 发送 `state["messages"]`，并做两道裁剪：历史图片按预算裁剪、
    **单次 prompt 字符安全阀**（`model_routing.context_prompt_max_chars`，默认 200k 字符；
    超限保留系统提示与最近消息，丢弃开头的孤立工具结果——不切断工具调用组）。

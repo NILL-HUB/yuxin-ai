@@ -46,6 +46,15 @@ def test_execute_success_returns_expected_dict():
         llm=llm,
         history=[],
         query="备用查询",
+        user_goals="goal",
+        turn_context_sections=[
+            {
+                "kind": "work_items",
+                "tag": "未完成事项",
+                "text": "待办A",
+                "source": "work_item_service",
+            }
+        ],
     )
 
     item = TaskPlanItem(task_id="task-1", title="标题", description="任务描述")
@@ -59,6 +68,8 @@ def test_execute_success_returns_expected_dict():
     assert stream_input["history"] == []
     assert stream_input["long_term_memory"] == ""
     assert stream_input["user_memory"] == ""
+    assert stream_input["user_goals"] == "goal"
+    assert stream_input["turn_context_sections"][0]["kind"] == "work_items"
 
     # 验证关键字段：answer 累加所有 AGENT_MESSAGE 事件（流式分片拼接），agent_end 不影响
     assert result["agent_id"] == "task-1"

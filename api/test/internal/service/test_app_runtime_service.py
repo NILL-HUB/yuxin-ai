@@ -461,6 +461,7 @@ class TestSharedRunnerHelpers:
             "long_term_memory": "memory",
             "user_memory": "pref",
             "user_goals": "",
+            "turn_context_sections": [],
         }
 
     def test_accumulate_and_format_agent_event_frames_share_contract(self):

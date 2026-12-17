@@ -1683,6 +1683,42 @@ class TestAssistantAgentService:
             "internal.service.user_goal_service.UserGoalService.build_context",
             lambda self, account_id: "## 用户长期目标\n- 完成周报",
         )
+        turn_context_capture = {}
+
+        def _fake_load_sources(self, **kwargs):
+            turn_context_capture["source_kwargs"] = kwargs
+            return (
+                [
+                    {
+                        "kind": "work_items",
+                        "tag": "未完成事项",
+                        "text": "待办A",
+                        "source": "work_item_service",
+                    }
+                ],
+                [
+                    {
+                        "kind": "background_tasks",
+                        "tag": "后台任务",
+                        "source": "task_session_service",
+                        "chars": 4,
+                        "reason": "load_error",
+                    }
+                ],
+            )
+
+        monkeypatch.setattr(
+            "internal.service.turn_context_source_service.TurnContextSourceService.load_sources",
+            _fake_load_sources,
+        )
+        monkeypatch.setattr(
+            "internal.core.context.orchestrator.ContextOrchestrator.merge_message_ledger_section",
+            staticmethod(
+                lambda db, message_id, key, payload: turn_context_capture.update(
+                    {"ledger_key": key, "ledger": payload, "ledger_message_id": message_id}
+                )
+            ),
+        )
 
         with app.app_context():
             events = list(service.chat(req, account))
@@ -1690,6 +1726,22 @@ class TestAssistantAgentService:
         assert executor_capture["kwargs"]["user_memory"] == "偏好记忆"
         assert executor_capture["kwargs"]["user_goals"] == "## 用户长期目标\n- 完成周报"
         assert "完成周报" not in executor_capture["kwargs"]["user_memory"]
+        assert executor_capture["kwargs"]["turn_context_sections"][0]["kind"] == "work_items"
+        assert turn_context_capture["ledger_key"] == "turn_context"
+        assert turn_context_capture["ledger_message_id"] == message_id
+        ledger = turn_context_capture["ledger"]
+        assert [item["kind"] for item in ledger["sections"]] == [
+            "long_term_memory",
+            "user_memory",
+            "user_goals",
+            "work_items",
+            "current_time",
+        ]
+        assert ledger["sections"][3]["chars"] == len("待办A")
+        assert ledger["dropped"][0]["reason"] == "load_error"
+        assert "待办A" not in json.dumps(ledger, ensure_ascii=False)
+        assert turn_context_capture["source_kwargs"]["entry_kind"] == "assistant_agent"
+        assert turn_context_capture["source_kwargs"]["account_id"] == account.id
         assert create_calls[0][0] is Message
         assert create_calls[0][1]["app_id"] == assistant_agent_id
         assert create_calls[0][1]["conversation_id"] == conversation.id
@@ -1925,6 +1977,14 @@ class TestAssistantAgentService:
                 llm=None,
                 tools=[],
                 user_goals_text="## 用户长期目标\n- 完成周报",
+                turn_context_sections=[
+                    {
+                        "kind": "work_items",
+                        "tag": "未完成事项",
+                        "text": "待办A",
+                        "source": "work_item_service",
+                    }
+                ],
                 invoke_from="assistant_agent",
             )
         )
@@ -1935,6 +1995,7 @@ class TestAssistantAgentService:
         assert "model_tokens" in captured
         assert captured["model_tokens"]["moment"] is not None
         assert captured["executor_kwargs"]["user_goals_text"] == "## 用户长期目标\n- 完成周报"
+        assert captured["executor_kwargs"]["turn_context_sections"][0]["kind"] == "work_items"
         assert captured["executor_kwargs"]["turn_context_entry_kind"] == "assistant_agent"
 
     def test_chat_should_execute_deep_thinking_when_commander_decides(

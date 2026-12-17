@@ -380,6 +380,14 @@ class TestMultiAgentExecutor:
             long_term_memory=None,
             user_memory=None,
             user_goals=None,
+            turn_context_sections=[
+                {
+                    "kind": "work_items",
+                    "tag": "未完成事项",
+                    "text": "待办A",
+                    "source": "work_item_service",
+                }
+            ],
             subtask_registry=None,
             query="q",
             subtask_tool_resolver=resolver,
@@ -432,6 +440,7 @@ class TestMultiAgentExecutor:
 
         assert resolved_queries == ["分析数据"]
         assert [t.name for t in mock_class.call_args.kwargs["tools"]] == ["resolved_tool"]
+        assert mock_class.call_args.kwargs["turn_context_sections"][0]["kind"] == "work_items"
         assert item.tools == ["resolved_tool"]
         running = _parse_payload(sse_queue.items[0])
         assert running["tools"] == ["resolved_tool"]

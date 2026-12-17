@@ -310,6 +310,7 @@ class FunctionCallAgent(BaseAgent):
             user_memory=user_memory,
             user_goals=str(state.get("user_goals") or ""),
             entry_kind=self._turn_context_entry_kind(),
+            extra_sections=state.get("turn_context_sections") or [],
         )
         preset_messages.append(
             HumanMessage(

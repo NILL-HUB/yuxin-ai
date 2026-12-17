@@ -228,6 +228,34 @@ class ContextOrchestrator:
         except Exception:
             logger.debug("持久化 context_ledger 失败", exc_info=True)
 
+    @staticmethod
+    def merge_message_ledger_section(
+        db: Any, message_id: Any, key: str, payload: dict[str, Any]
+    ) -> None:
+        """向消息的 context_ledger 合并一个分区（如 ``turn_context``），失败静默。
+
+        与 `_persist_ledger` 共用同一持久化位置；合并而非覆盖，避免丢掉
+        `build_turn` 已写入的 recent/summary 等账本数据。
+        """
+        if not message_id or not key or not isinstance(payload, dict):
+            return
+        try:
+            from internal.model import Message
+
+            row = (
+                db.session.query(Message)
+                .filter(Message.id == message_id)
+                .one_or_none()
+            )
+            existing = dict(getattr(row, "context_ledger", None) or {})
+            existing[key] = payload
+            db.session.query(Message).filter(Message.id == message_id).update(
+                {Message.context_ledger: existing}, synchronize_session=False
+            )
+            db.session.commit()
+        except Exception:
+            logger.debug("持久化 context_ledger.%s 失败", key, exc_info=True)
+
 
 def format_history_text(
     messages: list[Any] | None,

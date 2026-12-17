@@ -17,6 +17,7 @@ __all__ = [
     "build_current_time_context",
     "business_now",
     "business_utc_offset_hours",
+    "format_business_datetime",
     "format_current_time",
 ]
 
@@ -38,6 +39,20 @@ def format_current_time(moment: datetime | None = None) -> str:
     value = moment or business_now()
     weekday = _WEEKDAYS[value.weekday() * 2 : value.weekday() * 2 + 2]
     return f"{value.strftime('%Y-%m-%d %H:%M:%S')} {value.tzname() or 'UTC'}（{weekday}）"
+
+
+def format_business_datetime(moment: datetime | None) -> str:
+    """把系统存储的 UTC naive 时间转为业务时区人读文本（如 ``2026-12-18 09:30``）。"""
+    if moment is None:
+        return ""
+    value = moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+    try:
+        from internal.service.schedule_task_service import _app_timezone
+
+        value = value.astimezone(_app_timezone())
+    except Exception:
+        pass
+    return value.strftime("%Y-%m-%d %H:%M")
 
 
 def business_utc_offset_hours(moment: datetime | None = None) -> int:

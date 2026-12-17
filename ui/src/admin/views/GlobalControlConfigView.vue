@@ -88,6 +88,23 @@ const form = reactive({
     agent_thought_prompt_days: 7,
     agent_thought_days: 90,
   },
+  turn_context: {
+    enabled: true,
+    work_items_enabled: true,
+    work_items_max_chars: 320,
+    schedules_enabled: true,
+    schedules_max_chars: 240,
+    background_tasks_enabled: true,
+    background_tasks_max_chars: 320,
+    proactive_feed_enabled: true,
+    proactive_feed_max_chars: 300,
+    workbench_enabled: true,
+    workbench_max_chars: 240,
+    max_items: 3,
+    window_hours: 24,
+    relevance_min_overlap: 1,
+    total_max_chars: 1200,
+  },
   home_routing: {
     enabled: true,
     confidence_threshold: 0.85,
@@ -333,6 +350,7 @@ const loadConfig = async () => {
     Object.assign(form.tool_lifecycle, configs.tool_lifecycle || {})
     Object.assign(form.tool_catalog, configs.tool_catalog || {})
     Object.assign(form.agent_workspace, configs.agent_workspace || {})
+    Object.assign(form.turn_context, configs.turn_context || {})
     const voice = configs.realtime_voice
     if (voice) {
       form.realtime_voice.enabled = Boolean(voice.enabled)
@@ -506,6 +524,21 @@ const handleSave = async () => {
     Message.error(t('admin.globalControlConfig.fields.recycleBinRangeInvalid'))
     return
   }
+  const turnContextValues = [
+    form.turn_context.work_items_max_chars,
+    form.turn_context.schedules_max_chars,
+    form.turn_context.background_tasks_max_chars,
+    form.turn_context.proactive_feed_max_chars,
+    form.turn_context.workbench_max_chars,
+    form.turn_context.max_items,
+    form.turn_context.window_hours,
+    form.turn_context.relevance_min_overlap,
+    form.turn_context.total_max_chars,
+  ]
+  if (turnContextValues.some((value) => !Number.isFinite(value) || value < 1)) {
+    Message.error(t('admin.globalControlConfig.fields.turnContextInvalid'))
+    return
+  }
   saving.value = true
   try {
     await Promise.all([
@@ -575,6 +608,23 @@ const handleSave = async () => {
           form.context_budget.agent_thought_prompt_days,
         ),
         agent_thought_days: Math.round(form.context_budget.agent_thought_days),
+      }),
+      saveGlobalControlSection('turn_context', {
+        enabled: form.turn_context.enabled,
+        work_items_enabled: form.turn_context.work_items_enabled,
+        work_items_max_chars: Math.round(form.turn_context.work_items_max_chars),
+        schedules_enabled: form.turn_context.schedules_enabled,
+        schedules_max_chars: Math.round(form.turn_context.schedules_max_chars),
+        background_tasks_enabled: form.turn_context.background_tasks_enabled,
+        background_tasks_max_chars: Math.round(form.turn_context.background_tasks_max_chars),
+        proactive_feed_enabled: form.turn_context.proactive_feed_enabled,
+        proactive_feed_max_chars: Math.round(form.turn_context.proactive_feed_max_chars),
+        workbench_enabled: form.turn_context.workbench_enabled,
+        workbench_max_chars: Math.round(form.turn_context.workbench_max_chars),
+        max_items: Math.round(form.turn_context.max_items),
+        window_hours: Math.round(form.turn_context.window_hours),
+        relevance_min_overlap: Math.round(form.turn_context.relevance_min_overlap),
+        total_max_chars: Math.round(form.turn_context.total_max_chars),
       }),
       saveGlobalControlSection('home_routing', {
         enabled: form.home_routing.enabled,
@@ -786,6 +836,7 @@ type GcfgSectionKey =
   | 'runtimeLimits'
   | 'contextCompression'
   | 'contextBudget'
+  | 'turnContext'
   | 'approvalSuspendResume'
   | 'agentCheckpoint'
   | 'modelKeyPool'
@@ -821,6 +872,7 @@ const GCFG_GROUPS: GcfgGroup[] = [
       'runtimeLimits',
       'contextCompression',
       'contextBudget',
+      'turnContext',
       'approvalSuspendResume',
       'agentCheckpoint',
     ],
@@ -854,6 +906,7 @@ const GCFG_SECTION_KEYWORDS: Record<GcfgSectionKey, string[]> = {
   runtimeLimits: ['运行时限', '迭代', '步数', '停滞', '时区', '设备', '后台', '超时', 'limits', 'iteration', 'timezone', 'device'],
   contextCompression: ['上下文', '压缩', 'compression', 'context'],
   contextBudget: ['上下文', '预算', 'budget', 'context'],
+  turnContext: ['动态上下文', '待办', '日程', '后台任务', '主动动态', '工作台', 'turn context'],
   approvalSuspendResume: ['审批', '挂起', '复活', 'approval', 'suspend', 'resume'],
   agentCheckpoint: ['检查点', '断点', '续跑', 'checkpoint'],
   modelKeyPool: ['模型池', 'KEY', '密钥', 'keypool', 'model'],
@@ -1561,6 +1614,65 @@ onMounted(() => {
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.contextBudgetHint') }}</p>
+        </section>
+
+        <!-- 动态上下文来源（方案 B：待办/日程/后台任务/主动动态/工作台） -->
+        <section
+        v-show="isSectionVisible('turnContext')"
+        class="config-card"
+        >
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.turnContext.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.turnContext.description') }}</p>
+          </div>
+          <a-form :model="form.turn_context" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.enabled')" field="enabled">
+              <a-switch v-model="form.turn_context.enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextMaxItems')" field="max_items">
+              <a-input-number v-model="form.turn_context.max_items" :min="1" :max="20" :step="1" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextWindowHours')" field="window_hours">
+              <a-input-number v-model="form.turn_context.window_hours" :min="1" :max="720" :step="1" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextMinOverlap')" field="relevance_min_overlap">
+              <a-input-number v-model="form.turn_context.relevance_min_overlap" :min="1" :max="10" :step="1" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextTotalMaxChars')" field="total_max_chars">
+              <a-input-number v-model="form.turn_context.total_max_chars" :min="1" :step="100" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextWorkItemsEnabled')" field="work_items_enabled">
+              <a-switch v-model="form.turn_context.work_items_enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextWorkItemsMaxChars')" field="work_items_max_chars">
+              <a-input-number v-model="form.turn_context.work_items_max_chars" :min="1" :step="20" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextSchedulesEnabled')" field="schedules_enabled">
+              <a-switch v-model="form.turn_context.schedules_enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextSchedulesMaxChars')" field="schedules_max_chars">
+              <a-input-number v-model="form.turn_context.schedules_max_chars" :min="1" :step="20" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextBackgroundTasksEnabled')" field="background_tasks_enabled">
+              <a-switch v-model="form.turn_context.background_tasks_enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextBackgroundTasksMaxChars')" field="background_tasks_max_chars">
+              <a-input-number v-model="form.turn_context.background_tasks_max_chars" :min="1" :step="20" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextProactiveFeedEnabled')" field="proactive_feed_enabled">
+              <a-switch v-model="form.turn_context.proactive_feed_enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextProactiveFeedMaxChars')" field="proactive_feed_max_chars">
+              <a-input-number v-model="form.turn_context.proactive_feed_max_chars" :min="1" :step="20" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextWorkbenchEnabled')" field="workbench_enabled">
+              <a-switch v-model="form.turn_context.workbench_enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.turnContextWorkbenchMaxChars')" field="workbench_max_chars">
+              <a-input-number v-model="form.turn_context.workbench_max_chars" :min="1" :step="20" :precision="0" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.turnContextHint') }}</p>
         </section>
 
         <!-- 主页会话路由 -->
