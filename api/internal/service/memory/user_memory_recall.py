@@ -367,7 +367,17 @@ def digest_partial_outcome(
             plan = MemoryRecallPolicy.build(query)
         text = ""
         if plan.allow_digest_fallback:
-            digest = a._get_service(DigestManager).get_digest(owner_key) or ""
+            # 2026-12-19 修复：这里必须 allow_rebuild=False。此前调用默认 True，
+            # Redis 缓存 miss（冷启动/刚清理后）会在召回启动线程之前同步重建
+            # Digest（实测 38.1s，占满整轮预算），与本函数文档「只做一次 Redis
+            # 读取、毫秒级」和召回 fail-open 约束直接冲突；缓存 miss 时返回空串，
+            # 由深检线程正常检索，重建继续由写入侧 invalidate 的 Celery 任务负责。
+            digest = (
+                a._get_service(DigestManager).get_digest(
+                    owner_key, allow_rebuild=False
+                )
+                or ""
+            )
             if digest and digest_has_substance(digest) and plan.digest_allowed(digest):
                 text = str(digest)[:max_chars]
         return _with_source_trace(

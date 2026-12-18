@@ -147,3 +147,28 @@ def test_handle_returns_ready_digest_when_budget_exhausted():
 
     assert outcome.text == "画像摘要"
     assert time.monotonic() - started < 0.5
+
+
+def test_digest_partial_outcome_never_synchronously_rebuilds(monkeypatch):
+    """冷启动 Digest 缓存 miss 时兜底路径必须只读缓存，不得同步重建（实测可阻塞 38s）。"""
+    from internal.service.memory import user_memory_recall
+
+    calls = []
+
+    class _FakeDigestManager:
+        def get_digest(self, owner_key, *, allow_rebuild=True):
+            calls.append(allow_rebuild)
+            assert allow_rebuild is False, "召回兜底不得同步重建 Digest"
+            return "# 用户记忆\n- 偏好：用户喜欢量子纠缠退相干题材纪录片"
+
+    monkeypatch.setattr(
+        "app.http.asgi_app._get_service",
+        lambda cls: _FakeDigestManager(),
+    )
+    outcome = user_memory_recall.digest_partial_outcome(
+        owner_key="00000000-0000-0000-0000-000000000001",
+        query="量子纠缠退相干",
+        max_chars=1000,
+    )
+    assert calls == [False]
+    assert "量子纠缠" in outcome.text
