@@ -149,6 +149,11 @@
 
 退款状态：`pending`（待审核）/ `approved`（完成）/ `rejected`（驳回）/ `manual_pending`（审核通过但渠道退款失败或未启用，待管理员人工退款并登记完成）。
 
+**一单一申请（2026-12-19 真实环境 E2E 修复）**：`return_request.order_id` 为唯一约束，同一订单只允许一条退款申请——
+- 已存在 `pending` / `manual_pending` → 业务错误「该订单已有待处理的退款申请」；
+- 已存在 `rejected` → 业务错误「该订单的退款申请已被驳回，不能重复提交」（此前直接 INSERT 撞唯一键导致 HTTP 500）；
+- 并发双提交竞态 → 第二条 `IntegrityError` 回滚并转业务错误「该订单已有退款申请，请刷新后查看」，不抛 500。
+
 ## 二、管理端接口（均需权限码）
 
 > **管理端不提供分销能力（2026-09-14 起）**：分销上下级绑定是**用户端独有**功能，管理员账号不得与用户端混用。此处不再提供 `GET /admin/distribution/*` 与 `PUT /admin/users/:id/superior`；管理员若需使用分销，应完全走用户端注册账号。分销总开关的启停由管理端「编排控制」的功能开关（`ENABLE_DISTRIBUTION`）管理。历史 DB 中残留的 `distribution:view` / `distribution:manage` 权限点由迁移 `q2c3d4e5f6a7` 清理。

@@ -2,6 +2,8 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
+
 from internal.core.billing.refund_policy import RefundQuote, compute_refund_quote, read_credits_per_yuan
 from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
@@ -84,11 +86,16 @@ class RefundService:
             raise FailException("仅已支付订单可申请退款")
         existing = (
             self.session.query(ReturnRequest)
-            .filter(ReturnRequest.order_id == order.id, ReturnRequest.status.in_(("pending", "manual_pending")))
+            .filter(ReturnRequest.order_id == order.id)
+            .order_by(ReturnRequest.created_at.desc())
             .first()
         )
         if existing is not None:
-            raise FailException("该订单已有待处理的退款申请")
+            if existing.status in ("pending", "manual_pending"):
+                raise FailException("该订单已有待处理的退款申请")
+            if existing.status == "rejected":
+                raise FailException("该订单的退款申请已被驳回，不能重复提交")
+            raise FailException("该订单已完成退款")
         quote = self._build_quote(order)
         if not quote.refundable:
             raise FailException("订单权益消耗已超过可退金额，无法退款")
@@ -105,7 +112,13 @@ class RefundService:
             refund_amount=quote.refund_amount,
         )
         self.session.add(refund)
-        self.commit()
+        try:
+            self.session.commit()
+        except IntegrityError as error:
+            # 并发双提交竞态：两请求都查不到已有申请，第二条 INSERT 撞 order_id 唯一约束。
+            # 转成业务错误而不是 500（防重复申请，同时保留先成功那一条）。
+            self.session.rollback()
+            raise FailException("该订单已有退款申请，请刷新后查看") from error
         return refund
 
     def list_mine(self, account_id: UUID, current_page: int = 1, page_size: int = 20) -> dict:

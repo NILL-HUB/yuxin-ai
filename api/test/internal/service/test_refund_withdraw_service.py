@@ -378,6 +378,42 @@ class TestRefundCreate:
         with pytest.raises(FailException, match="待处理"):
             service.create(account_id, "PO-1")
 
+    def test_create_should_reject_when_existing_request_was_rejected(self):
+        """return_request.order_id 唯一约束：被驳回后再次申请必须给业务错误而不是 500。"""
+        account_id = uuid4()
+        order = _order(account_id)
+        existing = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="rejected")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(first_result=existing),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        with pytest.raises(FailException, match="已被驳回"):
+            service.create(account_id, "PO-1")
+
+    def test_create_should_map_concurrent_duplicate_integrity_error_to_business_error(self):
+        account_id = uuid4()
+        plan = _plan(grant=100)
+        order = _order(account_id, plan_id=plan.id)
+
+        class _RaceSession(_SessionStub):
+            def commit(self):
+                from sqlalchemy.exc import IntegrityError
+
+                raise IntegrityError("stmt", {}, Exception("uq_return_request_order_id"))
+
+        session = _RaceSession([
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(first_result=None),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(all_result=[]),
+            _QueryStub(one_or_none_result=None),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        with pytest.raises(FailException, match="已有退款申请"):
+            service.create(account_id, "PO-1")
+        assert session.rollbacks == 1
+
     def test_create_should_reject_when_consumption_exceeds_order_amount(self):
         account_id = uuid4()
         plan = _plan(grant=100)
