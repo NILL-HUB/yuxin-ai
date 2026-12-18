@@ -3542,3 +3542,27 @@ consolidation RESOLVE 阶段）**待产品决策**，本批不强行接入（避
 - 边界：上述是**召回链路**的端到端延迟；记忆写入/巩固是后台异步任务，本轮未改其
   调用结构（原并行提取与锚点预算保持），因此不把它计入“用户对话延迟”对比。
 
+### 2026-12-19 追加：清洁单请求/召回入口实测与 Digest 冷启动修复
+
+- **清洁单请求**（GLM 压测冷却后，24 题/8 题型各 3，串行 `retrieve_for_chat`）：
+  retrieval_full 100%，p50 **2154.4ms** / p95 **3901.1ms** / max 6289.5ms。
+  分题型 p50：direct 1424、colloquial 1390、conflict 1384、negation 1260、
+  multihop 1506、crosslingual 2114、followup 2154、open_long 2103 ms。
+- **发现并修复召回入口同步重建 Digest 的延迟 bug（2026-12-19）**：
+  `digest_partial_outcome` 在召回线程启动前调用
+  `DigestManager.get_digest(owner_key)`（默认 `allow_rebuild=True`），冷缓存时同步
+  重建 Digest，实测首个「我的车牌号是多少？」阻塞 **38.1s**，与函数文档「只做一次
+  Redis 读取、毫秒级」及 6s 召回预算冲突。已改 `allow_rebuild=False`（与
+  `_system1_fast_path` 一致），同一冷缓存 query 降至 **1503ms**；补单测
+  `test_digest_partial_outcome_never_synchronously_rebuilds`。
+- **召回入口剩余边界**：冷 Digest 状态下 `recall_user_memory_for_chat` 个人事实组
+  p50 2933ms / p95 6002ms，6/8 有文本；2/8 因深检在 6s 预算耗尽时返回空（冷 Digest
+  无兜底文本 + 供应商尾延迟）；generic 任务 LLM gate 组 p50 3444ms / p95 6002ms；
+  寒暄/时间规则 none 组 0.5ms。进一步优化方向：cache miss 时异步预热 Digest/返回
+  部分检索、embedding 尾延迟治理、把查询理解与首轮检索并行。
+- **GLM-4-9B 查询理解专项**（100 条/类直连 + 60 条/类下游 + 8/20 并发）：原始输出
+  100% 非异常，但生产 2.5s 严格可用率翻译 89% / 消解 90% / 改写 73%，judge 通过率
+  90% / 99% / 60%；下游 retrieval_full 跨语言/追问均 100%（靠原查询回退、
+  `prev+query` 兜底与多通道）；8 并发消解可用 68.8%，20 连续突发下会大面积跳过。
+  详见 `docs/research/2026-12-19-memory-latency-precision-benchmark.md §3`。
+
