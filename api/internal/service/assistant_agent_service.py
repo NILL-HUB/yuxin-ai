@@ -4202,6 +4202,12 @@ class AssistantAgentService(BaseService):
             resolved_model_name = str(effective_model_config.get("model", "") or "").strip()
 
         # 4.新建一条消息记录
+        # 会话主键/类型必须在任何写入（结构化标题会 commit/expire 会话实例）前快照：
+        # 落库后再读 conversation.id 会抛 DetachedInstanceError（真实冒烟实测）。
+        _conversation_id_for_context = conversation.id
+        _conversation_session_kind = str(
+            getattr(conversation, "session_kind", "chat") or "chat"
+        )
         import time as _time
         _chat_started_at = _time.perf_counter()
         # 首条消息落库前先写结构化标题（不依赖模型）：任何入口/任何中断路径
@@ -4215,12 +4221,12 @@ class AssistantAgentService(BaseService):
         message = self.create(
             Message,
             app_id=assistant_agent_id,
-            conversation_id=conversation.id,
+            conversation_id=_conversation_id_for_context,
             # 子会话（任务会话）统一标为 sub_agent：不进最近会话/搜索，
             # 也不写用户日记（记忆写入侧按 session_kind 再兜一层）。
             invoke_from=(
                 "sub_agent"
-                if str(getattr(conversation, "session_kind", "chat") or "chat") != "chat"
+                if _conversation_session_kind != "chat"
                 else (invoke_from or InvokeFrom.ASSISTANT_AGENT.value)
             ),
             created_by=account.id,
@@ -4256,7 +4262,7 @@ class AssistantAgentService(BaseService):
             set_model_failover_context(
                 account_id=account.id,
                 message_id=message.id,
-                conversation_id=conversation.id,
+                conversation_id=_conversation_id_for_context,
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
                 entrypoint="assistant_agent",
                 trigger_kind=_trigger,
@@ -4269,7 +4275,7 @@ class AssistantAgentService(BaseService):
         memory_recall_handle = self._start_user_memory_recall(
             account_id=account.id,
             query=req.query.data,
-            conversation_id=str(conversation.id),
+            conversation_id=str(_conversation_id_for_context),
         )
         # 计数器自增（长会话 COUNT(*) 的替代）；失败由读取侧回退 COUNT。
         try:

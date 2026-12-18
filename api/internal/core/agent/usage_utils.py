@@ -584,12 +584,17 @@ def _record_feature_usage_event(
                 return
         actual = 0
         if isinstance(result, dict):
-            actual = int(
-                result.get("amount")
-                or result.get("compute_units")
-                or result.get("credits")
-                or 0
-            )
+            # 实扣额优先取 actual_compute_units；幂等命中返回旧流水的 amount（负数）
+            # 时按绝对值回填，避免事件 actual_credits=0（显示 < 扣费）。
+            actual = int(result.get("actual_compute_units") or 0)
+            if actual == 0:
+                raw_amount = (
+                    result.get("amount")
+                    or result.get("compute_units")
+                    or result.get("credits")
+                    or 0
+                )
+                actual = abs(int(raw_amount or 0))
         in_tok = int(input_tokens if input_tokens is not None else token_count or 0)
         out_tok = int(output_tokens if output_tokens is not None else 0)
         estimated, cost_credits, basis = _estimate_feature_pricing(
@@ -617,9 +622,7 @@ def _record_feature_usage_event(
         )
         session.commit()
     except Exception:  # noqa: BLE001 - 账单事件失败不阻断扣费
-        import logging
-
-        logging.getLogger(__name__).warning(
+        logger.warning(
             "feature 用量事件写入失败 feature=%s", feature_key, exc_info=True
         )
 

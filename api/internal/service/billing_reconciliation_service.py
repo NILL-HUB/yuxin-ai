@@ -72,6 +72,10 @@ class BillingReconciliationService:
                 .filter(
                     BillingUsageEvent.task_id == task_id,
                     BillingUsageEvent.model_id == (model_id or None),
+                    # 只回填聚合器写入的 entry 级模型事件（resource_kind='model'）；
+                    # 同消息下公共 AI 功能事件（resource_kind=feature_key）已由
+                    # charge_for_feature 写入真实实扣额，不能被分摊覆盖为 0。
+                    BillingUsageEvent.resource_kind == "model",
                 )
                 .order_by(BillingUsageEvent.created_at.asc())
                 .all()

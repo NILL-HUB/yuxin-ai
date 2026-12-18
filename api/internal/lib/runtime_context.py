@@ -204,11 +204,12 @@ def app_session_scope() -> Iterator[Any]:
     注意：本上下文**不会**替你提交事务；写操作请用 `db.auto_commit()`
     （其内部已在退出时 `remove()`），或自行 commit。
     """
-    from app.http.app import app as _flask_app
-
-    with _flask_app.app_context():
-        with session_scope():
-            yield _flask_app
+    # 不再 `from app.http.app import app`：该模块 import 时会执行
+    # `Http(...)` → `db.init_app(conf)` 替换全局 scoped_session，导致当前线程
+    # 既有 ORM 对象整体 detach（真实冒烟：Celery 首次对话在 checkpoint 后
+    # conversation 失效）。容器化 Http.app_context 本身是 no-op，无需进入。
+    with session_scope():
+        yield None
 
 
 def run_in_app_context(fn: Callable[..., Any]) -> Callable[..., Any]:

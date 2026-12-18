@@ -304,3 +304,97 @@ def test_digest_invalidate_passes_billing_attribution_to_task(monkeypatch):
     assert attribution["message_id"] == message_id
     assert attribution["trigger_kind"] == "user_delegated"
     assert attribution["activity_kind"] == "conversation_memory"
+
+
+def test_consume_for_feature_same_message_distinct_sources(monkeypatch):
+    """同一消息多次功能扣费必须相互独立（不能因 message_id 幂等碰撞静默不扣）。"""
+    from internal.service.credit_service import CreditService
+
+    calls = []
+    service = CreditService(session=SimpleNamespace())
+    monkeypatch.setattr(
+        service,
+        "consume_for_feature",
+        service.consume_for_feature,
+    )
+
+    class _FeatureQuery:
+        def one_or_none(self):
+            return SimpleNamespace(billable=True)
+
+    monkeypatch.setattr(
+        CreditService,
+        "session",
+        property(lambda self: SimpleNamespace(query=lambda *_a, **_k: _FeatureQuery())),
+        raising=False,
+    )
+
+    def _fake_consume_for_message(account_id, target_id, **kwargs):
+        calls.append({"account_id": account_id, "target_id": target_id, **kwargs})
+        return {"actual_compute_units": 1, "amount": -1}
+
+    monkeypatch.setattr(service, "consume_for_message", _fake_consume_for_message)
+    account_id = uuid4()
+    message_id = uuid4()
+    service.consume_for_feature(account_id, "memory_entity_extraction", token_count=100, message_id=message_id)
+    service.consume_for_feature(account_id, "memory_entity_extraction", token_count=120, message_id=message_id)
+    assert len(calls) == 2
+    assert calls[0]["target_id"] == message_id
+    assert calls[1]["target_id"] == message_id
+    assert calls[0]["source"] != calls[1]["source"], "同消息两次功能扣费 source 必须不同"
+
+    # 有 idempotency_key 时 source 稳定（重试幂等），但仍保持 source_id=message_id
+    calls.clear()
+    service.consume_for_feature(
+        account_id, "conductor", token_count=100, message_id=message_id, idempotency_key="task-1"
+    )
+    service.consume_for_feature(
+        account_id, "conductor", token_count=100, message_id=message_id, idempotency_key="task-1"
+    )
+    assert calls[0]["source"] == calls[1]["source"]
+    assert calls[0]["target_id"] == message_id
+
+
+def test_app_session_scope_does_not_import_http_app_module():
+    """守护：app_session_scope 不得 import app.http.app（其 import 会 db.init_app 重置 scoped_session）。"""
+    import inspect
+
+    from internal.lib import runtime_context
+
+    import ast
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(runtime_context.app_session_scope)))
+    imports = [
+        node.module for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+    ]
+    assert "app.http.app" not in imports
+
+
+def test_backfill_only_touches_entry_level_model_events():
+    """对账回填必须过滤 resource_kind='model'，不得覆盖公共 AI 功能事件的实扣额。"""
+    from internal.service.billing_reconciliation_service import (
+        BillingReconciliationService,
+    )
+
+    class _Query:
+        def __init__(self):
+            self.filters = []
+
+        def filter(self, *args):
+            self.filters.extend(args)
+            return self
+
+        def order_by(self, *_args):
+            return self
+
+        def all(self):
+            return []
+
+    q = _Query()
+    svc = BillingReconciliationService(session=SimpleNamespace(query=lambda *_a: q))
+    svc._backfill_event_actuals(task_id="m-1", group_actual={"glm": 2})
+    assert any("resource_kind" in str(clause) for clause in q.filters), (
+        "回填查询缺少 resource_kind='model' 过滤，会覆盖公共 AI 功能事件"
+    )

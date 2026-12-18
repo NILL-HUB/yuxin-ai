@@ -101,6 +101,7 @@ class CreditService:
         output_tokens: int | None = None,
         cached_input_tokens: int | None = None,
         quantity: int | None = None,
+        source: str = "message",
     ) -> dict:
         """按 message_id 幂等扣减算力值。
 
@@ -128,7 +129,7 @@ class CreditService:
             account_id,
             message_id,
             compute_units=compute_units,
-            source="message",
+            source=source,
             description_fn=lambda r: self._build_consume_description(
                 token_count,
                 compute_units,
@@ -307,6 +308,22 @@ class CreditService:
 
         import uuid
 
+        # 幂等维度 = (source, source_id, transaction_type)。
+        # 同一消息内可能多次调用同一/不同公共 AI 功能：source 必须能区分调用，
+        # 否则（source='message', source_id=message_id）唯一索引会把后续功能扣费
+        # 当作幂等命中而静默不扣（真实冒烟：memory_* 事件 actual=0、余额少扣）。
+        # - 有显式 idempotency_key（聚合器/重试场景）：source 由 feature+key 稳定派生，
+        #   重试命中幂等；source_id 仍用 message_id 供会话统计聚合。
+        # - 无 idempotency_key（LLM 层逐次真实调用）：source 带随机 call id，每次调用独立扣费。
+        safe_feature = str(feature_key or "feature")[:40]
+        if idempotency_key:
+            key_hash = uuid.uuid5(
+                uuid.NAMESPACE_DNS, f"{idempotency_key}:{feature_key}"
+            ).hex[:12]
+            source = f"f:{safe_feature}:{key_hash}"[:64]
+        else:
+            source = f"f:{safe_feature}:{uuid.uuid4().hex[:12]}"[:64]
+
         if message_id is not None:
             # 消息级计费：source_id 用真实消息 id（可回查/可聚合）
             target_id = message_id
@@ -323,6 +340,7 @@ class CreditService:
             output_tokens=output_tokens,
             cached_input_tokens=cached_input_tokens,
             quantity=quantity,
+            source=source,
         )
 
     def adjust_credits(

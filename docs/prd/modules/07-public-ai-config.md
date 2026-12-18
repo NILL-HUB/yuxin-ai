@@ -325,7 +325,7 @@ def get_feature_model(cls, feature_key: str):
 |---|---|---|
 | Admin UI 下拉 | `admin_routes_8.py` 的 `GET /admin/public-ai-features/models` 路由对应的模块级 DB helper | 按 `model_type` 过滤（含 image/audio 别名族），仅返回 `status='active'` |
 | 后端 fallback | `RuntimeModelPoolService.select_model_with_fallback(tier, model_type)` | 按 `tier` + `model_type` 取 active 模型，再按 `model_tier_policy.allowed_models` 白名单与 `default_model` 校正 |
-| 图像生成调用 | `icon_generator_service` 经 `LanguageModelService.get_feature_credentials("icon_image_generation")` 取凭证 | 取绑定模型对应 provider 的 api_key/base_url + 该模型 model_name（绑定读取统一 `touch_last_called`） |
+| 图像生成调用 | `icon_generator_service` 经 `LanguageModelService.get_feature_credentials("icon_image_generation")` 取凭证 | 取绑定模型对应 provider 的 api_key/base_url + 该模型 model_name |
 
 **强制约束**：`icon_image_generation` 的 `model_type` 为 `image_generation`（迁移 `c7d8e9f0a1b2` 设定），其余为 `chat`。任何路径都不允许 chat 模型生成图像或 image 模型做对话。
 

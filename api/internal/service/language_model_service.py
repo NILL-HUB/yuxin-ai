@@ -2042,7 +2042,6 @@ class LanguageModelService(BaseService):
             for feature_key in ("assistant_agent", "conductor"):
                 model_config = feature_svc.get_feature_model_config(feature_key)
                 if model_config is not None:
-                    feature_svc.touch_last_called(feature_key)
                     return (
                         {
                             "provider": model_config.provider,
@@ -2556,7 +2555,6 @@ class LanguageModelService(BaseService):
                 # 使用绑定模型的 provider 凭证
                 creds = cls.get_provider_credentials(provider=model_config.provider)
                 if creds:
-                    svc.touch_last_called(feature_key)
                     # 覆盖 model 为功能绑定的具体模型
                     creds["model"] = model_config.model_name
                     return creds

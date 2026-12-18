@@ -637,17 +637,22 @@ class PublicAIFeatureService:
         setattr(self, cache_key, now)
         try:
             from sqlalchemy import text
-            self.db.session.execute(
-                text(
-                    "UPDATE public_ai_feature_config SET last_called_at = NOW() "
-                    "WHERE feature_key = :key"
-                ),
-                {"key": feature_key},
-            )
-            self.db.session.commit()
+            from sqlalchemy.orm import Session as _Session
+
+            # 独立短会话更新：不能 commit 调用方共享的 scoped session——那会
+            # expire/detach 正在进行的请求对象（真实冒烟：主模型记录 last_called_at
+            # 后 conversation 失效，对话在 message 落库前崩）。
+            with _Session(bind=self.db.session.get_bind()) as side_session:
+                side_session.execute(
+                    text(
+                        "UPDATE public_ai_feature_config SET last_called_at = NOW() "
+                        "WHERE feature_key = :key"
+                    ),
+                    {"key": feature_key},
+                )
+                side_session.commit()
         except Exception:
             logger.debug("touch_last_called 更新失败 feature_key=%s", feature_key, exc_info=True)
-            self.db.session.rollback()
 
     def get_feature_fallback_tier(self, feature_key: str) -> str:
         """读取功能的回退档位，未配置返回默认档位。
