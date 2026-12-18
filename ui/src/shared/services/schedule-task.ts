@@ -29,6 +29,10 @@ export type ScheduleTaskItem = {
   status: string
   description: string
   desktop_device_id?: string | null
+  /** 归属类型：user（用户任务）/ admin（平台任务）；管理端全局列表补充 */
+  owner_type?: 'user' | 'admin'
+  account_id?: string | null
+  owner_name?: string | null
   run_count: number
   last_run_at: number | null
   last_run_status: string | null
@@ -63,12 +67,19 @@ export type ScheduleParseResult = {
 
 const scheduleTaskBasePath = (admin: boolean) => (admin ? '/admin/schedule-tasks' : '/schedule-tasks')
 
-export const listScheduleTasks = (page = 1, pageSize = 20, admin = false, agentId?: string) =>
+export const listScheduleTasks = (
+  page = 1,
+  pageSize = 20,
+  admin = false,
+  agentId?: string,
+  scope?: 'all' | 'admin' | 'user',
+) =>
   get<BaseResponse<{ items: ScheduleTaskItem[]; total: number }>>(scheduleTaskBasePath(admin), {
     params: {
       page,
       page_size: pageSize,
       ...(agentId ? { agent_id: agentId } : {}),
+      ...(admin && scope ? { scope } : {}),
     },
   })
 

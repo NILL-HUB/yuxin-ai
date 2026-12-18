@@ -87,7 +87,7 @@ const load = async () => {
   loading.value = true
   error.value = ''
   try {
-    const res = await listScheduleTasks(1, 100, true)
+    const res = await listScheduleTasks(1, 100, true, undefined, 'all')
     tasks.value = res.data.items || []
   } catch (err) {
     error.value = getErrorMessage(err, t('admin.workspace.common.retry'))
@@ -178,6 +178,7 @@ onMounted(load)
       </div>
       <p class="ms-prompt">{{ task.cron_humanized || task.cron_expression }} · {{ task.prompt }}</p>
       <div class="ms-meta">
+        <span>{{ task.owner_type === 'admin' ? t('space.schedules.ownerPlatform') : task.owner_name ? t('space.schedules.ownerUserWithName', { name: task.owner_name }) : t('space.schedules.ownerUser') }}</span>
         <span>{{ t('admin.workspace.mobile.lastRun') }}：{{ task.last_run_at ? formatAgentTime(task.last_run_at) : t('admin.workspace.mobile.never') }}</span>
         <span>{{ t('admin.workspace.mobile.nextRun') }}：{{ task.next_run_at ? formatAgentTime(task.next_run_at) : '-' }}</span>
       </div>

@@ -71,7 +71,13 @@ const durationText = (run: ScheduleTaskRunItem) => {
 const loadTaskMeta = async () => {
   if (taskName.value && cronExpression.value) return
   try {
-    const res = await listScheduleTasks(1, 100, isAdminContext.value)
+    const res = await listScheduleTasks(
+      1,
+      100,
+      isAdminContext.value,
+      undefined,
+      isAdminContext.value ? 'all' : undefined,
+    )
     const task = res.data.items.find((item: ScheduleTaskItem) => item.id === taskId.value)
     if (task) {
       taskName.value = task.name

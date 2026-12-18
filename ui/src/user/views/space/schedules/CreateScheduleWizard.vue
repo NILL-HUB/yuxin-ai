@@ -559,8 +559,10 @@ const handleCreate = async () => {
           ? ('app_execution' as const)
           : ('assistant_chat' as const),
       input_params: {},
-      desktop_device_id:
-        !isAdminContext.value && executionScope.value === 'device'
+      // 管理端编辑用户任务时保留原有设备执行位置（管理端界面不展示设备选择器）
+      desktop_device_id: isAdminContext.value
+        ? props.task?.desktop_device_id || ''
+        : executionScope.value === 'device'
           ? executionDeviceId.value || ''
           : '',
     }

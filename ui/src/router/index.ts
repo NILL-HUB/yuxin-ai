@@ -772,14 +772,18 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['openapi:read'] },
             },
             {
+              // 管理端全局定时任务板块：复用共享定时任务页（admin 上下文自动切
+              // /admin/schedule-tasks 的 scope=all），支持查看/启停/删除用户与平台任务
               path: 'schedules',
               name: 'admin-schedules',
-              redirect: (to) => ({ path: '/admin/m/schedules', query: to.query }),
+              component: () => import('@/user/views/space/schedules/ListView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['schedule_task:read'] },
             },
             {
               path: 'schedules/runs/:task_id',
               name: 'admin-schedules-runs',
-              redirect: '/admin/m/schedules',
+              component: () => import('@/user/views/space/schedules/RunsView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['schedule_task:read'] },
             },
           ],
         },

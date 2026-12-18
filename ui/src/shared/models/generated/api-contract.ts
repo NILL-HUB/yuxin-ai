@@ -4089,6 +4089,9 @@ export interface ScheduleTaskResp {
   desktop_device_id: string | null;
   context_mode: string;
   target_conversation_id: string | null;
+  owner_type: string;
+  account_id: string | null;
+  owner_name: string | null;
   run_count: number;
   last_run_at: number | null;
   last_run_status: string | null;

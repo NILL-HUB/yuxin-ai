@@ -38,12 +38,20 @@ const loading = ref(false)
 const tasks = ref<ScheduleTaskItem[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(20)
+// 管理端全局板块默认一次展示 50 条（当前规模下用户+平台任务一页可见，便于直接启停）
+const pageSize = ref(isAdminContext.value ? 50 : 20)
 
 const loadTasks = async () => {
   loading.value = true
   try {
-    const res = await listScheduleTasks(page.value, pageSize.value, isAdminContext.value, agentFilter.value)
+    // 管理端全局定时任务板块：scope=all 同时列出用户任务与平台任务（可启用/停用/删除）
+    const res = await listScheduleTasks(
+      page.value,
+      pageSize.value,
+      isAdminContext.value,
+      agentFilter.value,
+      isAdminContext.value ? 'all' : undefined,
+    )
     tasks.value = res.data.items || []
     total.value = res.data.total || 0
   } catch (error: unknown) {
@@ -188,6 +196,13 @@ const getRunStatusText = (status: string) => {
   return status
 }
 
+// 管理端归属展示：平台任务 / 用户任务 · 账号名
+const ownerLabel = (task: ScheduleTaskItem) => {
+  if ((task.owner_type || 'user') === 'admin') return t('space.schedules.ownerPlatform')
+  if (task.owner_name) return t('space.schedules.ownerUserWithName', { name: task.owner_name })
+  return t('space.schedules.ownerUser')
+}
+
 // 名称列图标（执行器类型 → 图标）
 const typeIcon = (task: ScheduleTaskItem) => {
   if (task.task_type === 'app_execution') return 'icon-apps'
@@ -217,8 +232,15 @@ onMounted(() => {
 </script>
 
 <template>
-  <AppPageScroll class="schedule-page" padding="none">
-    <div class="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 lg:px-10 lg:py-10">
+  <AppPageScroll
+    class="schedule-page"
+    :class="{ 'schedule-page--admin': isAdminContext }"
+    padding="none"
+  >
+    <div
+      class="mx-auto w-full px-4 py-8 sm:px-6 lg:py-10"
+      :class="isAdminContext ? 'max-w-none lg:px-4' : 'max-w-6xl lg:px-10'"
+    >
       <!-- 页头 -->
       <header class="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
@@ -279,15 +301,21 @@ onMounted(() => {
           <!-- 表格 -->
           <AppTableScroll v-else>
           <div class="overflow-x-auto">
-            <table class="w-full min-w-[1080px] text-sm">
+            <table
+              class="schedule-table w-full text-sm"
+              :class="isAdminContext ? 'min-w-[1040px]' : 'min-w-[1080px]'"
+            >
               <thead>
                 <tr class="border-b border-border-c bg-surface-2">
                   <th class="schedule-th px-5 py-4 text-left text-xs font-medium uppercase tracking-wider">名称</th>
+                  <th v-if="isAdminContext" class="schedule-th px-5 py-4 text-left text-xs font-medium uppercase tracking-wider">
+                    {{ t('space.schedules.ownerColumn') }}
+                  </th>
                   <th class="schedule-th px-5 py-4 text-left text-xs font-medium uppercase tracking-wider">频率</th>
                   <th class="schedule-th px-5 py-4 text-left text-xs font-medium uppercase tracking-wider">执行器</th>
                   <th class="schedule-th px-5 py-4 text-left text-xs font-medium uppercase tracking-wider">启用</th>
                   <th class="schedule-th px-5 py-4 text-left text-xs font-medium uppercase tracking-wider">上次执行</th>
-                  <th class="schedule-th px-5 py-4 text-right text-xs font-medium uppercase tracking-wider">运行次数</th>
+                  <th class="schedule-th px-5 py-4 text-right text-xs font-medium uppercase tracking-wider whitespace-nowrap">运行次数</th>
                   <th class="schedule-th px-5 py-4 text-right text-xs font-medium uppercase tracking-wider">操作</th>
                 </tr>
               </thead>
@@ -299,7 +327,7 @@ onMounted(() => {
                     :class="{ 'schedule-row-open': expandedRows[task.id] }"
                     @click="toggleExpand(task)"
                   >
-                    <td class="px-5 py-4">
+                    <td class="px-5 py-4" :class="{ 'max-w-[220px]': isAdminContext }">
                       <div class="flex items-center gap-3">
                         <span class="schedule-type-icon grid h-9 w-9 shrink-0 place-items-center rounded-[var(--aicss-radius)]">
                           <component :is="typeIcon(task)" class="h-4 w-4" />
@@ -310,9 +338,20 @@ onMounted(() => {
                         </div>
                       </div>
                     </td>
+                    <td v-if="isAdminContext" class="px-5 py-4">
+                      <span
+                        class="schedule-executor inline-flex whitespace-nowrap rounded-[var(--aicss-radius)] px-3 py-1 text-xs font-medium"
+                        :class="task.owner_type === 'admin' ? 'schedule-executor-app' : 'schedule-executor-assistant'"
+                      >
+                        {{ ownerLabel(task) }}
+                      </span>
+                    </td>
                     <td class="px-5 py-4">
-                      <span class="schedule-pill inline-flex rounded-[var(--aicss-radius)] px-3 py-1 text-xs font-medium">
-                        {{ triggerLabel(task) }}
+                      <span
+                        class="schedule-pill inline-flex whitespace-nowrap rounded-[var(--aicss-radius)] px-3 py-1 text-xs font-medium"
+                        :title="triggerLabel(task)"
+                      >
+                        <span class="block max-w-[130px] truncate">{{ triggerLabel(task) }}</span>
                       </span>
                     </td>
                     <td class="px-5 py-4">
@@ -329,7 +368,7 @@ onMounted(() => {
                         >
                           {{ t('space.schedules.triggerOnce') }}
                         </span>
-                        <span v-else class="schedule-cron font-mono text-xs text-muted">{{ task.cron_expression }}</span>
+                        <span v-else class="schedule-cron whitespace-nowrap font-mono text-xs text-muted">{{ task.cron_expression }}</span>
                       </div>
                     </td>
                     <td class="px-5 py-4">
@@ -407,7 +446,7 @@ onMounted(() => {
 
                   <!-- 展开行：运行记录 -->
                   <tr v-if="expandedRows[task.id]" class="bg-surface-2/60">
-                    <td colspan="7" class="px-5 py-4">
+                    <td :colspan="isAdminContext ? 8 : 7" class="px-5 py-4">
                       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div class="flex items-center gap-2 text-xs font-medium text-brand-text">
                           <icon-list class="h-4 w-4" />
@@ -639,5 +678,12 @@ onMounted(() => {
 }
 .sd-switch-on .sd-switch-dot {
   transform: translateX(16px);
+}
+
+/* 管理端全局定时任务列表：紧凑单元格横向边距，让 8 列在常见宽度下尽量同屏 */
+.schedule-page--admin .schedule-table th,
+.schedule-page--admin .schedule-table td {
+  padding-left: 12px;
+  padding-right: 12px;
 }
 </style>

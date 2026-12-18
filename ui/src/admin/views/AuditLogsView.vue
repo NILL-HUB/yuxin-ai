@@ -168,7 +168,7 @@ const RESOURCE_TARGETS: Record<string, string> = {
   storage_file: '/admin/storage',
   upload_file: '/admin/storage',
   os_file: '/admin/storage',
-  schedule_task: '/admin/workspace/schedules',
+  schedule_task: '/admin/schedules',
   purchase_order: '/admin/orders',
   builtin_tool: '/admin/tools',
   cli: '/admin/cli',
