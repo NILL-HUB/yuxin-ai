@@ -11,9 +11,10 @@
 - System 1 走 Redis 缓存的 Memory Digest（快）；System 2 走
   MemoryRetriever（Neo4j BM25 + pgvector + Community 主题 + 图扩展）。
 - 返回文本限制在 max_tokens 量级，避免挤占上下文窗口。
-    实测（2026-10-05，真机）：摘要快路径 ~0ms；深检中位 0.48s、偶发尖峰 6s
-    （嵌入/图查询抖动）。原 1.2s 上限会让深检时常被丢掉——记忆读回与机密确认卡片
-    都依赖它，故放宽到 2.5s（仅在摘要无实质内容时才会走到深检，代价有界）。
+    历史（2026-10-05，真机）：摘要快路径 ~0ms；深检中位 0.48s、偶发尖峰 6s
+    （嵌入/图查询抖动）。随查询理解改绑 DeepSeek（2026-12-19），等待预算由
+    ``MemoryRecallPolicy.recall_budget_for_plan`` 按提问类型分档（外部 14s /
+    普通 18s / 开放式回忆 20s / 深回忆 30s），超时仍返回已就绪的画像摘要。
 
 选路与视图限定（意图分类 → 视图子集 → 摘要/深检顺序）统一收敛在
 ``MemoryRetriever.retrieve_for_chat``（D1 PolicyRouter 接线，2026-10-04），
@@ -56,7 +57,7 @@ class MemoryRecallHandle:
 
     _thread: threading.Thread
     _box: dict = field(default_factory=dict)
-    budget_seconds: float = 2.5
+    budget_seconds: float = 18.0
     intent: str = "unknown"
 
     def result(self, timeout: float | None = None) -> MemoryRecallOutcome:
@@ -154,12 +155,16 @@ def start_user_memory_recall(
         logger.debug("召回规则判定失败，继续正常召回", exc_info=True)
 
     from internal.entity.memory_owner_entity import MemoryOwnerKey
-    from internal.service.memory.recall_policy import MemoryRecallPolicy
+    from internal.service.memory.recall_policy import (
+        GENERAL_RECALL_BUDGET_SECONDS,
+        MemoryRecallPolicy,
+    )
 
     owner_key = MemoryOwnerKey.for_user(account_id).to_key()
     char_budget = max(int(max_tokens) * 4, 500)
-    # 预算按查询对记忆的依赖程度分档（开放式回忆 10s / 普通 6s / 外部资讯 5s），
-    # 并把「画像摘要」先同步放进 box：深检超时也能返回已就绪内容，而不是整轮空。
+    # 预算按查询对记忆的依赖程度分档（外部资讯 14s / 普通 18s / 开放式回忆 20s /
+    # 深回忆 30s），并把「画像摘要」先同步放进 box：深检超时也能返回已就绪内容，
+    # 而不是整轮空。
     plan = None
     try:
         plan = MemoryRecallPolicy.build(query)
@@ -168,7 +173,7 @@ def start_user_memory_recall(
     budget_seconds = (
         MemoryRecallPolicy.recall_budget_for_plan(plan)
         if plan is not None
-        else 6.0
+        else GENERAL_RECALL_BUDGET_SECONDS
     )
     box: dict = {
         "outcome": digest_partial_outcome(

@@ -381,10 +381,11 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "billable": True,
     },
     {
-        # 记忆检索查询理解（口语改写 / 跨语言翻译 / 指代消解）：全部是召回前的
-        # 极小 prompt 任务，必须绑 1s 级小模型（9B 级）。实测 2026-12-19：绑定大模型
-        # 时一次 3–5s，直接吃掉 2.5s 改写超时预算，改写/翻译/消解全部降级失效；
-        # 2026-12-19 迁移 e4c5d6e7f8a9 将其绑定到 GLM-4-9B（约 0.3–1s）。
+        # 记忆检索查询理解（口语改写 / 跨语言翻译 / 指代消解）：召回前的小 prompt 任务。
+        # 2026-12-19 首次尝试绑 9B 小模型（GLM-4-9B，约 0.3–1s），但实测严格可用率不足：
+        # 翻译 89% / 消解 90% / 改写 73%，judge 90% / 99% / 60%（改写会丢编号或新增事实）；
+        # 按用户决定回绑 deepseek/deepseek-v4.1-flash（单次 2.5–5.5s，实测 p95 7.5–8.3s），并把
+        # QueryRewriteConfig.timeout_seconds 2.5→12s、召回等待预算同步放宽（迁移 c4f2a7d9e1b3）。
         "feature_key": "memory_query_rewrite",
         "feature_name": "记忆检索查询改写",
         "feature_category": "memory",

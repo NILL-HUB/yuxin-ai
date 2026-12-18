@@ -69,6 +69,25 @@ def test_resolve_with_history_returns_self_contained_query(monkeypatch):
     assert out == "我常喝的美式咖啡贵不贵"
 
 
+def test_resolve_rejects_output_missing_quoted_history_anchor(monkeypatch):
+    """历史引号实体被省略时拒绝消解结果，交给确定性兜底（2026-12-19 实测 5/100）。"""
+    _patch(monkeypatch, _FakeModel("我下个月出差是去哪里"))
+    out = MemoryQueryRewriter().resolve(
+        "那趟出差是去哪里？",
+        ["用户：我下个月出差，项目叫「Project B80」，航班订好了。"],
+    )
+    assert out is None
+
+
+def test_resolve_accepts_output_preserving_quoted_history_anchor(monkeypatch):
+    _patch(monkeypatch, _FakeModel("我下个月去 Project B80 出差是去哪里"))
+    out = MemoryQueryRewriter().resolve(
+        "那趟出差是去哪里？",
+        ["用户：我下个月出差，项目叫「Project B80」，航班订好了。"],
+    )
+    assert out == "我下个月去 Project B80 出差是去哪里"
+
+
 def test_resolve_timeout_returns_none(monkeypatch):
     _patch(monkeypatch, _FakeModel("我常喝的美式咖啡贵不贵", delay=0.6), timeout=0.1)
     assert MemoryQueryRewriter().resolve("那它贵不贵", ["我平时喝什么咖啡"]) is None
@@ -107,6 +126,19 @@ def test_coref_queries_prefers_resolved_over_fallback(monkeypatch):
     )
 
     assert out == ["莫干山那条线住哪方便"]
+
+
+def test_coref_queries_anchor_loss_falls_back_to_deterministic_query(monkeypatch):
+    """消解丢失历史引号锚点时不采用残缺结果，退回上一轮提问+本轮追问。"""
+    _patch(monkeypatch, _FakeModel("我下个月出差是去哪里"))
+    retriever = MemoryRetriever(neo4j_driver=None, db=None)
+
+    out = retriever._coref_queries(
+        "那趟出差是去哪里？",
+        ["用户：我下个月出差，项目叫「Project B80」，航班订好了。"],
+    )
+
+    assert out == ["我下个月出差，项目叫「Project B80」，航班订好了。 那趟出差是去哪里？"]
 
 
 def test_coref_queries_no_history_returns_none(monkeypatch):

@@ -43,13 +43,15 @@ EXTERNAL_MIN_SCORE = 0.35
 # - 外部资讯：记忆只是画像增强，短预算避免拖慢；
 # - 普通任务：居中。
 # 固定 2.5s 的历史问题：记忆变多、深检变慢后，每次都在预算内完不成 → 永远注入空。
-MEMORY_CENTRIC_RECALL_BUDGET_SECONDS = 10.0
-GENERAL_RECALL_BUDGET_SECONDS = 6.0
-EXTERNAL_RECALL_BUDGET_SECONDS = 5.0
+# 2026-12-19 调整：memory_query_rewrite 改绑 deepseek-v4.1-flash（查询理解超时 12s），
+# 同步放宽各档预算，否则外层等待会先于查询理解超时截断（普通 6→18s、开放式 10→20s、
+# 外部 5→14s、深回忆 20→30s）；实际完成即返回，不增加正常路径延迟。
+MEMORY_CENTRIC_RECALL_BUDGET_SECONDS = 20.0
+GENERAL_RECALL_BUDGET_SECONDS = 18.0
+EXTERNAL_RECALL_BUDGET_SECONDS = 14.0
 # 「无预算深检」：用户**明确**要求回头翻记忆（"你是不是忘了""再仔细想想"）时，
 # 允许一次全域检索（hot+warm+cold），并把命中的冷层记忆抽回 hot。
-# 20s 是「用户明确要求、且过程区有展示」时的可接受上限——普通提问绝不到这一档。
-DEEP_RECALL_BUDGET_SECONDS = 20.0
+DEEP_RECALL_BUDGET_SECONDS = 30.0
 # 外部资讯的「无字面命中」语义兜底。2026-10-27 真机复测：无关组合
 # （「上海周末天气怎么样」× 新闻偏好）实测相似度 0.551，旧的 0.55 门槛会把
 # 完全不相关的偏好放进来；因此与一般查询统一采用 0.65 高置信门槛。
@@ -98,9 +100,9 @@ _COLD_PRIORITY_MARKERS = (
 _COLD_ALLOW_MARKERS = _COLD_PRIORITY_MARKERS + (
     "以前", "还记得", "记得", "上次", "当年", "早年",
 )
-# 「无预算深检」的显式指令（2026-11-14）：用户**直接指出系统没记住**、
-# 要求回头找。这类请求不能用 2.5–10s 的常规预算截断——截断就等于
-# 「用户让你好好想，你只想了 2.5 秒」。命中的冷层记忆会被抽回 hot（见 retriever）。
+# 「无预算深检」的显式指令（2026-11-14；2026-12-19 预算 20→30s）：用户**直接指出系统没记住**、
+# 要求回头找。这类请求不能用 14–20s 的常规预算截断——截断就等于
+# 「用户让你好好想，你只想了十几秒」。命中的冷层记忆会被抽回 hot（见 retriever）。
 # 注意与 `_COLD_ALLOW_MARKERS` 的区别：那里是「提到了过去」，这里是
 # **对遗忘的元指涉**（"你忘了""再想想"），强度更高。
 _DEEP_RECALL_MARKERS = (

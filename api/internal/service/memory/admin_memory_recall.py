@@ -59,7 +59,10 @@ def recall_admin_agent_memory_for_chat(
         return MemoryRecallOutcome()
 
     from internal.entity.memory_owner_entity import MemoryOwnerKey
-    from internal.service.memory.recall_policy import MemoryRecallPolicy
+    from internal.service.memory.recall_policy import (
+        GENERAL_RECALL_BUDGET_SECONDS,
+        MemoryRecallPolicy,
+    )
     from internal.service.memory.user_memory_recall import digest_partial_outcome
 
     owner_key = MemoryOwnerKey.for_admin(admin_user_id, agent_id=agent_id).to_key()
@@ -76,7 +79,7 @@ def recall_admin_agent_memory_for_chat(
         else (
             MemoryRecallPolicy.recall_budget_for_plan(plan)
             if plan is not None
-            else 6.0
+            else GENERAL_RECALL_BUDGET_SECONDS
         )
     )
     result_box: dict = {

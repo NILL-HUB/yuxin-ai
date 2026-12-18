@@ -14,9 +14,11 @@
 
 为什么必须带超时
 --------------
-召回跑在守护线程里、受对话预算约束（普通意图 6s）。改写是**增强项**：超时/异常/空结果
-一律退回单查询（fail-open），绝不因为改写慢而让整轮召回变空。1s 级小模型（9B）实测
-0.34s，大模型（5.3s）会吃掉预算——所以这里用线程池 + 硬超时 + 背压跳过，而不是直接 await。
+召回跑在守护线程里、受对话预算约束。改写是**增强项**：超时/异常/空结果
+一律退回单查询（fail-open），绝不因为改写慢而让整轮召回变空。
+2026-12-19 实测 GLM-4-9B 严格可用率不足后回绑 DeepSeek（单次 2.5–5.5s），
+超时放宽到 12s 并配套放宽召回分档预算——所以这里保留线程池 + 硬超时 + 背压跳过，
+而不是直接 await。
 """
 
 from __future__ import annotations
@@ -49,6 +51,28 @@ _MAX_WORKERS = 8
 _MAX_INFLIGHT = 16
 
 _QUOTE_CHARS = "「」\"'“”‘’《》"
+# 历史消息里引号/书名号括起的项目名/编号/书名等锚点实体（2026-12-19 实测：
+# DeepSeek 100 条旅行追问消解中有 5 条把「Project B80」类锚点省略，导致检索丢失目标；
+# 输出缺锚点时由 resolve 返回 None，调用方退回确定性「上一轮提问 + 本轮追问」兜底）。
+_HISTORY_ANCHOR_RE = re.compile(r"[「《“\"]([^」》”\"]+)[」》”\"]")
+
+
+def _history_quoted_anchors(history: list[str]) -> list[str]:
+    anchors: list[str] = []
+    for item in history or []:
+        for match in _HISTORY_ANCHOR_RE.finditer(str(item or "")):
+            anchor = match.group(1).strip()
+            if len(anchor) >= 2 and anchor not in anchors:
+                anchors.append(anchor)
+    return anchors
+
+
+def _loses_history_anchor(output: str, history: list[str]) -> bool:
+    """消解结果是否丢失了历史中的引号锚点（大小写不敏感的子串校验）。"""
+    text = str(output or "").lower()
+    if not text:
+        return False
+    return any(anchor.lower() not in text for anchor in _history_quoted_anchors(history))
 
 
 class MemoryQueryRewriter:
@@ -109,7 +133,11 @@ class MemoryQueryRewriter:
         if not prompt:
             logger.info("指代消解 prompt 未就绪，跳过")
             return None
-        return self._complete(prompt, text, tag="指代消解")
+        resolved = self._complete(prompt, text, tag="指代消解")
+        if resolved and _loses_history_anchor(resolved, prev):
+            logger.info("指代消解丢失历史锚点，退回确定性兜底 query=%r", text[:80])
+            return None
+        return resolved
 
     # ------------------------------------------------------------------
     def translate_to_chinese(self, query: str) -> Optional[str]:
@@ -170,7 +198,7 @@ class MemoryQueryRewriter:
 
             future = self._executor.submit(propagate_context(self._invoke), model, prompt)
             try:
-                raw = future.result(timeout=float(cfg.timeout_seconds or 2.5))
+                raw = future.result(timeout=float(cfg.timeout_seconds or 12.0))
             except FuturesTimeout:
                 # 超时的任务若还没开始执行就取消，别让它继续排队挤占后续请求
                 future.cancel()

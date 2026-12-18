@@ -13,17 +13,13 @@ import time
 # 「最多再等多久」。语义是**从启动时刻算起的总预算**——指挥官决策/工具装配
 # 已经消耗的时间会被自动抵扣，所以复杂任务不会在已等待时长上再叠一整份超时。
 #
-# 为什么按复杂度分档（2026-11-11）：
-# - ``simple``（直达回答）：记忆只是锦上添花，2.5s 拿不到就先用画像摘要兜底，
-#   绝不为记忆拖慢直答；
-# - ``moderate``：沿用原通用档 6s；
-# - ``complex``（多 Agent / 长任务）：任务本身要跑很久，记忆多等几秒用户感知不到，
-#   而复杂任务恰恰最依赖长期记忆（目标 / 偏好 / 约束 / 历史结论）。
+# 2026-12-19：查询理解改绑 deepseek-v4.1-flash + 12s 超时，配套放宽等待预算避免
+# 外层先于模型超时截断；实际召回完成即返回，不会让正常查询固定等满预算。
 _RECALL_WAIT_BUDGET_BY_COMPLEXITY: dict[str, float] = {
-    "simple": 2.5,
-    "moderate": 6.0,
-    "medium": 6.0,  # 占位/兼容旧值（指挥官占位决策写的是 medium）
-    "complex": 10.0,
+    "simple": 14.0,
+    "moderate": 17.0,
+    "medium": 17.0,  # 占位/兼容旧值（指挥官占位决策写的是 medium）
+    "complex": 22.0,
 }
 
 
@@ -4545,16 +4541,16 @@ class AssistantAgentService(BaseService):
         # 5.1 记忆读回闭环：对话时召回用户长期记忆（Digest/记忆检索）注入 Agent。
         # 采用"尽力而为、绝不阻塞"策略：召回在会话开始处已启动（见 2.2），此处只取回；
         # 记忆引擎关闭、Neo4j/向量库不可用、检索超时均静默降级为空，不影响主回复流。
-        # 等待预算按指挥官复杂度动态放宽：simple 2.5s / moderate 6s / complex 10s。
+        # 等待预算按指挥官复杂度动态放宽：simple 14s / moderate·medium 17s / complex 22s。
         # 未知复杂度传 None → 沿用 MemoryRecallPolicy 按提问类型算出的预算。
         _deep_recall_requested = False
         recall_wait_budget = _recall_wait_budget_for_complexity(
             None if routing_decision is None else routing_decision.get("complexity")
         )
-        # 深回忆覆盖（2026-11-14）：用户**显式**说「你是不是忘了 / 再仔细想想 /
-        # 我说过什么」时，用深回忆预算（20s）而不是复杂度档（2.5–10s）——
-        # 用户让你好好想，却被 2.5s 截断，等于没想。判定走 MemoryRecallPolicy
-        # 的单一权威 `is_deep_recall`，此处不得另写关键词表。
+        # 深回忆覆盖（2026-11-14；2026-12-19 预算 20s→30s）：用户**显式**说
+        # 「你是不是忘了 / 再仔细想想 / 我说过什么」时，用深回忆预算（30s）而不是
+        # 常规/复杂度档（14–20s）——用户让你好好想，却被截断，等于没想。
+        # 判定走 MemoryRecallPolicy 的单一权威 `is_deep_recall`，此处不得另写关键词表。
         try:
             from internal.service.memory.recall_policy import (
                 DEEP_RECALL_BUDGET_SECONDS,

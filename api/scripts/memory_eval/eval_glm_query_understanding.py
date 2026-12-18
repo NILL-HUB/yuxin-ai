@@ -1,6 +1,6 @@
-"""GLM-4-9B 记忆查询理解能力专项评测（2026-12-19）。
+"""记忆查询理解能力专项评测（2026-12-19）。
 
-绑定任务（公共 AI feature ``memory_query_rewrite``，迁移 e4c5d6e7f8a9 绑 GLM-4-9B）：
+绑定任务（公共 AI feature ``memory_query_rewrite``）：
 1. 跨语言翻译 translate_to_chinese（英文/混合语言查询 → 中文检索查询）
 2. 多轮指代消解 resolve（history + 本轮追问 → 自包含检索问题）
 3. 弱命中查询改写 rewrite（口语问句 → 完整检索查询）
@@ -8,11 +8,15 @@
 直接调用**相同的 prompt / model / _normalize**（与 MemoryQueryRewriter 生产实现一致），
 统计：
 - 原始模型成功/异常/空输出/无效（与原句相同）率；
-- 生产 2.5s 超时预算内可用率（latency <= timeout 且输出有效）；
+- 生产超时预算（读取 QueryRewriteConfig.timeout_seconds）内可用率；
 - 关键实体（引号内名称、编号、检查锚点）保留率；
-- 独立 judge（deepseek）语义保真/不编造判定；
+- 独立 judge 语义保真/不编造判定（默认走 ``memory_entity_extraction`` 绑定模型；
+  ``--judge-provider/--judge-model`` 可指定非候选模型，避免同模型自评）；
 - 延迟 p50/p95/max；
 - 下游真实检索 retrieval_full（跨语言/追问，workers=4）。
+
+历史：首轮用于评测 GLM-4-9B（迁移 e4c5d6e7f8a9）；2026-12-19 回绑 DeepSeek
+（迁移 c4f2a7d9e1b3）后用同一脚本重测，--out 区分结果文件。
 """
 from __future__ import annotations
 
@@ -146,6 +150,8 @@ def _raw_call(llm, prompt: str) -> dict:
 
 
 _JUDGE_LOCAL = threading.local()
+_JUDGE_PROVIDER = ""
+_JUDGE_MODEL = ""
 
 
 def _get_judge_llm():
@@ -153,7 +159,14 @@ def _get_judge_llm():
     if llm is None:
         from internal.service.language_model_service import LanguageModelService
 
-        llm = LanguageModelService.get_feature_model("memory_entity_extraction")
+        if _JUDGE_PROVIDER and _JUDGE_MODEL:
+            from types import SimpleNamespace
+
+            llm = LanguageModelService._instantiate_model_from_pool_config(
+                SimpleNamespace(provider=_JUDGE_PROVIDER, model_name=_JUDGE_MODEL)
+            )
+        else:
+            llm = LanguageModelService.get_feature_model("memory_entity_extraction")
         _JUDGE_LOCAL.llm = llm
     return llm
 
@@ -226,6 +239,8 @@ def main() -> None:
     ap.add_argument("--corpus", default=str(OUT_DIR / "memopt_corpus.json"))
     ap.add_argument("--out", default=str(OUT_DIR / "glm_query_understanding_eval.json"))
     ap.add_argument("--no-judge", action="store_true")
+    ap.add_argument("--judge-provider", default="", help="独立 judge 模型 provider（留空则用 memory_entity_extraction 绑定）")
+    ap.add_argument("--judge-model", default="", help="独立 judge 模型名（与 judge-provider 成对）")
     args = ap.parse_args()
 
     corpus = json.loads(Path(args.corpus).read_text(encoding="utf-8"))
@@ -240,13 +255,40 @@ def main() -> None:
 
     with app.app_context():
         from app.http import asgi_app as a
+        from internal.config.memory_settings import settings as _memory_settings
         from internal.service.language_model_service import LanguageModelService
         from internal.service.prompt_sync_service import PromptSyncService
         from internal.service.memory.digest_manager import DigestManager
         from internal.service.memory.query_rewriter import MemoryQueryRewriter
         from internal.service.memory.retriever import MemoryRetriever
 
+        global TIMEOUT_SECONDS, _JUDGE_PROVIDER, _JUDGE_MODEL
+        TIMEOUT_SECONDS = float(
+            getattr(_memory_settings.query_rewrite, "timeout_seconds", 10.0) or 10.0
+        )
+        _JUDGE_PROVIDER = str(args.judge_provider or "").strip()
+        _JUDGE_MODEL = str(args.judge_model or "").strip()
         glm = LanguageModelService.get_feature_model("memory_query_rewrite")
+        try:
+            bound_model = str(
+                LanguageModelService.get_feature_credentials("memory_query_rewrite").get("model")
+                or ""
+            )
+        except Exception:
+            bound_model = ""
+        judge_label = (
+            f"{_JUDGE_PROVIDER}:{_JUDGE_MODEL}"
+            if _JUDGE_PROVIDER and _JUDGE_MODEL
+            else str(
+                LanguageModelService.get_feature_credentials("memory_entity_extraction").get("model")
+                or "memory_entity_extraction"
+            )
+        )
+        print(
+            "eval_bound_model=%s timeout=%ss judge=%s"
+            % (bound_model or "unknown", TIMEOUT_SECONDS, judge_label),
+            flush=True,
+        )
         judge_llm = LanguageModelService.get_feature_model("memory_entity_extraction")
         dm = a._get_service(DigestManager)
         rw = MemoryQueryRewriter()
@@ -363,7 +405,7 @@ def main() -> None:
         rewrite_rows = [eval_rewrite(f) for f in rewrite]
         print("rewrite_done", len(rewrite_rows), flush=True)
 
-        # ---------- 2. 语义 judge（deepseek，独立） ----------
+        # ---------- 2. 语义 judge（默认 memory_entity_extraction；可用 --judge-* 指定独立模型） ----------
         if not args.no_judge:
             def judge_cross(row: dict) -> None:
                 if not row["valid"]:
@@ -479,7 +521,8 @@ def main() -> None:
     summary = {
         "config": {
             "n_per_task": args.n, "downstream_n": args.downstream_n,
-            "timeout_seconds": TIMEOUT_SECONDS, "glm_model": "THUDM/GLM-4-9B-0414",
+            "timeout_seconds": TIMEOUT_SECONDS, "bound_model": bound_model or "unknown",
+            "judge_model": judge_label,
             "feature_key": "memory_query_rewrite",
         },
         "crosslingual_translate": _summarize(cross_rows),

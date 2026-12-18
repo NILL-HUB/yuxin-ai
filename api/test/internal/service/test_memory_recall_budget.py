@@ -9,17 +9,19 @@ from internal.service.assistant_agent_service import _recall_wait_budget_for_com
 
 
 def test_simple_keeps_short_budget():
-    assert _recall_wait_budget_for_complexity("simple") == 2.5
+    # 2026-12-19：查询理解改绑 DeepSeek 后放宽（simple 2.5→14s，避免截断 12s 查询理解）；
+    # 实际召回完成即返回，不是固定等待。
+    assert _recall_wait_budget_for_complexity("simple") == 14.0
 
 
 def test_moderate_and_legacy_medium_share_the_general_budget():
     # 指挥官占位决策写的是 medium，必须与 moderate 同档
-    assert _recall_wait_budget_for_complexity("moderate") == 6.0
-    assert _recall_wait_budget_for_complexity("medium") == 6.0
+    assert _recall_wait_budget_for_complexity("moderate") == 17.0
+    assert _recall_wait_budget_for_complexity("medium") == 17.0
 
 
-def test_complex_widens_to_ten_seconds():
-    assert _recall_wait_budget_for_complexity("complex") == 10.0
+def test_complex_widens_to_twenty_two_seconds():
+    assert _recall_wait_budget_for_complexity("complex") == 22.0
 
 
 def test_unknown_falls_back_to_plan_budget():
@@ -30,4 +32,4 @@ def test_unknown_falls_back_to_plan_budget():
 
 
 def test_case_and_whitespace_insensitive():
-    assert _recall_wait_budget_for_complexity(" Complex ") == 10.0
+    assert _recall_wait_budget_for_complexity(" Complex ") == 22.0

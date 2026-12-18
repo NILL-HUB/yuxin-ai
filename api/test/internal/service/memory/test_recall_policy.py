@@ -125,6 +125,6 @@ def test_recall_budget_tiers_by_memory_dependence():
     def _budget(query: str) -> float:
         return MemoryRecallPolicy.recall_budget_for_plan(MemoryRecallPolicy.build(query))
 
-    assert _budget("你记得我什么") == 10.0
-    assert _budget("上海周末天气怎么样") == 5.0
-    assert _budget("帮我写一个快速排序") == 6.0
+    assert _budget("你记得我什么") == 20.0
+    assert _budget("上海周末天气怎么样") == 14.0
+    assert _budget("帮我写一个快速排序") == 18.0
