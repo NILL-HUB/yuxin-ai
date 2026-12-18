@@ -2,7 +2,7 @@
 
 > 调研/评估快照（非权威）。评估对象：把「人格 + 记忆 + 用户目标 + 会话历史/摘要 + 待办与
 > 未完成事项 + 主动式事件 + 定时/后台任务 + 时间/执行位置」收敛成每轮唯一的 `TurnContext` 装配。
-> 本文只给收益/代价与分阶段建议。**实施状态（2026-12-18）：方案 A 与方案 B（用户账户入口五类新来源）已落地并完成定向测试；真实模型 AB 评测基线仍未做**（见第 7、8 节）。
+> 本文只给收益/代价与分阶段建议。**实施状态（2026-12-18）：方案 A 与方案 B（用户账户入口五类新来源）已落地并完成定向测试与隔离账号真实模型 A/B 冒烟；正式统计评测基线仍未做**（见第 7、8 节）。
 
 ## 1. 现状核实（代码级）
 
@@ -83,7 +83,7 @@
 
 - 方案 B 已把五类新来源接入用户账户入口；`AppRuntimeService` 仍没有私有来源/目标来源（默认空），应用运行时/调试/管理端不读取这些私有来源（隐私优先，`ConversationProfile.memory_scope` 双重过滤）。
 - `build_subagent_resume_host` 的审批复活子代理仍不继承主对话记忆/目标（沿用「子代理 prompt 自包含」既有约定，见方法 docstring）；主链路派发的子代理已继承 `long_term_memory/user_memory/user_goals` 与 `turn_context_sections`。
-- 尚未跑方案 A/B 的真实模型 AB 基线评测（token/延迟/缓存命中/任务正确率/隐私不泄漏）；当前仅完成单元/矩阵/链路测试与容器运行时验证。
+- 尚未跑正式统计意义上的真实模型 AB 基线评测（多样本、缓存命中/任务正确率对照）；2026-12-18 已完成隔离临时账号的真实模型 A/B 冒烟（见第 8 节末）。
 
 ## 8. 方案 B 落地状态（2026-12-18）
 
@@ -95,4 +95,8 @@
 - 配置：`global_control_config.turn_context`（`enabled`、五来源 `*_enabled`/`*_max_chars`、`max_items`、`window_hours`、`relevance_min_overlap`、`total_max_chars`）；`GlobalControlConfigService.get_turn_context()` 30s 缓存 + admin 更新即失效；前端 `GlobalControlConfigView.vue` 接入卡片与保存，i18n 中英同步。
 - 全链路：`assistant_agent_service._chat_impl` 每轮只加载一次来源（澄清分支不注入新来源），`turn_context_sections` 透传 `AgentState`、`AgentTaskExecutor`、单/多 Agent 执行器、`DirectAnswerExecutor`、`SubagentHostContext` / `SubagentControlService`；`FunctionCallAgent` / `ReACTAgent` / `DirectAnswerExecutor` 构建 TurnContext 时带 extra sections；`AppRuntimeService` 状态默认空；
 - 账本：`assistant_agent_service` 用 `TurnContext.build(...).ledger()` 合并写入 `Message.context_ledger["turn_context"]`（`ContextOrchestrator.merge_message_ledger_section`），不含正文。
-- 测试：来源服务/核心/链路/配置矩阵覆盖（含 profile × 相关性矩阵、单源异常、时间窗、预算截断、ledger 无正文、目标拆分、ReAct/DirectAnswer/assistant/执行器/子代理透传）；后端定向 402 passed，前端 i18n parity 7 passed + `npm run build`（首屏守门通过）；容器运行时验证见交付说明。
+- 测试：来源服务/核心/链路/配置矩阵覆盖（含 profile × 相关性矩阵、单源异常、时间窗、预算截断、ledger 无正文、目标拆分、ReAct/DirectAnswer/assistant/执行器/子代理透传）；后端定向 402 passed、Digest 单一权威/来源补丁测试 40 passed，前端全量 264 files/1431 tests + i18n parity 7 passed + `npm run build`（首屏守门通过）；容器内真实数据库 fetch 查询与 TurnContext 断言通过。
+- 真实模型隔离账号 A/B 冒烟（2026-12-18，`/assistant-agent/chat/background` 真实 API + 真实模型，两账号独立造数并在完成后清理，禁用工具、单样本不是正式评测）：
+  - A（`turn_context.enabled=True`）：ledger 含 `user_memory + work_items + schedules + background_tasks + proactive_feed + workbench + current_time`；回答覆盖五类来源、5/5 marker 命中；`latency=26.454s`、`poll_elapsed=61.009s`、`total_tokens=28473`；
+  - B（`enabled=False`）：ledger 仅 `user_memory + current_time`，五来源 dropped=`disabled`；0/5 marker 命中，回答明确说其余类别看不到；`latency=17.655s`、`poll_elapsed=30.124s`、`total_tokens=28160`（单次样本，不作性能结论）；
+  - 实测暴露并修复的第二路径：`DigestManager._fetch_tasks` 曾直接查询 PG `work_item`，导致关闭 `work_items` 开关后仍能从 `user_memory` 读到工作项；已删除该 PG 分支（活跃工作项唯一来源为 TurnContextSourceService），并排除当前会话刚创建的 `chat_run` 工作项（避免把本轮提问复述成待办）。

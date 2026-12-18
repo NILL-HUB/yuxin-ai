@@ -973,46 +973,17 @@ class DigestManager:
         return chr(10).join(lines) if lines else "暂无关系与近况记录"
 
     def _fetch_tasks(self, owner_key: str) -> str:
-        """查任务状态：**优先「进行中的工作项」**（PG `work_item`），再图里的 task Entity。
+        """查图里的 task/todo Entity（记忆侧任务）。
 
-        2026-11-13 补缺口：原实现只查 Neo4j 里 `type=task/todo` 的 Entity，
-        而「用户当前在推进什么」的权威存储是 `work_item` 表——两者不同源，
-        导致 Digest（画像预热）里看不到进行中的项目。所谓「编译层」要覆盖
-        「当前项目」，就必须读它。
-
-        Entity 节点中 type='task'。
+        活跃 `work_item` 工作项统一由 `TurnContextSourceService` 的 `work_items`
+        source 装配（方案 B，2026-12-18）：其开关、相关性门槛、时间窗与字符上限
+        由 `global_control_config.turn_context` 管理，且仅在 USER_ACCOUNT 入口可见。
+        Digest 不再直查 `work_item`，避免形成不受开关控制的第二套注入路径。
 
         无数据返回 "暂无待办任务"。
         """
         owner = MemoryOwnerKey.parse(owner_key)
         lines: list[str] = []
-
-        # 1) 进行中的工作项（PG，权威来源）：queued/running/waiting_person/review/blocked
-        #    是「未完成」集合（done/cancelled/failed/idle 不算当前项目）。
-        try:
-            from internal.extension.database_extension import db
-            from sqlalchemy import text as _sql
-
-            if owner.owner_account_id is not None:
-                limit_items = max(int(settings.digest.tasks_max_items) // 2, 2)
-                rows = db.session.execute(
-                    _sql(
-                        """SELECT title, state, updated_at FROM work_item
-                           WHERE owner_account_id = :o
-                             AND state IN ('queued','running','waiting_person','review','blocked')
-                           ORDER BY updated_at DESC
-                           LIMIT :n"""
-                    ),
-                    {"o": str(owner.owner_account_id), "n": limit_items},
-                ).fetchall()
-                for title, state, updated_at in rows:
-                    title_text = str(title or "").strip()
-                    if title_text:
-                        recorded = business_date_text(updated_at)
-                        anchor = f"，记录于 {recorded}" if recorded else ""
-                        lines.append(f"- {title_text}（{state}{anchor}）")
-        except Exception:
-            logger.warning("_fetch_tasks: 工作项查询失败（忽略）", exc_info=True)
 
         driver = self._get_driver()
         if driver is None:

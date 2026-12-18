@@ -3025,7 +3025,10 @@ Digest（不含日程/任务），于是把真实存在的定时任务当幻觉�
   时间对象被当成「无时间」回退成 now，「记录于」会全部显示为当天。
 - `DigestManager` 的条目渲染同样带锚点：显式画像分组
   （`_render_explicit_profile`）、相处方式/近况（`_fetch_relationship`）、
-  工作项与图任务（`_fetch_tasks`）均在条目末尾追加 `（记录于 YYYY-MM-DD）`。
+  图任务（`_fetch_tasks`）均在条目末尾追加 `（记录于 YYYY-MM-DD）`。
+  **2026-12-18 起 `_fetch_tasks` 不再直查 PG `work_item`**：活跃工作项统一由
+  `TurnContextSourceService` 的 `work_items` source 装配（admin `turn_context` 开关/预算控制），
+  避免 Digest 形成绕过开关的第二套注入路径（真实模型 A/B 实测发现并修复）。
 
 **b) 自我指涉查询追加「可核对的真实记录」**
 

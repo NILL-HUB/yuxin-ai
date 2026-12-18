@@ -341,6 +341,57 @@ def test_load_sources_workbench_requires_conversation(monkeypatch):
     assert "draft_conversation" not in service.calls
 
 
+def test_work_items_exclude_current_chat_run_only(monkeypatch):
+    _set_config(monkeypatch)
+    now = datetime(2026, 12, 18, 4, 0, 0)
+    current_conv = uuid4()
+    other_conv = uuid4()
+    service = _StubSourceService(
+        {
+            "work_items": [
+                SimpleNamespace(
+                    title="请不要调用任何工具当前提问",
+                    state="running",
+                    kind="chat_run",
+                    summary="当前问题",
+                    state_reason="",
+                    conversation_id=current_conv,
+                    updated_at=now,
+                ),
+                SimpleNamespace(
+                    title="其他会话进行中的任务",
+                    state="running",
+                    kind="chat_run",
+                    summary="其他对话",
+                    state_reason="",
+                    conversation_id=other_conv,
+                    updated_at=now,
+                ),
+                SimpleNamespace(
+                    title="当前会话等待处理的历史待办",
+                    state="waiting_person",
+                    kind="chat_run",
+                    summary="需要确认",
+                    state_reason="",
+                    conversation_id=current_conv,
+                    updated_at=now,
+                ),
+            ]
+        }
+    )
+    sections, _ = service.load_sources(
+        account_id=uuid4(),
+        conversation_id=current_conv,
+        query="看看待办",
+        entry_kind="assistant_agent",
+        now=now,
+    )
+    text = sections[0]["text"]
+    assert "请不要调用任何工具当前提问" not in text
+    assert "其他会话进行中的任务" in text
+    assert "当前会话等待处理的历史待办" in text
+
+
 def test_source_policy_terms_and_hints():
     assert "周报" in TurnContextSourcePolicy.terms("帮我看看周报")
     assert "deploy" in TurnContextSourcePolicy.terms("please deploy")

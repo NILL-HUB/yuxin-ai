@@ -99,7 +99,9 @@ class TurnContextSourcePolicy:
     @classmethod
     def hints(cls) -> dict[str, tuple[str, ...]]:
         return {
-            "work_items": ("待办", "工作项", "未完成", "没做完", "待处理", "审批", "跟进", "卡住", "进度"),
+            "work_items": (
+                "待办", "工作项", "未完成", "没做完", "待处理", "审批", "跟进", "卡住", "进度", "在忙", "忙什么",
+            ),
             "schedules": ("日程", "安排", "定时任务", "提醒", "计划", "下次"),
             "background_tasks": (
                 "后台任务",
@@ -381,6 +383,7 @@ class TurnContextSourceService:
         self,
         *,
         account_uuid: UUID,
+        conversation_uuid: UUID | None = None,
         query: str,
         max_items: int,
         window_hours: int,
@@ -399,6 +402,16 @@ class TurnContextSourceService:
             title = _one_line(_field(row, "title", "")) or "未命名工作项"
             state = str(_field(row, "state", "") or "")
             kind = str(_field(row, "kind", "") or "")
+            # 排除本轮自己刚创建的 chat_run 工作项（title=当前 query），否则会把
+            # 用户这句提问当成一条「待办」自我复述，污染上下文。
+            row_conversation = _to_uuid(_field(row, "conversation_id", None))
+            if (
+                kind == KIND_CHAT_RUN
+                and state in (STATE_QUEUED, STATE_RUNNING)
+                and conversation_uuid is not None
+                and row_conversation == conversation_uuid
+            ):
+                continue
             summary = _one_line(_field(row, "summary", "") or _field(row, "state_reason", ""))
             state_label = WORK_ITEM_STATE_LABELS.get(state, state or "进行中")
             kind_label = WORK_ITEM_KIND_LABELS.get(kind, kind)
