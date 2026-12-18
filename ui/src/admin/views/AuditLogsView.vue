@@ -89,6 +89,7 @@ const ACTION_LABELS: Record<string, string> = {
   withdraw_reject: 'admin.auditLogs.actionWithdrawReject',
   refund_approve: 'admin.auditLogs.actionRefundApprove',
   refund_reject: 'admin.auditLogs.actionRefundReject',
+  refund_manual_complete: 'admin.auditLogs.actionRefundManualComplete',
   payment_config_enabled: 'admin.auditLogs.actionPaymentConfigEnabled',
 }
 
@@ -281,6 +282,7 @@ const actionOptions = computed(() => [
   { label: t('admin.auditLogs.actionWithdrawReject'), value: 'withdraw_reject' },
   { label: t('admin.auditLogs.actionRefundApprove'), value: 'refund_approve' },
   { label: t('admin.auditLogs.actionRefundReject'), value: 'refund_reject' },
+  { label: t('admin.auditLogs.actionRefundManualComplete'), value: 'refund_manual_complete' },
   { label: t('admin.auditLogs.actionPaymentConfigEnabled'), value: 'payment_config_enabled' },
   { label: actionLabel('admin_agent.builtin_tool.list'), value: 'admin_agent.builtin_tool.list' },
   {

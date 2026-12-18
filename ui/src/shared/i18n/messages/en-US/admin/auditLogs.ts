@@ -35,6 +35,7 @@ export default  {
       actionWithdrawReject: 'Reject Withdrawal',
       actionRefundApprove: 'Approve Refund',
       actionRefundReject: 'Reject Refund',
+      actionRefundManualComplete: 'Mark Manual Refund Done',
       actionPaymentConfigEnabled: 'Toggle Payment Channel',
       agentOutcome: {
         denied: 'Denied',

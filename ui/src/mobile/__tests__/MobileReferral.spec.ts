@@ -26,6 +26,17 @@ vi.mock('@/shared/services/distribution', () => ({
   listSubordinates: mocks.listSubordinates,
 }))
 
+const arcoMocks = vi.hoisted(() => ({
+  confirm: vi.fn((options: { onOk?: () => void }) => {
+    options?.onOk?.()
+  }),
+}))
+
+vi.mock('@arco-design/web-vue', () => ({
+  Message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  Modal: { confirm: arcoMocks.confirm },
+}))
+
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn() }),
 }))
@@ -104,12 +115,22 @@ describe('MobileReferral', () => {
     expect(text).toContain('12.50')
   })
 
-  it('submits a withdrawal request', async () => {
+  it('submits a withdrawal request with payout info', async () => {
     const wrapper = await mountPage()
-    await wrapper.find('.mm-input').setValue('10')
+    const inputs = wrapper.findAll('.mr-withdraw .mm-input')
+    await inputs[0].setValue('10')
+    await inputs[1].setValue('张三')
+    await inputs[2].setValue('13800138000')
+    await inputs[3].setValue('中国工商银行北京分行')
+    await inputs[4].setValue('62220212345678903')
     await wrapper.find('.mr-withdraw .ios-btn').trigger('click')
     await flushPromises()
-    expect(mocks.createWithdrawal).toHaveBeenCalledWith(10)
+    expect(mocks.createWithdrawal).toHaveBeenCalledWith(10, {
+      account_name: '张三',
+      bank_card_no: '62220212345678903',
+      bank_name: '中国工商银行北京分行',
+      phone: '13800138000',
+    })
   })
 
   it('blocks withdrawals above the available balance', async () => {

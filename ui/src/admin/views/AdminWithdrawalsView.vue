@@ -21,6 +21,7 @@ const filters = ref({ status: '' as string, current_page: 1, page_size: 20 })
 
 const reviewing = ref<{ record: WithdrawalRecord; action: 'approve' | 'reject' } | null>(null)
 const note = ref('')
+const payoutNote = ref('')
 
 const statusOptions = computed(() => [
   { label: t('admin.withdrawals.allStatus'), value: '' },
@@ -29,6 +30,15 @@ const statusOptions = computed(() => [
   { label: t('membership.status.withdraw.rejected'), value: 'rejected' },
   { label: t('membership.status.withdraw.cancelled'), value: 'cancelled' },
 ])
+
+const copyText = async (value: string) => {
+  try {
+    await navigator.clipboard.writeText(value)
+    Message.success(t('admin.withdrawals.copied'))
+  } catch {
+    Message.error(t('admin.withdrawals.copyFailed'))
+  }
+}
 
 const modalTitle = computed(() => {
   if (!reviewing.value) return ''
@@ -66,18 +76,25 @@ const handleSearch = async () => {
 const openReview = (record: WithdrawalRecord, action: 'approve' | 'reject') => {
   reviewing.value = { record, action }
   note.value = ''
+  payoutNote.value = ''
 }
 
 const closeReview = () => {
   reviewing.value = null
   note.value = ''
+  payoutNote.value = ''
 }
 
 const submitReview = async () => {
   if (!reviewing.value) return
   actionLoading.value = true
   try {
-    await reviewWithdrawal(reviewing.value.record.id, reviewing.value.action, note.value.trim())
+    await reviewWithdrawal(
+      reviewing.value.record.id,
+      reviewing.value.action,
+      note.value.trim(),
+      payoutNote.value.trim(),
+    )
     Message.success(
       reviewing.value.action === 'approve'
         ? t('admin.withdrawals.approved')
@@ -148,6 +165,21 @@ onMounted(loadWithdrawals)
               ¥{{ Number(record.amount || 0).toFixed(2) }}
             </template>
           </a-table-column>
+          <a-table-column :title="t('admin.withdrawals.payoutInfo')">
+            <template #cell="{ record }">
+              <div class="cell-stack">
+                <span>{{ record.account_name || '-' }}</span>
+                <span class="cell-sub">{{ record.bank_name || '-' }}</span>
+                <div class="cell-id-row">
+                  <code class="cell-id">{{ record.bank_card_no || '-' }}</code>
+                  <a-button v-if="record.bank_card_no" size="mini" type="text" @click="copyText(record.bank_card_no)">
+                    {{ t('admin.withdrawals.copyId') }}
+                  </a-button>
+                </div>
+                <span class="cell-sub">{{ record.phone || '-' }}</span>
+              </div>
+            </template>
+          </a-table-column>
           <a-table-column :title="t('admin.withdrawals.status')" data-index="status">
             <template #cell="{ record }">
               <a-tag>{{ formatStatus(record.status) }}</a-tag>
@@ -156,6 +188,11 @@ onMounted(loadWithdrawals)
           <a-table-column :title="t('admin.withdrawals.reviewNote')" data-index="review_note">
             <template #cell="{ record }">
               {{ record.review_note || '-' }}
+            </template>
+          </a-table-column>
+          <a-table-column :title="t('admin.withdrawals.payoutNote')" data-index="payout_note">
+            <template #cell="{ record }">
+              {{ record.payout_note || '-' }}
             </template>
           </a-table-column>
           <a-table-column :title="t('admin.withdrawals.createdAt')" data-index="created_at">
@@ -196,6 +233,20 @@ onMounted(loadWithdrawals)
         <p v-if="reviewing" class="target-line">
           {{ reviewing.record.user_name || reviewing.record.user_email || reviewing.record.account_id }} · ¥{{ Number(reviewing.record.amount || 0).toFixed(2) }}
         </p>
+        <div v-if="reviewing" class="payout-info-box">
+          <div><span>{{ t('admin.withdrawals.accountName') }}</span><strong>{{ reviewing.record.account_name || '-' }}</strong></div>
+          <div><span>{{ t('admin.withdrawals.phone') }}</span><strong>{{ reviewing.record.phone || '-' }}</strong></div>
+          <div><span>{{ t('admin.withdrawals.bankName') }}</span><strong>{{ reviewing.record.bank_name || '-' }}</strong></div>
+          <div><span>{{ t('admin.withdrawals.bankCard') }}</span><strong class="mono">{{ reviewing.record.bank_card_no || '-' }}</strong></div>
+        </div>
+        <p v-if="reviewing?.action === 'approve'" class="hint">{{ t('admin.withdrawals.approveHint') }}</p>
+        <a-input
+          v-if="reviewing?.action === 'approve'"
+          v-model="payoutNote"
+          :placeholder="t('admin.withdrawals.payoutNotePlaceholder')"
+          :max-length="256"
+          show-word-limit
+        />
         <a-textarea
           v-model="note"
           :placeholder="t('admin.withdrawals.notePlaceholder')"
@@ -291,5 +342,31 @@ p {
 .target-line {
   color: #101828;
   font-weight: 600;
+}
+
+.payout-info-box {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #eef2f7;
+  font-size: 13px;
+}
+
+.payout-info-box > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.payout-info-box span {
+  color: #667085;
+}
+
+.hint {
+  margin: 0;
+  font-size: 12px;
+  color: #b54708;
 }
 </style>

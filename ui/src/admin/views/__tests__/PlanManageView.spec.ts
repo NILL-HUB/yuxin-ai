@@ -7,6 +7,7 @@ import { useAdminStore } from '@/shared/stores/admin'
 
 const mocks = vi.hoisted(() => ({
   listPlans: vi.fn(),
+  getPlan: vi.fn(),
   getBillingConfig: vi.fn(),
   updateBillingConfig: vi.fn(),
   createPlan: vi.fn(),
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/admin/services/admin-billing', () => ({
   listPlans: mocks.listPlans,
+  getPlan: mocks.getPlan,
   getBillingConfig: mocks.getBillingConfig,
   updateBillingConfig: mocks.updateBillingConfig,
   createPlan: mocks.createPlan,
@@ -101,6 +103,7 @@ const renderView = async () => {
     permissions: ['plan:read', 'plan:update'],
   })
   mocks.listPlans.mockResolvedValue({ list: [], paginator: { total_record: 0, total_page: 0, current_page: 1, page_size: 20 } })
+  mocks.getPlan.mockResolvedValue(storageAddonPlan)
   mocks.getBillingConfig.mockImplementation(async (code?: string) =>
     code === 'credits_per_yuan' ? { code: 'credits_per_yuan', value_numeric: 100 } : { code: 'credits_per_1k_tokens', value_numeric: 1 },
   )
@@ -267,19 +270,20 @@ describe('PlanManageView', () => {
   it('backfills existing entitlements when editing and saves them back', async () => {
     const wrapper = await renderView()
 
-    const vm = wrapper.vm as unknown as { openEdit: (plan: unknown) => void; form: { entitlements: unknown[] } }
-    vm.openEdit(storageAddonPlan)
-    await nextTick()
+    const vm = wrapper.vm as unknown as { openEdit: (plan: unknown) => Promise<void>; form: { entitlements: unknown[]; storage_quota_gb: number } }
+    await vm.openEdit(storageAddonPlan)
+    await flushPromises()
 
-    expect(vm.form.entitlements).toEqual([
-      { feature_key: 'storage_quota_gb', feature_value: '100', value_type: 'number' },
-    ])
-    expect(wrapper.findAll('.entitlement-row')).toHaveLength(1)
+    // storage_addon 的 storage_quota_gb 收进专属「扩容容量（GB）」字段，保存时重新并入 entitlements
+    expect(vm.form.storage_quota_gb).toBe(100)
+    expect(vm.form.entitlements).toEqual([])
+    expect(wrapper.findAll('.entitlement-row')).toHaveLength(0)
 
     await clickFormButton(wrapper, '保存')
     await flushPromises()
 
     expect(mocks.updatePlan).toHaveBeenCalledWith('plan-1', expect.objectContaining({
+      storage_quota_gb: 100,
       entitlements: [{ feature_key: 'storage_quota_gb', feature_value: '100', value_type: 'number' }],
     }))
   })

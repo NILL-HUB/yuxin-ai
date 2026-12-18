@@ -9,9 +9,12 @@ const mocks = vi.hoisted(() => ({
   redeemCode: vi.fn(),
   getBalanceProfile: vi.fn(),
   createOrder: vi.fn(),
+  createRefund: vi.fn(),
+  getRefundPreview: vi.fn(),
   listOrders: vi.fn(),
   listPaymentMethods: vi.fn(),
   listPlans: vi.fn(),
+  listRefunds: vi.fn(),
 }))
 
 vi.mock('@/shared/services/billing', () => ({
@@ -26,9 +29,12 @@ vi.mock('@/shared/services/balance', () => ({
 
 vi.mock('@/shared/services/commerce', () => ({
   createOrder: mocks.createOrder,
+  createRefund: mocks.createRefund,
+  getRefundPreview: mocks.getRefundPreview,
   listOrders: mocks.listOrders,
   listPaymentMethods: mocks.listPaymentMethods,
   listPlans: mocks.listPlans,
+  listRefunds: mocks.listRefunds,
 }))
 
 vi.mock('vue-router', () => ({
@@ -97,6 +103,20 @@ const mountPage = async (profileBalance = 0) => {
     ],
   })
   mocks.listOrders.mockResolvedValue({ list: [] })
+  mocks.listRefunds.mockResolvedValue({ list: [] })
+  mocks.getRefundPreview.mockResolvedValue({
+    order_no: 'o1',
+    order_amount: 29,
+    plan_type: 'membership',
+    pay_method: 'balance',
+    grant_credits: 1000,
+    consumed_credits: 0,
+    credits_per_yuan: 100,
+    deducted_amount: 0,
+    refund_amount: 29,
+    refundable: true,
+  })
+  mocks.createRefund.mockResolvedValue({ id: 'r1', order_no: 'o1', status: 'pending' })
   mocks.getCreditTransactions.mockResolvedValue({
     list: [
       {

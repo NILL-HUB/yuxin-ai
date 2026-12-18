@@ -25,6 +25,7 @@ export type PurchaseOrder = {
   status: string
   transaction_id: string | null
   paid_at: number | null
+  refund_at?: number | null
   created_at: number | null
 }
 
@@ -67,11 +68,34 @@ export type RefundRecord = {
   user_email?: string | null
   order_no: string
   plan_type: string
+  pay_method?: string
+  order_status?: string
   amount: number
+  order_amount?: number
   reason: string
   status: string
   review_note: string
+  consumed_credits?: number
+  deducted_amount?: number
+  refund_amount?: number
+  refund_channel?: string
+  refund_no?: string
+  channel_status?: string
+  channel_message?: string
   created_at: number | null
+}
+
+export type RefundPreview = {
+  order_no: string
+  order_amount: number
+  plan_type: string
+  pay_method: string
+  grant_credits: number
+  consumed_credits: number
+  credits_per_yuan: number
+  deducted_amount: number
+  refund_amount: number
+  refundable: boolean
 }
 
 export type WithdrawalRecord = {
@@ -82,6 +106,14 @@ export type WithdrawalRecord = {
   amount: number
   status: string
   review_note: string
+  payout_note?: string
+  account_name?: string
+  bank_name?: string
+  bank_card_masked?: string
+  phone_masked?: string
+  /** 仅管理端审核视图返回完整收款信息 */
+  bank_card_no?: string
+  phone?: string
   created_at: number | null
 }
 
@@ -109,6 +141,8 @@ export type CommercePlan = {
   plan_type: PlanType
   duration_days: number
   grant_token_credits: number
+  /** 存储扩容容量（GB），仅 storage_addon 套餐有意义 */
+  storage_quota_gb?: number
   price: string
   status: string
   sort_order: number
@@ -132,8 +166,16 @@ export type PaymentMethodListData = { list: PaymentMethod[] }
 export type PaymentMethodListResponse = BaseResponse<PaymentMethodListData>
 export type AdminOrderListResponse = BasePaginatorResponse<AdminPurchaseOrder>
 export type AdminOrderResponse = BaseResponse<AdminPurchaseOrder>
+export type RefundPreviewResponse = BaseResponse<RefundPreview>
 export type RefundListResponse = BasePaginatorResponse<RefundRecord>
-export type RefundCreateResponse = BaseResponse<{ id: string; order_no: string; status: string }>
+export type RefundCreateResponse = BaseResponse<{
+  id: string
+  order_no: string
+  status: string
+  refund_amount?: number
+  deducted_amount?: number
+  consumed_credits?: number
+}>
 export type WithdrawalListResponse = BasePaginatorResponse<WithdrawalRecord>
 export type WithdrawalResponse = BaseResponse<{
   id: string
@@ -141,6 +183,11 @@ export type WithdrawalResponse = BaseResponse<{
   amount: number
   status: string
   review_note: string
+  payout_note?: string
+  account_name?: string
+  bank_name?: string
+  bank_card_masked?: string
+  phone_masked?: string
   created_at: number | null
 }>
 export type AutoRenewalListData = { list: AutoRenewal[] }

@@ -91,6 +91,7 @@ export default  {
         purchaseLimit: '限购次数（0=不限购）',
         purchaseLimitPeriod: '限购周期',
         quotaRefresh: '算力额度刷新',
+        storageQuotaGb: '扩容容量（GB）',
         sortOrder: '排序值',
         status: '上下架状态',
         autoRenewDefault: '自动续费版（购买成功即自动续费）',

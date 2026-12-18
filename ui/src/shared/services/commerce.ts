@@ -9,6 +9,7 @@ import {
   type PlanListResponse,
   type RefundCreateResponse,
   type RefundListResponse,
+  type RefundPreviewResponse,
 } from '@/shared/models/commerce'
 
 export const listPlans = async (params: { current_page: number; page_size: number; status?: string }) => {
@@ -77,6 +78,11 @@ export const cancelOrder = async (orderNo: string) => {
 
 export const mockPaidOrder = async (orderNo: string) => {
   const response = await post<OrderResponse>(`/orders/${orderNo}/mock-paid`)
+  return response.data
+}
+
+export const getRefundPreview = async (orderNo: string) => {
+  const response = await get<RefundPreviewResponse>('/refunds/preview', { params: { order_no: orderNo } })
   return response.data
 }
 

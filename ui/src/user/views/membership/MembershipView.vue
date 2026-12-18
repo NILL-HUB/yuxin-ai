@@ -8,7 +8,7 @@
  * 写操作面板（充值/购买/兑换/提现/续费）复用已封装组件的完整交互。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { Message } from '@arco-design/web-vue'
+import { Message, Modal } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import {
   getCreditTransactions,
@@ -23,10 +23,12 @@ import {
   createAutoRenewal,
   createOrder,
   createRefund,
+  getRefundPreview,
   listAutoRenewals,
   listOrders,
   listPaymentMethods,
   listPlans,
+  listRefunds,
   setAutoRenewalStatus,
 } from '@/shared/services/commerce'
 import {
@@ -41,6 +43,8 @@ import type {
   PaymentMethod,
   PaymentParams,
   PurchaseOrder,
+  RefundPreview,
+  RefundRecord,
   WithdrawalRecord,
 } from '@/shared/models/commerce'
 import PaymentCheckoutModal from '@/shared/components/PaymentCheckoutModal.vue'
@@ -64,6 +68,7 @@ const summary = ref<MembershipSummary | null>(null)
 const profile = ref<BalanceProfile | null>(null)
 const redeemRecords = ref<RedeemRecord[]>([])
 const withdrawRecords = ref<WithdrawalRecord[]>([])
+const refundRecords = ref<RefundRecord[]>([])
 const orders = ref<PurchaseOrder[]>([])
 const renewals = ref<AutoRenewal[]>([])
 const distribution = ref<MyDistribution | null>(null)
@@ -317,16 +322,18 @@ const reloadSecondary = async () => {
     /* 静默 */
   }
   try {
-    const [w, o, r, d] = await Promise.all([
+    const [w, o, r, d, f] = await Promise.all([
       listWithdrawals({ current_page: 1, page_size: 5 }),
       listOrders({ current_page: 1, page_size: 10 }),
       listAutoRenewals(),
       getMyDistribution(),
+      listRefunds({ current_page: 1, page_size: 5 }).catch(() => ({ list: [] })),
     ])
     withdrawRecords.value = w.list || []
     orders.value = o.list || []
     renewals.value = r.list || []
     distribution.value = d
+    refundRecords.value = (f as { list?: RefundRecord[] }).list || []
     // 桌面端不再展示二维码（只有手机方便扫码）：二维码在移动端生成。
     if (distribution.value?.share_url) shareUrlText.value = distribution.value.share_url
   } catch {
@@ -343,7 +350,10 @@ const reloadSecondary = async () => {
 
 // ---------- 交易交互 ----------
 const balancePlans = computed(() => plans.value.filter((p) => p.plan_type === 'balance'))
-const memberPlans = computed(() => plans.value.filter((p) => p.plan_type !== 'balance'))
+const memberPlans = computed(() =>
+  plans.value.filter((p) => p.plan_type !== 'balance' && p.plan_type !== 'storage_addon'),
+)
+const storagePlans = computed(() => plans.value.filter((p) => p.plan_type === 'storage_addon'))
 
 // 兑换
 const code = ref('')
@@ -439,26 +449,116 @@ const handlePurchase = async () => {
   }
 }
 
-// 提现
-const withdrawAmount = ref<number | null>(null)
-const withdrawing = ref(false)
-const handleWithdraw = async () => {
-  const amount = Number(withdrawAmount.value || 0)
-  if (!amount || amount < 1) {
-    Message.warning('最低提现金额 1 元')
-    return
+// 存储扩容包购买（余额 / 在线支付，与套餐购买同一条下单链路）
+const storagePlanId = ref('')
+const storageMethod = ref('balance')
+const storageNotEnough = computed(() => {
+  const plan = plans.value.find((p) => p.id === storagePlanId.value)
+  if (!plan || storageMethod.value !== 'balance') return false
+  return Number(profile.value?.balance ?? 0) < Number(plan.price)
+})
+const handleBuyStorage = async () => {
+  if (!storagePlanId.value) return
+  orderLoading.value = true
+  try {
+    const result = await createOrder(storagePlanId.value, storageMethod.value)
+    if (storageMethod.value === 'balance' || !result?.payment_params) {
+      Message.success(t('membership.storage.buySuccess'))
+      storagePlanId.value = ''
+      await loadAll()
+      return
+    }
+    openCheckout(result.payment_params, result.order?.order_no || '')
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('membership.storage.buyFailed')))
+  } finally {
+    orderLoading.value = false
   }
+}
+
+// 提现（必须填写收款信息：持卡人姓名、手机号、开户行、银行卡号）
+const withdrawAmount = ref<number | null>(null)
+const withdrawAccountName = ref('')
+const withdrawPhone = ref('')
+const withdrawBankName = ref('')
+const withdrawBankCard = ref('')
+const withdrawing = ref(false)
+const luhnValid = (card: string): boolean => {
+  const digits = card.split('').map(Number)
+  let sum = 0
+  const parity = digits.length % 2
+  for (let i = 0; i < digits.length; i += 1) {
+    if (i % 2 === parity) {
+      const doubled = digits[i] * 2
+      sum += doubled > 9 ? doubled - 9 : doubled
+    } else {
+      sum += digits[i]
+    }
+  }
+  return sum % 10 === 0
+}
+const normalizePayout = () => {
+  const name = withdrawAccountName.value.trim()
+  if (name.length < 2 || name.length > 32) {
+    Message.warning(t('membership.balance.withdrawNameRequired'))
+    return null
+  }
+  let phone = withdrawPhone.value.replace(/[\s-]/g, '')
+  if (phone.startsWith('+86')) phone = phone.slice(3)
+  if (!/^1[3-9]\d{9}$/.test(phone)) {
+    Message.warning(t('membership.balance.withdrawPhoneInvalid'))
+    return null
+  }
+  const bank = withdrawBankName.value.trim()
+  if (bank.length < 2 || bank.length > 64) {
+    Message.warning(t('membership.balance.withdrawBankNameRequired'))
+    return null
+  }
+  const card = withdrawBankCard.value.replace(/[\s-]/g, '')
+  if (!/^\d{16,19}$/.test(card) || !luhnValid(card)) {
+    Message.warning(t('membership.balance.withdrawBankCardInvalid'))
+    return null
+  }
+  return { account_name: name, bank_card_no: card, bank_name: bank, phone }
+}
+const doWithdraw = async (amount: number, payout: ReturnType<typeof normalizePayout>) => {
+  if (!payout || withdrawing.value) return
   withdrawing.value = true
   try {
-    await createWithdrawal(amount)
+    await createWithdrawal(amount, payout)
     Message.success(t('membership.balance.withdrawSuccess'))
     withdrawAmount.value = null
+    withdrawAccountName.value = ''
+    withdrawPhone.value = ''
+    withdrawBankName.value = ''
+    withdrawBankCard.value = ''
     await loadAll()
   } catch (error) {
-    Message.error(getErrorMessage(error, '提现申请失败'))
+    Message.error(getErrorMessage(error, t('membership.balance.withdrawFailed')))
   } finally {
     withdrawing.value = false
   }
+}
+const handleWithdraw = async () => {
+  const amount = Number(withdrawAmount.value || 0)
+  if (!amount || amount < 1) {
+    Message.warning(t('membership.balance.withdrawMinTip'))
+    return
+  }
+  const payout = normalizePayout()
+  if (!payout) return
+  Modal.confirm({
+    title: t('membership.balance.withdrawConfirmTitle'),
+    content: t('membership.balance.withdrawConfirmContent', {
+      amount: amount.toFixed(2),
+      name: payout.account_name,
+      bank: payout.bank_name,
+      card: `****${payout.bank_card_no.slice(-4)}`,
+    }),
+    okText: t('membership.balance.withdraw'),
+    cancelText: t('common.actions.cancel'),
+    onOk: () => void doWithdraw(amount, payout),
+  })
 }
 
 // 续费操作（暂停/恢复/取消）—— 并入「当前套餐」卡一体管理
@@ -506,14 +606,37 @@ const handleEnableRenewal = async () => {
 const orderActionLoading = ref('')
 const refundModal = ref<PurchaseOrder | null>(null)
 const refundReason = ref('')
-const openRefundModal = (o: PurchaseOrder) => {
+const refundPreview = ref<RefundPreview | null>(null)
+const refundPreviewLoading = ref(false)
+const openRefundModal = async (o: PurchaseOrder) => {
   refundModal.value = o
   refundReason.value = ''
+  refundPreview.value = null
+  refundPreviewLoading.value = true
+  try {
+    refundPreview.value = await getRefundPreview(o.order_no)
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('membership.orders.refundPreviewFailed')))
+    refundModal.value = null
+  } finally {
+    refundPreviewLoading.value = false
+  }
 }
+const refundChannelText = computed(() => {
+  const preview = refundPreview.value
+  if (!preview) return ''
+  if (preview.pay_method === 'balance') return t('membership.orders.refundChannelBalance')
+  return t('membership.orders.refundChannelOnline', { channel: payMethodLabel(preview.pay_method) })
+})
+const refundStatusLabel = (status: string) => t(`membership.status.refund.${status}`) || status
 const submitRefund = async () => {
   if (!refundModal.value) return
+  if (refundPreview.value && !refundPreview.value.refundable) {
+    Message.warning(t('membership.orders.refundNotRefundable'))
+    return
+  }
   if (!refundReason.value.trim()) {
-    Message.warning('请填写退款原因')
+    Message.warning(t('membership.orders.refundReasonRequired'))
     return
   }
   orderActionLoading.value = 'refund'
@@ -523,7 +646,7 @@ const submitRefund = async () => {
     refundModal.value = null
     await reloadSecondary()
   } catch (error) {
-    Message.error(getErrorMessage(error, '提交退款失败'))
+    Message.error(getErrorMessage(error, t('membership.orders.refundFailed')))
   } finally {
     orderActionLoading.value = ''
   }
@@ -586,6 +709,9 @@ watch(
   (list) => {
     if (!list.some((m) => m.provider === purchaseMethod.value)) {
       purchaseMethod.value = 'balance'
+    }
+    if (!list.some((m) => m.provider === storageMethod.value)) {
+      storageMethod.value = 'balance'
     }
   },
   { immediate: true },
@@ -742,6 +868,48 @@ onMounted(loadAll)
             </div>
           </details>
 
+          <!-- 存储容量扩容包 -->
+          <details class="entry" :open="openPanel === 'storage'">
+            <summary class="entry-summary" @click.prevent="togglePanel('storage')">
+              <span class="icon-sq soft"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01"/><path d="M10 16h.01"/></svg></span>
+              <span class="entry-copy">
+                <span class="entry-name">{{ t('membership.storage.title') }}</span>
+                <span class="entry-desc">{{ t('membership.storage.description') }}</span>
+              </span>
+              <svg class="chev" :class="{ open: openPanel === 'storage' }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div v-if="openPanel === 'storage'" class="entry-body">
+              <p class="field-label">{{ t('membership.storage.title') }}</p>
+              <div v-if="storagePlans.length > 0" class="radio-grid cols-3">
+                <label
+                  v-for="p in storagePlans"
+                  :key="p.id"
+                  class="radio-card"
+                  :class="{ checked: storagePlanId === p.id }"
+                >
+                  <input type="radio" name="storage-plan" class="sr" :value="p.id" v-model="storagePlanId" />
+                  <span class="radio-name">{{ p.name }}</span>
+                  <span class="radio-bonus accent">{{ t('membership.storage.capacity', { gb: p.storage_quota_gb || 0 }) }}</span>
+                  <span class="radio-bonus accent">¥{{ Number(p.price).toFixed(0) }}</span>
+                  <span class="radio-dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+                </label>
+              </div>
+              <p v-else class="hint">{{ t('membership.storage.empty') }}</p>
+              <p class="field-label">{{ t('membership.storage.payMethodHint') }}</p>
+              <div class="radio-grid" :class="purchaseMethods.length === 3 ? 'cols-3' : 'cols-2'">
+                <label v-for="m in purchaseMethods" :key="m.provider" class="radio-card row" :class="{ checked: storageMethod === m.provider }">
+                  <input type="radio" name="buy-storage-pay" class="sr" :value="m.provider" v-model="storageMethod" />
+                  <span class="grow">{{ purchaseMethodLabel(m) }}</span>
+                  <span class="radio-dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+                </label>
+              </div>
+              <p v-if="storageNotEnough" class="hint danger">{{ t('membership.balance.lowBalance') }}</p>
+              <button type="button" class="btn-primary" :disabled="!storagePlanId || orderLoading" @click="handleBuyStorage">
+                {{ orderLoading ? '处理中…' : t('membership.storage.buy') }}
+              </button>
+            </div>
+          </details>
+
           <!-- 余额提现 -->
           <details class="entry" :open="openPanel === 'withdraw'">
             <summary class="entry-summary" @click.prevent="togglePanel('withdraw')">
@@ -753,17 +921,22 @@ onMounted(loadAll)
               <svg class="chev" :class="{ open: openPanel === 'withdraw' }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
             </summary>
             <div v-if="openPanel === 'withdraw'" class="entry-body">
-              <label class="field-label" for="withdraw-amount">提现金额</label>
-              <div class="field-row">
-                <input id="withdraw-amount" v-model.number="withdrawAmount" type="number" min="1" placeholder="可提现 ¥{{ formatMoney(profile?.commission_balance) }}" class="input mono" />
-                <button type="button" class="btn-primary" :disabled="withdrawing" @click="handleWithdraw">
-                  {{ withdrawing ? '提交中…' : '申请提现' }}
+              <p class="field-label">{{ t('membership.balance.withdrawPayoutTitle') }}</p>
+              <div class="withdraw-form">
+                <input id="withdraw-amount" v-model.number="withdrawAmount" type="number" min="1" :placeholder="`可提现 ¥${formatMoney(profile?.balance)}`" class="input mono" />
+                <input v-model="withdrawAccountName" class="input" maxlength="32" :placeholder="t('membership.balance.withdrawAccountNamePlaceholder')" />
+                <input v-model="withdrawPhone" class="input" type="tel" maxlength="20" :placeholder="t('membership.balance.withdrawPhonePlaceholder')" />
+                <input v-model="withdrawBankName" class="input" maxlength="64" :placeholder="t('membership.balance.withdrawBankNamePlaceholder')" />
+                <input v-model="withdrawBankCard" class="input" inputmode="numeric" maxlength="24" :placeholder="t('membership.balance.withdrawBankCardPlaceholder')" />
+                <button type="button" class="btn-primary block" :disabled="withdrawing" @click="handleWithdraw">
+                  {{ withdrawing ? '提交中…' : t('membership.balance.withdraw') }}
                 </button>
               </div>
               <p class="list-label">提现记录</p>
               <ul v-if="withdrawRecords.length > 0" class="withdraw-list">
                 <li v-for="r in withdrawRecords" :key="r.id">
                   <span class="mono">¥{{ formatMoney(r.amount) }}</span>
+                  <span v-if="r.bank_card_masked" class="muted small">{{ r.bank_card_masked }}</span>
                   <span class="pill" :class="r.status === 'pending' ? 'pill-muted' : 'pill-soft'">{{ withdrawStatusLabel(r.status) }}</span>
                   <span class="date">{{ formatDate(r.created_at) }}</span>
                 </li>
@@ -1060,6 +1233,17 @@ onMounted(loadAll)
           </table>
         </div>
         </AppTableScroll>
+        <template v-if="refundRecords.length > 0">
+          <p class="list-label">{{ t('membership.orders.refundRecordsTitle') }}</p>
+          <ul class="withdraw-list">
+            <li v-for="r in refundRecords" :key="r.id">
+              <span class="mono small">{{ r.order_no }}</span>
+              <span class="mono">¥{{ formatMoney(r.refund_amount ?? r.amount) }}</span>
+              <span class="pill" :class="r.status === 'pending' || r.status === 'manual_pending' ? 'pill-muted' : 'pill-soft'">{{ refundStatusLabel(r.status) }}</span>
+              <span class="date">{{ formatTime(r.created_at) }}</span>
+            </li>
+          </ul>
+        </template>
       </section>
 
       <!-- ===== 兑换记录表 ===== -->
@@ -1154,20 +1338,45 @@ onMounted(loadAll)
     <!-- 退款申请弹窗 -->
     <a-modal
       :visible="refundModal !== null"
-      :title="'申请退款'"
+      :title="t('membership.orders.refundTitle')"
       :confirm-loading="orderActionLoading === 'refund'"
-      :ok-text="'提交退款申请'"
-      :cancel-text="'取消'"
+      :ok-text="t('membership.orders.applyRefund')"
+      :cancel-text="t('common.actions.cancel')"
       @ok="submitRefund"
       @cancel="refundModal = null"
     >
       <div class="refund-modal">
         <p v-if="refundModal" class="muted small">订单号：{{ refundModal.order_no }} · ¥{{ formatMoney(refundModal.amount) }}</p>
+        <p v-if="refundPreviewLoading" class="hint">{{ t('membership.orders.loading') }}</p>
+        <template v-else-if="refundPreview">
+          <div class="refund-preview">
+            <div>
+              <span>{{ t('membership.orders.refundOrderAmount') }}</span>
+              <strong class="mono">¥{{ formatMoney(refundPreview.order_amount) }}</strong>
+            </div>
+            <div>
+              <span>{{ t('membership.orders.refundConsumedCredits') }}</span>
+              <strong class="mono">{{ refundPreview.consumed_credits }}</strong>
+            </div>
+            <div>
+              <span>{{ t('membership.orders.refundDeducted') }}</span>
+              <strong class="mono">-¥{{ formatMoney(refundPreview.deducted_amount) }}</strong>
+            </div>
+            <div>
+              <span>{{ t('membership.orders.refundAmount') }}</span>
+              <strong class="mono accent">¥{{ formatMoney(refundPreview.refund_amount) }}</strong>
+            </div>
+          </div>
+          <p class="hint">{{ t('membership.orders.refundRateHint', { rate: refundPreview.credits_per_yuan }) }}</p>
+          <p class="hint">{{ t('membership.orders.refundChannel') }}：{{ refundChannelText }}</p>
+          <p v-if="!refundPreview.refundable" class="hint danger">{{ t('membership.orders.refundNotRefundable') }}</p>
+        </template>
         <textarea
+          v-if="!refundPreview || refundPreview.refundable"
           v-model="refundReason"
           rows="3"
           class="input"
-          placeholder="请填写退款原因（不超过 1024 字）"
+          :placeholder="t('membership.orders.refundReasonPlaceholder')"
         />
       </div>
     </a-modal>
@@ -1205,6 +1414,28 @@ onMounted(loadAll)
 .refund-modal {
   display: grid;
   gap: 10px;
+}
+.refund-preview {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--aicss-radius);
+  background: var(--aicss-bg-subtle);
+  font-size: 13px;
+}
+.refund-preview > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.withdraw-form {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+.withdraw-form .btn-primary {
+  width: 100%;
 }
 .refund-modal textarea {
   width: 100%;

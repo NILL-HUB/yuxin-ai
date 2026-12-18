@@ -33,8 +33,15 @@ export const listAdminWithdrawals = async (params: { status?: string; current_pa
   return response.data
 }
 
-export const reviewWithdrawal = async (withdrawId: string, action: 'approve' | 'reject', note: string) => {
-  const response = await post<WithdrawalResponse>(`/admin/withdrawals/${withdrawId}/${action}`, { body: { note } })
+export const reviewWithdrawal = async (
+  withdrawId: string,
+  action: 'approve' | 'reject',
+  note: string,
+  payoutNote = '',
+) => {
+  const response = await post<WithdrawalResponse>(`/admin/withdrawals/${withdrawId}/${action}`, {
+    body: { note, payout_note: payoutNote },
+  })
   return response.data
 }
 
@@ -43,8 +50,21 @@ export const listAdminRefunds = async (params: { status?: string; current_page: 
   return response.data
 }
 
-export const reviewRefund = async (refundId: string, action: 'approve' | 'reject', note: string) => {
-  const response = await post<{ code: string; message: string; data: { id: string; status: string } }>(
+export type AdminRefundReviewAction = 'approve' | 'reject' | 'manual-complete'
+export type AdminRefundReviewResult = {
+  id: string
+  status: string
+  refund_amount: number
+  deducted_amount: number
+  consumed_credits: number
+  refund_channel: string
+  refund_no: string
+  channel_status: string
+  channel_message: string
+}
+
+export const reviewRefund = async (refundId: string, action: AdminRefundReviewAction, note: string) => {
+  const response = await post<{ code: string; message: string; data: AdminRefundReviewResult }>(
     `/admin/refunds/${refundId}/${action}`,
     { body: { note } },
   )

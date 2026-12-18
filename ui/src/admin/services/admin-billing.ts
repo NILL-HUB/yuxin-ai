@@ -20,6 +20,11 @@ export const listPlans = async (params: PlanListRequest) => {
   return response.data
 }
 
+export const getPlan = async (id: string) => {
+  const response = await get<PlanResponse>(`/admin/plans/${id}`)
+  return response.data
+}
+
 export const getBillingConfig = async (code?: string) => {
   const response = await get<BillingConfigResponse>('/admin/billing-config', { params: code ? { code } : {} })
   return response.data

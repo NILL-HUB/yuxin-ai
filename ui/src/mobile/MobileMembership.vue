@@ -150,9 +150,54 @@
         </div>
       </template>
 
+      <!-- 存储扩容包 -->
+      <template v-if="storagePlans.length">
+        <div class="m-sectitle mm-sectitle">
+          <span>{{ t('mobile.membership.storageTitle') }}</span>
+        </div>
+        <div class="ios-card">
+          <button
+            v-for="plan in storagePlans"
+            :key="plan.id"
+            type="button"
+            class="m2-row m2-row--button mm-plan"
+            :class="{ 'is-on': selectedStorageId === plan.id }"
+            @click="selectedStorageId = plan.id"
+          >
+            <span class="mm-plan__main">
+              <span class="mm-plan__name">{{ plan.name }}</span>
+              <span class="mm-plan__meta">{{ t('mobile.membership.storageCapacity', { gb: plan.storage_quota_gb || 0 }) }}</span>
+            </span>
+            <icon-check v-if="selectedStorageId === plan.id" class="mm-plan__check" />
+            <span class="mm-plan__price">¥{{ plan.price }}</span>
+          </button>
+        </div>
+        <div class="mm-buy">
+          <div class="mm-pay">
+            <button
+              v-for="method in payMethods"
+              :key="method.value"
+              type="button"
+              class="mm-chip"
+              :class="{ 'is-on': storageMethod === method.value }"
+              @click="storageMethod = method.value"
+            >
+              {{ method.label }}
+            </button>
+          </div>
+          <button
+            type="button"
+            class="ios-btn ios-btn--filled ios-btn--block"
+            :disabled="!selectedStorageId || orderLoading"
+            @click="buyStorage"
+          >
+            {{ orderLoading ? t('mobile.membership.processing') : t('mobile.membership.storageBuy') }}
+          </button>
+        </div>
+      </template>
+
       <!-- 兑换码 -->
-      <div class="m-sectitle">{{ t('mobile.membership.redeemTitle') }}</div>
-      <div class="ios-card mm-redeem">
+      <div class="m-sectitle">{{ t('mobile.membership.redeemTitle') }}</div>      <div class="ios-card mm-redeem">
         <input
           v-model="redeemDraft"
           class="mm-input"
@@ -209,10 +254,89 @@
             <span class="mm-plan__price">¥{{ Number(order.amount).toFixed(2) }}</span>
             <span class="mm-order__status">{{ orderStatus(order.status) }}</span>
           </span>
+          <button
+            v-if="order.status === 'paid'"
+            type="button"
+            class="ios-btn ios-btn--gray mm-mini"
+            @click="openRefund(order)"
+          >
+            {{ t('mobile.membership.refundAction') }}
+          </button>
         </div>
       </div>
 
-      <p class="mm-foot">{{ t('mobile.membership.footnote') }}</p>
+      <!-- 退款预览与申请 -->
+      <div v-if="refundOrder" class="ios-card mm-refund">
+        <p class="mm-refund__title">{{ t('mobile.membership.refundPreviewTitle') }} · {{ refundOrder.order_no }}</p>
+        <p v-if="refundLoading" class="mm-empty">{{ t('mobile.common.loading') }}</p>
+        <template v-else-if="refundPreview">
+          <div class="m2-row">
+            <span class="m2-row__label">{{ t('mobile.membership.refundOrderAmount') }}</span>
+            <span class="m2-row__value">¥{{ Number(refundPreview.order_amount).toFixed(2) }}</span>
+          </div>
+          <div class="m2-row">
+            <span class="m2-row__label">{{ t('mobile.membership.refundConsumedCredits') }}</span>
+            <span class="m2-row__value">{{ refundPreview.consumed_credits }}</span>
+          </div>
+          <div class="m2-row">
+            <span class="m2-row__label">{{ t('mobile.membership.refundDeducted') }}</span>
+            <span class="m2-row__value">-¥{{ Number(refundPreview.deducted_amount).toFixed(2) }}</span>
+          </div>
+          <div class="m2-row">
+            <span class="m2-row__label">{{ t('mobile.membership.refundAmount') }}</span>
+            <span class="m2-row__value">¥{{ Number(refundPreview.refund_amount).toFixed(2) }}</span>
+          </div>
+          <p class="mm-hint">
+            {{ t('mobile.membership.refundRateHint', { rate: refundPreview.credits_per_yuan }) }}
+          </p>
+          <p v-if="!refundPreview.refundable" class="mm-hint">{{ t('mobile.membership.refundNotRefundable') }}</p>
+          <template v-else>
+            <input
+              v-model="refundReason"
+              class="mm-input"
+              :placeholder="t('mobile.membership.refundReasonPlaceholder')"
+              maxlength="1024"
+            />
+            <button
+              type="button"
+              class="ios-btn ios-btn--filled ios-btn--block"
+              :disabled="refundSubmitting"
+              @click="submitRefund"
+            >
+              {{ refundSubmitting ? t('mobile.membership.processing') : t('mobile.membership.refundAction') }}
+            </button>
+          </template>
+        </template>
+        <button
+          v-if="!refundSubmitting"
+          type="button"
+          class="ios-btn ios-btn--gray ios-btn--block"
+          @click="closeRefund"
+        >
+          {{ t('mobile.common.cancel') }}
+        </button>
+      </div>
+
+      <!-- 退款记录 -->
+      <div class="m-sectitle">{{ t('mobile.membership.refundsTitle') }}</div>
+      <div class="ios-card">
+        <p v-if="!refundRecords.length" class="mm-empty">{{ t('mobile.membership.refundsEmpty') }}</p>
+        <div v-for="item in refundRecords" :key="item.id" class="m2-row">
+          <span class="mm-plan__main">
+            <span class="mm-plan__name">{{ item.order_no }}</span>
+            <span class="mm-plan__meta">{{ formatTime(item.created_at) }}</span>
+          </span>
+          <span class="mm-order__right">
+            <span class="mm-plan__price">¥{{ Number(item.refund_amount || item.amount || 0).toFixed(2) }}</span>
+            <span class="mm-order__status">{{ refundStatus(item.status) }}</span>
+          </span>
+        </div>
+      </div>
+
+      <p class="mm-foot">
+        {{ t('mobile.membership.footnote') }}
+        <router-link to="/m/referral" class="mm-foot__link">{{ t('mobile.membership.withdrawEntry') }}</router-link>
+      </p>
     </template>
 
     <!-- 在线支付收银台（H5 跳转 / 扫码 + 支付后轮询确认） -->
@@ -245,9 +369,12 @@ import { getCreditTransactions, getMembershipSummary, redeemCode } from '@/share
 import { getBalanceProfile } from '@/shared/services/balance'
 import {
   createOrder,
+  createRefund,
+  getRefundPreview,
   listOrders,
   listPaymentMethods,
   listPlans,
+  listRefunds,
 } from '@/shared/services/commerce'
 import type {
   BalanceProfile,
@@ -255,6 +382,8 @@ import type {
   PaymentMethod,
   PaymentParams,
   PurchaseOrder,
+  RefundPreview,
+  RefundRecord,
 } from '@/shared/models/commerce'
 import PaymentCheckoutModal from '@/shared/components/PaymentCheckoutModal.vue'
 import type { CreditTransaction, MembershipSummary } from '@/shared/models/billing'
@@ -293,9 +422,19 @@ const creditLoading = ref(false)
 
 const selectedPlanId = ref('')
 const selectedTopupId = ref('')
+const selectedStorageId = ref('')
 const purchaseMethod = ref('balance')
 const topupMethod = ref('balance')
+const storageMethod = ref('balance')
 const redeemDraft = ref('')
+
+// 退款：订单行点「退款」→ 拉取折算预览 → 填原因提交；下方展示退款记录
+const refundRecords = ref<RefundRecord[]>([])
+const refundOrder = ref<PurchaseOrder | null>(null)
+const refundPreview = ref<RefundPreview | null>(null)
+const refundReason = ref('')
+const refundLoading = ref(false)
+const refundSubmitting = ref(false)
 
 // 分类以 plan_type 为准（别用「非 balance」反推：credits 算力包会被误归进会员套餐）。
 // 会员套餐只放 membership；balance（余额充值）+ credits（一次性算力包）都归「算力充值」；
@@ -304,6 +443,7 @@ const memberPlans = computed(() => plans.value.filter((p) => p.plan_type === 'me
 const balancePlans = computed(() =>
   plans.value.filter((p) => p.plan_type === 'balance' || p.plan_type === 'credits'),
 )
+const storagePlans = computed(() => plans.value.filter((p) => p.plan_type === 'storage_addon'))
 
 const payMethods = computed(() => {
   const list = [{ value: 'balance', label: t('mobile.membership.balancePay') }]
@@ -386,16 +526,23 @@ const orderStatus = (status: string) => {
   return label === key ? status : label
 }
 
+const refundStatus = (status: string) => {
+  const key = `mobile.membership.refundState.${status}`
+  const label = t(key)
+  return label === key ? status : label
+}
+
 const load = async () => {
   loading.value = true
   try {
-    const [s, p, plansRes, methodsRes, ordersRes, creditRes] = await Promise.all([
+    const [s, p, plansRes, methodsRes, ordersRes, creditRes, refundsRes] = await Promise.all([
       getMembershipSummary(),
       getBalanceProfile().catch(() => null),
       listPlans({ current_page: 1, page_size: 100, status: 'active' }).catch(() => ({ list: [] })),
       listPaymentMethods().catch(() => ({ list: [] })),
       listOrders({ current_page: 1, page_size: 5 }).catch(() => ({ list: [] })),
       getCreditTransactions({ page: 1, page_size: 10 }).catch(() => ({ list: [], total: 0, page: 1, page_size: 10 })),
+      listRefunds({ current_page: 1, page_size: 5 }).catch(() => ({ list: [] })),
     ])
     summary.value = s
     profile.value = p
@@ -405,6 +552,7 @@ const load = async () => {
     creditList.value = (creditRes.list || []) as CreditTransaction[]
     creditTotal.value = Number(creditRes.total || 0)
     creditPage.value = 1
+    refundRecords.value = ((refundsRes as { list?: RefundRecord[] }).list || []) as RefundRecord[]
 
     if (!selectedPlanId.value && memberPlans.value.length) {
       // 默认选第一个付费套餐，避免「立即开通」默认落在 0 元体验卡上
@@ -414,11 +562,17 @@ const load = async () => {
     if (!selectedTopupId.value && balancePlans.value.length) {
       selectedTopupId.value = balancePlans.value[0].id
     }
+    if (!selectedStorageId.value && storagePlans.value.length) {
+      selectedStorageId.value = storagePlans.value[0].id
+    }
     if (!payMethods.value.some((m) => m.value === purchaseMethod.value)) {
       purchaseMethod.value = payMethods.value[0]?.value || 'balance'
     }
     if (!payMethods.value.some((m) => m.value === topupMethod.value)) {
       topupMethod.value = payMethods.value[0]?.value || 'balance'
+    }
+    if (!payMethods.value.some((m) => m.value === storageMethod.value)) {
+      storageMethod.value = payMethods.value[0]?.value || 'balance'
     }
   } catch (error) {
     Message.error(getErrorMessage(error, t('mobile.membership.loadFailed')))
@@ -461,6 +615,64 @@ const topup = async () => {
     Message.error(getErrorMessage(error, t('mobile.membership.topupFailed')))
   } finally {
     orderLoading.value = false
+  }
+}
+
+const buyStorage = async () => {
+  if (!selectedStorageId.value || orderLoading.value) return
+  orderLoading.value = true
+  try {
+    const result = await createOrder(selectedStorageId.value, storageMethod.value)
+    if (storageMethod.value === 'balance' || !result?.payment_params) {
+      Message.success(t('mobile.membership.storageBuySuccess'))
+      await load()
+      return
+    }
+    openCheckout(result.payment_params, result.order?.order_no || '')
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('mobile.membership.storageBuyFailed')))
+  } finally {
+    orderLoading.value = false
+  }
+}
+
+const openRefund = async (order: PurchaseOrder) => {
+  refundOrder.value = order
+  refundPreview.value = null
+  refundReason.value = ''
+  refundLoading.value = true
+  try {
+    refundPreview.value = await getRefundPreview(order.order_no)
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('mobile.membership.refundPreviewFailed')))
+    refundOrder.value = null
+  } finally {
+    refundLoading.value = false
+  }
+}
+
+const closeRefund = () => {
+  refundOrder.value = null
+  refundPreview.value = null
+  refundReason.value = ''
+}
+
+const submitRefund = async () => {
+  if (!refundOrder.value || refundSubmitting.value) return
+  if (!refundReason.value.trim()) {
+    Message.warning(t('mobile.membership.refundReasonRequired'))
+    return
+  }
+  refundSubmitting.value = true
+  try {
+    await createRefund(refundOrder.value.order_no, refundReason.value.trim())
+    Message.success(t('mobile.membership.refundSubmitted'))
+    closeRefund()
+    await load()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('mobile.membership.refundFailed')))
+  } finally {
+    refundSubmitting.value = false
   }
 }
 
@@ -729,5 +941,26 @@ onMounted(load)
   font-size: 11px;
   line-height: 1.6;
   color: var(--aicss-subtle);
+}
+.mm-foot__link {
+  color: var(--aicss-accent-text);
+  font-weight: 600;
+}
+.mm-mini {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+.mm-refund {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+.mm-refund__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--aicss-text);
 }
 </style>

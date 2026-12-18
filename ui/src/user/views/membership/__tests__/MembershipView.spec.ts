@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   getBalanceProfile: vi.fn(),
   listWithdrawals: vi.fn(),
   listOrders: vi.fn(),
+  listRefunds: vi.fn(),
+  getRefundPreview: vi.fn(),
   listAutoRenewals: vi.fn(),
   getMyDistribution: vi.fn(),
   listPlans: vi.fn(),
@@ -40,10 +42,12 @@ vi.mock('@/shared/services/commerce', () => ({
   createAutoRenewal: vi.fn(),
   createOrder: vi.fn(),
   createRefund: vi.fn(),
+  getRefundPreview: mocks.getRefundPreview,
   listAutoRenewals: mocks.listAutoRenewals,
   listOrders: mocks.listOrders,
   listPaymentMethods: mocks.listPaymentMethods,
   listPlans: mocks.listPlans,
+  listRefunds: mocks.listRefunds,
   setAutoRenewalStatus: vi.fn(),
 }))
 
@@ -57,7 +61,7 @@ vi.mock('@/shared/services/distribution', () => ({
 
 vi.mock('@arco-design/web-vue', () => ({
   Message: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
-  Modal: {},
+  Modal: { confirm: vi.fn() },
 }))
 
 const summary = {
@@ -100,6 +104,19 @@ const renderView = async (
   })
   mocks.listWithdrawals.mockResolvedValue({ list: [] })
   mocks.listOrders.mockResolvedValue({ list: [] })
+  mocks.listRefunds.mockResolvedValue({ list: [] })
+  mocks.getRefundPreview.mockResolvedValue({
+    order_no: 'PO-1',
+    order_amount: 100,
+    plan_type: 'membership',
+    pay_method: 'balance',
+    grant_credits: 10000,
+    consumed_credits: 0,
+    credits_per_yuan: 100,
+    deducted_amount: 0,
+    refund_amount: 100,
+    refundable: true,
+  })
   mocks.listAutoRenewals.mockResolvedValue({ list: [] })
   mocks.getMyDistribution.mockResolvedValue({
     referral_code: 'YXINV-8888', share_url: 'https://ai.yujianwo.cn/i/YXINV-8888',

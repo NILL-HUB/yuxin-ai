@@ -35,6 +35,7 @@ export default  {
       actionWithdrawReject: '驳回提现',
       actionRefundApprove: '通过退款',
       actionRefundReject: '驳回退款',
+      actionRefundManualComplete: '退款人工完成登记',
       actionPaymentConfigEnabled: '启停支付渠道',
       agentOutcome: {
         denied: '被拒绝',

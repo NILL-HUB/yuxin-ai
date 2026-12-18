@@ -94,6 +94,7 @@ export default  {
         purchaseLimit: 'Purchase Limit (0=unlimited)',
         purchaseLimitPeriod: 'Limit Period',
         quotaRefresh: 'Credit Refresh',
+        storageQuotaGb: 'Add-on Capacity (GB)',
         sortOrder: 'Sort Order',
         status: 'Publishing Status',
         autoRenewDefault: 'Auto-renew plan (renews automatically after purchase)',

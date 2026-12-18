@@ -103,11 +103,37 @@
           inputmode="decimal"
           min="1"
           :placeholder="t('mobile.referral.withdrawPlaceholder')"
-          @keyup.enter="withdraw"
+        />
+        <input
+          v-model="payoutName"
+          class="mm-input"
+          :placeholder="t('mobile.referral.payoutNamePlaceholder')"
+          maxlength="32"
+        />
+        <input
+          v-model="payoutPhone"
+          class="mm-input"
+          type="tel"
+          inputmode="numeric"
+          :placeholder="t('mobile.referral.payoutPhonePlaceholder')"
+          maxlength="20"
+        />
+        <input
+          v-model="payoutBank"
+          class="mm-input"
+          :placeholder="t('mobile.referral.payoutBankPlaceholder')"
+          maxlength="64"
+        />
+        <input
+          v-model="payoutCard"
+          class="mm-input"
+          inputmode="numeric"
+          :placeholder="t('mobile.referral.payoutCardPlaceholder')"
+          maxlength="24"
         />
         <button
           type="button"
-          class="ios-btn ios-btn--filled"
+          class="ios-btn ios-btn--filled ios-btn--block"
           :disabled="!canWithdraw"
           @click="withdraw"
         >
@@ -117,7 +143,10 @@
 
       <div v-if="withdrawals.length" class="ios-card mr-list">
         <div v-for="item in withdrawals" :key="item.id" class="m2-row">
-          <span class="m2-row__label">{{ formatTime(item.created_at) }}</span>
+          <span class="m2-row__label">
+            {{ formatTime(item.created_at) }}
+            <span v-if="item.bank_card_masked" class="mr-payout-meta">{{ item.bank_card_masked }}</span>
+          </span>
           <span class="m2-row__value">¥{{ Number(item.amount).toFixed(2) }}</span>
           <span class="mr-tag">{{ withdrawStatus(item.status) }}</span>
         </div>
@@ -155,7 +184,7 @@
  * 下级与佣金记录。会员中心只保留充值/兑换/订单/算力流水，避免单页堆满两套业务。
  */
 import { computed, onMounted, ref } from 'vue'
-import { Message } from '@arco-design/web-vue'
+import { Message, Modal } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 
 import { getBalanceProfile, createWithdrawal, listWithdrawals } from '@/shared/services/balance'
@@ -191,6 +220,10 @@ const qrLoading = ref(false)
 const savingQr = ref(false)
 
 const withdrawDraft = ref('')
+const payoutName = ref('')
+const payoutPhone = ref('')
+const payoutBank = ref('')
+const payoutCard = ref('')
 
 // 可提现余额 = 当前余额 balance（佣金与充值都入 balance，提现也扣 balance）。
 // 不能用 commission_balance（= 累计佣金 total_commission，只增不减，买套餐后不会减少）。
@@ -320,6 +353,67 @@ const copy = async (value: string) => {
   }
 }
 
+const luhnValid = (card: string): boolean => {
+  const digits = card.split('').map(Number)
+  let sum = 0
+  const parity = digits.length % 2
+  for (let i = 0; i < digits.length; i += 1) {
+    if (i % 2 === parity) {
+      const doubled = digits[i] * 2
+      sum += doubled > 9 ? doubled - 9 : doubled
+    } else {
+      sum += digits[i]
+    }
+  }
+  return sum % 10 === 0
+}
+
+const normalizePayout = () => {
+  const name = payoutName.value.trim()
+  if (name.length < 2 || name.length > 32) {
+    Message.warning(t('mobile.referral.payoutInvalidName'))
+    return null
+  }
+  let phone = payoutPhone.value.replace(/[\s-]/g, '')
+  if (phone.startsWith('+86')) phone = phone.slice(3)
+  if (!/^1[3-9]\d{9}$/.test(phone)) {
+    Message.warning(t('mobile.referral.payoutInvalidPhone'))
+    return null
+  }
+  const bank = payoutBank.value.trim()
+  if (bank.length < 2 || bank.length > 64) {
+    Message.warning(t('mobile.referral.payoutInvalidBank'))
+    return null
+  }
+  const card = payoutCard.value.replace(/[\s-]/g, '')
+  if (!/^\d{16,19}$/.test(card) || !luhnValid(card)) {
+    Message.warning(t('mobile.referral.payoutInvalidCard'))
+    return null
+  }
+  return { account_name: name, bank_card_no: card, bank_name: bank, phone }
+}
+
+const doWithdraw = async () => {
+  const payout = normalizePayout()
+  if (!payout) return
+  if (!canWithdraw.value) return
+  withdrawing.value = true
+  try {
+    await createWithdrawal(withdrawAmount.value, payout)
+    Message.success(t('mobile.referral.withdrawSuccess'))
+    withdrawDraft.value = ''
+    payoutName.value = ''
+    payoutPhone.value = ''
+    payoutBank.value = ''
+    payoutCard.value = ''
+    await load()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('mobile.referral.withdrawFailed')))
+  } finally {
+    withdrawing.value = false
+  }
+}
+
 const withdraw = async () => {
   if (withdrawAmount.value < 1) {
     Message.warning(t('mobile.referral.minAmount'))
@@ -329,18 +423,20 @@ const withdraw = async () => {
     Message.warning(t('mobile.referral.exceedBalance'))
     return
   }
-  if (!canWithdraw.value) return
-  withdrawing.value = true
-  try {
-    await createWithdrawal(withdrawAmount.value)
-    Message.success(t('mobile.referral.withdrawSuccess'))
-    withdrawDraft.value = ''
-    await load()
-  } catch (error) {
-    Message.error(getErrorMessage(error, t('mobile.referral.withdrawFailed')))
-  } finally {
-    withdrawing.value = false
-  }
+  const payout = normalizePayout()
+  if (!payout) return
+  Modal.confirm({
+    title: t('mobile.referral.withdrawConfirmTitle'),
+    content: t('mobile.referral.withdrawConfirmContent', {
+      amount: withdrawAmount.value.toFixed(2),
+      name: payout.account_name,
+      bank: payout.bank_name,
+      card: `****${payout.bank_card_no.slice(-4)}`,
+    }),
+    okText: t('mobile.referral.withdrawAction'),
+    cancelText: t('mobile.common.cancel'),
+    onOk: () => void doWithdraw(),
+  })
 }
 
 onMounted(load)
@@ -461,9 +557,15 @@ onMounted(load)
 
 .mr-withdraw {
   display: flex;
+  flex-direction: column;
   gap: 8px;
   padding: 10px;
-  align-items: center;
+  align-items: stretch;
+}
+.mr-payout-meta {
+  display: block;
+  font-size: 10.5px;
+  color: var(--aicss-subtle);
 }
 .mm-input {
   flex: 1;

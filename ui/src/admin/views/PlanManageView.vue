@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { Message, Modal } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { useAdminStore } from '@/shared/stores/admin'
-import { createPlan, deletePlan, getBillingConfig, listPlans, setPlanStatus, updateBillingConfig, updatePlan } from '@/admin/services/admin-billing'
+import { createPlan, deletePlan, getBillingConfig, getPlan, listPlans, setPlanStatus, updateBillingConfig, updatePlan } from '@/admin/services/admin-billing'
 import { type BillingConfig, type BillingStatus, type Plan, type PlanEntitlement, type PlanType } from '@/shared/models/billing'
 import { getErrorMessage } from '@/shared/utils/error'
 import AppTableScroll from '@/shared/components/AppTableScroll.vue'
@@ -87,6 +87,7 @@ type PlanForm = {
   price: number
   duration_days: number
   grant_token_credits: number
+  storage_quota_gb: number
   auto_renew_threshold_percent: number
   auto_renew_threshold_days: number
   purchase_limit: number
@@ -106,6 +107,7 @@ const emptyForm = (): PlanForm => ({
   price: 0,
   duration_days: 30,
   grant_token_credits: 0,
+  storage_quota_gb: 0,
   auto_renew_threshold_percent: 10,
   auto_renew_threshold_days: 1,
   purchase_limit: 0,
@@ -217,29 +219,42 @@ const openCreate = () => {
   drawerVisible.value = true
 }
 
-const openEdit = (plan: Plan) => {
-  editingId.value = plan.id
+const openEdit = async (plan: Plan) => {
+  // 列表不返回权益明细：编辑前取详情，避免保存时把已有 storage_quota_gb / max_single_file_gb 权益覆盖为空。
+  let detail: Plan = plan
+  try {
+    detail = await getPlan(plan.id)
+  } catch {
+    /* 详情失败则用列表数据继续（无权益明细） */
+  }
+  const entitlements = detail.entitlements || []
+  const quotaEntitlement = entitlements.find((item) => item.feature_key === 'storage_quota_gb')
+  const isStorageAddon = detail.plan_type === 'storage_addon'
+  editingId.value = detail.id
   Object.assign(form, {
-    code: plan.code,
-    name: plan.name,
-    description: plan.description || '',
-    plan_type: plan.plan_type || 'membership',
-    price: Number(plan.price),
-    duration_days: plan.duration_days,
-    grant_token_credits: plan.grant_token_credits,
-    auto_renew_threshold_percent: plan.auto_renew_threshold_percent,
-    auto_renew_threshold_days: plan.auto_renew_threshold_days,
-    purchase_limit: plan.purchase_limit,
-    purchase_limit_period: plan.purchase_limit_period || 'none',
-    quota_refresh_period: plan.quota_refresh_period || 'none',
-    auto_renew_default: !!plan.auto_renew_default,
-    sort_order: plan.sort_order,
-    status: plan.status,
-    entitlements: (plan.entitlements || []).map((item) => ({
-      feature_key: item.feature_key,
-      feature_value: item.feature_value,
-      value_type: item.value_type,
-    })),
+    code: detail.code,
+    name: detail.name,
+    description: detail.description || '',
+    plan_type: detail.plan_type || 'membership',
+    price: Number(detail.price),
+    duration_days: detail.duration_days,
+    grant_token_credits: detail.grant_token_credits,
+    storage_quota_gb: isStorageAddon ? Number(quotaEntitlement?.feature_value || 0) : 0,
+    auto_renew_threshold_percent: detail.auto_renew_threshold_percent,
+    auto_renew_threshold_days: detail.auto_renew_threshold_days,
+    purchase_limit: detail.purchase_limit,
+    purchase_limit_period: detail.purchase_limit_period || 'none',
+    quota_refresh_period: detail.quota_refresh_period || 'none',
+    auto_renew_default: !!detail.auto_renew_default,
+    sort_order: detail.sort_order,
+    status: detail.status,
+    entitlements: entitlements
+      .filter((item) => !(isStorageAddon && item.feature_key === 'storage_quota_gb'))
+      .map((item) => ({
+        feature_key: item.feature_key,
+        feature_value: item.feature_value,
+        value_type: item.value_type,
+      })),
   })
   drawerVisible.value = true
 }
@@ -260,6 +275,28 @@ const handleSave = async () => {
   }
   saving.value = true
   try {
+    const isStorageAddon = form.plan_type === 'storage_addon'
+    const baseEntitlements = form.entitlements
+      .filter((item) => {
+        const key = item.feature_key.trim()
+        if (!key) return false
+        return !(isStorageAddon && key === 'storage_quota_gb')
+      })
+      .map((item) => ({
+        feature_key: item.feature_key.trim(),
+        feature_value: item.feature_value ?? '',
+        value_type: item.value_type,
+      }))
+    if (isStorageAddon) {
+      const gb = Math.max(0, Math.floor(Number(form.storage_quota_gb) || 0))
+      if (gb > 0) {
+        baseEntitlements.push({
+          feature_key: 'storage_quota_gb',
+          feature_value: String(gb),
+          value_type: 'number',
+        })
+      }
+    }
     const payload = {
       ...form,
       price: price.toFixed(2),
@@ -267,13 +304,7 @@ const handleSave = async () => {
       duration_days: Math.max(0, Math.floor(Number(form.duration_days) || 0)),
       auto_renew_threshold_percent: Math.min(100, Math.max(0, Math.floor(Number(form.auto_renew_threshold_percent) || 0))),
       purchase_limit: Math.max(0, Math.floor(Number(form.purchase_limit) || 0)),
-      entitlements: form.entitlements
-        .filter((item) => item.feature_key.trim())
-        .map((item) => ({
-          feature_key: item.feature_key.trim(),
-          feature_value: item.feature_value ?? '',
-          value_type: item.value_type,
-        })),
+      entitlements: baseEntitlements,
     }
     if (editingId.value) {
       await updatePlan(editingId.value, payload)
@@ -541,6 +572,11 @@ onMounted(async () => {
         <div class="field">
           <label>{{ t('admin.plans.fields.price') }} <span class="req">*</span></label>
           <a-input-number v-model="form.price" :min="0" :precision="2" class="full" />
+        </div>
+
+        <div v-if="form.plan_type === 'storage_addon'" class="field">
+          <label>{{ t('admin.plans.fields.storageQuotaGb') }}</label>
+          <a-input-number v-model="form.storage_quota_gb" :min="0" :precision="0" class="full" />
         </div>
 
         <div v-if="form.plan_type === 'membership'" class="field-grid two">
