@@ -605,6 +605,14 @@
 > 答案正确率 70.0% < 未标注 75.0%，**无收益，不采纳**（失败样本多是「多条相似记忆并存」，
 > 不是「单句里分不清新旧」）。真正的解法在写入侧做冲突消解（superseded 标记 + 只留当前值），
 > 不是展示层改写。
+>
+> **2026-12-19 口径修正与扩容**：上述「~90 字符 / 约 45 tokens」来自旧 `qa_eval.py` 把
+> `len(ctx)//2` 记作 `ctx_tokens` 又写入 `avg_ctx_chars`、且答案 prompt 把 ctx 截到
+> 3000 字符；同语料复测基线实际注入 10.8 条 / 718.6 字符 / 733.8 cl100k token/题。
+> 2026-12-19 起 `assemble_max_items` 12→**20**、枚举查询放宽到 **32** 条、词面通道
+> `lexical.top_k` 20→**80**、`assemble_per_item` 配置化；新基准 1000 条/108 题平均注入
+> **18.3 条 / 1261.6 字符 / 1263.5 token**，同主题长偏好 30/30 条全部注入（4392.7 字符）。
+> 详见本节末尾「2026-12-19 召回精度 / 延迟 / 注入体积升级」。
 
 > **v5.18 Embedding 模型 A/B（2026-11-09）— bge-m3 不弱，换 Qwen 反而更差**
 >
@@ -3415,3 +3423,122 @@ consolidation RESOLVE 阶段）**待产品决策**，本批不强行接入（避
 - **主题聚合去重**：同内容 active semantic 已存在时跳过持久化。
 - **孤儿投影对账**：`scripts/memory_eval/audit_orphan_projections.py`（默认报告、`--delete`
   定向清理；实测 1067 投影中 3 条孤儿）。
+
+## 2026-12-19 召回精度 / 延迟 / 注入体积升级（1000 条基准实测）
+
+### 基准与口径
+
+新增 `api/scripts/memory_eval/memory_system_benchmark.py`（隔离账号 `memopt_bench@memopt.local`，
+跑完可用 `--cleanup` 清理；同一脚本/语料/模型栈做前后对比）：
+
+- **语料**：确定性生成 1000 条真实落库记忆（全部走 `LedgerWriter.write_agent_curated` 的
+  Neo4j 节点 + PG 投影/向量分表写入，仅批量预计算 embedding 免逐条 API 往返），覆盖
+  identity/health/preference/habit/goal/relationship/episode，包含 200–320 字长证据、
+  40 组多跳配对、60 条信息更新、30 条同主题装修长偏好、130 条噪声事件；
+- **题集**：108 道冻结题 = direct / colloquial / crosslingual / negation / conflict /
+  followup / multihop 各 15 + open_long 3（同一组 30 条长偏好，3 种问法）；
+- **指标**：`retrieval_full`（所需证据全覆盖；多跳=2 条都要在注入文本中命中校验标记，
+  同一目标 B 的校验标记已改为只出现在 B 的 `分机号是8000`，避免 A 也含人名导致误判）、
+  `answer_correct`（LLM judge 用完整 ctx + 对话历史作答/判定）、注入条数/字符数/
+  `cl100k_base` token 估算、端到端 `retrieve_for_chat` 延迟（4 并发，含 rerank）；
+- **口径修正**：旧 `qa_eval.py` 把 `len(ctx)//2` 当 token 且答案 prompt 截 ctx 3000 字符；
+  新脚本答案 prompt 用完整 ctx 并把 `history` 纳入（追问已有历史上下文才可答），
+  `avg_ctx_chars` 与 token 分开统计。
+
+### 同语料同题集前后对比
+
+| 指标 | 基线（优化前） | 优化后 | 变化 |
+|---|---:|---:|---:|
+| retrieval_full | 59.3% | **100.0%** | +40.7pp |
+| answer_correct（非 open_long） | 61.0% | **99.0%** | +38.0pp |
+| 平均注入条数 | 10.8 | **18.3** | +69.4% |
+| 平均注入字符 | 718.6 | **1261.6** | +75.6% |
+| 平均注入 token（cl100k） | 733.8 | **1263.5** | +72.2% |
+| 延迟 p50 | 2713.6ms | **2040.2ms** | -24.8% |
+| 延迟 p95 | 10019.2ms | **4608.9ms** | -54.0% |
+
+分题型（检索 / 答案，基线 → 优化后）：
+
+| 题型 | retrieval_full | answer_correct |
+|---|---|---|
+| direct | 73.3% → **100%** | 73.3% → **100%** |
+| colloquial | 66.7% → **100%** | 66.7% → **100%** |
+| crosslingual | 53.3% → **100%** | 53.3% → **100%** |
+| followup | 53.3% → **100%** | 53.3% → **100%** |
+| multihop（需 A+B 全覆盖） | 0% → **100%** | 0% → **100%** |
+| negation | 80% → **100%** | 80% → **93.3%**（1 例 judge 判否但答案含「不对」） |
+| conflict | 100% → 100% | 100% → 100% |
+| open_long（30 条长偏好） | 覆盖 33.3%（10/30） | 覆盖 100%（30/30；答案提及 10 → 27.7 项） |
+
+### 注入体积结论（回答「是不是只有 45 token / 系统太窄」）
+
+1. **不是系统只有 45 token 容量**：旧口径把 `len(ctx)//2` 误写进 `avg_ctx_chars`，且
+   答案 prompt 只把 ctx 截到 3000 字符；同时旧语料每条只有 15–60 字单事实。复测同一
+   1000 条混合基准，优化前实际平均注入 718.6 字符 / 733.8 token（10.8 条），
+   `max_chars=6000` 只用到约 12%。
+2. **真正卡住体积的是条数上限与词面候选宽度**：`assemble_max_items=12` 让 open_long
+   只能注入 10/30 条；同时 6000 字符预算远未用满。调整为：
+   - `RetrievalConfig.assemble_max_items` 12→**20**（`gated_recall` 的 top_k 同步 20）；
+   - `assemble_per_item` 配置化（默认 600 字符，`_assemble_text` 读取，不再写死参数）；
+   - 枚举/汇总型问句（`MemoryRecallPolicy.enumeration_recall`，如「我有哪些偏好」
+     「总结装修要求」「列出所有目标」）装配上限放宽至 **32** 条，仍受 `max_chars=6000`
+     截断；外部资讯（profile_only）不触发该扩张；
+   - `LexicalConfig.top_k` 20→**80**：dense 语料下同主题多条证据都能进候选池；
+   - 结果：平均注入 18.3 条 / 1261.6 字符 / 1263.5 token（较基线 +72% token，约为旧
+     45 token 报告的 **28 倍**），open_long 30 条 / 4392.7 字符全部注入且未撞 6000 上限。
+
+### 精度根因与修复
+
+1. **多通道证据融合（此前去重丢证据）**：`_system2_deep_search` 原各通道写
+   `if mem_id in all_candidates: continue`；语义先入池时，词面 top1（如「青禾小馆29号店」）
+   被跳过，keyword 权重在 `_hybrid_score` 完全失效 → 否定题 pool miss 20%。
+   现在 `_accumulate_channel_candidate` 把每个候选的 `metadata.channel_scores`
+   （semantic/keyword/graph 各通道最大分）合并，`_canonicalize_candidate_ids` 在 PG uuid
+   与 node_id 双身份归一时也合并全部通道证据；`_hybrid_score` 直接按融合后的通道分加权。
+2. **重排尾部饥饿**：事实型查询主检索 300 + episode 补召 300 = 600 条，但 rerank 只给前
+   300 条打分；旧 `_select_candidates` 按 source 顺序填满名额，episode 补召永远落在未打分
+   tail，随后被 `apply_recall_plan` 的 rerank 门槛当 0 分过滤（实测 `n=600/scored=300`，
+   目标 post rank 433）。改为按 `metadata.recall_segment`（episode_supplement /
+   diary_supplement / bridge / 主检索）**轮转配额**，保证补召与主检索都有头部候选进
+   交叉编码器，同时保持每组内部混合分排序。
+3. **词面桥接补召（多跳）**：多跳题首轮常只知道 A（项目→负责人），第二跳 B 只含负责人
+   姓名；新增 `LexicalRecallService.rare_tokens`（取不在原查询内、IDF ≥ 最高值 65% 的稀有
+   词）与 `MemoryRetriever._append_bridge_recall`（从各召回组头条提稀有实体做词面
+   cross-hit，已在池内的候选合并 keyword 分 + `bridge_hit` 标记，避免漏过 rerank 名额）；
+   仅当桥接词真的有命中时才把稀有词附加到交叉编码器的查询侧（`effective_query + rare`），
+   使 B 从 rank 12+ 稳定升到注入窗口内；A/B 现在 100% 覆盖。
+4. **跨语言检索**：新增 prompt `memory_crosslingual`（`api/internal/core/prompts/memory/
+   crosslingual_rewrite.yaml`，已在 `index.yaml` 登记）；`MemoryQueryRewriter.translate_to_chinese`
+   与改写/消解共用快速模型与超时/并发闸；`MemoryRetriever._is_crosslingual_query` 检测英文/
+   混合语言主导的问句并翻译为中文检索查询（英文对照：`latin >= max(6, cjk*2)`），翻译成功
+   后作为本轮有效查询，不再拿英文原句重复检索；英文→中文跨语言 retrieval_full 53.3%→100%。
+5. **召回门延迟**：`RecallGate.rule_need` 新增第一人称个人事实快路径
+   （`_PERSONAL_FACT_RE`：我的/我在/我名下/团队/项目/我的车牌…以及英文 my / am I / do I；
+   风格元偏好「回答风格」等仍交 LLM 判 profile），个人事实查询毫秒级返回 full，避免
+   LLM 判定 4–5s 拖进对话预算；并发/缓存语义保持不变（失败仍 fail-open 到 full）。
+6. **意图规则词边界**：`PolicyRouter._rule_classify` 的英文关键词改为词边界匹配，修复
+   `hi` 命中 `Thinking/this/which` 导致英文 book 题被误判成 GREETING、视图退化为仅 profile。
+7. **注入文本信息更新标注**：`_annotate_update_statements` 移入生产 `_assemble_text`，
+   把「原来A…现在改成B」确定性标注为「（当前）B；（原为）A（已作废）」（此前只在评测脚本
+   `qa_eval --annotate`），供答案模型分辨时效；对非更新句式零改写。
+8. **查询理解热路径模型绑定**：迁移 `e4c5d6e7f8a9_bind_memory_query_rewrite_fast_model`
+   把 `memory_query_rewrite` 绑到活跃快速模型（GLM-4-9B，实测 0.3–1.1s），此前绑大推理
+   模型 3–5s 导致 2.5s 改写/翻译超时全失效；env 无该模型时迁移安全 no-op，admin 仍可改绑。
+
+### 延迟修复与实测阶段
+
+- `MemoryRetriever._query_embedding_cache`（实例级）：一次召回内主检索 + episode 补召 +
+  diary 补召共用同一查询句的向量，避免 3 次 remote embedding（基线 3.06 calls/query，
+  累计均值 3778ms）；补充/桥接通道再走缓存不再重复请求。
+- `retrieve` 的 eager 查询去重：与 effective_query 相同的附加查询不再重复深检+重排
+  （追问指代消解结果等于主查询时，原实现会重复搜一次再 rerank 一次）；跨语言翻译同理。
+- 补召通道本身走 `_system2_deep_search` 但共享 query_embedding 缓存；`_append_diary_recall`
+  平均 ~17ms，`episode` 补召 ~165ms（基线 ~1.1s 因重复 embedding）。
+- 预测器 SQL 查询改 UUID 索引 cast（`account_id = CAST(:a AS uuid)`）去掉 `::text` 全表扫描。
+- 实测（1000 条/108 题，4 并发 `retrieve_for_chat`）：p50 2713.6→**2040.2ms**，
+  p95 10019.2→**4608.9ms**；各题型延迟 p50：direct 1496ms / colloquial 1409ms /
+  conflict 1607ms / followup 2785ms（含指代消解 GLM ~1.3s）/ crosslingual 2318ms
+  （含翻译 0.3–1.1s）/ multihop 2138ms。
+- 边界：上述是**召回链路**的端到端延迟；记忆写入/巩固是后台异步任务，本轮未改其
+  调用结构（原并行提取与锚点预算保持），因此不把它计入“用户对话延迟”对比。
+

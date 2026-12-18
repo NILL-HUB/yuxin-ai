@@ -68,7 +68,7 @@
 
 ### 24.2.3 Alembic 迁移
 
-迁移链：建表迁移为 `a4b5c6d7e8f9_create_public_ai_feature_config`，初始数据由 `b5c6d7e8f9a0_seed_public_ai_feature_defaults` 写入 27 条。此后经 `m8b9c0d1e2f3_cleanup_public_ai_feature_config` 删除 4 条被指挥官替代的旧路由键，`f1a2b3c4d5e6` 与 `f1a2b3c4d5e7` 做字段/档位调整，`ensure_builtin_features()` 启动补齐缺失记录；`h4e5f6a7b8c9_remove_entity_resolution_feature` 删除已下线的 `memory_entity_resolution`；`e5f6a7b8c9d0_normalize_public_ai_fallback_tier` 把库内字符串档位统一改为数字档位（`cheap→1`、`standard→2`、`strong/premium→3`、`vision→4`、`long_context→5`，可回滚）；`d2f3a4b5c6d7_sync_public_ai_billing_standards`（2026-12-18）按新计费口径同步全量种子、删除 `admin_agent` 与 `memory_policy_routing`、清空纯计费开关项的无效模型绑定。
+迁移链：建表迁移为 `a4b5c6d7e8f9_create_public_ai_feature_config`，初始数据由 `b5c6d7e8f9a0_seed_public_ai_feature_defaults` 写入 27 条。此后经 `m8b9c0d1e2f3_cleanup_public_ai_feature_config` 删除 4 条被指挥官替代的旧路由键，`f1a2b3c4d5e6` 与 `f1a2b3c4d5e7` 做字段/档位调整，`ensure_builtin_features()` 启动补齐缺失记录；`h4e5f6a7b8c9_remove_entity_resolution_feature` 删除已下线的 `memory_entity_resolution`；`e5f6a7b8c9d0_normalize_public_ai_fallback_tier` 把库内字符串档位统一改为数字档位（`cheap→1`、`standard→2`、`strong/premium→3`、`vision→4`、`long_context→5`，可回滚）；`d2f3a4b5c6d7_sync_public_ai_billing_standards`（2026-12-18）按新计费口径同步全量种子、删除 `admin_agent` 与 `memory_policy_routing`、清空纯计费开关项的无效模型绑定；`e4c5d6e7f8a9_bind_memory_query_rewrite_fast_model`（2026-12-19）把 `memory_query_rewrite` 按 provider/model_name 查活跃模型绑定到快速小模型（GLM-4-9B，不硬编码环境 UUID），因为它承载召回前的查询改写/跨语言翻译/指代消解，必须在对话预算内完成。
 
 **当前代码内置清单共 45 条 AI 功能**（`_BUILTIN_FEATURES` 实测，2026-12-18 移除 `admin_agent` 与 `memory_policy_routing`）+ 4 条工具计费开关（`TOOL_BILLING_SWITCHES`，`feature_category=tool`，只被 `feature_billable` 读取）。`ensure_builtin_features()` 是**只补不删**的幂等补齐，因此全新环境启动后表内应有 49 行（45 AI + 4 计费开关）；存量环境由迁移 `d2f3a4b5c6d7` 对齐种子，但不允许出现清单外的 `fallback_tier` 词表。
 
@@ -97,7 +97,7 @@
 | `memory_salience_scoring` | 显著性六因子评分决定显式内容写入 FULL 还是 SUMMARY（非显式走日记） |
 | `memory_entity_extraction` | 从消息中提取实体、关系、事实 |
 | `memory_write_conflict_resolution` | 写入时检测与已有记忆的冲突 |
-| `memory_query_rewrite` | 检索前查询改写（记忆召回的 query 归一） |
+| `memory_query_rewrite` | 召回前查询理解：口语改写、英文/混合语言翻译、多轮指代消解、跨语言桥接（失败退回原查询） |
 | `memory_digest` | Digest LLM 精炼摘要 |
 | `memory_compression` | 漏斗压缩 LLM 压缩 |
 | `memory_skill_emergence` | 从重复行为涌现可复用技能 |
@@ -106,9 +106,11 @@
 
 > **已下线**：`memory_entity_resolution` 由迁移 `h4e5f6a7b8c9_remove_entity_resolution_feature` 清理；`memory_policy_routing`（PolicyRouter LLM 分类生产从未启用、已删死分支与配置）由迁移 `d2f3a4b5c6d7` 清理。两者不再内置、不可绑定。
 
-> **架构理念**：记忆系统的所有 AI 调用都是**后台异步任务**，不影响用户交互响应延迟。这类任务追求**精准度而非速度**，应使用**语义理解强大的高推理模型**异步处理——推理模型具备思维链能力，对语义的深度理解远强于非推理 chat 模型，慢几十秒无所谓因为是后台任务。**严禁因超时降级为正则匹配/默认值导致垃圾记忆污染大脑**。详见 §24.6.1。
+> **架构理念**：记忆系统的**后台异步任务**（写入抽取/摘要/巩固/冲突检测等）不影响用户交互响应延迟，追求**精准度而非速度**，应使用**语义理解强大的高推理模型**异步处理——推理模型具备思维链能力，对语义的深度理解远强于非推理 chat 模型，慢几十秒无所谓因为是后台任务。**严禁因超时降级为正则匹配/默认值导致垃圾记忆污染大脑**。详见 §24.6.1。
 >
-> **当前配置**：10 个 memory_* feature_key 绑定到模型池中的高推理模型，fallback_tier 使用模型池数字档位（内部异步任务应取"质量刚好过关"的较低档以控成本）。具体绑定的模型由 admin 在后台「池治理 → 公共 AI 配置」中按需选择，文档不硬编码推荐任何具体模型版本。
+> **例外（召回前查询理解，2026-12-19）**：`memory_query_rewrite` 位于对话召回热路径（改写/跨语言翻译/指代消解，2.5s 超时预算），**必须绑 1s 级快速模型**；实测绑大推理模型单次 3–5s，改写/翻译/消解全部超时降级；迁移 `e4c5d6e7f8a9` 已将其绑定到活跃的 GLM-4-9B（约 0.3–1s），admin 仍可修改绑定。
+>
+> **当前配置**：除热路径的 `memory_query_rewrite` 使用快速小模型外，其余 memory_* feature_key 绑定模型池中的高推理模型，fallback_tier 使用模型池数字档位。具体绑定的模型由 admin 在后台「池治理 → 公共 AI 配置」中按需选择，文档不硬编码推荐任何具体模型版本（迁移查找的 provider/model_name 以管理员实际模型池为准）。
 
 ### 24.3.2.1 通用类（1 个，billable=true，model_type=chat）
 
