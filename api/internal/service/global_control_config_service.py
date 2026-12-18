@@ -199,13 +199,14 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "usage_warmup_days": 14,
         "sweep_dry_run": False,
     },
-    # 外部工具目录源开关（2026-11-27 调整）：官方 Registry / Smithery 全量英文条目
-    # 无法人工评估，默认全部关闭；改为运行时从魔搭按需检索 MCP + Skills（见
-    # ExternalToolSearchService）。需要全量索引时仍可在 admin 重新开启。
+    # 外部工具目录源开关（2026-12-18 修订）：默认启用魔搭（MCP + Skills 元数据同步），
+    # 官方 Registry / Smithery 全量英文条目无法人工评估，默认关闭（可按需重新开启）。
+    # 同步页数上限按每个源计算：默认 10 页（魔搭每页 MCP/Skills 各 100 条，约 2000 条）。
     "tool_catalog": {
+        "modelscope_enabled": True,
         "mcp_registry_enabled": False,
         "smithery_enabled": False,
-        "sync_page_limit": 200,
+        "sync_page_limit": 10,
     },
     # 会员常驻工作区（P1，2026-12-10）：纯 Linux headless 容器 + 持久卷，
     # 用户关掉电脑后 Agent 仍能继续干活。
@@ -448,6 +449,7 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "sweep_dry_run": bool,
     },
     "tool_catalog": {
+        "modelscope_enabled": bool,
         "mcp_registry_enabled": bool,
         "smithery_enabled": bool,
         "sync_page_limit": int,

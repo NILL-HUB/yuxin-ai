@@ -33,6 +33,8 @@ SKILL_GIT_BASE = "https://www.modelscope.cn/skills/{path}/{name}.git"
 REQUEST_TIMEOUT_SECONDS = 8
 CACHE_TTL_SECONDS = 30 * 60
 MAX_PAGE_SIZE = 10
+# 目录批量同步允许的单页大小（实测魔搭列表接口 PageSize=100 正常返回）
+MAX_CATALOG_PAGE_SIZE = 100
 
 _CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
@@ -143,9 +145,38 @@ class ExternalToolSearchService:
     def skill_git_url(path: str, name: str) -> str:
         return SKILL_GIT_BASE.format(path=_normalize_text(path), name=_normalize_text(name))
 
+    def fetch_catalog_page(
+        self,
+        *,
+        kind: str,
+        query: str = "",
+        page: int = 1,
+        page_size: int = MAX_CATALOG_PAGE_SIZE,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """目录批量同步专用：允许空关键词、单页最多 100 条、不走按需检索缓存。
+
+        返回 `(归一化条目, 总数)`；HTTP/网络异常直接抛出，由同步器记录到
+        `tool_catalog_source_state.last_error`（不能像按需检索那样静默降级为空）。
+        """
+        normalized_kind = _normalize_text(kind).lower() or "mcp"
+        if normalized_kind not in {"mcp", "skill"}:
+            raise ValueError("kind 必须为 mcp/skill 之一")
+        safe_page = max(int(page or 1), 1)
+        safe_size = max(min(int(page_size or MAX_CATALOG_PAGE_SIZE), MAX_CATALOG_PAGE_SIZE), 1)
+        text = _normalize_text(query)
+        if normalized_kind == "mcp":
+            return self._fetch_mcp_page(text, safe_page, safe_size)
+        return self._fetch_skill_page(text, safe_page, safe_size)
+
     # ------------------------------------------------------------------ MCP
 
     def _search_mcp(self, query: str, page: int, page_size: int) -> list[dict[str, Any]]:
+        entries, _total = self._fetch_mcp_page(query, page, page_size)
+        return entries
+
+    def _fetch_mcp_page(
+        self, query: str, page: int, page_size: int
+    ) -> tuple[list[dict[str, Any]], int]:
         response = requests.put(
             MCP_SEARCH_URL,
             json={"PageSize": page_size, "PageNumber": page, "Query": query, "Criterion": []},
@@ -159,13 +190,18 @@ class ExternalToolSearchService:
         # 魔搭 MCP 列表结构：Data.McpServer = {McpServers: [...], TotalCount}
         container = data.get("McpServer") if isinstance(data, dict) else None
         servers = container.get("McpServers") if isinstance(container, dict) else None
+        try:
+            total = int((container or {}).get("TotalCount") or 0) if isinstance(container, dict) else 0
+        except (TypeError, ValueError):
+            total = 0
         if not isinstance(servers, list):
-            return []
-        return [
+            return [], total
+        entries = [
             entry
             for entry in (self._normalize_mcp(item) for item in servers)
             if entry
         ]
+        return entries, total
 
     def _normalize_mcp(self, item: Any) -> dict[str, Any] | None:
         if not isinstance(item, dict):
@@ -212,6 +248,12 @@ class ExternalToolSearchService:
     # ------------------------------------------------------------------ Skill
 
     def _search_skill(self, query: str, page: int, page_size: int) -> list[dict[str, Any]]:
+        entries, _total = self._fetch_skill_page(query, page, page_size)
+        return entries
+
+    def _fetch_skill_page(
+        self, query: str, page: int, page_size: int
+    ) -> tuple[list[dict[str, Any]], int]:
         response = requests.put(
             SKILL_SEARCH_URL,
             json={
@@ -230,13 +272,18 @@ class ExternalToolSearchService:
         payload = response.json() or {}
         data = payload.get("Data") or {}
         skills = data.get("SkillList") or []
+        try:
+            total = int(data.get("TotalCount") or 0) if isinstance(data, dict) else 0
+        except (TypeError, ValueError):
+            total = 0
         if not isinstance(skills, list):
-            return []
-        return [
+            return [], total
+        entries = [
             entry
             for entry in (self._normalize_skill(item) for item in skills)
             if entry
         ]
+        return entries, total
 
     def _normalize_skill(self, item: Any) -> dict[str, Any] | None:
         if not isinstance(item, dict):

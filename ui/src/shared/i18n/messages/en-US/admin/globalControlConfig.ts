@@ -105,7 +105,7 @@ export default {
     toolCatalog: {
       title: 'External Tool Catalog Sources',
       description:
-        'Sources synced hourly. The official Registry explicitly allows downstream aggregation; Smithery terms are unconfirmed and its entries are reference-only, so it is disabled by default.',
+        'Sources synced hourly: ModelScope is enabled by default and syncs MCP + Skills metadata (you can also search and import from ModelScope on demand); official Registry and Smithery stay off by default.',
     },
     agentWorkspace: {
       title: 'Member always-on workspace',
@@ -273,11 +273,12 @@ export default {
     usageWarmupDays: 'Usage warmup days',
     toolLifecycleHint:
       'Retirement days must exceed warning days. System/platform tools may be retired automatically; user-owned tools are only warned. Until the warmup period completes, the sweep only warns.',
+    modelscopeEnabled: 'Enable ModelScope catalog (MCP + Skills sync)',
     mcpRegistryEnabled: 'Enable official MCP Registry',
     smitheryEnabled: 'Enable Smithery catalog (reference only)',
-    syncPageLimit: 'Max pages per sync',
+    syncPageLimit: 'Max pages per sync (per source)',
     toolCatalogHint:
-      'The catalog stores metadata only: it never installs or connects to third parties. Installation always goes through tool acquisition proposal approval.',
+      'The catalog stores metadata only: it never installs or connects to third parties. Installation always goes through tool acquisition proposal approval. ModelScope returns up to 100 MCP + 100 Skills entries per page; official Registry requires outbound network access.',
     agentWorkspaceEnabled: 'Enable member workspaces',
     agentWorkspaceMembersOnly: 'Members only',
     agentWorkspaceBrowser: 'Run the browser inside the workspace (shares files with the shell; falls back to the cloud browser when the bridge is missing)',

@@ -221,9 +221,24 @@ const runSync = async () => {
   syncing.value = true
   try {
     const resp = await syncToolCatalog()
-    Message.success(
-      t('admin.toolMarket.syncSuccess', { count: Number(resp.data?.upserted || 0) }),
+    const data = resp.data || {}
+    const results = Array.isArray(data.results) ? data.results : []
+    const upserted = Number(
+      data.upserted ?? results.reduce((sum: number, item: Record<string, unknown>) => sum + Number(item.upserted || 0), 0),
     )
+    const failed = results.filter((item: Record<string, unknown>) => item.error)
+    if (!results.length) {
+      Message.warning(t('admin.toolMarket.syncNoSource'))
+    } else if (failed.length) {
+      Message.warning(
+        t('admin.toolMarket.syncPartial', {
+          count: upserted,
+          sources: failed.map((item: Record<string, unknown>) => sourceLabel(String(item.source || ''))).join('、'),
+        }),
+      )
+    } else {
+      Message.success(t('admin.toolMarket.syncSuccess', { count: upserted }))
+    }
     await load()
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.toolMarket.loadFailed')))
@@ -257,6 +272,11 @@ const importing = ref(false)
 
 const kindLabel = (kind: string) =>
   kind === 'skill' ? t('admin.toolMarket.kind.skill') : t('admin.toolMarket.kind.mcp')
+
+const sourceLabel = (source: string) => {
+  const key = `admin.toolMarket.sources.${source}`
+  return source && t(key) !== key ? t(key) : source || '—'
+}
 
 const kindOptions = computed(() => [
   { value: '' as const, label: t('admin.toolMarket.modelscope.kindAll') },
@@ -377,7 +397,7 @@ onMounted(() => {
 
       <div v-if="syncSources.length" class="sync-list">
         <div v-for="source in syncSources" :key="source.source" class="sync-row">
-          <span class="sync-name">{{ source.source }}</span>
+          <span class="sync-name">{{ sourceLabel(source.source) }}</span>
           <span class="sync-meta">
             {{ t('admin.toolMarket.itemCount', { count: formatNumber(source.item_count) }) }}
           </span>
@@ -474,7 +494,7 @@ onMounted(() => {
             </p>
 
             <div class="cat-meta">
-              <span>{{ item.source }}</span>
+              <span>{{ sourceLabel(item.source) }}</span>
               <span v-if="item.publisher_name">{{ item.publisher_name }}</span>
               <code class="cat-external" :title="item.external_id">{{ item.external_id }}</code>
               <span v-if="item.last_seen_at" :title="formatTimestamp(item.last_seen_at)">
@@ -514,7 +534,15 @@ onMounted(() => {
 
         <div v-else-if="!loading" class="empty-state">
           <a-empty :description="stats?.total ? t('admin.toolMarket.noMatch') : t('admin.toolMarket.empty')" />
-          <p>{{ stats?.total ? t('admin.toolMarket.noMatchHint') : t('admin.toolMarket.syncNoSource') }}</p>
+          <p>
+            {{
+              stats?.total
+                ? t('admin.toolMarket.noMatchHint')
+                : hasEnabledSource
+                  ? t('admin.toolMarket.emptyHint')
+                  : t('admin.toolMarket.syncNoSource')
+            }}
+          </p>
         </div>
       </a-spin>
 

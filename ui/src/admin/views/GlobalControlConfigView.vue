@@ -165,9 +165,10 @@ const form = reactive({
     sweep_dry_run: false,
   },
   tool_catalog: {
-    mcp_registry_enabled: true,
+    modelscope_enabled: true,
+    mcp_registry_enabled: false,
     smithery_enabled: false,
-    sync_page_limit: 200,
+    sync_page_limit: 10,
   },
   agent_workspace: {
     // 没部署工作机时保持关闭：开启后每次工具调用都会真的去连工作机
@@ -1993,6 +1994,12 @@ onMounted(() => {
             <p>{{ t('admin.globalControlConfig.sections.toolCatalog.description') }}</p>
           </div>
           <a-form :model="form.tool_catalog" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.modelscopeEnabled')"
+              field="modelscope_enabled"
+            >
+              <a-switch v-model="form.tool_catalog.modelscope_enabled" />
+            </a-form-item>
             <a-form-item
               :label="t('admin.globalControlConfig.fields.mcpRegistryEnabled')"
               field="mcp_registry_enabled"

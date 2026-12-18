@@ -1,12 +1,12 @@
-"""外部工具目录同步（多源聚合：官方 MCP Registry / Smithery）。
+"""外部工具目录同步（多源聚合：魔搭 MCP/Skills 目录 / 官方 MCP Registry / Smithery）。
 
 定位：**只同步元数据**。不下载代码、不连接第三方服务、不保存任何凭证。
 「安装」是审批通过后的独立动作（`ToolAcquisitionService.apply`）。
 
 源开关与页数上限来自 admin `global_control_config.tool_catalog`：
-- 官方 Registry 默认开启（Aggregators 指南明确鼓励下游 marketplace 消费）；
-- Smithery 默认关闭（条款未确认，且目录条目不直接提供可直连 endpoint，
-  只能作为「发现/参考」来源，安装仍需人工确认）。
+- 魔搭（`modelscope`）默认开启：同步 MCP + Skills 元数据列表（空关键词分页）；
+  管理端仍可用 `ExternalToolSearchService` 按关键词检索并人工收录；
+- 官方 Registry / Smithery 默认关闭（英文全量条目不可评估，条款未确认）。
 
 新增来源只需实现 `ToolCatalogAdapter` 并注册到 `ADAPTERS`，不改同步主流程。
 """
@@ -23,9 +23,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from internal.extension.database_extension import db
 from internal.lib.helper import escape_like_pattern
 from internal.model import ToolCatalogSourceState, ToolSourceCatalog
+from internal.service.external_tool_search_service import ExternalToolSearchService
 
 logger = logging.getLogger(__name__)
 
+MODELSCOPE_SOURCE = "modelscope"
 MCP_REGISTRY_SOURCE = "mcp_registry"
 SMITHERY_SOURCE = "smithery"
 
@@ -33,7 +35,9 @@ MCP_REGISTRY_BASE_URL = "https://registry.modelcontextprotocol.io/v0/servers"
 SMITHERY_BASE_URL = "https://api.smithery.ai/servers"
 
 DEFAULT_PAGE_SIZE = 100
-DEFAULT_MAX_PAGES = 200
+# 默认每个源单次最多同步 10 页（魔搭每页 MCP+Skills 各 100 条，约 2000 条），
+# 可通过 admin 全局配置 tool_catalog.sync_page_limit 调大。
+DEFAULT_MAX_PAGES = 10
 REQUEST_TIMEOUT_SECONDS = 30
 
 
@@ -215,7 +219,41 @@ class SmitheryAdapter:
         }
 
 
+class ModelScopeCatalogAdapter:
+    """魔搭目录（MCP + Skills，空关键词列表分页；供目录同步批量拉取元数据）。
+
+    每步同时拉取同一页的 MCP 与 Skills 列表（各最多 100 条）并合并；
+    两类都抓完（返回空或达到 TotalCount）时 cursor 置空结束。
+    归一化复用 `ExternalToolSearchService`（单一权威），不重复实现字段映射。
+    """
+
+    source = MODELSCOPE_SOURCE
+
+    def __init__(self) -> None:
+        self._search = ExternalToolSearchService()
+
+    def fetch_page(self, *, cursor: str, page_size: int) -> tuple[list[dict[str, Any]], str]:
+        try:
+            page = max(int(cursor or "1"), 1)
+        except (TypeError, ValueError):
+            page = 1
+        size = max(min(int(page_size or DEFAULT_PAGE_SIZE), 100), 1)
+        entries: list[dict[str, Any]] = []
+        exhausted = 0
+        for kind in ("mcp", "skill"):
+            items, total = self._search.fetch_catalog_page(
+                kind=kind, query="", page=page, page_size=size
+            )
+            entries.extend(items)
+            if not items or (total > 0 and page * size >= total):
+                exhausted += 1
+        if exhausted >= 2 or not entries:
+            return entries, ""
+        return entries, str(page + 1)
+
+
 ADAPTERS: dict[str, ToolCatalogAdapter] = {
+    MODELSCOPE_SOURCE: ModelScopeCatalogAdapter(),
     MCP_REGISTRY_SOURCE: McpRegistryAdapter(),
     SMITHERY_SOURCE: SmitheryAdapter(),
 }
@@ -236,9 +274,15 @@ class ToolCatalogService:
 
             cfg = GlobalControlConfigService.get_tool_catalog()
         except Exception:
-            logger.warning("tool_catalog 配置读取失败，不启用任何全量目录源", exc_info=True)
-            cfg = {"mcp_registry_enabled": False, "smithery_enabled": False}
+            logger.warning("tool_catalog 配置读取失败，不启用任何目录源", exc_info=True)
+            cfg = {
+                "modelscope_enabled": False,
+                "mcp_registry_enabled": False,
+                "smithery_enabled": False,
+            }
         sources = []
+        if bool(cfg.get("modelscope_enabled", False)):
+            sources.append(MODELSCOPE_SOURCE)
         if bool(cfg.get("mcp_registry_enabled", False)):
             sources.append(MCP_REGISTRY_SOURCE)
         if bool(cfg.get("smithery_enabled", False)):
@@ -264,7 +308,8 @@ class ToolCatalogService:
             results.append(
                 self._sync_one(adapter, max_pages=limit, page_size=page_size)
             )
-        return {"sources": selected, "results": results}
+        total_upserted = sum(int(item.get("upserted") or 0) for item in results)
+        return {"sources": selected, "results": results, "upserted": total_upserted}
 
     def _configured_page_limit(self) -> int:
         try:
@@ -457,22 +502,25 @@ class ToolCatalogService:
             .all()
         )
         states = self.session.query(ToolCatalogSourceState).all()
+        enabled = self.enabled_sources()
+        states_by_source = {str(state.source): state for state in states}
+        source_states: list[dict[str, Any]] = []
+        for source_name in enabled:
+            state = states_by_source.get(source_name)
+            source_states.append({
+                "source": source_name,
+                "last_synced_at": int(state.last_synced_at.replace(tzinfo=UTC).timestamp())
+                if state is not None and state.last_synced_at
+                else None,
+                "last_error": str(state.last_error or "") if state is not None else "",
+                "item_count": int(state.item_count or 0) if state is not None else 0,
+            })
         return {
             "total": int(total),
             "status_distribution": {str(status): int(count) for status, count in status_rows},
             "source_distribution": {str(source): int(count) for source, count in source_rows},
-            "enabled_sources": self.enabled_sources(),
-            "sources": [
-                {
-                    "source": state.source,
-                    "last_synced_at": int(state.last_synced_at.replace(tzinfo=UTC).timestamp())
-                    if state.last_synced_at
-                    else None,
-                    "last_error": str(state.last_error or ""),
-                    "item_count": int(state.item_count or 0),
-                }
-                for state in states
-            ],
+            "enabled_sources": enabled,
+            "sources": source_states,
         }
 
     def set_status(self, catalog_id, status: str, *, admin_user_id=None) -> dict[str, Any]:

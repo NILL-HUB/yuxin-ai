@@ -400,3 +400,23 @@ def test_get_turn_context_returns_defaults_when_db_unavailable(monkeypatch):
     monkeypatch.setattr(GlobalControlConfigService, "get_config", _boom)
     assert GlobalControlConfigService.get_turn_context() == DEFAULT_CONFIGS["turn_context"]
     GlobalControlConfigService._turn_context_cache.clear()
+
+
+def test_tool_catalog_defaults_enable_modelscope():
+    cfg = _service().get_config("tool_catalog")
+    assert cfg["modelscope_enabled"] is True
+    assert cfg["mcp_registry_enabled"] is False
+    assert cfg["smithery_enabled"] is False
+    assert cfg["sync_page_limit"] == 10
+
+
+def test_tool_catalog_update_accepts_modelscope_switch():
+    svc = _service()
+    cfg = svc.update_config(
+        "tool_catalog",
+        {"modelscope_enabled": False, "mcp_registry_enabled": True, "sync_page_limit": 5},
+    )
+    assert cfg["modelscope_enabled"] is False
+    assert cfg["mcp_registry_enabled"] is True
+    assert cfg["sync_page_limit"] == 5
+    assert svc.session.row.configs["tool_catalog"] == cfg

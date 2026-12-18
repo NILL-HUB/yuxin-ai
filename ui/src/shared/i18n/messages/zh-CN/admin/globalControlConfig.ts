@@ -105,7 +105,7 @@ export default {
     toolCatalog: {
       title: '外部工具目录源',
       description:
-        '每小时同步的工具目录来源。官方 Registry 明确允许下游聚合；Smithery 条款未确认且只提供参考信息，默认关闭。',
+        '每小时同步的工具目录来源：默认启用魔搭（同步 MCP + Skills 元数据，也可在工具目录页按需搜索收录）；官方 Registry / Smithery 默认关闭。',
     },
     agentWorkspace: {
       title: '会员常驻工作区',
@@ -270,11 +270,12 @@ export default {
     usageWarmupDays: '统计观察期（天）',
     toolLifecycleHint:
       '下架天数必须大于告警天数；系统级与平台级工具可自动下架，用户私有工具只告警。统计未满观察期时全部只告警。',
+    modelscopeEnabled: '启用魔搭目录（MCP + Skills 同步）',
     mcpRegistryEnabled: '启用官方 MCP Registry',
     smitheryEnabled: '启用 Smithery 目录（参考用）',
-    syncPageLimit: '单次同步页数上限',
+    syncPageLimit: '单次同步页数上限（每源）',
     toolCatalogHint:
-      '目录只存元数据，不安装、不连接第三方服务；安装必须经工具获取提案审批。',
+      '目录只存元数据，不安装、不连接第三方服务；安装必须经工具获取提案审批。魔搭每页最多 100 条 MCP + 100 条 Skills；官方 Registry 需外网可访问。',
     agentWorkspaceEnabled: '启用会员工作区',
     agentWorkspaceMembersOnly: '仅会员可用',
     agentWorkspaceBrowser: '浏览器跑在工作区内（可与 shell 共享文件；容器无桥时自动回退云端浏览器）',

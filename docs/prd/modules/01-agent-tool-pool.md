@@ -3098,6 +3098,24 @@ revision 覆盖历史轮次）。
   - **失败回滚**：`approve` 安装失败时回滚为 `pending` 并写入可操作原因（reference 无 transport 条目此前停在「已通过」但实际未安装）；
   - 回归口径：管理端 HTTP 全链路 16 项断言（检索/校验/收录/幂等/提案/审批/装配落库/失败回滚/防重）+ 前端真实 token 搜索并收录 + 运行时缺工具自动检索收录，全部通过。
 
+### 魔搭补齐为目录同步源（2026-12-18 缺陷修复）
+
+**现象**：工具目录页指标 0 / 列表空；同步状态提示「没有启用的目录源，请先在「全局控制配置 → 外部工具目录源」启用」，只显示 `mcp_registry 0 条 · 同步于 20 天前` 与红字 `Unconsumed column names: kind`；全局配置里也只有 MCP 官方 Registry / Smithery 开关，看不到魔搭；点「同步目录」返回 200 但 upserted 为 0。
+
+**根因（三层叠加）**：
+1. **配置与同步链路缺魔搭**：2026-11-27 改造只把魔搭做成「按需搜索 + 勾选收录/运行时缺口 L1.2」，`tool_catalog.modelscope` 不是可配置目录源，`enabled_sources()` 只认 `mcp_registry_enabled` / `smithery_enabled`；两者默认 false（且 DB 的 `global_control_config.configs` 从未保存 `tool_catalog`，走默认值），所以 `POST /admin/tool-catalog/sync` 无源可同步；全局配置 UI 也只有这两个开关。
+2. **目录表空 + 陈旧错误被当成当前状态**：`tool_source_catalog` 在 11-27 已清空，之后没有任何源成功写入；`tool_catalog_source_state` 残留一条 11-27 的 `mcp_registry` 记录（`last_error="Unconsumed column names: kind"`，迁移/旧进程交接期产物），而 `get_catalog_stats()` 返回全部 state 行，前端 `latestSyncOf` 把它当「上次同步失败」红字显示，误导排障。
+3. **同步结果回执缺总数**：`sync_all_sources()` 只返回逐源 `results[]`，没有顶层 `upserted`，前端 toast 读 `resp.data.upserted ?? 0` 永远显示「新增/更新 0 条」，即使同步成功也看似失败。
+
+**修复**：
+- `GlobalControlConfigService.DEFAULT_CONFIGS["tool_catalog"]`：新增 `modelscope_enabled`（默认 `True`），保留官方 Registry / Smithery（默认 `False`），`sync_page_limit` 默认 200→**10**（每源，魔搭每页 MCP/Skills 各 100 条，约 2000 条/次）；schema 白名单同步加 `modelscope_enabled: bool`；全局配置页新增「启用魔搭目录（MCP + Skills 同步）」开关并修正前端默认值（原前端默认 `mcp_registry_enabled: true` 与后端 false 不一致）。
+- `ToolCatalogService` 新增 `MODELSCOPE_SOURCE="modelscope"` 与 `ModelScopeCatalogAdapter`（注册进 `ADAPTERS`）：每步用 `ExternalToolSearchService.fetch_catalog_page(kind=mcp|skill, query="", page, page_size≤100)` 拉同一页 MCP + Skills 并合并，归一化复用检索服务（单一权威，不复制字段映射）；写 `tool_source_catalog`（`source="modelscope"`, `kind=mcp|skill`, `external_id=modelscope:mcp:{Id}` / `modelscope:skill:{Path}/{Name}`）；`fetch_catalog_page` 允许空关键词、返回 TotalCount、不走 30 分钟按需检索缓存、**异常向上抛出**（不像按需检索静默降级为空），错误写入 `tool_catalog_source_state.last_error`。
+- `ExternalToolSearchService`：把列表请求拆出 `_fetch_mcp_page` / `_fetch_skill_page` 返回 `(entries, total)`，`search()` 行为不变（仍限 10 条/页、要求非空关键词、缓存/降级）；新增目录同步专用 `fetch_catalog_page`（≤100 条/页）。
+- `get_catalog_stats()` 的 `sources[]` **只派发当前启用源的同步状态**（未启用源即使有旧 state 行也不再展示/污染 `latestSync.error`；启用但尚未同步的源显示 `item_count=0` / 未同步）；本机再定向 `DELETE` 那条陈旧 `mcp_registry` state 行。
+- `sync_all_sources()` 返回顶层 `upserted` 汇总（逐源 results 保留）；前端 `ToolCatalogPanel.runSync` 用顶层/逐源汇总成功 toast，无启用源时提示去启用，部分源失败显示 warning；空目录提示区分「无启用源」与「已启用但未同步」；来源名 `modelscope/mcp_registry/smithery` 走 i18n 语义标签。
+- 真实链路验证（本机容器 + 真实 ModelScope 接口）：`PUT /admin/global-control-config` 保存 `modelscope_enabled=true` 成功；`POST /admin/tool-catalog/sync` 13.3s 返回 `sources=["modelscope"], upserted=1300, error=""`；`GET /admin/tool-catalog/stats` total=1300、`enabled_sources=["modelscope"]`、`sources=[{modelscope, item_count:1300, last_error:""}]`（陈旧 mcp_registry 不再出现）；`GET /admin/tool-catalog?current_page=1&page_size=5` 返回真实条目（MCP `modelscope:mcp:*` + Skills `modelscope:skill:*`，status=discovered）。
+- **实测边界**：魔搭空关键词列表接口对 MCP 最多只返回前 3 页×100 条（PageNumber≥4 返回空，尽管 TotalCount=13446），Skills 可分页到更深（10 页=1000 条）；因此本次 10 页实际入库 MCP 300 + Skills 1000；调大 `sync_page_limit` 可继续拉取更多 Skills，更多 MCP 条目走「从魔搭搜索」按关键词检索收录；官方 Registry 仍受容器外网限制（本机不可达）保留开关。
+
 ## 专用生成工具下线（方案 C 收尾，2026-12-02）
 
 **结论**：20 个「一模型一工具」的专用生成工具已从代码与 DB 中删除，能力由

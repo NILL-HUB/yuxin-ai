@@ -10,9 +10,11 @@ from types import SimpleNamespace
 import pytest
 
 from internal.service.tool_catalog_service import (
+    MODELSCOPE_SOURCE,
     MCP_REGISTRY_SOURCE,
     SMITHERY_SOURCE,
     McpRegistryAdapter,
+    ModelScopeCatalogAdapter,
     SmitheryAdapter,
     ToolCatalogService,
 )
@@ -179,6 +181,143 @@ def test_enabled_sources_respects_admin_switches(monkeypatch):
         classmethod(lambda cls: {"mcp_registry_enabled": False, "smithery_enabled": True}),
     )
     assert ToolCatalogService(session=object()).enabled_sources() == [SMITHERY_SOURCE]
+
+    monkeypatch.setattr(
+        cfg_module.GlobalControlConfigService,
+        "get_tool_catalog",
+        classmethod(
+            lambda cls: {
+                "modelscope_enabled": True,
+                "mcp_registry_enabled": False,
+                "smithery_enabled": False,
+            }
+        ),
+    )
+    assert ToolCatalogService(session=object()).enabled_sources() == [MODELSCOPE_SOURCE]
+
+
+# ---------------------------------------------------------------------------
+# 魔搭目录适配器（MCP + Skills 空关键词分页同步）
+# ---------------------------------------------------------------------------
+
+def test_modelscope_adapter_merges_mcp_and_skills_and_paginates():
+    adapter = ModelScopeCatalogAdapter()
+    calls = []
+
+    class _FakeSearch:
+        def fetch_catalog_page(self, *, kind, query, page, page_size):
+            calls.append((kind, query, page, page_size))
+            if kind == "mcp":
+                items = [{"source": "modelscope", "kind": "mcp", "external_id": f"m-{page}"}]
+                return items, 150
+            items = [{"source": "modelscope", "kind": "skill", "external_id": f"s-{page}"}]
+            return items, 150
+
+    adapter._search = _FakeSearch()
+    entries, next_cursor = adapter.fetch_page(cursor="", page_size=100)
+    assert calls == [("mcp", "", 1, 100), ("skill", "", 1, 100)]
+    assert [e["external_id"] for e in entries] == ["m-1", "s-1"]
+    assert next_cursor == "2"
+
+    entries2, next_cursor2 = adapter.fetch_page(cursor="2", page_size=100)
+    assert len(entries2) == 2
+    # 2*100 >= total(150) → 两类都抓完，停止分页
+    assert next_cursor2 == ""
+
+
+def test_modelscope_adapter_stops_when_both_kinds_empty():
+    adapter = ModelScopeCatalogAdapter()
+
+    class _EmptySearch:
+        def fetch_catalog_page(self, *, kind, query, page, page_size):
+            return [], 0
+
+    adapter._search = _EmptySearch()
+    entries, next_cursor = adapter.fetch_page(cursor="3", page_size=50)
+    assert entries == [] and next_cursor == ""
+
+
+def test_sync_all_sources_sums_upserted_and_uses_enabled_modelscope(monkeypatch):
+    from internal.service import global_control_config_service as cfg_module
+    import internal.service.tool_catalog_service as catalog_module
+
+    class _FakeAdapter:
+        source = MODELSCOPE_SOURCE
+
+        def fetch_page(self, *, cursor, page_size):
+            return ([{"source": MODELSCOPE_SOURCE, "external_id": "x"}], "")
+
+    monkeypatch.setattr(
+        cfg_module.GlobalControlConfigService,
+        "get_tool_catalog",
+        classmethod(
+            lambda cls: {
+                "modelscope_enabled": True,
+                "mcp_registry_enabled": False,
+                "smithery_enabled": False,
+                "sync_page_limit": 5,
+            }
+        ),
+    )
+    monkeypatch.setitem(catalog_module.ADAPTERS, MODELSCOPE_SOURCE, _FakeAdapter())
+    service = ToolCatalogService(session=object())
+    monkeypatch.setattr(service, "_upsert_entry", lambda entry: True)
+    monkeypatch.setattr(service, "_save_state", lambda **kwargs: None)
+
+    result = service.sync_all_sources(max_pages=1)
+    assert result["sources"] == [MODELSCOPE_SOURCE]
+    assert result["upserted"] == 1
+    assert result["results"][0]["source"] == MODELSCOPE_SOURCE
+    assert result["results"][0]["upserted"] == 1
+
+
+def test_get_catalog_stats_only_reports_enabled_sources():
+    """旧 mcp_registry 失败记录（如 20 天前的 kind 列报错）不应污染已启用源的同步状态。"""
+    from types import SimpleNamespace
+
+    class _StatsQuery:
+        def __init__(self, result):
+            self._result = result
+
+        def scalar(self):
+            return self._result
+
+        def group_by(self, *_args, **_kwargs):
+            return self
+
+        def all(self):
+            return self._result
+
+    old_state = SimpleNamespace(
+        source="mcp_registry",
+        last_synced_at=None,
+        last_error="Unconsumed column names: kind",
+        item_count=0,
+    )
+    ms_state = SimpleNamespace(
+        source=MODELSCOPE_SOURCE,
+        last_synced_at=None,
+        last_error="",
+        item_count=7,
+    )
+    results = [
+        _StatsQuery(7),                     # total
+        _StatsQuery([("discovered", 7)]),   # status rows
+        _StatsQuery([(MODELSCOPE_SOURCE, 7)]),  # source rows
+        _StatsQuery([old_state, ms_state]), # source states
+    ]
+
+    class _Session:
+        def query(self, *_args, **_kwargs):
+            return results.pop(0)
+
+    service = ToolCatalogService(session=_Session())
+    service.enabled_sources = lambda: [MODELSCOPE_SOURCE]  # type: ignore[method-assign]
+    stats = service.get_catalog_stats()
+    assert stats["enabled_sources"] == [MODELSCOPE_SOURCE]
+    assert [s["source"] for s in stats["sources"]] == [MODELSCOPE_SOURCE]
+    assert stats["sources"][0]["item_count"] == 7
+    assert stats["sources"][0]["last_error"] == ""
 
 
 def test_lifecycle_settings_fall_back_to_defaults(monkeypatch):

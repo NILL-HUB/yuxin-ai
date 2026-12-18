@@ -193,6 +193,7 @@ export interface ToolLifecycleConfig {
 
 /** 外部工具目录源开关 */
 export interface ToolCatalogConfig {
+  modelscope_enabled: boolean
   mcp_registry_enabled: boolean
   smithery_enabled: boolean
   sync_page_limit: number

@@ -133,3 +133,39 @@ def test_unknown_kind_should_raise():
         assert "mcp/skill" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("应拒绝非法 kind")
+
+
+def test_fetch_catalog_page_allows_empty_query_and_returns_total(monkeypatch):
+    """目录批量同步：空关键词也可拉取，且返回 TotalCount 供分页停止判断。"""
+    payload = _mcp_payload()
+    payload["Data"]["McpServer"]["TotalCount"] = 13446
+    calls = []
+
+    def _fake_put(*args, **kwargs):
+        calls.append(kwargs)
+        return _Resp(200, payload)
+
+    monkeypatch.setattr(module.requests, "put", _fake_put)
+    rows, total = ExternalToolSearchService().fetch_catalog_page(
+        kind="mcp", query="", page=2, page_size=100
+    )
+    assert total == 13446
+    assert len(rows) == 1 and rows[0]["external_id"] == "modelscope:mcp:288"
+    assert calls[0]["json"]["PageSize"] == 100
+    assert calls[0]["json"]["PageNumber"] == 2
+    assert calls[0]["json"]["Query"] == ""
+
+
+def test_fetch_catalog_page_propagates_errors(monkeypatch):
+    """同步链路不能像按需检索那样静默降级为空，必须抛错写入 source_state.last_error。"""
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(module.requests, "put", _boom)
+    try:
+        ExternalToolSearchService().fetch_catalog_page(kind="skill")
+    except RuntimeError as exc:
+        assert "network down" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("应向上抛出异常")

@@ -37,6 +37,13 @@ export default {
   syncNow: 'Sync catalog',
   syncNoSource:
     'No catalog source enabled. Enable one in Global Control Config → External tool catalog sources',
+  emptyHint:
+    'Click "Sync catalog" to pull metadata from enabled sources, or use "Search ModelScope" to import on demand.',
+  sources: {
+    modelscope: 'ModelScope',
+    mcp_registry: 'Official MCP Registry',
+    smithery: 'Smithery',
+  },
   filterAll: 'All',
   filters: {
     keyword: 'Search name or description',
@@ -86,6 +93,7 @@ export default {
   noMatch: 'No matching entries',
   noMatchHint: 'Try a different keyword or filter',
   syncSuccess: 'Catalog synced: {count} entries upserted',
+  syncPartial: 'Some catalog sources failed: {count} entries upserted ({sources})',
   statusUpdated: 'Status updated',
   loadFailed: 'Failed to load catalog',
   proposal: {

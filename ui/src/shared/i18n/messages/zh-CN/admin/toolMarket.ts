@@ -35,6 +35,12 @@ export default {
   itemCount: '{count} 条',
   syncNow: '同步目录',
   syncNoSource: '没有启用的目录源，请先在「全局控制配置 → 外部工具目录源」启用',
+  emptyHint: '点击「同步目录」从已启用的目录源拉取元数据，或点「从魔搭搜索」按需收录。',
+  sources: {
+    modelscope: '魔搭 ModelScope',
+    mcp_registry: '官方 MCP Registry',
+    smithery: 'Smithery',
+  },
   filterAll: '全部',
   filters: {
     keyword: '搜索名称或描述',
@@ -84,6 +90,7 @@ export default {
   noMatch: '没有匹配的条目',
   noMatchHint: '调整关键词或筛选条件再试',
   syncSuccess: '目录同步完成：新增/更新 {count} 条',
+  syncPartial: '部分目录源同步失败：已更新 {count} 条（{sources}）',
   statusUpdated: '状态已更新',
   loadFailed: '目录加载失败',
   proposal: {
