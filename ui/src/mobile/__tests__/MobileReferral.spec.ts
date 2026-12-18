@@ -54,6 +54,8 @@ const stubs = {
 const mountPage = async (opts?: { shareUrl?: string }) => {
   mocks.getBalanceProfile.mockResolvedValue({
     balance: 325.5,
+    frozen_balance: 12.34,
+    available_balance: 325.5,
     recharge_balance: 0,
     commission_balance: 325.5,
     total_withdrawn: 20,
@@ -89,6 +91,10 @@ const mountPage = async (opts?: { shareUrl?: string }) => {
         source: 'order',
         source_id: null,
         description: '订单返佣',
+        frozen: true,
+        frozen_until: 1790000000,
+        frozen_resolved_at: null,
+        clawed_back: false,
         created_at: 1790000000,
       },
     ],
@@ -109,10 +115,14 @@ describe('MobileReferral', () => {
     const wrapper = await mountPage()
     const text = wrapper.text()
     expect(text).toContain('325.50')
+    expect(text).toContain('冻结金额')
+    expect(text).toContain('12.34')
+    expect(text).toContain('7 天退款保障期')
     expect(text).toContain('NILL88')
     expect(text).toContain('3')
     expect(text).toContain('小明')
     expect(text).toContain('12.50')
+    expect(text).toContain('冻结中')
   })
 
   it('submits a withdrawal request with payout info', async () => {

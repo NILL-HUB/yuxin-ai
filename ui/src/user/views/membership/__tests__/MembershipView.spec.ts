@@ -98,7 +98,8 @@ const renderView = async (
     page_size: 10,
   })
   mocks.getBalanceProfile.mockResolvedValue({
-    balance: 128, recharge_balance: 500, commission_balance: 86.4,
+    balance: 128, frozen_balance: 20, available_balance: 128,
+    recharge_balance: 500, commission_balance: 86.4,
     total_withdrawn: 300, total_purchased: 1256.8,
     high_rate_locked: true, quota_credit: 2000, permanent_credit: 480,
   })
@@ -154,10 +155,14 @@ describe('MembershipView (真实接口)', () => {
     expect(wrapper.text()).toContain('余额中心')
   })
 
-  it('渲染余额中心五项真实指标', async () => {
+  it('渲染余额中心真实指标（含可用与冻结金额及冻结说明）', async () => {
     const wrapper = await renderView()
     const text = wrapper.text()
+    expect(text).toContain('可用余额')
     expect(text).toContain('¥128.00')
+    expect(text).toContain('冻结金额')
+    expect(text).toContain('¥20.00')
+    expect(text).toContain('7 天退款保障期')
     expect(text).toContain('¥500.00')
     expect(text).toContain('¥86.40')
     expect(text).toContain('累计提现')

@@ -42,6 +42,19 @@
         </div>
       </div>
 
+      <!-- 余额：可用/冻结（冻结为下级订单 7 天退款保障期内返佣） -->
+      <div class="ios-card mm-balance">
+        <div class="m2-row">
+          <span class="m2-row__label">{{ t('mobile.membership.availableBalance') }}</span>
+          <span class="m2-row__value">¥{{ Number(profile?.balance || 0).toFixed(2) }}</span>
+        </div>
+        <div class="m2-row">
+          <span class="m2-row__label">{{ t('mobile.membership.frozenBalance') }}</span>
+          <span class="m2-row__value">¥{{ Number(profile?.frozen_balance || 0).toFixed(2) }}</span>
+        </div>
+        <p class="mm-hint mm-balance__hint">{{ t('mobile.membership.frozenHint') }}</p>
+      </div>
+
       <!-- 会员套餐 -->
       <div class="m-sectitle mm-sectitle">
         <span>{{ t('mobile.membership.plansTitle') }}</span>
@@ -255,13 +268,16 @@
             <span class="mm-order__status">{{ orderStatus(order.status) }}</span>
           </span>
           <button
-            v-if="order.status === 'paid'"
+            v-if="orderCanRefund(order)"
             type="button"
             class="ios-btn ios-btn--gray mm-mini"
             @click="openRefund(order)"
           >
             {{ t('mobile.membership.refundAction') }}
           </button>
+          <span v-else-if="order.status === 'paid'" class="mm-order__status mm-mini">
+            {{ t('mobile.membership.refundWindowExpired') }}
+          </span>
         </div>
       </div>
 
@@ -289,7 +305,14 @@
           <p class="mm-hint">
             {{ t('mobile.membership.refundRateHint', { rate: refundPreview.credits_per_yuan }) }}
           </p>
-          <p v-if="!refundPreview.refundable" class="mm-hint">{{ t('mobile.membership.refundNotRefundable') }}</p>
+          <p v-if="refundPreview.refund_deadline" class="mm-hint">
+            {{ t('mobile.membership.refundDeadline', { time: formatTime(refundPreview.refund_deadline) }) }}
+          </p>
+          <p v-if="!refundPreview.refundable" class="mm-hint">
+            {{ refundPreview.not_refundable_reason === 'refund_window_expired'
+              ? t('mobile.membership.refundWindowExpiredMessage')
+              : t('mobile.membership.refundNotRefundable') }}
+          </p>
           <template v-else>
             <input
               v-model="refundReason"
@@ -532,6 +555,12 @@ const refundStatus = (status: string) => {
   return label === key ? status : label
 }
 
+const orderCanRefund = (order: PurchaseOrder) => {
+  if (order.status !== 'paid') return false
+  if (order.refund_deadline == null) return true
+  return Math.floor(Date.now() / 1000) <= Number(order.refund_deadline)
+}
+
 const load = async () => {
   loading.value = true
   try {
@@ -659,6 +688,14 @@ const closeRefund = () => {
 
 const submitRefund = async () => {
   if (!refundOrder.value || refundSubmitting.value) return
+  if (refundPreview.value && !refundPreview.value.refundable) {
+    Message.warning(
+      refundPreview.value.not_refundable_reason === 'refund_window_expired'
+        ? t('mobile.membership.refundWindowExpiredMessage')
+        : t('mobile.membership.refundNotRefundable'),
+    )
+    return
+  }
   if (!refundReason.value.trim()) {
     Message.warning(t('mobile.membership.refundReasonRequired'))
     return
@@ -962,5 +999,16 @@ onMounted(load)
   font-size: 13px;
   font-weight: 700;
   color: var(--aicss-text);
+}
+.mm-balance {
+  margin-top: 12px;
+  padding-bottom: 4px;
+}
+.mm-balance__hint {
+  margin: 0;
+  padding: 4px 12px 10px;
+  color: var(--aicss-muted);
+  font-size: 11px;
+  line-height: 1.5;
 }
 </style>

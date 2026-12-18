@@ -81,6 +81,8 @@ const mountPage = async (profileBalance = 0) => {
   })
   mocks.getBalanceProfile.mockResolvedValue({
     balance: profileBalance,
+    frozen_balance: 8.8,
+    available_balance: profileBalance,
     recharge_balance: 0,
     commission_balance: 0,
     total_withdrawn: 0,
@@ -160,6 +162,10 @@ describe('MobileMembership', () => {
     expect(text).toContain('算力包')
     expect(text).toContain('算力流水')
     expect(text).toContain('对话消耗')
+    expect(text).toContain('可用余额')
+    expect(text).toContain('冻结金额')
+    expect(text).toContain('8.80')
+    expect(text).toContain('7 天退款保障期')
   })
 
   it('disables balance purchase when the balance is too low', async () => {

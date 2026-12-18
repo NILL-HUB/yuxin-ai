@@ -19,8 +19,10 @@
     <template v-else>
       <!-- 佣金概览 -->
       <section class="mr-hero">
-        <span class="mr-hero__label">{{ t('mobile.referral.commissionLabel') }}</span>
+        <span class="mr-hero__label">{{ t('mobile.referral.availableLabel') }}</span>
         <span class="mr-hero__amount">¥{{ commission }}</span>
+        <span class="mr-hero__frozen">{{ t('mobile.referral.frozenLabel') }} ¥{{ frozen }}</span>
+        <p class="mr-hero__hint">{{ t('mobile.referral.frozenHint') }}</p>
         <span class="mr-hero__meta">
           {{ t('mobile.referral.withdrawnLabel') }} ¥{{ withdrawn }} ·
           {{ t('mobile.referral.subordinateCount', { n: subordinateCount }) }}
@@ -167,8 +169,14 @@
       <div class="ios-card">
         <p v-if="!commissions.length" class="mm-empty">{{ t('mobile.referral.commissionEmpty') }}</p>
         <div v-for="item in commissions" :key="item.id" class="m2-row">
-          <span class="m2-row__label">{{ item.buyer_name || item.description || '-' }}</span>
+          <span class="m2-row__label">
+            {{ item.buyer_name || item.description || '-' }}
+            <span v-if="item.frozen && item.frozen_until" class="mr-payout-meta">
+              {{ t('mobile.referral.commissionFrozenUntil', { time: formatTime(item.frozen_until) }) }}
+            </span>
+          </span>
           <span class="mr-in">+¥{{ Number(item.amount).toFixed(2) }}</span>
+          <span class="mr-tag">{{ commissionStateLabel(item) }}</span>
           <span class="m2-row__value">{{ formatTime(item.created_at) }}</span>
         </div>
       </div>
@@ -228,6 +236,7 @@ const payoutCard = ref('')
 // 可提现余额 = 当前余额 balance（佣金与充值都入 balance，提现也扣 balance）。
 // 不能用 commission_balance（= 累计佣金 total_commission，只增不减，买套餐后不会减少）。
 const commission = computed(() => Number(profile.value?.balance || 0).toFixed(2))
+const frozen = computed(() => Number(profile.value?.frozen_balance || 0).toFixed(2))
 const withdrawn = computed(() => Number(profile.value?.total_withdrawn || 0).toFixed(2))
 const referralCode = computed(() => distribution.value?.referral_code || '')
 const subordinateCount = computed(() => Number(distribution.value?.subordinate_count || 0))
@@ -256,6 +265,12 @@ const withdrawStatus = (status: string) => {
   const key = `mobile.referral.status.${status}`
   const label = t(key)
   return label === key ? status : label
+}
+
+const commissionStateLabel = (item: DistributionCommission) => {
+  if (item.clawed_back) return t('mobile.referral.commissionClawedBack')
+  if (item.frozen) return t('mobile.referral.commissionFrozen')
+  return t('mobile.referral.commissionAvailable')
 }
 
 const load = async () => {
@@ -519,6 +534,17 @@ onMounted(load)
 .mr-hero__meta {
   font-size: 12px;
   opacity: 0.85;
+}
+.mr-hero__frozen {
+  font-size: 12.5px;
+  font-weight: 600;
+  opacity: 0.95;
+}
+.mr-hero__hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  opacity: 0.82;
 }
 
 .mr-copy {

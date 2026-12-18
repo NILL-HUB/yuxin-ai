@@ -5,7 +5,12 @@ import { type PlanType } from '@/shared/models/billing'
 // 此处不再本地定义，避免同一概念两处取值分叉。
 
 export type BalanceProfile = {
+  /** 可用余额（可消费/可提现；不含冻结佣金） */
   balance: number
+  /** 可用余额（与 balance 同值，显式字段便于展示） */
+  available_balance?: number
+  /** 冻结佣金：下级订单 7 天退款保障期内冻结，不可消费/提现 */
+  frozen_balance?: number
   recharge_balance: number
   commission_balance: number
   total_withdrawn: number
@@ -26,6 +31,8 @@ export type PurchaseOrder = {
   transaction_id: string | null
   paid_at: number | null
   refund_at?: number | null
+  /** 退款截止时间（支付时间 + 7 天，秒级时间戳） */
+  refund_deadline?: number | null
   created_at: number | null
 }
 
@@ -96,6 +103,10 @@ export type RefundPreview = {
   deducted_amount: number
   refund_amount: number
   refundable: boolean
+  /** 不可退原因：refund_window_expired（超过 7 天）/ consumption_exceeded（消耗超过可退金额） */
+  not_refundable_reason?: string | null
+  /** 退款截止时间（支付时间 + 7 天，秒级时间戳） */
+  refund_deadline?: number | null
 }
 
 export type WithdrawalRecord = {

@@ -135,12 +135,39 @@ const formatTime = (value: number | null) => formatTimestampShort(value) || '-'
 const formatDate = (value: number | null) => formatTimestampDate(value) || '-'
 
 const balanceItems = computed(() => [
-  { label: '可用余额', value: `¥${formatMoney(profile.value?.balance)}`, highlight: false },
-  { label: '充值余额', value: `¥${formatMoney(profile.value?.recharge_balance)}`, highlight: false },
-  { label: '分销佣金', value: `¥${formatMoney(profile.value?.commission_balance)}`, highlight: true },
-  { label: '累计提现', value: `¥${formatMoney(profile.value?.total_withdrawn)}`, highlight: false },
-  { label: '累计消费', value: `¥${formatMoney(profile.value?.total_purchased)}`, highlight: false },
+  { label: t('membership.balance.availableShort'), value: `¥${formatMoney(profile.value?.balance)}`, highlight: false },
+  { label: t('membership.balance.frozenShort'), value: `¥${formatMoney(profile.value?.frozen_balance)}`, highlight: false },
+  { label: t('membership.balance.rechargeShort'), value: `¥${formatMoney(profile.value?.recharge_balance)}`, highlight: false },
+  { label: t('membership.balance.commissionShort'), value: `¥${formatMoney(profile.value?.commission_balance)}`, highlight: true },
+  { label: t('membership.balance.withdrawnShort'), value: `¥${formatMoney(profile.value?.total_withdrawn)}`, highlight: false },
+  { label: t('membership.balance.spentShort'), value: `¥${formatMoney(profile.value?.total_purchased)}`, highlight: false },
 ])
+
+const orderCanRefund = (o: PurchaseOrder) => {
+  if (o.status !== 'paid') return false
+  if (o.refund_deadline == null) return true
+  return Math.floor(Date.now() / 1000) <= Number(o.refund_deadline)
+}
+
+const commissionStateLabel = (c: DistributionCommission) => {
+  if (c.clawed_back) return t('membership.distribution.commissionClawedBack')
+  if (c.frozen) return t('membership.distribution.commissionFrozen')
+  return t('membership.distribution.commissionAvailable')
+}
+
+const commissionStateClass = (c: DistributionCommission) => {
+  if (c.clawed_back) return 'pill-muted'
+  if (c.frozen) return 'pill-neutral'
+  return 'pill-soft'
+}
+
+const commissionStateHint = (c: DistributionCommission) => {
+  if (!c.frozen) return ''
+  const until = c.frozen_until ? formatDate(c.frozen_until) : ''
+  return until
+    ? `${t('membership.distribution.commissionFrozenHint')}（${t('membership.distribution.commissionFrozenUntil', { time: until })}）`
+    : t('membership.distribution.commissionFrozenHint')
+}
 
 const compute = computed(() => ({
   quota: formatNum(profile.value?.quota_credit),
@@ -192,6 +219,7 @@ const orderRows = computed(() =>
     pay: payMethodLabel(o.pay_method),
     status: orderStatus(o.status),
     time: formatTime(o.created_at),
+    canRefund: orderCanRefund(o),
     raw: o,
   })),
 )
@@ -632,7 +660,10 @@ const refundStatusLabel = (status: string) => t(`membership.status.refund.${stat
 const submitRefund = async () => {
   if (!refundModal.value) return
   if (refundPreview.value && !refundPreview.value.refundable) {
-    Message.warning(t('membership.orders.refundNotRefundable'))
+    const msg = refundPreview.value.not_refundable_reason === 'refund_window_expired'
+      ? t('membership.orders.refundWindowExpiredMessage')
+      : t('membership.orders.refundNotRefundable')
+    Message.warning(msg)
     return
   }
   if (!refundReason.value.trim()) {
@@ -750,13 +781,14 @@ onMounted(loadAll)
           </div>
         </div>
 
-        <!-- 5 指标 -->
+        <!-- 6 指标：可用余额 / 冻结金额 / 充值余额 / 分销佣金 / 累计提现 / 累计消费 -->
         <dl class="metrics">
           <div v-for="item in balanceItems" :key="item.label" class="metric" :class="{ hl: item.highlight }">
             <dt>{{ item.label }}</dt>
             <dd class="mono">{{ item.value }}</dd>
           </div>
         </dl>
+        <p class="balance-freeze-hint">{{ t('membership.balance.frozenHint') }}</p>
 
         <!-- 4 折叠入口 -->
         <div class="panel-stack">
@@ -1176,13 +1208,19 @@ onMounted(loadAll)
             <div class="table-wrap">
               <table v-if="commissions.length > 0" class="table dist-table">
                 <thead>
-                  <tr><th>来源</th><th>比例</th><th>时间</th><th class="right">金额</th></tr>
+                  <tr><th>来源</th><th>比例</th><th>时间</th><th>{{ t('membership.distribution.commissionStatus') }}</th><th class="right">金额</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="c in commissions" :key="c.id">
                     <td>{{ commissionSource(c) }}</td>
                     <td class="muted">{{ c.rate != null ? `${c.rate}%` : '-' }}</td>
                     <td class="muted">{{ formatTime(c.created_at) }}</td>
+                    <td>
+                      <span class="pill" :class="commissionStateClass(c)" :title="commissionStateHint(c)">{{ commissionStateLabel(c) }}</span>
+                      <span v-if="c.frozen && c.frozen_until" class="muted small commission-until">
+                        {{ t('membership.distribution.commissionFrozenUntil', { time: formatDate(c.frozen_until) }) }}
+                      </span>
+                    </td>
                     <td class="right mono accent">+¥{{ formatMoney(c.amount) }}</td>
                   </tr>
                 </tbody>
@@ -1220,9 +1258,10 @@ onMounted(loadAll)
                 <td><span class="pill" :class="orderStatusClass(o.raw.status)">{{ o.status }}</span></td>
                 <td class="muted">{{ o.time }}</td>
                 <td class="right">
-                  <button v-if="o.raw.status === 'paid'" type="button" class="btn-ghost" :disabled="orderActionLoading === o.no" @click="openRefundModal(o.raw)">
+                  <button v-if="o.canRefund" type="button" class="btn-ghost" :disabled="orderActionLoading === o.no" @click="openRefundModal(o.raw)">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>申请退款
                   </button>
+                  <span v-else-if="o.raw.status === 'paid'" class="muted small">{{ t('membership.orders.refundWindowExpired') }}</span>
                   <button v-else-if="o.raw.status === 'pending'" type="button" class="btn-ghost" :disabled="orderActionLoading === o.no" @click="handleCancelOrder(o.raw)">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>取消订单
                   </button>
@@ -1369,7 +1408,14 @@ onMounted(loadAll)
           </div>
           <p class="hint">{{ t('membership.orders.refundRateHint', { rate: refundPreview.credits_per_yuan }) }}</p>
           <p class="hint">{{ t('membership.orders.refundChannel') }}：{{ refundChannelText }}</p>
-          <p v-if="!refundPreview.refundable" class="hint danger">{{ t('membership.orders.refundNotRefundable') }}</p>
+          <p v-if="!refundPreview.refundable" class="hint danger">
+            {{ refundPreview.not_refundable_reason === 'refund_window_expired'
+              ? t('membership.orders.refundWindowExpiredMessage')
+              : t('membership.orders.refundNotRefundable') }}
+          </p>
+          <p v-if="refundPreview.refund_deadline" class="hint">
+            {{ t('membership.orders.refundDeadlineHint', { time: formatDate(refundPreview.refund_deadline) }) }}
+          </p>
         </template>
         <textarea
           v-if="!refundPreview || refundPreview.refundable"
@@ -1529,9 +1575,22 @@ svg { flex-shrink: 0; }
 /* ---------- 5 指标 ---------- */
 .metrics {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 12px;
   margin: 18px 0 0;
+}
+.balance-freeze-hint {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--aicss-radius);
+  background: var(--aicss-bg-subtle);
+  color: var(--aicss-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.commission-until {
+  display: block;
+  margin-top: 2px;
 }
 .metric {
   min-width: 0;
@@ -2085,9 +2144,9 @@ svg { flex-shrink: 0; }
   .hero-inner { flex-direction: row; align-items: center; justify-content: space-between; padding: 34px 38px; }
   .credit-chip { min-width: 170px; }
   .page-foot { flex-direction: row; }
-  .metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .metrics { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
-/* 平板：5 指标降 3 列，避免长数字挤压溢出 */
+/* 平板：6 指标降 3 列，避免长数字挤压溢出 */
 @media (min-width: 641px) and (max-width: 1023px) {
   .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .radio-grid.cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2096,7 +2155,6 @@ svg { flex-shrink: 0; }
 }
 @media (max-width: 640px) {
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .metric:nth-child(5) { grid-column: 1 / -1; }
   .radio-grid.cols-3 { grid-template-columns: 1fr; }
   .radio-grid.cols-2 { grid-template-columns: 1fr; }
   .dist-body { grid-template-columns: 1fr; }

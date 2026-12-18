@@ -32,6 +32,12 @@ export type DistributionCommission = {
   source: string
   source_id: string | null
   description: string
+  /** 佣金是否仍在冻结期（下级订单 7 天退款保障期内不可动用） */
+  frozen?: boolean
+  frozen_until?: number | null
+  frozen_resolved_at?: number | null
+  /** 因下级订单退款被全额回扣 */
+  clawed_back?: boolean
   created_at: number | null
 }
 
