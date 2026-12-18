@@ -87,7 +87,7 @@ const load = async () => {
   loading.value = true
   error.value = ''
   try {
-    // 管理端全局列表只显示启用中的用户/平台任务，避免已暂停任务刷爆列表
+    // 管理端全局显示策略：平台任务全部显示；用户任务只显示启用中（user_enabled_only）
     const res = await listScheduleTasks(1, 100, true, undefined, 'all', true)
     tasks.value = res.data.items || []
   } catch (err) {

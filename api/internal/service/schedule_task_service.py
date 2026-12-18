@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter
 from injector import inject
-from sqlalchemy import desc
+from sqlalchemy import desc, or_
 
 from internal.entity.conversation_entity import InvokeFrom
 from internal.entity.schedule_task_entity import ScheduleTaskStatus
@@ -785,6 +785,7 @@ class ScheduleTaskService(BaseService):
         owner_type: str = "user",
         agent_id=None,
         enabled: bool | None = None,
+        user_enabled_only: bool | None = None,
     ) -> tuple[list[ScheduleTask], int]:
         query = self.db.session.query(ScheduleTask)
         if owner_type == "all":
@@ -801,8 +802,17 @@ class ScheduleTaskService(BaseService):
             if account is not None:
                 query = query.filter(ScheduleTask.account_id == account.id)
         if enabled is not None:
-            # 管理端全局列表可按启停状态收敛显示范围（避免大量已暂停用户任务刷爆列表）
+            # 全局启停过滤（对列表内所有归属生效）
             query = query.filter(ScheduleTask.enabled.is_(bool(enabled)))
+        if user_enabled_only:
+            # 管理端全局显示策略：平台任务（owner_type='admin'）无论启停全部保留，
+            # 用户任务数量大，只保留启用中的，避免已暂停用户任务刷爆列表。
+            query = query.filter(
+                or_(
+                    ScheduleTask.owner_type == "admin",
+                    ScheduleTask.enabled.is_(True),
+                )
+            )
         total = query.count()
         # 管理端全局视图优先展示启用中的任务（仍按创建时间倒序），
         # 让管理员一打开板块就能看到正在运行/待处理的任务。

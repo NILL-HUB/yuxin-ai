@@ -57,28 +57,44 @@ def register_routes(quart_app):
                 data={"scope": ["scope 不合法"]},
                 status=400,
             )
-        # enabled=true|false 可选：管理端全局列表只显示启用中任务，避免已暂停任务刷爆列表
-        enabled_raw = request.args.get("enabled")
-        enabled = None
-        if enabled_raw is not None and str(enabled_raw).strip() != "":
-            normalized_enabled = str(enabled_raw).strip().lower()
-            if normalized_enabled in ("true", "1"):
-                enabled = True
-            elif normalized_enabled in ("false", "0"):
-                enabled = False
-            else:
-                return a._json_resp(
-                    code="validate_error",
-                    message="enabled 不合法，可选：true / false",
-                    data={"enabled": ["enabled 不合法"]},
-                    status=400,
-                )
+        def _parse_bool_arg(name: str):
+            raw = request.args.get(name)
+            if raw is None or str(raw).strip() == "":
+                return None, None
+            normalized = str(raw).strip().lower()
+            if normalized in ("true", "1"):
+                return True, None
+            if normalized in ("false", "0"):
+                return False, None
+            return None, name
+
+        # enabled：对所有归属生效的通用启停过滤（可选）
+        enabled, invalid_enabled = _parse_bool_arg("enabled")
+        if invalid_enabled:
+            return a._json_resp(
+                code="validate_error",
+                message=f"{invalid_enabled} 不合法，可选：true / false",
+                data={invalid_enabled: [f"{invalid_enabled} 不合法"]},
+                status=400,
+            )
+        # user_enabled_only：管理端全局板块的显示策略——平台任务全部保留（启停都显示），
+        # 用户任务数量大、只显示启用中的
+        user_enabled_only, invalid_user_enabled_only = _parse_bool_arg("user_enabled_only")
+        if invalid_user_enabled_only:
+            return a._json_resp(
+                code="validate_error",
+                message=f"{invalid_user_enabled_only} 不合法，可选：true / false",
+                data={invalid_user_enabled_only: [f"{invalid_user_enabled_only} 不合法"]},
+                status=400,
+            )
         service = a._get_service(ScheduleTaskService)
 
         def _load_tasks():
             list_kwargs = {"owner_type": scope, "agent_id": agent_id}
             if enabled is not None:
                 list_kwargs["enabled"] = enabled
+            if user_enabled_only is not None:
+                list_kwargs["user_enabled_only"] = user_enabled_only
             tasks, total = service.list_tasks(None, page, page_size, **list_kwargs)
             labels = service.resolve_owner_labels(tasks)
             return tasks, total, labels

@@ -44,8 +44,8 @@ const pageSize = ref(isAdminContext.value ? 50 : 20)
 const loadTasks = async () => {
   loading.value = true
   try {
-    // 管理端全局定时任务板块：scope=all 覆盖用户与平台任务；enabled=true 只显示
-    // 启用中任务，避免大量已暂停用户任务把列表刷爆（已停用任务不出现在管理端列表）
+    // 管理端全局定时任务板块显示策略：平台任务（管理员创建）无论启停都显示；
+    // 用户任务数量大只显示启用中的（user_enabled_only=true），避免列表被暂停任务刷爆
     const res = await listScheduleTasks(
       page.value,
       pageSize.value,

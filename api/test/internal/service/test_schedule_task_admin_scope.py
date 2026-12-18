@@ -86,6 +86,17 @@ class TestListTasksAllScope:
         cond = query.filter.call_args_list[-1].args[0]
         assert getattr(getattr(cond, "left", None), "name", None) == "enabled"
 
+    def test_user_enabled_only_keeps_all_platform_tasks_and_enabled_user_tasks(self):
+        """管理端显示策略：过滤条件为 (owner_type == admin) OR (enabled == True)。"""
+        svc, query = self._svc()
+        svc.list_tasks(None, 1, 20, owner_type="all", user_enabled_only=True)
+        assert query.filter.call_count == 1
+        cond = query.filter.call_args.args[0]
+        clauses = getattr(cond, "clauses", [])
+        assert len(clauses) == 2
+        targets = [getattr(getattr(c, "left", None), "name", None) for c in clauses]
+        assert targets == ["owner_type", "enabled"]
+
 
 class TestResolveOwnerLabels:
     def test_maps_account_id_to_display_name(self):

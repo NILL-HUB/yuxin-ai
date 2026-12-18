@@ -14592,6 +14592,7 @@ paths:
         in: query
         schema:
           x-type: unknown
+          x-inferred-type: true
         x-required: unknown
       - name: page
         in: query
@@ -14609,6 +14610,12 @@ paths:
         in: query
         schema:
           x-type: unknown
+        x-required: unknown
+      - name: user_enabled_only
+        in: query
+        schema:
+          x-type: unknown
+          x-inferred-type: true
         x-required: unknown
       responses:
         '200':

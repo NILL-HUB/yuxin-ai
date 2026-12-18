@@ -21,10 +21,10 @@ describe('schedule-task service', () => {
     })
   })
 
-  it('admin global board passes scope=all and enabled=true', async () => {
+  it('admin global board passes scope=all and user_enabled_only=true', async () => {
     await listScheduleTasks(1, 20, true, undefined, 'all', true)
     expect(mocks.get).toHaveBeenLastCalledWith('/admin/schedule-tasks', {
-      params: { page: 1, page_size: 20, scope: 'all', enabled: true },
+      params: { page: 1, page_size: 20, scope: 'all', user_enabled_only: true },
     })
   })
 
