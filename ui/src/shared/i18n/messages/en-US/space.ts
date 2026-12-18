@@ -532,6 +532,8 @@ export default  {
       deleteConfirmContent: 'Deleting a task also removes its run records. This cannot be undone.',
       deleteSuccess: 'Scheduled task deleted',
       ownerColumn: 'Owner',
+      userSearchPlaceholder: 'Search by user ID / username',
+      userSearchEmpty: 'No matching scheduled tasks',
       ownerPlatform: 'Platform task',
       ownerUser: 'User task',
       ownerUserWithName: 'User · {name}',

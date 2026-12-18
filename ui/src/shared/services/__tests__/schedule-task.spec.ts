@@ -14,6 +14,19 @@ vi.mock('@/shared/utils/request', () => ({
 import { listScheduleTasks } from '../schedule-task'
 
 describe('schedule-task service', () => {
+  it('admin board forwards user keyword for user task search', async () => {
+    await listScheduleTasks(1, 50, true, undefined, 'all', true, '43113740')
+    expect(mocks.get).toHaveBeenLastCalledWith('/admin/schedule-tasks', {
+      params: {
+        page: 1,
+        page_size: 50,
+        scope: 'all',
+        user_enabled_only: true,
+        user_keyword: '43113740',
+      },
+    })
+  })
+
   it('user list does not pass admin scope or enabled filter', async () => {
     await listScheduleTasks(2, 20, false)
     expect(mocks.get).toHaveBeenLastCalledWith('/schedule-tasks', {

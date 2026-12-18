@@ -41,6 +41,16 @@ const page = ref(1)
 // 管理端全局板块默认一次展示 50 条（当前规模下用户+平台任务一页可见，便于直接启停）
 const pageSize = ref(isAdminContext.value ? 50 : 20)
 
+// 管理端用户任务检索：按用户ID（user_no）/用户名（username）/姓名/邮箱/账号ID 查询
+const adminUserSearchInput = ref('')
+const adminUserKeyword = ref('')
+const handleAdminUserSearch = (value?: string | Event) => {
+  if (typeof value === 'string') adminUserSearchInput.value = value
+  adminUserKeyword.value = adminUserSearchInput.value.trim()
+  page.value = 1
+  void loadTasks()
+}
+
 const loadTasks = async () => {
   loading.value = true
   try {
@@ -53,6 +63,7 @@ const loadTasks = async () => {
       agentFilter.value,
       isAdminContext.value ? 'all' : undefined,
       isAdminContext.value ? true : undefined,
+      isAdminContext.value ? adminUserKeyword.value || undefined : undefined,
     )
     tasks.value = res.data.items || []
     total.value = res.data.total || 0
@@ -271,7 +282,19 @@ onMounted(() => {
                 共 {{ total }} 个定时任务 · 支持单次、cron 与间隔三种触发方式
               </p>
             </div>
-            <p class="flex items-center gap-1.5 text-xs text-muted">
+            <div v-if="isAdminContext" class="flex flex-wrap items-center gap-2">
+              <div class="schedule-user-search">
+                <a-input-search
+                  v-model="adminUserSearchInput"
+                  :placeholder="t('space.schedules.userSearchPlaceholder')"
+                  allow-clear
+                  @search="handleAdminUserSearch"
+                  @press-enter="handleAdminUserSearch"
+                  @clear="handleAdminUserSearch"
+                />
+              </div>
+            </div>
+            <p v-else class="flex items-center gap-1.5 text-xs text-muted">
               <icon-history class="h-3.5 w-3.5" />
               点击任务行查看运行记录
             </p>
@@ -297,7 +320,9 @@ onMounted(() => {
             <div class="flex h-12 w-12 items-center justify-center rounded-full bg-brand-soft text-brand-text">
               <icon-schedule class="h-5 w-5" />
             </div>
-            <p class="schedule-subtitle mt-4 text-lg font-bold">{{ t('space.schedules.empty') }}</p>
+            <p class="schedule-subtitle mt-4 text-lg font-bold">
+              {{ isAdminContext && adminUserKeyword ? t('space.schedules.userSearchEmpty') : t('space.schedules.empty') }}
+            </p>
           </div>
 
           <!-- 表格 -->
@@ -680,6 +705,12 @@ onMounted(() => {
 }
 .sd-switch-on .sd-switch-dot {
   transform: translateX(16px);
+}
+
+/* 管理端用户任务检索框：固定合理宽度，窄屏撑满 */
+.schedule-user-search {
+  width: 260px;
+  max-width: 100%;
 }
 
 /* 管理端全局定时任务列表：紧凑单元格横向边距，让 8 列在常见宽度下尽量同屏 */

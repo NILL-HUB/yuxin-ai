@@ -86,6 +86,40 @@ class TestListTasksAllScope:
         cond = query.filter.call_args_list[-1].args[0]
         assert getattr(getattr(cond, "left", None), "name", None) == "enabled"
 
+    def test_user_keyword_filters_user_tasks_by_matching_accounts(self):
+        """user_keyword：平台任务排除，按 user_no/username/name/email/账号ID 子查询匹配用户任务。"""
+        from unittest.mock import MagicMock
+        from internal.model import Account
+        from internal.service.schedule_task_service import ScheduleTaskService
+
+        db = MagicMock()
+        main = MagicMock()
+        for name in ("filter", "order_by", "offset", "limit"):
+            getattr(main, name).return_value = main
+        main.count.return_value = 0
+        main.all.return_value = []
+        account_query = MagicMock()
+        account_query.filter.return_value = account_query
+        db.session.query.side_effect = lambda *args: account_query if len(args) == 1 and args[0] is Account.id else main
+        svc = ScheduleTaskService(db=db)
+        svc.list_tasks(None, 1, 20, owner_type="all", user_keyword="43113740")
+
+        # 账号匹配子查询条件包含用户ID/用户名/姓名/邮箱/账号ID 五类字段
+        assert account_query.filter.call_count == 1
+        account_cond = account_query.filter.call_args.args[0]
+        assert len(getattr(account_cond, "clauses", [])) == 5
+        # 主查询追加：owner_type='user' + account_id IN (匹配账号子查询)
+        assert main.filter.call_count == 1
+        main_args = main.filter.call_args.args
+        assert len(main_args) == 2
+        targets = [getattr(getattr(arg, "left", None), "name", None) for arg in main_args]
+        assert targets == ["owner_type", "account_id"]
+
+    def test_blank_user_keyword_does_not_filter(self):
+        svc, query = self._svc()
+        svc.list_tasks(None, 1, 20, owner_type="all", user_keyword="   ")
+        assert query.filter.call_count == 0
+
     def test_user_enabled_only_keeps_all_platform_tasks_and_enabled_user_tasks(self):
         """管理端显示策略：过滤条件为 (owner_type == admin) OR (enabled == True)。"""
         svc, query = self._svc()

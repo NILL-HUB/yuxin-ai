@@ -87,6 +87,16 @@ def register_routes(quart_app):
                 data={invalid_user_enabled_only: [f"{invalid_user_enabled_only} 不合法"]},
                 status=400,
             )
+        # user_keyword：管理端按用户ID（user_no）/用户名（username）/姓名/邮箱/账号ID
+        # 检索用户任务；带该参数时仅返回匹配用户的用户任务（不混入平台任务）
+        user_keyword = (request.args.get("user_keyword") or "").strip() or None
+        if user_keyword is not None and len(user_keyword) > 100:
+            return a._json_resp(
+                code="validate_error",
+                message="user_keyword 过长（最多 100 个字符）",
+                data={"user_keyword": ["user_keyword 过长"]},
+                status=400,
+            )
         service = a._get_service(ScheduleTaskService)
 
         def _load_tasks():
@@ -95,6 +105,8 @@ def register_routes(quart_app):
                 list_kwargs["enabled"] = enabled
             if user_enabled_only is not None:
                 list_kwargs["user_enabled_only"] = user_enabled_only
+            if user_keyword is not None:
+                list_kwargs["user_keyword"] = user_keyword
             tasks, total = service.list_tasks(None, page, page_size, **list_kwargs)
             labels = service.resolve_owner_labels(tasks)
             return tasks, total, labels

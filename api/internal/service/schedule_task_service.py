@@ -10,11 +10,12 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter
 from injector import inject
-from sqlalchemy import desc, or_
+from sqlalchemy import String, cast, desc, or_
 
 from internal.entity.conversation_entity import InvokeFrom
 from internal.entity.schedule_task_entity import ScheduleTaskStatus
 from internal.exception import FailException, NotFoundException
+from internal.lib.helper import escape_like_pattern
 from internal.model import Account, Conversation, ScheduleTask, ScheduleTaskRun
 from internal.service.base_service import BaseService
 from pkg.password import PASSWORD_HASH_VERSION_CURRENT, hash_password
@@ -786,6 +787,7 @@ class ScheduleTaskService(BaseService):
         agent_id=None,
         enabled: bool | None = None,
         user_enabled_only: bool | None = None,
+        user_keyword: str | None = None,
     ) -> tuple[list[ScheduleTask], int]:
         query = self.db.session.query(ScheduleTask)
         if owner_type == "all":
@@ -812,6 +814,28 @@ class ScheduleTaskService(BaseService):
                     ScheduleTask.owner_type == "admin",
                     ScheduleTask.enabled.is_(True),
                 )
+            )
+        keyword = str(user_keyword or "").strip()
+        if keyword:
+            # 用户定时任务检索：按用户ID（user_no 可变）/ 用户名（username）/ 姓名 /
+            # 邮箱 / 固定账号ID（UUID 片段）匹配归属账号；平台任务不属于「用户的定时任务」，
+            # 带 user_keyword 时只返回匹配用户的用户任务。
+            like_value = f"%{escape_like_pattern(keyword)}%"
+            matching_account_ids = (
+                self.db.session.query(Account.id)
+                .filter(
+                    or_(
+                        Account.user_no.ilike(like_value),
+                        Account.username.ilike(like_value),
+                        Account.name.ilike(like_value),
+                        Account.email.ilike(like_value),
+                        cast(Account.id, String).ilike(like_value),
+                    )
+                )
+            )
+            query = query.filter(
+                ScheduleTask.owner_type == "user",
+                ScheduleTask.account_id.in_(matching_account_ids),
             )
         total = query.count()
         # 管理端全局视图优先展示启用中的任务（仍按创建时间倒序），

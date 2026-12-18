@@ -77,6 +77,12 @@ const task = {
 
 const slotStub = { template: '<div><slot /></div>' }
 
+const inputSearchStub = {
+  props: ['modelValue', 'placeholder'],
+  emits: ['update:modelValue', 'search', 'clear'],
+  template: '<input class="user-search" :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" @keyup.enter="$emit(\'search\', $event.target.value)" />',
+}
+
 function mountAdminList() {
   const i18n = createI18n({
     legacy: false,
@@ -92,6 +98,7 @@ function mountAdminList() {
         AppPagination: true,
         PlainTextBlock: true,
         CreateScheduleWizard: true,
+        'a-input-search': inputSearchStub,
         UserRecycleBinDeleteModal: true,
         'user-recycle-bin-delete-modal': true,
         'icon-plus': true,
@@ -121,11 +128,29 @@ describe('SchedulesListView (admin global board)', () => {
     const wrapper = mountAdminList()
     await flushPromises()
 
-    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 50, true, '', 'all', true)
+    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 50, true, '', 'all', true, undefined)
     expect(wrapper.text()).toContain('归属')
     expect(wrapper.text()).toContain('用户 · 林小满')
     expect(wrapper.text()).toContain('平台任务')
     expect(wrapper.text()).toContain('巡检任务')
+  })
+
+  it('searches admin user tasks by user ID / username keyword', async () => {
+    mocks.listScheduleTasks.mockResolvedValue({ data: { items: [], total: 0 } })
+    const wrapper = mountAdminList()
+    await flushPromises()
+    mocks.listScheduleTasks.mockClear()
+
+    const input = wrapper.find('.user-search')
+    expect(input.exists()).toBe(true)
+    await input.setValue('43113740')
+    await input.trigger('keyup.enter')
+    await flushPromises()
+
+    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(
+      1, 50, true, '', 'all', true, '43113740',
+    )
+    expect(wrapper.text()).toContain('没有匹配的定时任务')
   })
 
   it('keeps the owner column hidden for user-side context and does not pass admin scope', async () => {
@@ -135,7 +160,8 @@ describe('SchedulesListView (admin global board)', () => {
     const wrapper = mountAdminList()
     await flushPromises()
 
-    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 20, false, '', undefined, undefined)
+    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 20, false, '', undefined, undefined, undefined)
     expect(wrapper.text()).not.toContain('归属')
+    expect(wrapper.find('.user-search').exists()).toBe(false)
   })
 })

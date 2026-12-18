@@ -35,6 +35,7 @@ class _FakeScheduleTaskService:
         self.runs_owner_types = []
         self.list_enabled = None
         self.list_user_enabled_only = None
+        self.list_user_keyword = None
 
     def _task(self, task_id=None):
         return SimpleNamespace(
@@ -72,10 +73,12 @@ class _FakeScheduleTaskService:
         agent_id=None,
         enabled=None,
         user_enabled_only=None,
+        user_keyword=None,
     ):
         self.calls.append(("list", page, owner_type, agent_id))
         self.list_enabled = enabled
         self.list_user_enabled_only = user_enabled_only
+        self.list_user_keyword = user_keyword
         return [self._task()], 1
 
     def resolve_owner_labels(self, tasks):
@@ -234,6 +237,38 @@ class TestAdminScheduleTask:
         resp, payload = asyncio.run(_run())
         assert resp.status_code == 200
         assert task_service.list_enabled is True
+
+    def test_list_tasks_passes_user_keyword(self, monkeypatch):
+        """管理端用户任务检索：user_keyword 透传到 service（按用户ID/用户名等匹配）。"""
+        task_service, _ = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(
+                    "/admin/schedule-tasks?scope=all&user_enabled_only=true&user_keyword=43113740"
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert task_service.calls[0] == ("list", 1, "all", None)
+        assert task_service.list_user_keyword == "43113740"
+        assert task_service.list_user_enabled_only is True
+
+    def test_list_tasks_rejects_too_long_user_keyword(self, monkeypatch):
+        task_service, _ = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(
+                    "/admin/schedule-tasks?scope=all&user_keyword=" + "x" * 101
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 400
+        assert payload["code"] == "validate_error"
+        assert task_service.calls == []
 
     def test_list_tasks_rejects_invalid_user_enabled_only(self, monkeypatch):
         task_service, _ = self._setup(monkeypatch)

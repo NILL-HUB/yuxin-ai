@@ -74,6 +74,7 @@ export const listScheduleTasks = (
   agentId?: string,
   scope?: 'all' | 'admin' | 'user',
   userEnabledOnly?: boolean,
+  userKeyword?: string,
 ) =>
   get<BaseResponse<{ items: ScheduleTaskItem[]; total: number }>>(scheduleTaskBasePath(admin), {
     params: {
@@ -82,6 +83,7 @@ export const listScheduleTasks = (
       ...(agentId ? { agent_id: agentId } : {}),
       ...(admin && scope ? { scope } : {}),
       ...(admin && userEnabledOnly ? { user_enabled_only: true } : {}),
+      ...(admin && userKeyword?.trim() ? { user_keyword: userKeyword.trim() } : {}),
     },
   })
 

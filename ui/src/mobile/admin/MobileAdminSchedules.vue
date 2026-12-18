@@ -19,6 +19,13 @@ const loading = ref(false)
 const error = ref('')
 const tasks = ref<ScheduleTaskItem[]>([])
 const actionId = ref('')
+const userSearchInput = ref('')
+const userKeyword = ref('')
+
+const applyUserSearch = () => {
+  userKeyword.value = userSearchInput.value.trim()
+  void load()
+}
 
 // 新建任务（管理端 Agent 的定时/主动执行）：管理员 Agent 工作台只在移动端，
 // 此前该页只有 列表/启停/立即运行，"创建"没有任何入口 —— schedule_task
@@ -87,8 +94,17 @@ const load = async () => {
   loading.value = true
   error.value = ''
   try {
-    // 管理端全局显示策略：平台任务全部显示；用户任务只显示启用中（user_enabled_only）
-    const res = await listScheduleTasks(1, 100, true, undefined, 'all', true)
+    // 管理端全局显示策略：平台任务全部显示；用户任务只显示启用中（user_enabled_only）；
+    // userKeyword 按用户ID/用户名等检索用户任务
+    const res = await listScheduleTasks(
+      1,
+      100,
+      true,
+      undefined,
+      'all',
+      true,
+      userKeyword.value || undefined,
+    )
     tasks.value = res.data.items || []
   } catch (err) {
     error.value = getErrorMessage(err, t('admin.workspace.common.retry'))
@@ -139,6 +155,18 @@ onMounted(load)
       </div>
     </header>
 
+    <div class="ms-search">
+      <input
+        v-model="userSearchInput"
+        class="ms-input"
+        :placeholder="t('space.schedules.userSearchPlaceholder')"
+        @keyup.enter="applyUserSearch"
+      />
+      <button type="button" class="ms-refresh" :disabled="loading" @click="applyUserSearch">
+        {{ t('common.actions.search') }}
+      </button>
+    </div>
+
     <section v-if="showCreate" class="ms-card ms-form">
       <label class="ms-field">
         <span>{{ t('admin.workspace.mobile.agent') }}</span>
@@ -168,7 +196,9 @@ onMounted(load)
     </section>
 
     <p v-if="error" class="ms-error">{{ error }}</p>
-    <p v-if="!loading && !tasks.length" class="ms-empty">{{ t('admin.workspace.mobile.noSchedules') }}</p>
+    <p v-if="!loading && !tasks.length" class="ms-empty">
+      {{ userKeyword ? t('space.schedules.userSearchEmpty') : t('admin.workspace.mobile.noSchedules') }}
+    </p>
 
     <article v-for="task in tasks" :key="task.id" class="ms-card">
       <div class="ms-card-head">
@@ -225,6 +255,16 @@ onMounted(load)
 .ms-head-actions {
   display: flex;
   gap: 6px;
+}
+
+.ms-search {
+  display: flex;
+  gap: 6px;
+}
+
+.ms-search .ms-input {
+  flex: 1;
+  min-width: 0;
 }
 
 .ms-form {

@@ -28,7 +28,7 @@
 | GET | `/admin/redeem-codes` | admin(rbac) | query(current_page:int, page_size:int, batch_id:?, status:?, code_keyword:?) | RedeemCodePageResp | — |
 | POST | `/admin/redeem-codes/{code_id}/disable` | admin(rbac) | path(code_id:str!) | RedeemCodeResp | — |
 | GET | `/admin/redeem-codes/{code_id}/plain` | admin(rbac) | path(code_id:str!) | PlainCodeResp | — |
-| GET | `/admin/schedule-tasks` | admin(rbac) | query(enabled:?, user_enabled_only:?, page:int, page_size:int, agent_id:?, scope:?) | {items, total} | — |
+| GET | `/admin/schedule-tasks` | admin(rbac) | query(enabled:?, user_enabled_only:?, page:int, page_size:int, agent_id:?, user_keyword:?, scope:?) | {items, total} | — |
 | POST | `/admin/schedule-tasks` | admin(rbac) | body(interval_config:?, admin_agent_id:?, name:?, prompt:?, trigger_type:?, cron_expression:?, description:?, cron_humanized:?, run_at:?, app_id:?, task_type:?, input_params:?) | unknown | — |
 | POST | `/admin/schedule-tasks/confirm` | admin(rbac) | body(name:?, prompt:?, trigger_type:?, cron_expression:?, cron_humanized:?, fingerprint:?, run_at:?, interval_config:?, app_id:?, task_type:?, input_params:?) | unknown | — |
 | POST | `/admin/schedule-tasks/humanize` | admin(rbac) | body(cron_expression:?) | {cron_humanized} | — |
