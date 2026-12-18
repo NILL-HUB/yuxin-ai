@@ -24,9 +24,12 @@ export type DistributionSubordinate = {
 
 export type DistributionCommission = {
   id: string
+  /** commission=正常返佣；commission_refund=下级退款导致的佣金回退（负数） */
+  entry_type?: 'commission' | 'commission_refund' | string
   account_id?: string
   account_name?: string | null
   buyer_name?: string | null
+  order_no?: string | null
   amount: number
   rate: number | null
   source: string

@@ -11,6 +11,11 @@ const mocks = vi.hoisted(() => ({
   getDistributionQrcode: vi.fn(),
   listMyCommissions: vi.fn(),
   listSubordinates: vi.fn(),
+  listRefunds: vi.fn(),
+}))
+
+vi.mock('@/shared/services/commerce', () => ({
+  listRefunds: mocks.listRefunds,
 }))
 
 vi.mock('@/shared/services/balance', () => ({
@@ -89,13 +94,46 @@ const mountPage = async (opts?: { shareUrl?: string }) => {
         amount: 12.5,
         rate: 0.1,
         source: 'order',
-        source_id: null,
+        source_id: 'o1',
+        entry_type: 'commission',
+        order_no: 'PO-1001',
         description: '订单返佣',
         frozen: true,
         frozen_until: 1790000000,
         frozen_resolved_at: null,
         clawed_back: false,
         created_at: 1790000000,
+      },
+      {
+        id: 'c2',
+        buyer_name: '小刚',
+        account_name: null,
+        amount: -12.5,
+        rate: null,
+        source: 'order',
+        source_id: 'o2',
+        entry_type: 'commission_refund',
+        order_no: 'PO-1002',
+        description: '下级 小刚 退款，佣金回退',
+        frozen: false,
+        frozen_until: null,
+        frozen_resolved_at: 1790000999,
+        clawed_back: true,
+        created_at: 1790000999,
+      },
+    ],
+  })
+  mocks.listRefunds.mockResolvedValue({
+    list: [
+      {
+        id: 'rf1',
+        order_no: 'PO-OWN-1',
+        user_id: 'u-me',
+        status: 'approved',
+        reason: '不想要了',
+        refund_amount: 100,
+        amount: 100,
+        created_at: 1790000600,
       },
     ],
   })
@@ -167,5 +205,33 @@ describe('MobileReferral', () => {
     expect(img.exists()).toBe(true)
     expect(img.attributes('src')).toBe('data:image/png;base64,QR-DEMO')
     expect(wrapper.find('[data-test="referral-save-qr"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('marks commission refund rows as refund with negative amount and subordinate source', async () => {
+    const wrapper = await mountPage()
+    const text = wrapper.text()
+    expect(mocks.listRefunds).toHaveBeenCalledWith({ current_page: 1, page_size: 10 })
+    // 佣金记录里的回退行：显示「退款」标签、负数金额、下级姓名与订单号
+    expect(text).toContain('-¥12.50')
+    expect(text).toContain('退款导致佣金回退')
+    expect(text).toContain('PO-1002')
+    expect(text).toContain('小刚')
+    // 正常冻结佣金仍显示冻结中
+    expect(text).toContain('+¥12.50')
+    expect(text).toContain('冻结中')
+  })
+
+  it('lists my own refunds and subordinate commission refunds together with distinct tags', async () => {
+    const wrapper = await mountPage()
+    const text = wrapper.text()
+    expect(text).toContain('退款记录')
+    // 我的订单退款：正金额，标注「我的订单退款」，展示退款状态
+    expect(text).toContain('我的订单退款 · PO-OWN-1')
+    expect(text).toContain('+¥100.00')
+    expect(text).toContain('已通过')
+    // 下级退款导致的佣金回退：负金额，标注「下级退款」，展示下级与订单号
+    expect(text).toContain('下级退款 · 小刚')
+    expect(text).toContain('PO-1002')
+    expect(text).toContain('-¥12.50')
   })
 })

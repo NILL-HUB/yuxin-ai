@@ -347,7 +347,7 @@
         <div v-for="item in refundRecords" :key="item.id" class="m2-row">
           <span class="mm-plan__main">
             <span class="mm-plan__name">{{ item.order_no }}</span>
-            <span class="mm-plan__meta">{{ formatTime(item.created_at) }}</span>
+            <span class="mm-plan__meta">{{ t('mobile.membership.myRefundTag') }} · {{ formatTime(item.created_at) }}</span>
           </span>
           <span class="mm-order__right">
             <span class="mm-plan__price">¥{{ Number(item.refund_amount || item.amount || 0).toFixed(2) }}</span>

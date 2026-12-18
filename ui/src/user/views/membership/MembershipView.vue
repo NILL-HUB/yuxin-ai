@@ -120,11 +120,17 @@ const withdrawStatusLabel = (s: string) => t(`membership.status.withdraw.${s}`) 
 
 // 佣金来源：优先接口返回的购买者名；否则从描述中提取“· 用户名”段；再退化为“下级用户”
 const commissionSource = (c: DistributionCommission) => {
-  if (c.buyer_name) return c.buyer_name
-  const desc = c.description || ''
-  const m = desc.match(/(?:·|返佣\s*)\s*([^\s·]+)$/)
-  if (m && !/^[\d.%]+$/.test(m[1])) return m[1]
-  return '下级用户'
+  const base = (() => {
+    if (c.buyer_name) return c.buyer_name
+    const desc = c.description || ''
+    const m = desc.match(/(?:·|返佣\s*)\s*([^\s·]+)$/)
+    if (m && !/^[\d.%]+$/.test(m[1])) return m[1]
+    return t('membership.orders.refundCommissionFallback')
+  })()
+  if (c.entry_type === 'commission_refund') {
+    return `${base} · ${t('membership.distribution.commissionRefundSuffix')}`
+  }
+  return base
 }
 
 // ---------- 派生展示数据 ----------
@@ -150,13 +156,13 @@ const orderCanRefund = (o: PurchaseOrder) => {
 }
 
 const commissionStateLabel = (c: DistributionCommission) => {
-  if (c.clawed_back) return t('membership.distribution.commissionClawedBack')
+  if (c.entry_type === 'commission_refund' || c.clawed_back) return t('membership.distribution.commissionClawedBack')
   if (c.frozen) return t('membership.distribution.commissionFrozen')
   return t('membership.distribution.commissionAvailable')
 }
 
 const commissionStateClass = (c: DistributionCommission) => {
-  if (c.clawed_back) return 'pill-muted'
+  if (c.entry_type === 'commission_refund' || c.clawed_back) return 'pill-muted'
   if (c.frozen) return 'pill-neutral'
   return 'pill-soft'
 }
@@ -168,6 +174,35 @@ const commissionStateHint = (c: DistributionCommission) => {
     ? `${t('membership.distribution.commissionFrozenHint')}（${t('membership.distribution.commissionFrozenUntil', { time: until })}）`
     : t('membership.distribution.commissionFrozenHint')
 }
+
+// 统一退款记录：自己的订单退款（+金额，我的订单退款）与下级退款导致的佣金回退（-金额，下级退款）
+const refundFeed = computed(() => {
+  const own = refundRecords.value.map((r) => ({
+    key: `own-${r.id}`,
+    kind: 'own',
+    tag: t('membership.orders.refundOwnTag'),
+    title: r.order_no,
+    sub: '',
+    amount: `+¥${formatMoney(r.refund_amount ?? r.amount)}`,
+    positive: true,
+    status: refundStatusLabel(r.status),
+    time: r.created_at,
+  }))
+  const commissionRefunds = commissions.value
+    .filter((c) => c.entry_type === 'commission_refund')
+    .map((c) => ({
+      key: `comm-${c.id}`,
+      kind: 'commission',
+      tag: t('membership.orders.refundCommissionTag'),
+      title: c.buyer_name || t('membership.orders.refundCommissionFallback'),
+      sub: c.order_no || '',
+      amount: `-¥${formatMoney(Math.abs(Number(c.amount || 0)))}`,
+      positive: false,
+      status: t('membership.orders.refundCommissionStatus'),
+      time: c.created_at,
+    }))
+  return [...own, ...commissionRefunds].sort((a, b) => (b.time || 0) - (a.time || 0))
+})
 
 const compute = computed(() => ({
   quota: formatNum(profile.value?.quota_credit),
@@ -1221,7 +1256,9 @@ onMounted(loadAll)
                         {{ t('membership.distribution.commissionFrozenUntil', { time: formatDate(c.frozen_until) }) }}
                       </span>
                     </td>
-                    <td class="right mono accent">+¥{{ formatMoney(c.amount) }}</td>
+                    <td class="right mono" :class="c.entry_type === 'commission_refund' || Number(c.amount) < 0 ? 'muted' : 'accent'">
+                      {{ c.entry_type === 'commission_refund' || Number(c.amount) < 0 ? '-' : '+' }}¥{{ formatMoney(Math.abs(Number(c.amount || 0))) }}
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -1272,14 +1309,16 @@ onMounted(loadAll)
           </table>
         </div>
         </AppTableScroll>
-        <template v-if="refundRecords.length > 0">
+        <template v-if="refundFeed.length > 0">
           <p class="list-label">{{ t('membership.orders.refundRecordsTitle') }}</p>
           <ul class="withdraw-list">
-            <li v-for="r in refundRecords" :key="r.id">
-              <span class="mono small">{{ r.order_no }}</span>
-              <span class="mono">¥{{ formatMoney(r.refund_amount ?? r.amount) }}</span>
-              <span class="pill" :class="r.status === 'pending' || r.status === 'manual_pending' ? 'pill-muted' : 'pill-soft'">{{ refundStatusLabel(r.status) }}</span>
-              <span class="date">{{ formatTime(r.created_at) }}</span>
+            <li v-for="r in refundFeed" :key="r.key">
+              <span class="pill" :class="r.positive ? 'pill-soft' : 'pill-muted'">{{ r.tag }}</span>
+              <span class="mono small">{{ r.title }}</span>
+              <span v-if="r.sub" class="muted small">{{ r.sub }}</span>
+              <span class="mono" :class="r.positive ? 'accent' : 'muted'">{{ r.amount }}</span>
+              <span class="pill pill-muted">{{ r.status }}</span>
+              <span class="date">{{ formatTime(r.time) }}</span>
             </li>
           </ul>
         </template>

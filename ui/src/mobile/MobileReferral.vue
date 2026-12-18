@@ -170,14 +170,33 @@
         <p v-if="!commissions.length" class="mm-empty">{{ t('mobile.referral.commissionEmpty') }}</p>
         <div v-for="item in commissions" :key="item.id" class="m2-row">
           <span class="m2-row__label">
-            {{ item.buyer_name || item.description || '-' }}
-            <span v-if="item.frozen && item.frozen_until" class="mr-payout-meta">
+            {{ item.buyer_name || item.description || t('mobile.referral.refundCommissionFallback') }}
+            <span v-if="item.entry_type === 'commission_refund'" class="mr-payout-meta">
+              {{ t('mobile.referral.commissionRefundSuffix') }}<template v-if="item.order_no"> · {{ item.order_no }}</template>
+            </span>
+            <span v-else-if="item.frozen && item.frozen_until" class="mr-payout-meta">
               {{ t('mobile.referral.commissionFrozenUntil', { time: formatTime(item.frozen_until) }) }}
             </span>
           </span>
-          <span class="mr-in">+¥{{ Number(item.amount).toFixed(2) }}</span>
+          <span class="mr-in" :class="{ 'is-refund': item.entry_type === 'commission_refund' || Number(item.amount) < 0 }">
+            {{ Number(item.amount) < 0 ? '-' : '+' }}¥{{ Math.abs(Number(item.amount || 0)).toFixed(2) }}
+          </span>
           <span class="mr-tag">{{ commissionStateLabel(item) }}</span>
           <span class="m2-row__value">{{ formatTime(item.created_at) }}</span>
+        </div>
+      </div>
+
+      <!-- 退款记录：我的订单退款 + 下级退款导致的佣金回退 -->
+      <div class="m-sectitle">{{ t('mobile.referral.refundSection') }}</div>
+      <div class="ios-card">
+        <p v-if="!refundFeed.length" class="mm-empty">{{ t('mobile.referral.refundEmpty') }}</p>
+        <div v-for="item in refundFeed" :key="item.key" class="m2-row">
+          <span class="m2-row__label">
+            {{ item.tag }} · {{ item.title }}
+            <span class="mr-payout-meta">{{ item.sub }}{{ item.sub ? ' · ' : '' }}{{ item.status }}</span>
+          </span>
+          <span class="mr-in" :class="{ 'is-refund': !item.positive }">{{ item.amount }}</span>
+          <span class="m2-row__value">{{ formatTime(item.time) }}</span>
         </div>
       </div>
     </template>
@@ -196,13 +215,14 @@ import { Message, Modal } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 
 import { getBalanceProfile, createWithdrawal, listWithdrawals } from '@/shared/services/balance'
+import { listRefunds } from '@/shared/services/commerce'
 import {
   getMyDistribution,
   getDistributionQrcode,
   listMyCommissions,
   listSubordinates,
 } from '@/shared/services/distribution'
-import type { BalanceProfile, WithdrawalRecord } from '@/shared/models/commerce'
+import type { BalanceProfile, RefundRecord, WithdrawalRecord } from '@/shared/models/commerce'
 import type {
   DistributionCommission,
   DistributionSubordinate,
@@ -220,6 +240,7 @@ const withdrawing = ref(false)
 const profile = ref<BalanceProfile | null>(null)
 const distribution = ref<MyDistribution | null>(null)
 const withdrawals = ref<WithdrawalRecord[]>([])
+const refundRecords = ref<RefundRecord[]>([])
 const subordinates = ref<DistributionSubordinate[]>([])
 const commissions = ref<DistributionCommission[]>([])
 const qrcodeUrl = ref('')
@@ -268,25 +289,54 @@ const withdrawStatus = (status: string) => {
 }
 
 const commissionStateLabel = (item: DistributionCommission) => {
-  if (item.clawed_back) return t('mobile.referral.commissionClawedBack')
+  if (item.entry_type === 'commission_refund' || item.clawed_back) return t('mobile.referral.commissionClawedBack')
   if (item.frozen) return t('mobile.referral.commissionFrozen')
   return t('mobile.referral.commissionAvailable')
 }
 
+// 统一退款记录：我的订单退款（+金额）与下级退款导致的佣金回退（-金额）
+const refundFeed = computed(() => {
+  const own = refundRecords.value.map((r) => ({
+    key: `own-${r.id}`,
+    tag: t('mobile.referral.refundOwnTag'),
+    title: r.order_no,
+    sub: '',
+    amount: `+¥${Number(r.refund_amount ?? r.amount ?? 0).toFixed(2)}`,
+    positive: true,
+    status: withdrawStatus(r.status),
+    time: r.created_at,
+  }))
+  const commissionRefunds = commissions.value
+    .filter((c) => c.entry_type === 'commission_refund')
+    .map((c) => ({
+      key: `comm-${c.id}`,
+      tag: t('mobile.referral.refundCommissionTag'),
+      title: c.buyer_name || t('mobile.referral.refundCommissionFallback'),
+      sub: c.order_no || '',
+      amount: `-¥${Math.abs(Number(c.amount || 0)).toFixed(2)}`,
+      positive: false,
+      status: t('mobile.referral.commissionClawedBack'),
+      time: c.created_at,
+    }))
+  return [...own, ...commissionRefunds].sort((a, b) => (b.time || 0) - (a.time || 0))
+})
+
 const load = async () => {
   loading.value = true
   try {
-    const [p, dist, w, subs, comm] = await Promise.all([
+    const [p, dist, w, subs, comm, refunds] = await Promise.all([
       getBalanceProfile().catch(() => null),
       getMyDistribution().catch(() => null),
       listWithdrawals({ current_page: 1, page_size: 5 }).catch(() => ({ list: [] })),
       listSubordinates({ current_page: 1, page_size: 20 }).catch(() => ({ list: [] })),
       listMyCommissions({ current_page: 1, page_size: 20 }).catch(() => ({ list: [] })),
+      listRefunds({ current_page: 1, page_size: 10 }).catch(() => ({ list: [] })),
     ])
     profile.value = p
     distribution.value = dist
     shareUrl.value = dist?.share_url || ''
     withdrawals.value = (w.list || []) as WithdrawalRecord[]
+    refundRecords.value = ((refunds as { list?: RefundRecord[] }).list || []) as RefundRecord[]
     subordinates.value = (subs.list || []) as DistributionSubordinate[]
     commissions.value = (comm.list || []) as DistributionCommission[]
 
@@ -626,6 +676,9 @@ onMounted(load)
   font-size: 13px;
   font-weight: 700;
   color: var(--aicss-success);
+}
+.mr-in.is-refund {
+  color: var(--aicss-danger);
 }
 
 .mm-empty {

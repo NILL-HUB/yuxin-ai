@@ -293,4 +293,63 @@ describe('MembershipView (真实接口)', () => {
     expect(html).not.toContain('value="wechat"')
     expect(html).not.toContain('value="alipay"')
   })
+
+  it('佣金退款行标注退款并用负数显示，且不出现已回扣', async () => {
+    mocks.listMyCommissions.mockResolvedValueOnce({
+      list: [
+        {
+          id: 'c1', buyer_name: '小明', account_name: null, amount: 20, rate: 30,
+          source: 'order', source_id: 'o1', entry_type: 'commission', order_no: 'PO-1001',
+          description: '订单返佣', frozen: true, frozen_until: 1790000000,
+          frozen_resolved_at: null, clawed_back: false, created_at: 1790000000,
+        },
+        {
+          id: 'c2', buyer_name: '小刚', account_name: null, amount: -20, rate: null,
+          source: 'order', source_id: 'o2', entry_type: 'commission_refund', order_no: 'PO-1002',
+          description: '下级 小刚 退款，佣金回退', frozen: false, frozen_until: null,
+          frozen_resolved_at: 1790000999, clawed_back: true, created_at: 1790000999,
+        },
+      ],
+    })
+    const wrapper = await renderView()
+    const text = wrapper.text()
+    expect(text).toContain('小刚 · 退款导致佣金回退')
+    expect(text).toContain('-¥20.00')
+    expect(text).toContain('+¥20.00')
+    expect(text).toContain('退款')
+    expect(text).not.toContain('已回扣')
+  })
+
+  it('退款记录统一展示我的订单退款与下级退款佣金回退，并标注不同', async () => {
+    mocks.listRefunds.mockResolvedValueOnce({
+      list: [
+        {
+          id: 'rf1', order_no: 'PO-OWN-1', user_id: 'u-me', status: 'approved',
+          reason: '不想要了', refund_amount: 100, amount: 100, created_at: 1790000600,
+        },
+      ],
+    })
+    mocks.listMyCommissions.mockResolvedValueOnce({
+      list: [
+        {
+          id: 'c2', buyer_name: '小刚', account_name: null, amount: -20, rate: null,
+          source: 'order', source_id: 'o2', entry_type: 'commission_refund', order_no: 'PO-1002',
+          description: '下级 小刚 退款，佣金回退', frozen: false, frozen_until: null,
+          frozen_resolved_at: 1790000999, clawed_back: true, created_at: 1790000999,
+        },
+      ],
+    })
+    const wrapper = await renderView()
+    const text = wrapper.text()
+    expect(text).toContain('退款记录')
+    expect(text).toContain('我的订单退款')
+    expect(text).toContain('PO-OWN-1')
+    expect(text).toContain('+¥100.00')
+    expect(text).toContain('已同意')
+    expect(text).toContain('下级退款')
+    expect(text).toContain('小刚')
+    expect(text).toContain('PO-1002')
+    expect(text).toContain('-¥20.00')
+    expect(text).toContain('佣金回退')
+  })
 })
