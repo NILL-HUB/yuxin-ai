@@ -72,6 +72,20 @@ class TestListTasksAllScope:
         cond = query.filter.call_args.args[0]
         assert getattr(getattr(cond, "left", None), "name", None) == "owner_type"
 
+    def test_all_scope_with_enabled_true_filters_enabled_column(self):
+        svc, query = self._svc()
+        svc.list_tasks(None, 1, 20, owner_type="all", enabled=True)
+        assert query.filter.call_count == 1
+        cond = query.filter.call_args.args[0]
+        assert getattr(getattr(cond, "left", None), "name", None) == "enabled"
+
+    def test_enabled_false_filters_disabled_tasks(self):
+        svc, query = self._svc()
+        svc.list_tasks(None, 1, 20, owner_type="user", enabled=False)
+        assert query.filter.call_count == 2
+        cond = query.filter.call_args_list[-1].args[0]
+        assert getattr(getattr(cond, "left", None), "name", None) == "enabled"
+
 
 class TestResolveOwnerLabels:
     def test_maps_account_id_to_display_name(self):

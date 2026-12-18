@@ -57,12 +57,29 @@ def register_routes(quart_app):
                 data={"scope": ["scope 不合法"]},
                 status=400,
             )
+        # enabled=true|false 可选：管理端全局列表只显示启用中任务，避免已暂停任务刷爆列表
+        enabled_raw = request.args.get("enabled")
+        enabled = None
+        if enabled_raw is not None and str(enabled_raw).strip() != "":
+            normalized_enabled = str(enabled_raw).strip().lower()
+            if normalized_enabled in ("true", "1"):
+                enabled = True
+            elif normalized_enabled in ("false", "0"):
+                enabled = False
+            else:
+                return a._json_resp(
+                    code="validate_error",
+                    message="enabled 不合法，可选：true / false",
+                    data={"enabled": ["enabled 不合法"]},
+                    status=400,
+                )
         service = a._get_service(ScheduleTaskService)
 
         def _load_tasks():
-            tasks, total = service.list_tasks(
-                None, page, page_size, owner_type=scope, agent_id=agent_id
-            )
+            list_kwargs = {"owner_type": scope, "agent_id": agent_id}
+            if enabled is not None:
+                list_kwargs["enabled"] = enabled
+            tasks, total = service.list_tasks(None, page, page_size, **list_kwargs)
             labels = service.resolve_owner_labels(tasks)
             return tasks, total, labels
 

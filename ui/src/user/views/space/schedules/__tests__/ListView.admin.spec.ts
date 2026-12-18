@@ -121,7 +121,7 @@ describe('SchedulesListView (admin global board)', () => {
     const wrapper = mountAdminList()
     await flushPromises()
 
-    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 50, true, '', 'all')
+    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 50, true, '', 'all', true)
     expect(wrapper.text()).toContain('归属')
     expect(wrapper.text()).toContain('用户 · 林小满')
     expect(wrapper.text()).toContain('平台任务')
@@ -135,7 +135,7 @@ describe('SchedulesListView (admin global board)', () => {
     const wrapper = mountAdminList()
     await flushPromises()
 
-    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 20, false, '', undefined)
+    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 20, false, '', undefined, undefined)
     expect(wrapper.text()).not.toContain('归属')
   })
 })

@@ -73,6 +73,7 @@ export const listScheduleTasks = (
   admin = false,
   agentId?: string,
   scope?: 'all' | 'admin' | 'user',
+  enabled?: boolean,
 ) =>
   get<BaseResponse<{ items: ScheduleTaskItem[]; total: number }>>(scheduleTaskBasePath(admin), {
     params: {
@@ -80,6 +81,7 @@ export const listScheduleTasks = (
       page_size: pageSize,
       ...(agentId ? { agent_id: agentId } : {}),
       ...(admin && scope ? { scope } : {}),
+      ...(admin && enabled !== undefined ? { enabled } : {}),
     },
   })
 

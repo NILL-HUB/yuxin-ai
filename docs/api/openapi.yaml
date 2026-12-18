@@ -14588,6 +14588,11 @@ paths:
         schema:
           x-type: unknown
         x-required: unknown
+      - name: enabled
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: page
         in: query
         schema:

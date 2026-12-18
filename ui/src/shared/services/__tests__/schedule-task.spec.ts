@@ -14,17 +14,17 @@ vi.mock('@/shared/utils/request', () => ({
 import { listScheduleTasks } from '../schedule-task'
 
 describe('schedule-task service', () => {
-  it('user list does not pass admin scope', async () => {
+  it('user list does not pass admin scope or enabled filter', async () => {
     await listScheduleTasks(2, 20, false)
     expect(mocks.get).toHaveBeenLastCalledWith('/schedule-tasks', {
       params: { page: 2, page_size: 20 },
     })
   })
 
-  it('admin global board passes scope=all', async () => {
-    await listScheduleTasks(1, 20, true, undefined, 'all')
+  it('admin global board passes scope=all and enabled=true', async () => {
+    await listScheduleTasks(1, 20, true, undefined, 'all', true)
     expect(mocks.get).toHaveBeenLastCalledWith('/admin/schedule-tasks', {
-      params: { page: 1, page_size: 20, scope: 'all' },
+      params: { page: 1, page_size: 20, scope: 'all', enabled: true },
     })
   })
 

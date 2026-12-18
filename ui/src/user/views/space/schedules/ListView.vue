@@ -44,13 +44,15 @@ const pageSize = ref(isAdminContext.value ? 50 : 20)
 const loadTasks = async () => {
   loading.value = true
   try {
-    // 管理端全局定时任务板块：scope=all 同时列出用户任务与平台任务（可启用/停用/删除）
+    // 管理端全局定时任务板块：scope=all 覆盖用户与平台任务；enabled=true 只显示
+    // 启用中任务，避免大量已暂停用户任务把列表刷爆（已停用任务不出现在管理端列表）
     const res = await listScheduleTasks(
       page.value,
       pageSize.value,
       isAdminContext.value,
       agentFilter.value,
       isAdminContext.value ? 'all' : undefined,
+      isAdminContext.value ? true : undefined,
     )
     tasks.value = res.data.items || []
     total.value = res.data.total || 0

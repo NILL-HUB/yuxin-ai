@@ -33,6 +33,7 @@ class _FakeScheduleTaskService:
         self.owner_account_id = uuid4()
         self.get_owner_types = []
         self.runs_owner_types = []
+        self.list_enabled = None
 
     def _task(self, task_id=None):
         return SimpleNamespace(
@@ -61,8 +62,9 @@ class _FakeScheduleTaskService:
             account_id=self.owner_account_id,
         )
 
-    def list_tasks(self, account, page, page_size, owner_type="user", agent_id=None):
+    def list_tasks(self, account, page, page_size, owner_type="user", agent_id=None, enabled=None):
         self.calls.append(("list", page, owner_type, agent_id))
+        self.list_enabled = enabled
         return [self._task()], 1
 
     def resolve_owner_labels(self, tasks):
@@ -192,6 +194,33 @@ class TestAdminScheduleTask:
         assert item["owner_type"] == "user"
         assert item["account_id"] == str(task_service.owner_account_id)
         assert item["owner_name"] == "林小满"
+
+    def test_list_tasks_all_scope_with_enabled_only(self, monkeypatch):
+        """管理端全局列表只显示启用中任务（enabled=true），避免已暂停用户任务刷爆列表。"""
+        task_service, _ = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get("/admin/schedule-tasks?scope=all&enabled=true")
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert task_service.calls[0] == ("list", 1, "all", None)
+        assert task_service.list_enabled is True
+
+    def test_list_tasks_rejects_invalid_enabled(self, monkeypatch):
+        task_service, _ = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get("/admin/schedule-tasks?scope=all&enabled=maybe")
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 400
+        assert payload["code"] == "validate_error"
+        assert task_service.calls == []
 
     def test_list_tasks_rejects_unknown_scope(self, monkeypatch):
         task_service, _ = self._setup(monkeypatch)

@@ -87,7 +87,8 @@ const load = async () => {
   loading.value = true
   error.value = ''
   try {
-    const res = await listScheduleTasks(1, 100, true, undefined, 'all')
+    // 管理端全局列表只显示启用中的用户/平台任务，避免已暂停任务刷爆列表
+    const res = await listScheduleTasks(1, 100, true, undefined, 'all', true)
     tasks.value = res.data.items || []
   } catch (err) {
     error.value = getErrorMessage(err, t('admin.workspace.common.retry'))

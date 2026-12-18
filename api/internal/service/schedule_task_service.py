@@ -784,6 +784,7 @@ class ScheduleTaskService(BaseService):
         page_size: int,
         owner_type: str = "user",
         agent_id=None,
+        enabled: bool | None = None,
     ) -> tuple[list[ScheduleTask], int]:
         query = self.db.session.query(ScheduleTask)
         if owner_type == "all":
@@ -799,6 +800,9 @@ class ScheduleTaskService(BaseService):
             query = query.filter(ScheduleTask.owner_type == "user")
             if account is not None:
                 query = query.filter(ScheduleTask.account_id == account.id)
+        if enabled is not None:
+            # 管理端全局列表可按启停状态收敛显示范围（避免大量已暂停用户任务刷爆列表）
+            query = query.filter(ScheduleTask.enabled.is_(bool(enabled)))
         total = query.count()
         # 管理端全局视图优先展示启用中的任务（仍按创建时间倒序），
         # 让管理员一打开板块就能看到正在运行/待处理的任务。
