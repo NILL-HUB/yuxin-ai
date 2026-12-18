@@ -99,7 +99,9 @@ class KnowledgeQueryRewriter:
                 return None
             type(self)._inflight += 1
         try:
-            future = self._executor.submit(model.invoke, prompt)
+            from internal.service.model_failover_context import propagate_context
+
+            future = self._executor.submit(propagate_context(model.invoke), prompt)
             try:
                 response = future.result(timeout=_TIMEOUT_SECONDS)
             except FuturesTimeout:

@@ -285,9 +285,11 @@ class MemoryRecallGate:
 
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="recall-gate")
         try:
+            from internal.service.model_failover_context import propagate_context
+
             # 不要限制 max_tokens：实测 `max_tokens=24` 时 reasoning 阶段把额度
             # 吃光、content 返回空串（3.3s 白等）。不限制时 5.6s 正常返回 JSON。
-            fut = pool.submit(lambda: llm.invoke(prompt))
+            fut = pool.submit(propagate_context(lambda: llm.invoke(prompt)))
             msg = fut.result(timeout=self.TIMEOUT_SECONDS)
             return str(getattr(msg, "content", msg) or "")
         except FuturesTimeout:

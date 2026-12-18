@@ -194,7 +194,7 @@ class ScheduleExecutionService(BaseService):
                 ):
                     answer = self._run_admin_agent(schedule_task, schedule_run=run)
                 elif schedule_task.task_type == "app_execution" and schedule_task.app_id:
-                    answer = self._run_bound_app(schedule_task)
+                    answer = self._run_bound_app(schedule_task, schedule_run=run)
                 else:
                     answer = self._run_assistant_chat(schedule_task, schedule_run=run)
                 self._finish_run(run, schedule_task, success=True, summary=answer[:_SUMMARY_MAX_LENGTH])
@@ -408,7 +408,7 @@ end
             raise FailException(error_text)
         return answer
 
-    def _run_bound_app(self, schedule_task: ScheduleTask) -> str:
+    def _run_bound_app(self, schedule_task: ScheduleTask, *, schedule_run=None) -> str:
         """以任务归属用户身份按绑定应用执行，返回最终回答文本。"""
         import json
 
@@ -433,18 +433,29 @@ end
 
         app_debug_service = current_app.injector.get(AppDebugService)
         answer_parts = []
-        for event in app_debug_service.debug_chat(schedule_task.app_id, req, account):
-            try:
-                if isinstance(event, str):
-                    if "event: agent_message" not in event:
-                        continue
-                    data_part = event.split("data:", 1)[1] if "data:" in event else ""
-                    payload = json.loads(data_part)
-                    content = payload.get("answer") or payload.get("message") or ""
-                    if content:
-                        answer_parts.append(str(content))
-            except Exception:
-                continue
+        from internal.service.model_failover_context import model_failover_scope
+
+        with model_failover_scope(
+            account_id=account.id,
+            conversation_id=None,
+            invoke_from=InvokeFrom.SCHEDULE.value,
+            entrypoint="schedule_execution_app",
+            trigger_kind="user_delegated",
+            activity_kind="schedule_run",
+            activity_id=str(getattr(schedule_run, "id", "") or schedule_task.id),
+        ):
+            for event in app_debug_service.debug_chat(schedule_task.app_id, req, account):
+                try:
+                    if isinstance(event, str):
+                        if "event: agent_message" not in event:
+                            continue
+                        data_part = event.split("data:", 1)[1] if "data:" in event else ""
+                        payload = json.loads(data_part)
+                        content = payload.get("answer") or payload.get("message") or ""
+                        if content:
+                            answer_parts.append(str(content))
+                except Exception:
+                    continue
         return "".join(answer_parts) or ""
 
     def _run_assistant_chat(
@@ -502,12 +513,26 @@ end
             # 执行位置由定时任务写入会话 desktop_device_id；显式 None 防止默认空串清掉绑定
             req.device_id.data = None
 
-            for _event in assistant_service.chat(
-                req,
-                account,
+            # 用户委托的定时任务：LLM 计费归任务归属用户并绑定到本次 run
+            # （不是平台成本）；嵌套的 Agent/决策上下文会继承 trigger_kind/activity。
+            from internal.service.model_failover_context import model_failover_scope
+
+            activity_id = str(getattr(schedule_run, "id", "") or schedule_task.id)
+            with model_failover_scope(
+                account_id=account.id,
+                conversation_id=conversation.id,
                 invoke_from=InvokeFrom.SCHEDULE.value,
+                entrypoint="schedule_execution",
+                trigger_kind="user_delegated",
+                activity_kind="schedule_run",
+                activity_id=activity_id,
             ):
-                pass
+                for _event in assistant_service.chat(
+                    req,
+                    account,
+                    invoke_from=InvokeFrom.SCHEDULE.value,
+                ):
+                    pass
 
             # 从会话读取本次执行的 Message 取答案（按本轮 query 精确定位，
             # 共享会话里同时有用户消息时不会误取别人的回答）

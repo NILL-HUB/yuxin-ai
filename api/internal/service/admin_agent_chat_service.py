@@ -61,6 +61,46 @@ class AdminAgentChatService:
         schedule_run_id=None,
         cancel_check=None,
     ) -> Generator[str, None, None]:
+        """管理端 Agent 对话入口：强制平台计费归因后委托主链路实现。
+
+        管理端 Agent 是平台治理能力（不计入任何用户账单），但 LLM 层的平台
+        成本事件（account_id=NULL）仍需知道触发来源；``trigger_kind=platform``
+        保证即使嵌套调用带了账号上下文也绝不扣用户。
+        """
+        from internal.service.model_failover_context import model_failover_scope
+
+        with model_failover_scope(
+            account_id=None,
+            conversation_id=conversation_id,
+            invoke_from="admin_agent",
+            entrypoint="admin_agent",
+            trigger_kind="platform",
+            activity_kind="admin_agent_run",
+            activity_id=str(schedule_run_id or conversation_id or "") or None,
+        ):
+            yield from self._chat_impl(
+                agent_id=agent_id,
+                admin_user_id=admin_user_id,
+                admin_permissions=admin_permissions,
+                query=query,
+                conversation_id=conversation_id,
+                trigger=trigger,
+                schedule_run_id=schedule_run_id,
+                cancel_check=cancel_check,
+            )
+
+    def _chat_impl(
+        self,
+        *,
+        agent_id,
+        admin_user_id,
+        admin_permissions,
+        query: str,
+        conversation_id=None,
+        trigger: str = "chat",
+        schedule_run_id=None,
+        cancel_check=None,
+    ) -> Generator[str, None, None]:
         """执行一轮对话，逐帧 yield SSE 字符串。
 
         本链路**所有可预期失败都以 `event: error` 帧结束**，不逃出生成器：
@@ -461,7 +501,11 @@ class AdminAgentChatService:
     def _build_model(self):
         from internal.service.language_model_service import LanguageModelService
 
-        return LanguageModelService.get_feature_model(FEATURE_KEY)
+        # 管理端 Agent 不再拥有独立的公共 AI 模型绑定项：与用户端主对话复用同一
+        # 解析链（assistant_agent 绑定 → 档位池兜底），记账标签仍保留 admin_agent
+        # 以写入平台成本事件（feature_billable 缺行 = 不扣任何用户）。
+        llm = LanguageModelService.get_feature_model("assistant_agent")
+        return LanguageModelService.bind_billing_feature_key(llm, FEATURE_KEY)
 
     def _build_tools(self, principal: AdminAgentPrincipal):
         from internal.service.admin_agent_board_tools import BoardToolExecutor

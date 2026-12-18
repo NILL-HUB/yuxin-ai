@@ -125,11 +125,13 @@ class SalienceScorer:
                 - 快路径（confidence ≥ 0.85）：不进入本评分器，由 MemoryWriteService 直接 FULL 写入
         """
         # 1. 并行计算四个 LLM 因子
+        from internal.service.model_failover_context import propagate_context
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
-            future_emotion = executor.submit(self._emotion_intensity, event)
-            future_novelty = executor.submit(self._novelty, event)
-            future_goal = executor.submit(self._goal_relevance, event)
-            future_outcome = executor.submit(self._outcome_impact, event)
+            future_emotion = executor.submit(propagate_context(self._emotion_intensity), event)
+            future_novelty = executor.submit(propagate_context(self._novelty), event)
+            future_goal = executor.submit(propagate_context(self._goal_relevance), event)
+            future_outcome = executor.submit(propagate_context(self._outcome_impact), event)
 
             emotion_score, emotion_reason = self._safe_factor_result(
                 future_emotion, "emotion_intensity"

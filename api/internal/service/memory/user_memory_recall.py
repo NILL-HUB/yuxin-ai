@@ -186,14 +186,17 @@ def start_user_memory_recall(
             from concurrent.futures import ThreadPoolExecutor
 
             from internal.service.memory.recall_gate import NEED_PROFILE, MemoryRecallGate
+            from internal.service.model_failover_context import propagate_context
 
             gate = MemoryRecallGate()
             with ThreadPoolExecutor(
                 max_workers=2, thread_name_prefix="mem-recall"
             ) as pool:
-                f_gate = pool.submit(gate.judge, query, cache_scope=str(owner_key))
+                f_gate = pool.submit(
+                    propagate_context(gate.judge), query, cache_scope=str(owner_key)
+                )
                 f_recall = pool.submit(
-                    _retrieve_memory,
+                    propagate_context(_retrieve_memory),
                     owner_key=owner_key,
                     query=query,
                     max_chars=char_budget,
@@ -289,7 +292,9 @@ def start_user_memory_recall(
             logger.warning("对话记忆召回失败，静默降级（不影响主流程）", exc_info=True)
 
     try:
-        worker = threading.Thread(target=_do_retrieve, daemon=True)
+        from internal.service.model_failover_context import propagate_context
+
+        worker = threading.Thread(target=propagate_context(_do_retrieve), daemon=True)
         worker.start()
     except Exception:
         logger.warning("记忆召回线程启动失败，降级为空结果", exc_info=True)

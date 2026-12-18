@@ -160,7 +160,7 @@ def _intent(intent: ConversationIntent):
 
 
 def test_temporal_and_reflection_views_include_diary():
-    router = PolicyRouter(llm_available=False)
+    router = PolicyRouter()
     temporal = router.select_views(_intent(ConversationIntent.TEMPORAL), "u1")
     reflection = router.select_views(_intent(ConversationIntent.REFLECTION), "u1")
     assert "diary" in temporal
@@ -169,7 +169,7 @@ def test_temporal_and_reflection_views_include_diary():
 
 def test_factual_view_does_not_include_diary():
     """事实型提问不应把日记（活动流水）当事实来源——这正是之前的污染点。"""
-    router = PolicyRouter(llm_available=False)
+    router = PolicyRouter()
     assert "diary" not in router.select_views(_intent(ConversationIntent.FACTUAL), "u1")
 
 

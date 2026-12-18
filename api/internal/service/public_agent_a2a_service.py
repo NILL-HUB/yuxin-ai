@@ -774,25 +774,37 @@ class PublicAgentA2AService(BaseService):
             logger.debug("读取会话摘要失败（A2A 降级为空）", exc_info=True)
             long_term_memory = ""
         try:
-            for agent_thought in AppRuntimeService.iter_agent_stream(
-                agent,
-                llm=llm,
-                query=query,
-                image_urls=[],
-                history=[],
-                long_term_memory=long_term_memory,
-                agent_thoughts=agent_thoughts,
+            from internal.service.model_failover_context import model_failover_scope
+
+            with model_failover_scope(
+                account_id=owner_account.id,
+                message_id=message_id,
+                conversation_id=conversation_id,
+                invoke_from=InvokeFrom.SERVICE_API.value,
+                entrypoint="public_agent_a2a",
+                trigger_kind="user_turn",
+                activity_kind="public_agent_a2a_message",
+                activity_id=message_id,
             ):
-                yield AppRuntimeService.format_agent_event_frame(
-                    agent_thought,
-                    agent_thoughts,
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    extra={"task_id": task_id},
-                )
-                if cancel_token.is_cancelled():
-                    cancelled = True
-                    break
+                for agent_thought in AppRuntimeService.iter_agent_stream(
+                    agent,
+                    llm=llm,
+                    query=query,
+                    image_urls=[],
+                    history=[],
+                    long_term_memory=long_term_memory,
+                    agent_thoughts=agent_thoughts,
+                ):
+                    yield AppRuntimeService.format_agent_event_frame(
+                        agent_thought,
+                        agent_thoughts,
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        extra={"task_id": task_id},
+                    )
+                    if cancel_token.is_cancelled():
+                        cancelled = True
+                        break
         finally:
             with self._cancel_lock:
                 self._cancel_tokens.pop(task_id, None)
@@ -873,14 +885,29 @@ class PublicAgentA2AService(BaseService):
             tools,
             flask_app=flask_app,
         )
-        return agent.invoke(
-            AppRuntimeService.build_agent_state(
-                llm=llm,
-                query=query,
-                history=[],
-                long_term_memory="",
+        from internal.service.model_failover_context import model_failover_scope
+
+        _ctx = dict(runtime_context or {})
+        _message_id = _ctx.get("message_id") or None
+        _conversation_id = _ctx.get("conversation_id") or None
+        with model_failover_scope(
+            account_id=_ctx.get("account_id") or owner_account.id,
+            message_id=_message_id,
+            conversation_id=_conversation_id,
+            invoke_from=InvokeFrom.SERVICE_API.value,
+            entrypoint="public_agent_a2a_invoke",
+            trigger_kind="user_turn",
+            activity_kind="public_agent_a2a",
+            activity_id=str(_message_id or app.id),
+        ):
+            return agent.invoke(
+                AppRuntimeService.build_agent_state(
+                    llm=llm,
+                    query=query,
+                    history=[],
+                    long_term_memory="",
+                )
             )
-        )
 
     def _resolve_public_conversation(self, app: App, context_id: str) -> Conversation:
         """获取或创建公开广场会话。"""

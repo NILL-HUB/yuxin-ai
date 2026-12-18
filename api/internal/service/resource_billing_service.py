@@ -180,6 +180,25 @@ def charge_resource(
         }
 
     account_uuid = _resolve_account_uuid(account_id)
+    # 与 feature LLM 记账同一口径：平台触发（trigger_kind=platform）绝不扣用户；
+    # 调用方未传账号时从当前归因上下文补齐；事件 task_id 缺省挂在消息/活动 id 上。
+    try:
+        from internal.service.model_failover_context import (
+            TRIGGER_PLATFORM,
+            get_model_failover_context,
+            normalize_trigger_kind,
+        )
+
+        ctx = get_model_failover_context()
+        if ctx is not None:
+            if normalize_trigger_kind(getattr(ctx, "trigger_kind", None)) == TRIGGER_PLATFORM:
+                account_uuid = None
+            elif account_uuid is None:
+                account_uuid = _resolve_account_uuid(getattr(ctx, "account_id", None))
+            if not str(task_id or "").strip():
+                task_id = str(getattr(ctx, "attribution_id", "") or "")
+    except Exception:
+        logger.debug("读取 charge_resource 归因上下文失败（忽略）", exc_info=True)
     billable = feature_billable(feature_key)
     should_charge = bool(account_uuid and billable and plan.sell_credits > 0)
 

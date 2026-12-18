@@ -303,18 +303,16 @@ System 1 依赖预计算的 Views（Digest + Skills），确保大多数请求�
 - **宁可不写，也不写垃圾**：探针检测到死机时终止写入链路，不写入任何东西，记录日志
 - 文档不硬编码推荐任何具体模型版本，由 admin 在后台按 feature_key 绑定
 
-#### 16.18.3 11 个 memory_* feature_key 清单
+#### 16.18.3 10 个 memory_* feature_key 清单
 
-DB 实际预置（11 个，全部 billable=false，model_type=chat）：
+DB 实际预置（10 个，billable=true，model_type=chat；计费按触发场景归因：会话/记忆写入派生归用户，无用户上下文的夜间批处理只写平台成本事件）：
 
 | feature_key | 功能 |
 |---|---|
 | `memory_explicit_detection` | 显式记忆信号检测 |
 | `memory_salience_scoring` | 显著性六因子评分（仅显式内容；非显式直接进日记） |
 | `memory_entity_extraction` | 实体、关系、事实抽取 |
-| `memory_entity_resolution` | 实体消解 |
 | `memory_write_conflict_resolution` | 写入时冲突消解 |
-| `memory_policy_routing` | PolicyRouter 意图分类 |
 | `memory_digest` | Digest LLM 精炼 |
 | `memory_compression` | 漏斗压缩 LLM 压缩 |
 | `memory_skill_emergence` | 技能模板抽取与更新 |
@@ -348,7 +346,7 @@ DB 实际预置（11 个，全部 billable=false，model_type=chat）：
 
 **核心原则**：**宁可不写，也不写垃圾**。探针检测的是模型活性，不是限制思考时长。高推理模型思考几十秒甚至几分钟是正常的，只要还在产出 token 就让它继续。
 
-**已实现组件**：`LLMActivityProbe` 工具类（`api/internal/service/memory/llm_activity_probe.py`），已于 2026-07-23 落地。复用 `DegradationManager`（`degradation_manager.py`）的后台线程模式 + `_probe_embedding_dimension`（`admin_model_pool_service.py`）的探针模式。11 个记忆系统调用点全部接入：
+**已实现组件**：`LLMActivityProbe` 工具类（`api/internal/service/memory/llm_activity_probe.py`），已于 2026-07-23 落地。复用 `DegradationManager`（`degradation_manager.py`）的后台线程模式 + `_probe_embedding_dimension`（`admin_model_pool_service.py`）的探针模式。10 个记忆系统调用点全部接入：
 
 | 调用点 | feature_key | 调用方式 |
 |---|---|---|
@@ -360,7 +358,6 @@ DB 实际预置（11 个，全部 billable=false，model_type=chat）：
 | `digest_manager._render_digest` | `memory_digest` | `invoke_with_probe` |
 | `conflict_detector._detect_pair` | `memory_conflict_detection` | `invoke_structured_with_probe` |
 | `funnel_compressor._llm_compress` | `memory_compression` | `invoke_with_probe` |
-| `policy_router._classify_intent` | `memory_policy_routing` | `invoke_with_probe` |
 | `entity_resolution._compute_llm_scores` | `memory_entity_resolution` | `invoke_structured_with_probe` |
 | `skill_emergence._extract_template` / `_llm_update_judgment` | `memory_skill_emergence` | `invoke_with_probe` |
 

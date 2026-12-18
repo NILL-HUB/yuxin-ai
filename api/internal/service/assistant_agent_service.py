@@ -543,8 +543,23 @@ class AssistantAgentService(BaseService):
                     account = self.get(Account, account_id)
                     if account is None:
                         return
-                    for _ in self.generate_introduction(account):
-                        pass
+                    # 预热是平台主动做的被动缓存填充（用户未点击发起）：不扣用户，
+                    # 只写平台成本事件；显式点击仍走正常用户计费。
+                    from internal.service.model_failover_context import (
+                        TRIGGER_PLATFORM,
+                        model_failover_scope,
+                    )
+
+                    with model_failover_scope(
+                        account_id=None,
+                        invoke_from="assistant_agent_intro_prewarm",
+                        entrypoint="assistant_agent_intro_prewarm",
+                        trigger_kind=TRIGGER_PLATFORM,
+                        activity_kind="assistant_intro_prewarm",
+                        activity_id=str(account_id),
+                    ):
+                        for _ in self.generate_introduction(account):
+                            pass
             except Exception:
                 logger.exception("首页助手介绍预热失败: account_id=%s", account_id)
             finally:
@@ -4017,14 +4032,32 @@ class AssistantAgentService(BaseService):
         无需每个调用点自己传 account_id。退出（含生成器被关闭）时恢复原上下文。
         """
         from internal.service.model_failover_context import (
+            get_model_failover_context,
             reset_model_failover_context,
             set_model_failover_context,
+            trigger_kind_for_invoke_from,
         )
 
+        _prev_billing_ctx = get_model_failover_context()
+        _prev_trigger = (
+            _prev_billing_ctx.trigger_kind if _prev_billing_ctx is not None else None
+        )
         _billing_ctx_token = set_model_failover_context(
             account_id=account.id,
+            conversation_id=getattr(_prev_billing_ctx, "conversation_id", None),
             invoke_from=invoke_from or "",
             entrypoint="assistant_agent",
+            trigger_kind=(
+                _prev_trigger
+                if _prev_billing_ctx is not None
+                else trigger_kind_for_invoke_from(invoke_from)
+            ),
+            activity_kind=(
+                _prev_billing_ctx.activity_kind if _prev_billing_ctx is not None else ""
+            ),
+            activity_id=(
+                _prev_billing_ctx.activity_id if _prev_billing_ctx is not None else None
+            ),
         )
         try:
             yield from self._chat_impl(
@@ -4155,15 +4188,9 @@ class AssistantAgentService(BaseService):
             # 续跑必须保留待恢复的 checkpoint：裁剪会把它一起删掉
             self._prune_checkpoint_thread(checkpoint_thread_id)
 
-        # 2.2 记忆召回早启动（不阻塞）：深检实测中位 0.48s、偶发数秒抖动，若等到
-        #     「要注入」的那一刻才发起，抖动会变成用户等待（超预算还只能空手而归）。
-        #     这里先启动，在下方注入点再 result()——中间的指挥官 LLM 决策/工具装配
-        #     （秒级）正好把抖动吸收掉。
-        memory_recall_handle = self._start_user_memory_recall(
-            account_id=account.id,
-            query=req.query.data,
-            conversation_id=str(conversation.id),
-        )
+        # 2.2 记忆召回在消息落库（计费归因上下文补全）之后启动，保证会话内
+        #     记忆 LLM 调用能归因到当前 message_id；同时仍早于指挥官决策/工具装配。
+        #     旧实现启动过早导致召回线程拿不到 message_id、扣费无消息归属。
 
         # 3.在落库前解析运行时模型能力，避免带图请求被静默降级
         llm, model_resolution = self._resolve_assistant_main_llm(
@@ -4205,18 +4232,45 @@ class AssistantAgentService(BaseService):
         # 让功能级消耗计入「本条消息 / 会话累计」；不 reset（外层 chat 统一恢复）。
         try:
             from internal.service.model_failover_context import (
+                get_model_failover_context,
                 set_model_failover_context,
+                trigger_kind_for_invoke_from,
             )
 
+            _ctx_before_message = get_model_failover_context()
+            _trigger = (
+                _ctx_before_message.trigger_kind
+                if _ctx_before_message is not None
+                else trigger_kind_for_invoke_from(invoke_from)
+            )
+            _activity_kind = (
+                _ctx_before_message.activity_kind
+                if _ctx_before_message is not None
+                else ""
+            )
+            _activity_id = (
+                _ctx_before_message.activity_id
+                if _ctx_before_message is not None
+                else None
+            )
             set_model_failover_context(
                 account_id=account.id,
                 message_id=message.id,
                 conversation_id=conversation.id,
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
                 entrypoint="assistant_agent",
+                trigger_kind=_trigger,
+                activity_kind=_activity_kind,
+                activity_id=_activity_id,
             )
         except Exception:
             logger.debug("记账上下文补全失败（忽略）", exc_info=True)
+        # 2.2 记忆召回早启动（计费上下文/message_id 已就绪后启动，仍早于决策与工具装配）
+        memory_recall_handle = self._start_user_memory_recall(
+            account_id=account.id,
+            query=req.query.data,
+            conversation_id=str(conversation.id),
+        )
         # 计数器自增（长会话 COUNT(*) 的替代）；失败由读取侧回退 COUNT。
         try:
             self.conversation_service.bump_message_seq(conversation.id)
@@ -4433,7 +4487,10 @@ class AssistantAgentService(BaseService):
                 # 推理强度完全交给入口指挥官按任务复杂度/意图决策，调用方不下发提示。
                 # 指挥官/分类器同样走模型池；绑定的模型/Key 失效时也必须自动转移
                 # 并写 admin 观测，而不是让整轮对话在路由阶段就失败。
-                from internal.service.model_failover_context import model_failover_scope
+                from internal.service.model_failover_context import (
+                    inherited_billing_attrs,
+                    model_failover_scope,
+                )
 
                 with model_failover_scope(
                     account_id=account.id,
@@ -4441,6 +4498,7 @@ class AssistantAgentService(BaseService):
                     conversation_id=conversation.id,
                     invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
                     entrypoint="orchestrator",
+                    **inherited_billing_attrs(),
                 ):
                     decision_result = self.orchestrator_service.decide(
                         agent_query,
@@ -5648,6 +5706,7 @@ class AssistantAgentService(BaseService):
                 account.id,
                 "assistant_agent_intro",
                 token_usage["total_tokens"],
+                activity_id=f"intro:{account.id}",
             )
 
         # 10.输出完成事件

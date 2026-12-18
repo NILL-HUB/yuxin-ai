@@ -131,40 +131,69 @@ def _write_memory_impl(
         if _non_chat():
             _clear_curated_marker()
             return {"skipped": "non_chat_conversation"}
-        result = _invoke_write(
-            subject="user",
-            account=account_obj,
+        # 记忆写入由用户对话派生（含抽取/评分/冲突判定等全部 LLM 调用）：
+        # 归用户承担并绑定到触发消息；上下文缺失会让 worker 内的 LLM 记成平台成本。
+        from internal.service.model_failover_context import (
+            TRIGGER_USER_DELEGATED,
+            model_failover_scope,
+        )
+
+        with model_failover_scope(
+            account_id=getattr(account_obj, "id", account_id),
+            message_id=str(message_id or "") or None,
+            conversation_id=str(conversation_id or "") or None,
+            invoke_from="memory_write",
+            entrypoint="memory_write_worker",
+            trigger_kind=TRIGGER_USER_DELEGATED,
+            activity_kind="conversation_memory",
+            activity_id=str(message_id or conversation_id or "") or None,
+        ):
+            result = _invoke_write(
+                subject="user",
+                account=account_obj,
+                query=query,
+                ai_response=ai_response,
+                conversation_id=conversation_id,
+                allow_long_term=allow_long_term,
+                source_kind=source_kind,
+                fact_confidence=fact_confidence,
+                image_urls=list(image_urls or []),
+                audio_urls=list(audio_urls or []),
+                video_urls=list(video_urls or []),
+                message_id=str(message_id or ""),
+            )
+            _maybe_trigger_emergence(
+                user_id=str(account_id),
+                query=query,
+                ai_response=ai_response,
+                conversation_id=str(conversation_id),
+                message_id=str(message_id or ""),
+            )
+            return result
+
+    # admin：三层主体（admin / admin+agent）由写入服务按 admin_user_id + agent_id 构造
+    # 管理端 Agent 属于平台治理能力，其记忆写入同样是平台成本（不扣任何用户）。
+    if _non_chat():
+        return {"skipped": "non_chat_conversation"}
+    from internal.service.model_failover_context import TRIGGER_PLATFORM, model_failover_scope
+
+    with model_failover_scope(
+        account_id=None,
+        conversation_id=str(conversation_id or "") or None,
+        invoke_from="memory_write_admin",
+        entrypoint="memory_write_worker",
+        trigger_kind=TRIGGER_PLATFORM,
+        activity_kind="admin_conversation_memory",
+        activity_id=str(conversation_id or "") or None,
+    ):
+        return _invoke_write(
+            subject="admin",
+            admin_user_id=admin_user_id,
+            agent_id=agent_id,
             query=query,
             ai_response=ai_response,
             conversation_id=conversation_id,
-            allow_long_term=allow_long_term,
-            source_kind=source_kind,
-            fact_confidence=fact_confidence,
-            image_urls=list(image_urls or []),
-            audio_urls=list(audio_urls or []),
-            video_urls=list(video_urls or []),
-            message_id=str(message_id or ""),
         )
-        _maybe_trigger_emergence(
-            user_id=str(account_id),
-            query=query,
-            ai_response=ai_response,
-            conversation_id=str(conversation_id),
-            message_id=str(message_id or ""),
-        )
-        return result
-
-    # admin：三层主体（admin / admin+agent）由写入服务按 admin_user_id + agent_id 构造
-    if _non_chat():
-        return {"skipped": "non_chat_conversation"}
-    return _invoke_write(
-        subject="admin",
-        admin_user_id=admin_user_id,
-        agent_id=agent_id,
-        query=query,
-        ai_response=ai_response,
-        conversation_id=conversation_id,
-    )
 
 
 def _maybe_trigger_emergence(
@@ -222,8 +251,12 @@ def write_conversation_memory(self, **payload) -> dict:
     max_retries=2,
     default_retry_delay=15,
 )
-def refresh_memory_digest(self, owner_key: str) -> dict:
+def refresh_memory_digest(self, owner_key: str, **attribution) -> dict:
     """后台刷新画像 Digest（编译层），供 System 1 快路径命中。
+
+    ``attribution`` 为派发方捕获的计费归因上下文（账号/消息/触发类别/活动）。
+    没有归因时按平台触发记账（不扣用户，但保留平台成本事件）；有用户归因时
+    会自动归属到触发消息/会话。
 
     为什么独立任务（2026-11-14 实测）：`get_digest` 缓存 miss 时同步重建要
     14–21s，而它在召回主路径上——必须把重建移出请求链路。
@@ -235,9 +268,27 @@ def refresh_memory_digest(self, owner_key: str) -> dict:
 
     现在由 `invalidate()` 派发本任务，秒级完成，赶在用户下一轮提问前填好缓存。
     """
+    _scope_token = None
     try:
-        from app.http.app import injector
         from internal.service.memory.digest_manager import DigestManager
+        from internal.service.model_failover_context import (
+            TRIGGER_PLATFORM,
+            reset_model_failover_context,
+            set_model_failover_context,
+        )
+
+        data = dict(attribution or {})
+        _scope_token = set_model_failover_context(
+            account_id=data.get("account_id") or None,
+            message_id=data.get("message_id") or None,
+            conversation_id=data.get("conversation_id") or None,
+            invoke_from=str(data.get("invoke_from") or "memory_digest"),
+            entrypoint="memory_digest_refresh",
+            trigger_kind=str(data.get("trigger_kind") or TRIGGER_PLATFORM),
+            activity_kind=str(data.get("activity_kind") or "memory_digest"),
+            activity_id=data.get("activity_id") or None,
+        )
+        from app.http.app import injector
 
         manager = injector.get(DigestManager)
         text = manager.update_digest(owner_key)
@@ -274,3 +325,12 @@ def refresh_memory_digest(self, owner_key: str) -> dict:
             _injector.get(_DM).release_refresh_lock(owner_key)
         except Exception:
             logger.debug("释放 Digest 刷新去重锁失败（锁会自然过期）", exc_info=True)
+        if _scope_token is not None:
+            try:
+                from internal.service.model_failover_context import (
+                    reset_model_failover_context,
+                )
+
+                reset_model_failover_context(_scope_token)
+            except Exception:
+                logger.debug("重置 Digest 刷新计费上下文失败", exc_info=True)

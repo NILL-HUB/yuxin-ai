@@ -232,7 +232,7 @@ class MemoryRecallPolicy:
             )
 
         try:
-            router = PolicyRouter(llm_available=False)
+            router = PolicyRouter()
             intent = router.classify_query(text)
             intent_value = str(getattr(intent.intent, "value", intent.intent))
             base_views = tuple(router.select_views(intent, owner_key))

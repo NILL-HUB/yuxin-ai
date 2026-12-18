@@ -150,8 +150,10 @@ def test_behavior_switch_features_not_in_builtin_features():
     assert "media_fetch" not in keys
     assert "runtime_fallback" not in keys
     assert "agent_checkpoint_by_conversation" not in keys
-    # 模型绑定类 feature 保留
-    assert {"conductor", "schedule_intent_parser", "admin_agent", "vision_analyze"} <= keys
+    # 模型绑定类 feature 保留；admin_agent 与 memory_policy_routing 已按 2026-12-18 口径移除
+    assert {"conductor", "schedule_intent_parser", "vision_analyze"} <= keys
+    assert "admin_agent" not in keys
+    assert "memory_policy_routing" not in keys
 
 
 class TestRoutingFeaturesRegistered:
@@ -189,7 +191,11 @@ class TestRoutingFeaturesRegistered:
                 "public_agent_router",
             }:
                 assert feat["fallback_tier"] in {"1", "2", "3", "4", "5"}
-                assert feat["billable"] is False  # 平台路由决策，系统承担成本
+            # 仅无用户归属的平台路由/治理项保持平台承担；会话内路由决策归用户
+            if feat["feature_key"] in {"pool_intent_resolution", "intent_recognition", "quality_attribution"}:
+                assert feat["billable"] is False
+            if feat["feature_key"] in {"tool_selection", "public_agent_router"}:
+                assert feat["billable"] is True
 
     def test_every_registered_feature_has_required_keys(self):
         """每条登记项必须含 ensure_builtin_features 读取的全部字段。"""
@@ -219,31 +225,68 @@ def test_is_feature_enabled_reflects_record_flag():
     assert svc.is_feature_enabled("conductor") is True
 
 
-def test_system_automatic_features_are_not_billable():
-    """系统自动行为不得向用户计费（2026-12-12 实测缺陷的回归守卫）。
+def test_billing_standard_by_trigger_scenario():
+    """2026-12-18 计费口径：按触发场景区分用户承担 vs 平台治理。
 
-    这些功能用户没发起、界面上也看不到扣费：
-    - 会话自动命名 / 关段摘要（conversation_summary）
-    - 检索内部 LLM 重排（rerank_fallback）
-    - 自动打标（tag_assignment）
-    - 首页助手开场白（assistant_agent_intro）
-
-    历史现象：新账号充 200000，发一条「记午饭 30 元」→ 余额 199998（主模型 1 + 命名 1），
-    但会话累计只显示 1（命名扣费挂合成 ID，JOIN 不到 message）→ 用户判定「乱计费」。
-    自动行为改为系统承担后，余额与显示一致。
+    - 会话内自然衍生 / 用户主动操作 / 主动式与定时委托 / 记忆工作：billable=true，
+      由 trigger_kind 上下文决定扣费并归因到 message/activity；
+    - 仅无用户归属的平台治理/被动路由（quality_attribution / intent_recognition /
+      pool_intent_resolution）：billable=false，只写平台成本事件；
+    - admin_agent 不再拥有公共 AI 配置项（管理端 Agent 是平台成本，复用用户端主模型链）。
     """
     from internal.service.public_ai_feature_service import _BUILTIN_FEATURES
 
     by_key = {f["feature_key"]: f for f in _BUILTIN_FEATURES}
     for key in (
+        "assistant_agent",
         "conversation_summary",
+        "thought_summary",
+        "action_content_review",
         "rerank_fallback",
         "tag_assignment",
         "assistant_agent_intro",
+        "proactive_assessment",
+        "schedule_intent_parser",
+        "memory_write_conflict_resolution",
+        "memory_entity_extraction",
     ):
-        assert by_key[key]["billable"] is False, (
-            f"{key} 属系统自动行为，不得向用户计费（否则余额与界面显示对不上）"
-        )
+        assert by_key[key]["billable"] is True, f"{key} 应计入用户承担"
 
-    # 用户发起的对话主路径仍计费（经 aggregator 归属 message，界面可见）
-    assert by_key["direct_answer"]["billable"] is True
+    for key in ("quality_attribution", "intent_recognition", "pool_intent_resolution"):
+        assert by_key[key]["billable"] is False, f"{key} 属平台治理，不应扣用户"
+
+    assert "admin_agent" not in by_key
+    assert "memory_policy_routing" not in by_key
+
+
+def test_builtin_features_match_latest_sync_migration():
+    """代码种子与迁移 d2f3a4b5c6d7 的 _FEATURES 必须逐项一致，防止文档/迁移再次漂移。"""
+    import importlib.util
+    from pathlib import Path
+
+    from internal.service.public_ai_feature_service import (
+        BILLING_ONLY_FEATURE_KEYS,
+        _BUILTIN_FEATURES,
+    )
+
+    root = Path(__file__).resolve().parents[3]
+    migration = root / "internal/migration/versions/d2f3a4b5c6d7_sync_public_ai_billing_standards.py"
+    spec = importlib.util.spec_from_file_location("sync_billing_migration", migration)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    expected = {
+        f["feature_key"]: (
+            f["feature_key"],
+            f["feature_name"],
+            f["feature_category"],
+            f["feature_description"],
+            f["fallback_tier"],
+            f["model_type"],
+            f["billable"],
+        )
+        for f in _BUILTIN_FEATURES
+    }
+    actual = {row[0]: tuple(row) for row in mod._FEATURES}
+    assert actual == expected
+    assert set(mod._BILLING_ONLY) == set(BILLING_ONLY_FEATURE_KEYS)

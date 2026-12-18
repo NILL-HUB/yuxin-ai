@@ -384,6 +384,60 @@ def extract_token_usage_from_stream(chunks: list) -> dict | None:
 
 
 
+def _resolve_feature_billing_attribution(
+    account_id,
+    message_id: str | None,
+    activity_id: str | None,
+    trigger_kind: str | None,
+) -> tuple[Any, str, str]:
+    """从显式参数 + `model_failover_context` 统一解析计费归因。
+
+    - `trigger_kind` 未传时读上下文（默认 user_turn）；
+    - `message_id` 优先，缺失时用任务/活动 id（主动式/定时任务/用户操作）；
+    - `platform` 触发一律清空账号 —— 平台治理/基础设施永远不扣用户。
+    """
+    from internal.service.model_failover_context import (
+        TRIGGER_PLATFORM,
+        TRIGGER_USER_TURN,
+        get_model_failover_context,
+        normalize_trigger_kind,
+    )
+
+    ctx = get_model_failover_context()
+    resolved_trigger = normalize_trigger_kind(
+        trigger_kind if trigger_kind is not None else (ctx.trigger_kind if ctx else TRIGGER_USER_TURN)
+    )
+    resolved_message = message_id or (ctx.message_id if ctx else None)
+    resolved_activity = activity_id or (ctx.activity_id if ctx else None)
+    if account_id is None and ctx is not None:
+        account_id = ctx.account_id
+    if resolved_trigger == TRIGGER_PLATFORM:
+        account_id = None
+    attribution = str(resolved_message or resolved_activity or "").strip()
+    return account_id, attribution, resolved_trigger
+
+
+def _estimate_feature_pricing(model_id: str, input_tokens: int, output_tokens: int) -> tuple[int, int, str]:
+    """尽量用定价引擎算出本次调用的预估售价/成本（失败返回 0，不阻塞记账）。"""
+    if not model_id:
+        return 0, 0, "provider_usage"
+    try:
+        from internal.core.billing.pricing_engine import PricingEngine
+
+        plan = PricingEngine().plan_usage(
+            str(model_id),
+            input_tokens=max(int(input_tokens or 0), 0),
+            output_tokens=max(int(output_tokens or 0), 0),
+        )
+        return (
+            int(getattr(plan, "sell_credits", 0) or 0),
+            int(getattr(plan, "cost_credits", 0) or 0),
+            str(getattr(plan, "billing_basis", "") or "provider_usage"),
+        )
+    except Exception:  # noqa: BLE001 - 定价失败不影响扣费/记账
+        return 0, 0, "provider_usage"
+
+
 def charge_for_feature(
     credit_service,
     account_id,
@@ -394,64 +448,63 @@ def charge_for_feature(
     input_tokens: int | None = None,
     output_tokens: int | None = None,
     message_id: str | None = None,
+    activity_id: str | None = None,
+    trigger_kind: str | None = None,
 ) -> bool:
-    """公共 AI 功能 LLM 调用后扣减用户额度，并**同步写一条用量事件**。
+    """公共 AI 功能 LLM 调用后的统一记账入口（用户扣费 + 平台成本事件）。
 
-    Args:
-        credit_service: CreditService 实例（可为 None，None 时不扣费）
-        account_id: 用户账户 ID
-        feature_key: 公共 AI 功能标识
-        token_count: 总 token 数
-        model_id/input_tokens/output_tokens: 可选精确计价信息（传给 consume_for_feature）
-        message_id: 当前对话消息 ID（有则扣费流水以它为 source_id、用量事件以它为
-            task_id——「单条消息消耗 / 会话累计消耗」才能把功能级消耗累加进去）
-
-    Returns:
-        True 表示已扣费，False 表示未扣费（credit_service 为 None 或 token_count <= 0）
-
-    **为什么同时写 billing_usage_event（2026-12-14）**：此前 `consume_for_feature`
-    只扣 `credit_account`，**不写 `billing_usage_event`**；而前端「本次/会话消耗」
-    读的是用量事件 —— 于是 `vision_analyze` / `conversation_summary` /
-    `prompt_optimization` 这类**标了 billable=true、确实扣了用户算力**的功能，
-    在账单/消耗显示里完全看不到，出现「显示 < 扣费」。这里补一条
-    `source_type=<feature_key>` 的事件，与 single_agent / direct_answer 同一本账，
-    保证「扣了多少 → 账单就能查到多少」。
+    规则：
+    - 用户触发（user_turn / user_action / user_delegated）且公共 AI 配置
+      `billable=true` 且存在账号：扣用户算力并写用量事件（归因到 message/activity id）；
+    - 平台触发（platform）、未配置账号或 `billable=false`：不扣用户，但写一条
+      `account_id=NULL` 的平台成本用量事件（成本仍可见，避免平台成本缺失）；
+    - 归因字段缺失时自动从 `model_failover_context` 补齐（会话内显式计费调用点
+      无需各自透传 message_id）。
     """
-    if credit_service is None or token_count <= 0:
+    if int(token_count or 0) <= 0:
         return False
 
-    # **动态计费闸门（2026-12-14，用户口径）**：是否计费由公共 AI 配置决定，不在代码里
-    # 硬编码 feature 名单——管理员把某 feature 改成「系统承担」（billable=false）→ 立刻
-    # 不扣费、也不进账单；改回「用户承担」→ 立刻恢复。唯一判据是
-    # `resource_billing_service.feature_billable(feature_key)`（读 public_ai_feature_config）。
-    # 因此这里**不再**无条件扣费：billable=false 时连用量事件都不写，保持「账单只反映
-    # 用户实际承担的部分」。
-    try:
-        from internal.service.resource_billing_service import feature_billable as _feature_billable
+    account_id, attribution_id, resolved_trigger = _resolve_feature_billing_attribution(
+        account_id, message_id, activity_id, trigger_kind
+    )
 
-        if not _feature_billable(feature_key):
-            return False
-    except Exception:  # noqa: BLE001 - 开关读取失败按不计费处理（保守，不误扣）
-        import logging
+    from internal.service.model_failover_context import TRIGGER_PLATFORM
 
-        logging.getLogger(__name__).warning(
-            "读取 billable 开关失败，按不计费处理 feature=%s", feature_key, exc_info=True
-        )
-        return False
+    billable = False
+    if resolved_trigger != TRIGGER_PLATFORM:
+        try:
+            from internal.service.resource_billing_service import (
+                feature_billable as _feature_billable,
+            )
 
-    # message_id 统一转 UUID（credit_transaction.source_id 是 UUID 列）
+            billable = bool(_feature_billable(feature_key))
+        except Exception:  # noqa: BLE001 - 开关读取失败按不计费处理（保守，不误扣）
+            logging.getLogger(__name__).warning(
+                "读取 billable 开关失败，按不计费处理 feature=%s", feature_key, exc_info=True
+            )
+
     message_uuid = None
-    if message_id:
+    if attribution_id:
         from uuid import UUID as _UUID
 
         try:
-            message_uuid = _UUID(str(message_id))
+            message_uuid = _UUID(attribution_id)
         except (ValueError, AttributeError, TypeError):
             message_uuid = None
 
+    in_tok = int(input_tokens if input_tokens is not None else token_count or 0)
+    out_tok = int(output_tokens if output_tokens is not None else 0)
+
     try:
         from internal.service.credit_service import CreditService
-        if isinstance(credit_service, CreditService):
+
+        should_charge_user = bool(
+            resolved_trigger != TRIGGER_PLATFORM
+            and billable
+            and account_id is not None
+            and isinstance(credit_service, CreditService)
+        )
+        if should_charge_user:
             result = credit_service.consume_for_feature(
                 account_id,
                 feature_key,
@@ -467,20 +520,35 @@ def charge_for_feature(
                 feature_key=feature_key,
                 model_id=model_id,
                 token_count=token_count,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
                 result=result,
-                message_id=message_id,
+                attribution_id=attribution_id,
             )
             return True
+
+        # 未扣用户（平台触发 / billable=false / 无账号）：写平台成本事件，保证成本可见
+        _record_feature_usage_event(
+            credit_service=credit_service,
+            account_id=None,
+            feature_key=feature_key,
+            model_id=model_id,
+            token_count=token_count,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            result=None,
+            attribution_id=attribution_id,
+            platform_borne=True,
+        )
+        return False
     except Exception:
-        # 计费失败不应影响主流程
-        import logging
         logging.getLogger(__name__).warning(
             "charge_for_feature failed: feature=%s, tokens=%d",
-            feature_key, token_count, exc_info=True
+            feature_key,
+            token_count,
+            exc_info=True,
         )
-    return False
+        return False
 
 
 def _record_feature_usage_event(
@@ -493,21 +561,27 @@ def _record_feature_usage_event(
     input_tokens: int | None,
     output_tokens: int | None,
     result: dict | None,
-    message_id: str | None = None,
+    attribution_id: str | None = None,
+    platform_borne: bool = False,
 ) -> None:
-    """把一次 feature 扣费写成 `billing_usage_event`（best-effort，失败不影响扣费）。
+    """把一次 feature 调用写成 `billing_usage_event`（best-effort）。
 
-    与 `BillingUsageAggregator` 同一张表：`source_type=feature_key`，
-    `actual_credits` 取扣费返回值（扣了多少就记多少），代价/成本列留空由对账侧补。
-    `task_id` 填当前消息 ID（无则空串）——计费中心按 task_id 聚合「本条消息消耗」，
-    会话累计消耗才能把功能级消耗累加进去（2026-12-14 用户口径）。
+    - 用户承担：`account_id` 为用户，`actual_credits` 取扣费返回值，
+      `task_id=message_id/activity_id`（供按消息/会话统计聚合）；
+    - 平台承担：`account_id=NULL`，`actual_credits=0`，尽量填充
+      `estimated_credits / cost_credits`（按模型池定价）；只记成本、不扣用户。
     """
     try:
         from internal.model.billing import BillingUsageEvent
 
         session = getattr(credit_service, "session", None)
         if session is None:
-            return
+            try:
+                from internal.extension.database_extension import db
+
+                session = db.session
+            except Exception:
+                return
         actual = 0
         if isinstance(result, dict):
             actual = int(
@@ -518,16 +592,25 @@ def _record_feature_usage_event(
             )
         in_tok = int(input_tokens if input_tokens is not None else token_count or 0)
         out_tok = int(output_tokens if output_tokens is not None else 0)
+        estimated, cost_credits, basis = _estimate_feature_pricing(
+            model_id, in_tok, out_tok
+        )
+        is_platform = bool(platform_borne)
+        if is_platform:
+            actual = 0
         session.add(
             BillingUsageEvent(
-                task_id=str(message_id or "")[:128],
+                task_id=str(attribution_id or "")[:128],
                 model_id=str(model_id or "")[:64] or None,
                 source_type=str(feature_key)[:64],
                 input_tokens=max(in_tok, 0),
                 output_tokens=max(out_tok, 0),
-                billing_basis="provider_usage",
+                billing_basis=basis or "provider_usage",
+                is_estimated=bool(is_platform and (estimated > 0 or cost_credits > 0)),
+                estimated_credits=max(int(estimated or 0), 0),
                 actual_credits=abs(actual),
-                account_id=account_id,
+                cost_credits=max(int(cost_credits or 0), 0),
+                account_id=None if is_platform else account_id,
                 resource_kind=str(feature_key)[:32],
                 tool_name="",
             )

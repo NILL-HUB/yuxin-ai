@@ -303,11 +303,23 @@ class AppDebugService(BaseService):
         # 6.0 记忆读回闭环：与应用工具插件/配置上下文并列，向 Agent 注入用户长期记忆。
         #     与应用调试/我的应用共用同一召回策略（fail-open，绝不阻断对话）。
         #     机密记忆确认卡片暂只接入首页助手/管理端对话；此处保留召回文本提示。
-        user_memory_text = recall_user_memory_for_chat(
+        from internal.service.model_failover_context import model_failover_scope as _mfs
+
+        with _mfs(
             account_id=account.id,
-            query=req.query.data,
-            conversation_id=str(debug_conversation.id),
-        ).text
+            message_id=message.id,
+            conversation_id=debug_conversation.id,
+            invoke_from=InvokeFrom.DEBUGGER.value,
+            entrypoint="app_debug_memory_recall",
+            trigger_kind="user_turn",
+            activity_kind="app_debug_message",
+            activity_id=str(message.id),
+        ):
+            user_memory_text = recall_user_memory_for_chat(
+                account_id=account.id,
+                query=req.query.data,
+                conversation_id=str(debug_conversation.id),
+            ).text
 
         agent_thoughts = {}
         runtime_flask_app = current_app._get_current_object() if has_app_context() else None
@@ -321,83 +333,94 @@ class AppDebugService(BaseService):
             execution_mode = routing_decision.get("execution_mode")
 
         try:
-            if execution_mode and self.ENABLE_ORCHESTRATOR_FOR_DEBUG:
-                reasoning_effort = str(req.reasoning_effort.data or "") or "medium"
-                agent_class = DeepThinkingAgent if reasoning_effort == "max" else (
-                    FunctionCallAgent if ModelFeature.TOOL_CALL.value in llm.features else ReACTAgent
-                )
-                # 治理联动：当路由决策 needs_tools=True 时，把 orchestrator 选出的 builtin 工具
-                # 自动注入到运行时工具列表，避免用户必须手动给应用绑定工具才能调用工具。
-                # 仅注入 builtin 工具（最稳定，无需额外凭证），并跳过应用已绑定的工具去重。
-                runtime_app_config = AppRuntimeService.apply_governance_tool_subset(
-                    draft_app_config, routing_decision, max_extra=3
-                )
-                # 传递 runtime_context 包含 conversation_id 和 message_id，供治理审计写入路由日志
-                tools = self.app_runtime_service.build_runtime_tools(
-                    app_id, account, runtime_app_config,
-                    flask_app=runtime_flask_app,
-                    runtime_context={
-                        "app_id": str(app_id),
-                        "account_id": str(account.id),
-                        "conversation_id": str(debug_conversation.id),
-                        "message_id": str(message.id),
-                    },
-                )
-                tool_names = [getattr(t, "name", str(t)) for t in tools]
-                logger.warning(
-                    "应用调试工具构建完成 app_id=%s execution_mode=%s tools_count=%d tool_names=%s",
-                    app_id, execution_mode, len(tools), tool_names,
-                )
-                agent = self.app_runtime_service.create_runtime_agent(
-                    llm,
-                    account,
-                    draft_app_config,
-                    tools,
-                    reasoning_effort,
-                    flask_app=runtime_flask_app,
-                    language_model_service=self.language_model_service,
-                )
-                agent_config = agent.agent_config
-                executor_cls = (
-                    MultiAgentExecutor
-                    if execution_mode in ("multi_agent", "multi_agent_parallel", "multi_agent_sequential")
-                    else SingleAgentExecutor
-                )
-                executor = executor_cls(
-                    agent_class=agent_class,
-                    agent_config=agent_config,
-                    tools=tools,
-                    llm=llm,
-                    history=history,
-                    query=effective_query,
-                    long_term_memory=self._debug_summary(debug_conversation.id),
-                    user_memory=user_memory_text,
-                    subtask_registry=self.subtask_registry_service,
-                )
-                yield from executor.execute(
-                    query=effective_query,
-                    conversation=debug_conversation,
-                    message=message,
-                    execution_mode=execution_mode,
-                    routing_decision=routing_decision,
-                )
-            else:
-                yield from self.app_runtime_service.stream_agent_events(
-                    app_id=app_id,
-                    account=account,
-                    draft_app_config=draft_app_config,
-                    llm=llm,
-                    query=effective_query,
-                    image_urls=req.image_urls.data,
-                    history=history,
-                    long_term_memory=self._debug_summary(debug_conversation.id),
-                    conversation_id=str(debug_conversation.id),
-                    message_id=str(message.id),
-                    agent_thoughts=agent_thoughts,
-                    reasoning_effort=str(req.reasoning_effort.data or ""),
-                    flask_app=runtime_flask_app,
-                    user_memory=user_memory_text,
-                )
+            from internal.service.model_failover_context import model_failover_scope
+            with model_failover_scope(
+                account_id=account.id,
+                message_id=message.id,
+                conversation_id=debug_conversation.id,
+                invoke_from=InvokeFrom.DEBUGGER.value,
+                entrypoint="app_debug",
+                trigger_kind="user_turn",
+                activity_kind="app_debug_message",
+                activity_id=str(message.id),
+            ):
+                if execution_mode and self.ENABLE_ORCHESTRATOR_FOR_DEBUG:
+                    reasoning_effort = str(req.reasoning_effort.data or "") or "medium"
+                    agent_class = DeepThinkingAgent if reasoning_effort == "max" else (
+                        FunctionCallAgent if ModelFeature.TOOL_CALL.value in llm.features else ReACTAgent
+                    )
+                    # 治理联动：当路由决策 needs_tools=True 时，把 orchestrator 选出的 builtin 工具
+                    # 自动注入到运行时工具列表，避免用户必须手动给应用绑定工具才能调用工具。
+                    # 仅注入 builtin 工具（最稳定，无需额外凭证），并跳过应用已绑定的工具去重。
+                    runtime_app_config = AppRuntimeService.apply_governance_tool_subset(
+                        draft_app_config, routing_decision, max_extra=3
+                    )
+                    # 传递 runtime_context 包含 conversation_id 和 message_id，供治理审计写入路由日志
+                    tools = self.app_runtime_service.build_runtime_tools(
+                        app_id, account, runtime_app_config,
+                        flask_app=runtime_flask_app,
+                        runtime_context={
+                            "app_id": str(app_id),
+                            "account_id": str(account.id),
+                            "conversation_id": str(debug_conversation.id),
+                            "message_id": str(message.id),
+                        },
+                    )
+                    tool_names = [getattr(t, "name", str(t)) for t in tools]
+                    logger.warning(
+                        "应用调试工具构建完成 app_id=%s execution_mode=%s tools_count=%d tool_names=%s",
+                        app_id, execution_mode, len(tools), tool_names,
+                    )
+                    agent = self.app_runtime_service.create_runtime_agent(
+                        llm,
+                        account,
+                        draft_app_config,
+                        tools,
+                        reasoning_effort,
+                        flask_app=runtime_flask_app,
+                        language_model_service=self.language_model_service,
+                    )
+                    agent_config = agent.agent_config
+                    executor_cls = (
+                        MultiAgentExecutor
+                        if execution_mode in ("multi_agent", "multi_agent_parallel", "multi_agent_sequential")
+                        else SingleAgentExecutor
+                    )
+                    executor = executor_cls(
+                        agent_class=agent_class,
+                        agent_config=agent_config,
+                        tools=tools,
+                        llm=llm,
+                        history=history,
+                        query=effective_query,
+                        long_term_memory=self._debug_summary(debug_conversation.id),
+                        user_memory=user_memory_text,
+                        subtask_registry=self.subtask_registry_service,
+                    )
+                    yield from executor.execute(
+                        query=effective_query,
+                        conversation=debug_conversation,
+                        message=message,
+                        execution_mode=execution_mode,
+                        routing_decision=routing_decision,
+                    )
+                else:
+                    yield from self.app_runtime_service.stream_agent_events(
+                        app_id=app_id,
+                        account=account,
+                        draft_app_config=draft_app_config,
+                        llm=llm,
+                        query=effective_query,
+                        image_urls=req.image_urls.data,
+                        history=history,
+                        long_term_memory=self._debug_summary(debug_conversation.id),
+                        conversation_id=str(debug_conversation.id),
+                        message_id=str(message.id),
+                        agent_thoughts=agent_thoughts,
+                        reasoning_effort=str(req.reasoning_effort.data or ""),
+                        flask_app=runtime_flask_app,
+                        user_memory=user_memory_text,
+                    )
         finally:
             # 17.将消息以及推理过程添加到数据库
             # 无论 Agent 流正常完成还是异常终止，都尝试落库已收集的推理过程
@@ -544,7 +567,19 @@ class AppDebugService(BaseService):
         account = exec_account or self.app_service.get_app_owner_account_for_admin(app_id)
         # 管理员调试**不校验归属**：平台级 App 的归属是 NULL，用执行账号去比较必然失败；
         # `skip_owner_check` 是 `debug_chat` 已有的开关（原本只有 app_debug 入口用到）。
-        return self.debug_chat(app_id, req, account, skip_owner_check=True)
+        # 管理端调试属平台成本：即使复用了归属账号作为执行身份也绝不扣该用户。
+        from internal.service.model_failover_context import model_failover_scope
+
+        with model_failover_scope(
+            account_id=None,
+            conversation_id=None,
+            invoke_from="admin_debug",
+            entrypoint="admin_debug",
+            trigger_kind="platform",
+            activity_kind="admin_debug",
+            activity_id=str(app_id),
+        ):
+            yield from self.debug_chat(app_id, req, account, skip_owner_check=True)
 
     def get_debug_conversation_messages_with_page(
             self,

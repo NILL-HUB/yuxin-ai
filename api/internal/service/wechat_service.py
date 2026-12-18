@@ -259,99 +259,110 @@ class WechatService(BaseService):
         with app_session_scope():
             # 1.从语言模型中根据模型配置获取模型实例
             app = self.get(App, app_id)
-            llm = self.language_model_service.load_language_model(app_config.get("model_config", {}))
-
-            # 1.1 治理架构接入：通过 OrchestratorService 进行任务分类与 LLM 工具选择
-            #     微信终端用户不在 account 表中，routing_log.account_id 使用 app owner 的 account_id
-            routing_decision = None
-            if self.orchestrator_service is not None:
-                try:
-                    routing_decision = self.orchestrator_service.decide(
-                        query,
-                        account_id=app.account_id,
-                        conversation_id=conversation_id,
-                        message_id=message_id,
-                    ).to_dict()
-                except Exception:
-                    logger.warning("WeChat 调度决策失败，继续原流程", exc_info=True)
-                    routing_decision = None
-
-            # 2.经上下文编排器提取短期记忆（单一权威）
-            from internal.core.context import ContextOrchestrator
-
-            conversation = self.get(Conversation, conversation_id)
-            orchestrator = ContextOrchestrator(
-                db=self.db,
-                conversation=conversation,
-                model_instance=llm,
-            )
-            history = orchestrator.build_history(
-                message_limit=app_config["dialog_round"],
-            )
-
-            # 3.根据应用配置构建运行时工具
-            # 传递 runtime_context 包含 conversation_id 和 message_id，供治理审计写入路由日志
-            # 3.1 治理联动：当路由决策 needs_tools=True 时，注入 LLM 选择的 builtin 工具
-            runtime_app_config = AppRuntimeService.apply_governance_tool_subset(
-                app_config, routing_decision, max_extra=3
-            )
-            tools = AppRuntimeService.build_runtime_tools_for_config(
-                app_config_service=self.app_config_service,
-                retrieval_service=self.retrieval_service,
-                skill_service=self.skill_service,
-                app_service=self.app_runtime_service,
-                account=SimpleNamespace(id=app.account_id),
-                app_id=app.id,
-                draft_app_config=runtime_app_config,
-                # flask_app 已是调用方传入的真实应用容器（current_app._get_current_object()
-                # 的结果），此处不得再次解引用，否则线程内抛 AttributeError。
-                flask_app=flask_app,
-                runtime_context={
-                    "app_id": str(app.id),
-                    "account_id": str(app.account_id),
-                    "governance_account_id": str(app.account_id),
-                    "conversation_id": str(conversation.id),
-                    "message_id": str(message_id),
-                },
-                governance_gate=getattr(self.app_runtime_service, 'runtime_tool_governance_gate', None),
-                # 微信入口没有会话级设备选择：统一云端，装配时排除本机工具。
-                execution_target=ExecutionTarget.cloud(),
-            )
-
-            # 4.复用应用运行时统一 Agent 工厂（技能/绑定/MCP 附录、推理强度、执行器选择一致）
-            owner_account = SimpleNamespace(id=app.account_id)
-            agent = AppRuntimeService.create_runtime_agent(
-                llm=llm,
-                account=owner_account,
-                draft_app_config=app_config,
-                tools=tools,
-                reasoning_effort="medium",
-                flask_app=flask_app,
-                language_model_service=self.language_model_service,
-                invoke_from=InvokeFrom.SERVICE_API.value,
-            )
-
-            # 5.统一 AgentState 构造（摘要/台账统一从分段服务读取）
-            from internal.service.context_segment_service import ContextSegmentService
-
-            agent_state = AppRuntimeService.build_agent_state(
-                llm=llm,
-                query=query,
-                history=history,
-                long_term_memory=ContextSegmentService(db=self.db).latest_summary(
-                    conversation.id
-                ),
-            )
-
-            # 6.调用智能体获取执行结果
-            agent_result = agent.invoke(agent_state)
-
-            # 7.将数据存储到数据库中，包含会话、消息、推理过程
-            self.conversation_service.save_agent_thoughts(
+            from internal.service.model_failover_context import model_failover_scope
+            with model_failover_scope(
                 account_id=app.account_id,
-                app_id=app.id,
-                app_config=app_config,
-                conversation_id=conversation.id,
                 message_id=message_id,
-                agent_thoughts=agent_result.agent_thoughts,
-            )
+                conversation_id=conversation_id,
+                invoke_from=InvokeFrom.SERVICE_API.value,
+                entrypoint="wechat_service_api",
+                trigger_kind="user_turn",
+                activity_kind="wechat_message",
+                activity_id=str(message_id),
+            ):
+                llm = self.language_model_service.load_language_model(app_config.get("model_config", {}))
+
+                # 1.1 治理架构接入：通过 OrchestratorService 进行任务分类与 LLM 工具选择
+                #     微信终端用户不在 account 表中，routing_log.account_id 使用 app owner 的 account_id
+                routing_decision = None
+                if self.orchestrator_service is not None:
+                    try:
+                        routing_decision = self.orchestrator_service.decide(
+                            query,
+                            account_id=app.account_id,
+                            conversation_id=conversation_id,
+                            message_id=message_id,
+                        ).to_dict()
+                    except Exception:
+                        logger.warning("WeChat 调度决策失败，继续原流程", exc_info=True)
+                        routing_decision = None
+
+                # 2.经上下文编排器提取短期记忆（单一权威）
+                from internal.core.context import ContextOrchestrator
+
+                conversation = self.get(Conversation, conversation_id)
+                orchestrator = ContextOrchestrator(
+                    db=self.db,
+                    conversation=conversation,
+                    model_instance=llm,
+                )
+                history = orchestrator.build_history(
+                    message_limit=app_config["dialog_round"],
+                )
+
+                # 3.根据应用配置构建运行时工具
+                # 传递 runtime_context 包含 conversation_id 和 message_id，供治理审计写入路由日志
+                # 3.1 治理联动：当路由决策 needs_tools=True 时，注入 LLM 选择的 builtin 工具
+                runtime_app_config = AppRuntimeService.apply_governance_tool_subset(
+                    app_config, routing_decision, max_extra=3
+                )
+                tools = AppRuntimeService.build_runtime_tools_for_config(
+                    app_config_service=self.app_config_service,
+                    retrieval_service=self.retrieval_service,
+                    skill_service=self.skill_service,
+                    app_service=self.app_runtime_service,
+                    account=SimpleNamespace(id=app.account_id),
+                    app_id=app.id,
+                    draft_app_config=runtime_app_config,
+                    # flask_app 已是调用方传入的真实应用容器（current_app._get_current_object()
+                    # 的结果），此处不得再次解引用，否则线程内抛 AttributeError。
+                    flask_app=flask_app,
+                    runtime_context={
+                        "app_id": str(app.id),
+                        "account_id": str(app.account_id),
+                        "governance_account_id": str(app.account_id),
+                        "conversation_id": str(conversation.id),
+                        "message_id": str(message_id),
+                    },
+                    governance_gate=getattr(self.app_runtime_service, 'runtime_tool_governance_gate', None),
+                    # 微信入口没有会话级设备选择：统一云端，装配时排除本机工具。
+                    execution_target=ExecutionTarget.cloud(),
+                )
+
+                # 4.复用应用运行时统一 Agent 工厂（技能/绑定/MCP 附录、推理强度、执行器选择一致）
+                owner_account = SimpleNamespace(id=app.account_id)
+                agent = AppRuntimeService.create_runtime_agent(
+                    llm=llm,
+                    account=owner_account,
+                    draft_app_config=app_config,
+                    tools=tools,
+                    reasoning_effort="medium",
+                    flask_app=flask_app,
+                    language_model_service=self.language_model_service,
+                    invoke_from=InvokeFrom.SERVICE_API.value,
+                )
+
+                # 5.统一 AgentState 构造（摘要/台账统一从分段服务读取）
+                from internal.service.context_segment_service import ContextSegmentService
+
+                agent_state = AppRuntimeService.build_agent_state(
+                    llm=llm,
+                    query=query,
+                    history=history,
+                    long_term_memory=ContextSegmentService(db=self.db).latest_summary(
+                        conversation.id
+                    ),
+                )
+
+                # 6.调用智能体获取执行结果
+                agent_result = agent.invoke(agent_state)
+
+                # 7.将数据存储到数据库中，包含会话、消息、推理过程
+                self.conversation_service.save_agent_thoughts(
+                    account_id=app.account_id,
+                    app_id=app.id,
+                    app_config=app_config,
+                    conversation_id=conversation.id,
+                    message_id=message_id,
+                    agent_thoughts=agent_result.agent_thoughts,
+                )

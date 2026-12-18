@@ -12,6 +12,7 @@ from internal.entity.execution_orchestration_entity import (
 )
 from internal.entity.orchestrator_entity import ExecutionMode
 from internal.lib.runtime_context import run_in_app_context
+from internal.service.model_failover_context import propagate_context
 
 
 _SINGLE_SHOT_MODES = {
@@ -249,9 +250,10 @@ class ExecutionCoordinatorService:
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             future_map = {
                 # 线程池 worker 是独立线程，各自持有线程绑定的 scoped_session；
-                # 经 run_in_app_context 提交，保证每个 worker 退出时归还连接。
+                # 经 run_in_app_context 提交，保证每个 worker 退出时归还连接；
+                # contextvars（计费归因/消息 id）必须显式复制，否则子任务 LLM 会被记成平台成本。
                 executor.submit(
-                    run_in_app_context(self._safe_execute_item),
+                    propagate_context(run_in_app_context(self._safe_execute_item)),
                     item,
                     execution_mode,
                     context_map.get(item.task_id),
@@ -486,7 +488,10 @@ class ExecutionCoordinatorService:
         # 软超时：返回失败结果让协调器继续，但不强杀正在执行的 Agent/工具线程。
         executor = ThreadPoolExecutor(max_workers=1)
         future = executor.submit(
-            run_in_app_context(self._execute_item), item, execution_mode, context
+            propagate_context(run_in_app_context(self._execute_item)),
+            item,
+            execution_mode,
+            context,
         )
         try:
             return future.result(timeout=timeout)

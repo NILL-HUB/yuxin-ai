@@ -181,6 +181,24 @@ class BillingUsageAggregator:
         # 否则前端「本次消耗 / 会话累计消耗」恒显示 0（2026-10-08 实测：
         # DB 已扣 5 算力、界面显示 0 —— 因为 final 的 delta 写死 0）。
         charged_credits = 0
+        # 平台触发（trigger_kind=platform）即使调用方带了账号也绝不扣用户
+        # （例如管理端调试/治理流程复用用户端运行时），成本只进平台账。
+        _platform_trigger = False
+        try:
+            from internal.service.model_failover_context import (
+                TRIGGER_PLATFORM,
+                get_model_failover_context,
+                normalize_trigger_kind,
+            )
+
+            _ctx = get_model_failover_context()
+            _platform_trigger = bool(
+                _ctx is not None
+                and normalize_trigger_kind(getattr(_ctx, "trigger_kind", None))
+                == TRIGGER_PLATFORM
+            )
+        except Exception:
+            _platform_trigger = False
         # 实际扣费：如果注入了 credit_service 和 account_id，则调用 CreditService。
         # 计价口径（2026-09 修复）：同任务同模型的多笔调用先合并 token，再按
         # 模型单价一次精确计价（一次 ceil），避免每笔独立 ceil 把不足 1 算力的
@@ -188,6 +206,7 @@ class BillingUsageAggregator:
         if (
             self.credit_service is not None
             and self.account_id is not None
+            and not _platform_trigger
         ):
             try:
                 # 按次计价事件：**不看 token**（可能为 0），按调用次数结算。

@@ -240,8 +240,10 @@ class PostExecutionHook:
             return
 
         if self._config.instant_emergence_async:
+            from internal.service.model_failover_context import propagate_context
+
             Thread(
-                target=self._do_instant_emergence,
+                target=propagate_context(self._do_instant_emergence),
                 args=(user_id, query, ai_response, conversation_id),
                 daemon=True,
             ).start()

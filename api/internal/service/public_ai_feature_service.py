@@ -53,7 +53,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "首页助手（小钰）主对话模型：**在「公共 AI 配置」绑定后优先生效**；未绑定时按 global-control-config 的 model_routing.assistant_fallback_tier 走档位池",
         "model_type": "chat",
         "fallback_tier": "3",
-        "billable": False,     # 主对话按 token 计费，这里只负责选模型
+        "billable": True,
     },
     {
         # 主页会话路由：判断「上次那个视频」是续接旧会话还是新话题。
@@ -64,18 +64,18 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "判断主页新消息是否指代历史会话（resume/new/clarify）；未绑定时降级为反问，不猜",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         # 异步思考摘要：只把本轮已完成的工具动作压成一句第一人称旁白，
-        # 不参与主回答、不向用户计费；默认走最便宜的 tier 1，管理员可单独绑定小模型。
+        # 不参与主回答；属会话内自然衍生调用，计入当前消息/会话消耗。
         "feature_key": "thought_summary",
         "feature_name": "思考摘要旁白",
         "feature_category": "chat",
-        "feature_description": "异步把本轮已完成的工具动作压成一句口语旁白（不阻塞主流式、不计费）",
+        "feature_description": "异步把本轮已完成的工具动作压成一句口语旁白（不阻塞主流式，计入当前消息消耗）",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         # 行动内容审查（B-7）：对外发送/发布前，由独立模型判断内容是否可自动发出。
@@ -86,7 +86,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "对外发送/发布前独立审查内容风险（只升级不降级；未绑定则一律需确认）",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         # 主动事件研判：规则 Gate 无法确定时，用轻量模型判断是否值得打扰用户。
@@ -97,18 +97,18 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "判断模糊的主动候选是否值得进入动态流（不执行动作，默认 observe）",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         # 垂直 Agent 自进化：从重复任务生成完整应用草稿（提示词/工具/知识库/画像）。
-        # 平台侧成本，不计费；未绑定模型时使用确定性兜底草稿。
+        # 会话内由用户重复任务派生 → 归用户；后台无触发上下文时由平台承担。
         "feature_key": "agent_evolution",
         "feature_name": "垂直 Agent 自进化",
         "feature_category": "chat",
-        "feature_description": "识别用户重复任务并生成/优化垂直应用配置（平台成本，不计费）",
+        "feature_description": "识别用户重复任务并生成/优化垂直应用配置（会话内由用户重复任务派生时计入用户消耗）",
         "model_type": "chat",
         "fallback_tier": "2",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "conductor",
@@ -149,7 +149,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "按查询语义选择最相关的 builtin 工具（首页与旧 Orchestrator 共用）",
         "model_type": "chat",
         "fallback_tier": "2",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "subtask_completion_evaluation",
@@ -158,7 +158,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "编排层兜底评审子代理回答是否真正完成子任务（仅在结果可疑时调用一次）",
         "model_type": "chat",
         "fallback_tier": "2",
-        "billable": False,     # 平台治理判定，用户不直接受益
+        "billable": True,
     },
     {
         "feature_key": "quality_attribution",
@@ -176,7 +176,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "在召回的公共 Agent 候选中做二次相关性裁决，决定委派哪些 Agent",
         "model_type": "chat",
         "fallback_tier": "2",
-        "billable": False,     # 平台路由决策，用户不直接受益
+        "billable": True,
     },
     {
         "feature_key": "schedule_intent_parser",
@@ -185,17 +185,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "把用户一句话需求解析为 6 段秒级 cron + 精化 prompt + 缺失字段反问",
         "model_type": "chat",
         "fallback_tier": "3",  # 配置解析需要较强的结构化输出能力
-        "billable": False,     # 系统侧辅助调用（用户创建定时任务时后台解析），系统承担成本
-    },
-    {
-        "feature_key": "admin_agent",
-        "feature_name": "管理端 Agent 对话",
-        # category 取 admin 端 FEATURE_CATEGORIES 既有值（无 "admin"，自造会让后台列表显示裸键）
-        "feature_category": "routing",
-        "feature_description": "管理端 Agent 的对话与板块动作执行（受管理员监督的后台自动化）",
-        "model_type": "chat",
-        "fallback_tier": "3",  # 治理动作需要较强的工具调用能力
-        "billable": False,     # 系统治理功能：system_borne，系统承担成本（设计 §6.2）
+        "billable": True,
     },
     {
         "feature_key": "vision_analyze",
@@ -278,7 +268,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "从用户描述自动生成应用草稿",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "assistant_agent_intro",
@@ -287,7 +277,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "生成辅助 Agent 的开场白/介绍文案",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "code_assistant",
@@ -302,13 +292,12 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_key": "conversation_summary",
         "feature_name": "会话摘要",
         "feature_category": "conversation",
-        # 系统自动行为（会话自动命名 / 关段摘要）：用户没发起、界面也看不到这笔扣费。
-        # 2026-12-12 用户实测：「充 20 万算力发一条消息变成 199998，但会话只显示消耗 1」
-        # —— 命名扣的 1 算力不可见，必然被判成乱计费。改为系统承担。
-        "feature_description": "为长会话生成可读摘要/自动命名（系统自动行为，不计费）",
+        # 会话内自然衍生的自动命名/关段摘要：归因到触发消息并计入会话消耗
+        # （2026-12-18 口径：会话内自然产生的调用由用户承担且在会话统计可见）。
+        "feature_description": "为长会话生成可读摘要/自动命名（会话内自然衍生，归因到触发消息并计入会话消耗）",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "direct_answer",
@@ -326,7 +315,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "为应用/工具/知识库生成图标图像",
         "model_type": "image_generation",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "icon_prompt",
@@ -335,7 +324,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "把名称/描述转成图标生成提示词",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "intent_recognition",
@@ -353,7 +342,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "长记忆内容的压缩与要点提取",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "memory_conflict_detection",
@@ -362,7 +351,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "检测新旧记忆之间的冲突",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "memory_consolidation",
@@ -371,7 +360,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "把情景记忆巩固为长期知识",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "memory_digest",
@@ -380,7 +369,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "生成用户记忆摘要",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "memory_entity_extraction",
@@ -389,7 +378,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "从对话中抽取实体与关系",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         # 多查询召回：把用户口语提问改写成一句完整检索查询（不编造事实），
@@ -402,7 +391,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "召回前把口语问句改写成完整检索查询，与原查询并集召回（超时/失败自动退回单查询）",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "memory_explicit_detection",
@@ -411,16 +400,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "判断用户是否显式要求记住某事",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
-    },
-    {
-        "feature_key": "memory_policy_routing",
-        "feature_name": "查询意图分类",
-        "feature_category": "memory",
-        "feature_description": "记忆检索前的查询意图与视图选路",
-        "model_type": "chat",
-        "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "memory_salience_scoring",
@@ -429,7 +409,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "评估记忆内容的显著性/值得记住程度",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "memory_skill_emergence",
@@ -438,14 +418,9 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "从重复任务中归纳可复用技能（含检索指纹）",
         "model_type": "chat",
         "fallback_tier": "1",
-        # **平台承担成本**（2026-12-04 用户决策）：
-        # 「直接把整个记忆巩固设定成平台承担成本就可以了，这样用户完全无感知」
-        #
-        # 理由：记忆巩固是每日 03:00 的定时批处理，用户当时不在工作——
-        # 半夜扣算力不可接受；且涌现/升级是纯文本处理，成本量级很小；
-        # 此前的升级入口还挂在「管理员审批装工具」上，用户无法拒绝。
-        # 与其余 memory_* feature（全部 billable=False）保持一致。
-        "billable": False,
+        # 会话后/记忆写入派生的技能涌现归用户（user_delegated，绑定触发消息）；
+        # 每日 03:00 无人值守批处理无用户上下文，按平台成本事件记账（不扣用户）。
+        "billable": True,
     },
     {
         "feature_key": "memory_write_conflict_resolution",
@@ -454,7 +429,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "写入记忆时判定覆盖/合并/冲突处理",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "prompt_optimization",
@@ -472,7 +447,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "无专用 rerank 模型时的 LLM 重排兜底",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         "feature_key": "schema_assistant",
@@ -490,18 +465,18 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_description": "为应用/工作流/知识库自动分配标签",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
-        # 知识库检索无命中时的查询扩展（query rewrite + HyDE）。系统自动行为不计费；
-        # 默认随功能开关启用，未显式绑定时按 fallback_tier 回退；管理员可关闭或绑定专用模型。
+        # 知识库检索无命中时的查询扩展（query rewrite + HyDE）：会话/用户操作内触发归用户，
+        # 无用户上下文时按平台成本事件；未显式绑定时按 fallback_tier 回退。
         "feature_key": "knowledge_query_rewrite",
         "feature_name": "知识库查询改写",
         "feature_category": "general",
         "feature_description": "知识库检索无命中时改写查询/HyDE 扩展（可按功能开关关闭或绑定专用模型）",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         # 数字人口播按秒计费：提交预扣、完成结算；售价/成本在资源行（billing_unit=second）。
@@ -514,18 +489,18 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "billable": True,
     },
     {
-        # L1 对话式创作导师：把用户口语化经验整理成分身草稿（不计费）。
+        # L1 对话式创作导师：用户主动发起，整理口语化经验成分身草稿。
         "feature_key": "persona_guide",
         "feature_name": "分身创作导师",
         "feature_category": "conversation",
-        "feature_description": "L1 对话式创作的导师模型：根据问答生成结构化分身草稿（不计费）",
+        "feature_description": "L1 对话式创作的导师模型：根据问答生成结构化分身草稿（用户主动操作，计入用户消耗）",
         "model_type": "chat",
         "fallback_tier": "1",
-        "billable": False,
+        "billable": True,
     },
     {
         # 分身调用按次计费：价格在 persona_listing，由 charge_resource 固定算力通道扣费；
-        # billable=False 时平台承担（内部试用期可关闭）。
+        # billable=False 时平台承担（管理员可在公共 AI 配置关闭计费）。
         "feature_key": "persona_call",
         "feature_name": "合伙人分身调用",
         "feature_category": "conversation",
@@ -539,6 +514,21 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
 # 启动补齐清单 = AI 功能 + 工具计费开关。
 # 工具计费开关只被 feature_billable 读取，不属于公共 AI 目录（列表默认不返回）。
 ALL_FEATURE_SEEDS: list[dict[str, Any]] = [*_BUILTIN_FEATURES, *TOOL_BILLING_SWITCHES]
+
+# 纯计费开关（模型由工具/场景路由直接按 model_type 从模型池选择，不读
+# public_ai_feature_config.model_config_id）：公共 AI 页只保留 billable 开关，
+# 禁止再绑定模型（绑定也不会生效，只会误导管理员）。
+BILLING_ONLY_FEATURE_KEYS: frozenset[str] = frozenset(
+    {
+        "image_generation",
+        "video_generation",
+        "tts",
+        "asr",
+        "ocr",
+        "digital_human",
+        "persona_call",
+    }
+)
 
 
 @inject

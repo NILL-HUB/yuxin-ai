@@ -14,7 +14,7 @@ class TestPolicyRouterRuleClassify:
     """测试规则分类（7 类意图）。"""
 
     def test_temporal_intent(self):
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         result = router.classify_query("昨天做了什么")
         assert result.intent == ConversationIntent.TEMPORAL
         assert result.confidence >= 0.7
@@ -25,7 +25,7 @@ class TestPolicyRouterRuleClassify:
         2026-11-16 实测：问「我女儿最近在玩什么」含「最近」→ 被判 temporal →
         走时间线通道，返回最近日记「帮我写一封一分钟周报邮件」，答非所问。
         """
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         for query in (
             "我女儿最近在玩什么",
             "最近有什么新闻",
@@ -39,29 +39,29 @@ class TestPolicyRouterRuleClassify:
         )
 
     def test_relational_intent(self):
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         result = router.classify_query("你认识张三吗")
         assert result.intent == ConversationIntent.RELATIONAL
 
     def test_action_intent(self):
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         result = router.classify_query("帮我设置提醒")
         assert result.intent == ConversationIntent.ACTION
 
     def test_reflection_intent(self):
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         # 使用不含"最近"的 REFLECTION 关键词避免与 TEMPORAL 冲突
         result = router.classify_query("总结一下我的工作")
         assert result.intent == ConversationIntent.REFLECTION
 
     def test_meta_intent(self):
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         # 使用"你了解"避免"记得"先匹配 REFLECTION 的"我的"
         result = router.classify_query("你了解什么信息")
         assert result.intent == ConversationIntent.META
 
     def test_factual_default(self):
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         result = router.classify_query("Python 是什么")
         assert result.intent == ConversationIntent.FACTUAL
         assert result.confidence == 0.5
@@ -76,14 +76,14 @@ class TestPolicyRouterSelectViews:
         注入普通问答（「我记得你在做抄经视频」），因此事件记忆只服务
         时间/回顾类问题。
         """
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         intent = IntentClassification(intent=ConversationIntent.FACTUAL, confidence=0.5)
         views = router.select_views(intent, "user1")
         assert views == ["profile", "knowledge"]
         assert "episodes" not in views
 
     def test_meta_returns_all_views(self):
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         intent = IntentClassification(intent=ConversationIntent.META, confidence=0.9)
         views = router.select_views(intent, "user1")
         assert len(views) == len(PREDEFINED_VIEWS)
@@ -91,7 +91,7 @@ class TestPolicyRouterSelectViews:
 
     def test_reflection_includes_themes(self):
         """REFLECTION 需主题层聚合证据（2026-10-04 扩展）。"""
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         intent = IntentClassification(intent=ConversationIntent.REFLECTION, confidence=0.9)
         views = router.select_views(intent, "user1")
         assert "themes" in views
@@ -103,29 +103,29 @@ class TestPolicyRouterSelectViews:
         2026-11-07：「你固定哪天出门采买」被判成 temporal，答案是习惯记忆
         「每周六早上去镇上赶集」——只查 diary/episodes 会让这类问题结构上不可召回。
         """
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         intent = IntentClassification(intent=ConversationIntent.TEMPORAL, confidence=0.9)
         assert router.select_views(intent, "user1") == ["diary", "episodes", "profile"]
 
 
 class TestPolicyRouterShouldUseSystem2:
     def test_greeting_returns_false(self):
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         intent = IntentClassification(intent=ConversationIntent.GREETING, confidence=0.9)
         assert router.should_use_system2(intent) is False
 
     def test_meta_returns_false(self):
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         intent = IntentClassification(intent=ConversationIntent.META, confidence=0.9)
         assert router.should_use_system2(intent) is False
 
     def test_temporal_returns_true(self):
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         intent = IntentClassification(intent=ConversationIntent.TEMPORAL, confidence=0.7)
         assert router.should_use_system2(intent) is True
 
     def test_relational_returns_true(self):
-        router = PolicyRouter(llm_available=False)
+        router = PolicyRouter()
         intent = IntentClassification(intent=ConversationIntent.RELATIONAL, confidence=0.7)
         assert router.should_use_system2(intent) is True
 

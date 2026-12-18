@@ -131,7 +131,9 @@ def _submit(request: TurnSummaryRequest) -> None:
             return
         _running.add(request.task_id)
     try:
-        _executor.submit(_run, request)
+        from internal.service.model_failover_context import propagate_context
+
+        _executor.submit(propagate_context(_run), request)
     except Exception:
         with _lock:
             _running.discard(request.task_id)

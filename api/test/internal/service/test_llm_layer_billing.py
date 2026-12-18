@@ -4,7 +4,7 @@
 - 公共 AI 功能真实发生的 LLM 用量必须进账单，billable 的唯一判据是
   `resource_billing_service.feature_billable`（配置驱动，无第二份计费名单）；
 - entry 级 / 已有显式记账的 feature 在 LLM 层跳过（防重复扣费）；
-- 记账归属来自 `model_failover_context`，无账号的操作不归属用户账单；
+- 记账归属来自 `model_failover_context`；无账号/平台触发不扣用户，但仍写平台成本事件；
 - `feature_billable` 带 60s 进程缓存，可显式清空。
 """
 from types import SimpleNamespace
@@ -100,12 +100,15 @@ def test_record_skips_exempt_features(monkeypatch):
     assert recorder.calls == []
 
 
-def test_record_skips_without_account(monkeypatch):
-    """无账号（系统内部/后台任务）不归属用户账单。"""
+def test_record_without_account_delegates_platform_accounting(monkeypatch):
+    """无账号（系统内部/后台任务）也必须交给记账内核写平台成本事件，不能静默跳过。"""
     recorder = _install_billing_stubs(monkeypatch, account_id=None)
     llm = SimpleNamespace(_feature_key="conductor")
     lms._record_llm_feature_usage(llm, _USAGE)
-    assert recorder.calls == []
+    assert len(recorder.calls) == 1
+    assert recorder.calls[0]["account_id"] is None
+    assert recorder.calls[0]["feature_key"] == "conductor"
+    assert recorder.calls[0]["token_count"] == 15
 
 
 def test_record_skips_zero_usage(monkeypatch):

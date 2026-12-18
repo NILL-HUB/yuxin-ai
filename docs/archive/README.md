@@ -11,6 +11,7 @@
 | [admin-refactor-plan.md](./admin-refactor-plan.md) | docs/prd/ | admin 端独立页面重构已落地；剩余为愿景设计 |
 | [2026-09-08-delete-egress-recycle-only.md](./2026-09-08-delete-egress-recycle-only.md) | docs/superpowers/plans/ | run_os_task/Codex 删除护栏方案——run_os_task 链路已整体移除，方案作废，由 `docs/archive/research-completed/local-file-snapshot-rollback-plan.md`（os_file_task 快照回滚 + os_recycle_bin）取代 |
 | [2026-09-24-kb-l2-omni-diarization.md](./superpowers-plans/2026-09-24-kb-l2-omni-diarization.md) | docs/superpowers/plans/ | 被 2026-12-16 落地的本地方案取代（不采用 Qwen Omni 路线）：说话人分离（本地声学聚类）、场景切分（ffmpeg 切点 + `scene_shot` 规划）、OCR 坐标（RapidOCR bbox）均已落地，见 `docs/prd/modules/02-knowledge-base.md §11.22` |
+| [2026-12-18-billing-attribution-full-repair.md](./superpowers-plans/2026-12-18-billing-attribution-full-repair.md) | docs/superpowers/plans/ | 已落地（2026-12-18）：按触发场景统一用户/平台计费归因（`trigger_kind` + `activity_id` + 平台成本事件）、线程/Celery 上下文传播、公共 AI 配置口径同步迁移与死项清理 |
 | [2026-12-16-file-center-knowledge-fusion-implementation.md](./superpowers-plans/2026-12-16-file-center-knowledge-fusion-implementation.md) | docs/superpowers/plans/ | 已落地（2026-12-16/17）：文件中心×知识库融合一期/二期与三期补强（统一资产视图/加入知识库/引用保护/版本过期与最新版重解析/我的资产自动收录与历史回填/统一资产门面/跨库解析复用/统一上传策略） |
 | [memory-system-execution/](./memory-system-execution/) | docs/prd/memory-system/execution/ | 记忆系统 10 阶段执行历史快照（A-H track） |
 | [cleanup-reports/](./cleanup-reports/) | docs/cleanup-reports/ | 每日代码整洁度清理报告（一次性执行记录，2026-08-13 ~ 08-17） |

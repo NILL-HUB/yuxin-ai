@@ -158,6 +158,22 @@ class KnowledgeIndexingService(BaseService):
             "name": getattr(document, "name", ""),
             "knowledge_base_id": getattr(document, "knowledge_base_id", None),
         }
+        # 文档解析由用户上传/重解析触发（用户主动操作）：归用户承担并绑定文档活动；
+        # 无归属账号的文档按平台成本事件记账（不误扣任何用户）。
+        from internal.service.model_failover_context import (
+            reset_model_failover_context,
+            set_model_failover_context,
+        )
+
+        _owner = document_snapshot.get("owner_account_id")
+        _scope_token = set_model_failover_context(
+            account_id=_owner,
+            invoke_from="knowledge_indexing",
+            entrypoint="knowledge_document_indexing",
+            trigger_kind="user_action" if _owner else "platform",
+            activity_kind="knowledge_document",
+            activity_id=str(document_id),
+        )
 
         try:
             self.update(
@@ -204,6 +220,9 @@ class KnowledgeIndexingService(BaseService):
                 error=str(e),
             )
             self._report_index_failure(document_snapshot, str(e))
+        finally:
+            if _scope_token is not None:
+                reset_model_failover_context(_scope_token)
 
     def _report_index_failure(self, snapshot: dict, error: str) -> None:
         """解析失败写一条主动动态（best-effort，通知不得影响索引用例与主流程）。"""
@@ -333,7 +352,20 @@ class KnowledgeIndexingService(BaseService):
         )
 
         try:
-            result = self._enhance_l2(document, explicit_range=explicit_range)
+            # L2 按需详情解析同样由用户触发/受益：归用户并绑定同一文档活动；
+            # 无归属账号的素材按平台成本事件记账。
+            from internal.service.model_failover_context import model_failover_scope
+
+            _owner = getattr(document, "owner_account_id", None)
+            with model_failover_scope(
+                account_id=_owner,
+                invoke_from="knowledge_indexing",
+                entrypoint="knowledge_document_l2",
+                trigger_kind="user_action" if _owner else "platform",
+                activity_kind="knowledge_document",
+                activity_id=str(document_id),
+            ):
+                result = self._enhance_l2(document, explicit_range=explicit_range)
         except Exception as exc:
             logger.exception("L2 深度解析失败 document_id=%s", document_id)
             parse_profile["tier2"] = {

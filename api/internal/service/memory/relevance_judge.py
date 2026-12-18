@@ -104,7 +104,9 @@ class MemoryRelevanceJudge:
 
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="relevance-judge")
         try:
-            fut = pool.submit(lambda: llm.invoke(prompt))
+            from internal.service.model_failover_context import propagate_context
+
+            fut = pool.submit(propagate_context(lambda: llm.invoke(prompt)))
             msg = fut.result(timeout=TIMEOUT_SECONDS)
             raw = str(getattr(msg, "content", msg) or "")
         except FuturesTimeout:

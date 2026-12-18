@@ -135,7 +135,9 @@ class MemoryQueryRewriter:
         # 一旦 submit 抛异常或 `_invoke` 卡死（LLM 挂起），计数永不归还 →
         # 泄漏满上限后所有改写/指代消解被永久跳过（线上表现为「追问慢慢变差」）。
         try:
-            future = self._executor.submit(self._invoke, model, prompt)
+            from internal.service.model_failover_context import propagate_context
+
+            future = self._executor.submit(propagate_context(self._invoke), model, prompt)
             try:
                 raw = future.result(timeout=float(cfg.timeout_seconds or 2.5))
             except FuturesTimeout:

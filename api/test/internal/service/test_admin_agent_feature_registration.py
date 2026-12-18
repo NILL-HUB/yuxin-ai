@@ -1,9 +1,10 @@
-"""admin_agent feature 注册守卫（AGENTS.md：公共 AI 配置必须走 admin 板块）。
+"""admin_agent 配置收敛守卫（2026-12-18）。
 
-管理端 Agent 的成本由系统承担（设计 §6.2：billable=False → system_borne），
-但**必须**经 `_BUILTIN_FEATURES` 注册，让管理员能在
-`/admin/public-ai-features` 为其绑定模型与档位——不得在业务代码里硬编码模型。
+管理端 Agent 是平台治理能力：不再登记为公共 AI 功能配置项（管理员无需也不能
+单独为它绑定模型），而是复用用户端主模型解析链，同时保持平台成本记账。
 """
+from types import SimpleNamespace
+
 import internal.service.public_ai_feature_service as public_ai_feature_service
 
 
@@ -14,17 +15,63 @@ def _feature(feature_key):
     return None
 
 
-def test_admin_agent_feature_registered():
-    feature = _feature("admin_agent")
-
-    assert feature is not None, "必须在 _BUILTIN_FEATURES 注册 admin_agent"
-    assert feature["billable"] is False, "管理端 Agent 成本由系统承担（设计 §6.2）"
-    assert feature["model_type"] == "chat"
-    assert feature["fallback_tier"], "必须给 fallback_tier，避免未绑定时无法降级"
+def test_admin_agent_not_a_public_ai_feature():
+    assert _feature("admin_agent") is None
+    assert _feature("memory_policy_routing") is None
 
 
-def test_feature_key_matches_chat_service_constant():
-    from internal.service.admin_agent_chat_service import FEATURE_KEY
+def test_admin_agent_model_reuses_assistant_chain_and_keeps_platform_billing_key(monkeypatch):
+    from internal.service.admin_agent_chat_service import AdminAgentChatService
+    from internal.service.language_model_service import LanguageModelService
 
-    assert FEATURE_KEY == "admin_agent"
-    assert _feature(FEATURE_KEY) is not None
+    captured = {"feature_key": None}
+    fake_llm = SimpleNamespace()
+
+    def _fake_get_feature_model(cls, feature_key):
+        captured["feature_key"] = feature_key
+        return fake_llm
+
+    monkeypatch.setattr(
+        LanguageModelService, "get_feature_model", classmethod(_fake_get_feature_model)
+    )
+    service = AdminAgentChatService(db=None)
+    llm = service._build_model()
+    assert captured["feature_key"] == "assistant_agent"
+    assert getattr(llm, "_feature_key", "") == "admin_agent"
+
+
+def test_admin_agent_chat_runs_in_platform_trigger_scope(monkeypatch):
+    from internal.service.admin_agent_chat_service import AdminAgentChatService
+    from internal.service.model_failover_context import get_model_failover_context
+
+    seen = {}
+
+    def _fake_chat_impl(self, **kwargs):
+        ctx = get_model_failover_context()
+        seen.update(
+            trigger_kind=getattr(ctx, "trigger_kind", None),
+            account_id=getattr(ctx, "account_id", None),
+            activity_kind=getattr(ctx, "activity_kind", None),
+        )
+        yield "event: end"
+
+    monkeypatch.setattr(AdminAgentChatService, "_chat_impl", _fake_chat_impl)
+    service = AdminAgentChatService(db=None)
+    frames = list(
+        service.chat(
+            agent_id="a",
+            admin_user_id="u",
+            admin_permissions=[],
+            query="hello",
+            conversation_id="c",
+            schedule_run_id="run-1",
+        )
+    )
+    assert frames
+    assert seen == {
+        "trigger_kind": "platform",
+        "account_id": None,
+        "activity_kind": "admin_agent_run",
+    }
+    # 退出后 context 必须恢复，不得泄漏到调用方后续用户请求
+    assert get_model_failover_context() is None

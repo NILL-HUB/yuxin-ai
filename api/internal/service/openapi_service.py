@@ -209,23 +209,35 @@ class OpenAPIService(BaseService):
 
             def handle_stream() -> Generator:
                 """流式事件处理器：应用运行时统一帧格式 + 共用累积/落库。"""
+                from internal.service.model_failover_context import model_failover_scope
+
                 try:
-                    for agent_thought in AppRuntimeService.iter_agent_stream(
-                        agent,
-                        llm=llm,
-                        query=query_text,
-                        image_urls=image_urls,
-                        history=history,
-                        long_term_memory=long_term_memory,
-                        agent_thoughts=agent_thoughts_dict,
+                    with model_failover_scope(
+                        account_id=account_id,
+                        message_id=message_id,
+                        conversation_id=conversation_id,
+                        invoke_from=InvokeFrom.SERVICE_API.value,
+                        entrypoint="openapi_chat",
+                        trigger_kind="user_turn",
+                        activity_kind="openapi_message",
+                        activity_id=message_id,
                     ):
-                        yield AppRuntimeService.format_agent_event_frame(
-                            agent_thought,
-                            agent_thoughts_dict,
-                            conversation_id=conversation_id,
-                            message_id=message_id,
-                            extra={"end_user_id": end_user_id},
-                        )
+                        for agent_thought in AppRuntimeService.iter_agent_stream(
+                            agent,
+                            llm=llm,
+                            query=query_text,
+                            image_urls=image_urls,
+                            history=history,
+                            long_term_memory=long_term_memory,
+                            agent_thoughts=agent_thoughts_dict,
+                        ):
+                            yield AppRuntimeService.format_agent_event_frame(
+                                agent_thought,
+                                agent_thoughts_dict,
+                                conversation_id=conversation_id,
+                                message_id=message_id,
+                                extra={"end_user_id": end_user_id},
+                            )
                 finally:
                     # 22.将消息以及推理过程添加到数据库
                     # 无论 Agent 流正常完成还是异常终止，都尝试落库已收集的推理过程
@@ -244,18 +256,30 @@ class OpenAPIService(BaseService):
 
             return handle_stream()
 
-        # 17.块内容输出
-        agent_result = agent.invoke(agent_state)
+        # 17.块内容输出（用户触发：归用户并绑定当前消息）
+        from internal.service.model_failover_context import model_failover_scope as _mfs
 
-        # 18.将消息以及推理过程添加到数据库
-        self.conversation_service.save_agent_thoughts(
+        with _mfs(
             account_id=account.id,
-            app_id=app.id,
-            app_config=app_config,
-            conversation_id=conversation.id,
             message_id=message.id,
-            agent_thoughts=agent_result.agent_thoughts,
-        )
+            conversation_id=conversation.id,
+            invoke_from=InvokeFrom.SERVICE_API.value,
+            entrypoint="openapi_chat",
+            trigger_kind="user_turn",
+            activity_kind="openapi_message",
+            activity_id=str(message.id),
+        ):
+            agent_result = agent.invoke(agent_state)
+
+            # 18.将消息以及推理过程添加到数据库
+            self.conversation_service.save_agent_thoughts(
+                account_id=account.id,
+                app_id=app.id,
+                app_config=app_config,
+                conversation_id=conversation.id,
+                message_id=message.id,
+                agent_thoughts=agent_result.agent_thoughts,
+            )
         output_payload = build_output_payload(agent_result.answer, agent_result.agent_thoughts)
 
         return Response(data={

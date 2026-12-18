@@ -57,13 +57,10 @@ def path_to_data_uri(path: str) -> str:
 def _charge_vision_usage(response: Any, *, account_id: Any) -> None:
     """视觉模型 token 计费（失败不阻断分析结果）。
 
-    2026-12-03 补：`vision_analyze` 在公共 AI 配置里标了 billable=True，
-    但这条调用链此前**没有任何计费** —— 用户识图/视频帧分析一直免费。
-    按实际 token 用量走 `charge_for_feature`（与 rerank/tag 同一口径）；
-    没有 account_id 的系统内部调用（建档解析）不计费。
+    `vision_analyze` 标了 billable=True：用户触发调用由用户承担（无显式账号时
+    从 `model_failover_context` 补齐）；平台/无上下文调用只写平台成本事件，
+    不再静默跳过导致平台成本不可见。
     """
-    if not account_id:
-        return
     try:
         from internal.core.agent.usage_utils import charge_for_feature, extract_token_usage
         from internal.service.credit_service import CreditService

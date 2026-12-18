@@ -130,7 +130,7 @@
 | 系统提示词构造（无硬编码） | `api/internal/service/admin_agent_prompt_service.py` |
 | 预置 Agent 与人格 | `api/internal/service/admin_agent_builtin_agents.py` + `prompts/admin_agent/{ops,marketing}_agent.yaml` |
 | 对话编排（工具循环 + 落库 + SSE） | `api/internal/service/admin_agent_chat_service.py` |
-| feature 注册（system-borne） | `public_ai_feature_service.py`（`admin_agent`，`billable=False`） |
+| 模型解析与平台计费 | 2026-12-18 删除 `admin_agent` 公共 AI 配置项；`AdminAgentChatService` 复用 `assistant_agent` 主模型解析并强制 `trigger_kind=platform`，只写平台成本事件 |
 | HTTP 入口 | `POST /admin/agents/<id>/chat`（SSE）、`GET /admin/agents/<id>/conversations`、`GET /admin/agents/conversations/<id>/messages` |
 | 预置 Agent 补建派发点 | `GET /admin/agents`（先 `ensure_builtin_agents` 再 `list_agents`，顺序有测试锁定） |
 | API 契约 | [admin-agents-api.md §6](../api/admin-agents-api.md) |

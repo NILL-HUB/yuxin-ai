@@ -48,6 +48,22 @@ def auto_create_app(
     app_service = injector.get(AppService)
     notification_service = injector.get(NotificationService)
 
+    # 用户主动发起创建应用：提示词/开场白/图标等衍生 LLM 调用由该用户承担，
+    # 归因到本次创建活动；缺账号时按平台成本事件记账。
+    from internal.service.model_failover_context import (
+        reset_model_failover_context,
+        set_model_failover_context,
+    )
+
+    _scope_token = set_model_failover_context(
+        account_id=account_id,
+        invoke_from="auto_create_app",
+        entrypoint="auto_create_app",
+        trigger_kind="user_action" if account_id else "platform",
+        activity_kind="auto_create_app",
+        activity_id=str(account_id),
+    )
+
     try:
         logger.info(
             "Starting auto_create_app task, account_id=%s, name=%s",
@@ -86,6 +102,8 @@ def auto_create_app(
     except Exception as e:
         logger.exception("Error in auto_create_app task: %s", str(e))
         raise
+    finally:
+        reset_model_failover_context(_scope_token)
 
 
 @shared_task(bind=True, max_retries=5)

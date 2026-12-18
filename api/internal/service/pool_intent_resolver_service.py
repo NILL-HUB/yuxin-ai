@@ -118,7 +118,9 @@ class PoolIntentResolver:
         # LLM 子池匹配为优化项，10 秒未返回则放弃，避免阻塞主流程
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(structured.invoke, prompt)
+                from internal.service.model_failover_context import propagate_context
+
+                future = executor.submit(propagate_context(structured.invoke), prompt)
                 result = future.result(timeout=10.0)
         except concurrent.futures.TimeoutError:
             logger.warning("_resolve_with_llm: LLM 调用 10s 超时，返回空列表")

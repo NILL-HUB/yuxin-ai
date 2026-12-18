@@ -326,6 +326,20 @@ class HomeSessionRouter(BaseService):
         from internal.service.global_control_config_service import (
             GlobalControlConfigService,
         )
+        from internal.service.model_failover_context import model_failover_scope
+
+        with model_failover_scope(
+            account_id=getattr(account, "id", None),
+            invoke_from="assistant_agent",
+            entrypoint="home_route",
+            trigger_kind="user_turn",
+        ):
+            return self._resolve_impl(account, query)
+
+    def _resolve_impl(self, account, query: str) -> RouteDecision:
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
 
         text = str(query or "").strip()
         if not text:
@@ -522,7 +536,9 @@ class HomeSessionRouter(BaseService):
                 _JUDGE_SLOTS.release()
 
         try:
-            future = _JUDGE_POOL.submit(_run)
+            from internal.service.model_failover_context import propagate_context
+
+            future = _JUDGE_POOL.submit(propagate_context(_run))
         except RuntimeError:
             _JUDGE_SLOTS.release()
             return ""

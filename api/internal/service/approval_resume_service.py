@@ -196,4 +196,6 @@ class ApprovalResumeService(BaseService):
             except Exception:
                 logger.warning("审批续跑执行失败 conversation=%s", conversation_id, exc_info=True)
 
-        threading.Thread(target=_run, daemon=True).start()
+        from internal.service.model_failover_context import propagate_context
+
+        threading.Thread(target=propagate_context(_run), daemon=True).start()

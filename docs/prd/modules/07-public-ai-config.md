@@ -21,9 +21,9 @@
 
 引入统一的 `public_ai_feature_config` 配置层，将"用哪个模型做这个 AI 任务"从代码层下沉到数据库层：
 
-- **集中管理**：admin 通过后台界面统一配置 47 个公共 AI 能力的模型、降级策略、是否计费（工具计费开关不在本目录）
+- **集中管理**：admin 通过后台界面统一配置 45 个公共 AI 能力的模型、降级策略、是否计费（工具计费开关不在本目录）
 - **类型隔离**：通过 `model_type` 字段强制 chat / image 类型匹配，防止类型错配
-- **成本归属**：通过 `billable` 字段明确区分用户付费（13 个）vs 系统付费（34 个）
+- **成本归属**：通过 `billable` 字段与统一触发分类 `trigger_kind`（`user_turn` / `user_action` / `user_delegated` / `platform`）共同决定：用户触发且 `billable=true` 扣用户并归因到消息/活动；`platform` 或无用户上下文只写平台成本事件（`account_id=NULL`），绝不扣用户
 - **降级路径**：未配置时按 `fallback_tier`（模型池数字档位 `0`~`5`）从模型池自动选取兜底模型
 
 ### 24.1.3 设计原则
@@ -33,7 +33,7 @@
 | 配置优先 | 所有公共 AI 调用必须经过 `get_feature_model(feature_key)`，禁止直连 `get_cheap_chat_model` |
 | 系统预设非编辑 | `feature_key` / `feature_name` / `feature_category` / `feature_description` 由系统预置，admin 不可改 |
 | 仅 4 字段可编辑 | `model_config_id`（下拉）/ `fallback_tier`（下拉）/ `enabled`（勾选）/ `billable`（单选）|
-| 不支持增删 | 47 个 AI feature_key 由迁移 seed 与启动补齐（`_BUILTIN_FEATURES`）共同预置，admin 不能 create/delete，只能 edit |
+| 不支持增删 | 45 个 AI feature_key 由迁移 seed 与启动补齐（`_BUILTIN_FEATURES`）共同预置，admin 不能 create/delete，只能 edit |
 | 类型严格匹配 | `model_type` 决定下拉列表过滤范围，图像类只能选图像模型 |
 
 ---
@@ -52,7 +52,7 @@
 | `model_config_id` | UUID FK→`resource_pool_config.id` | 绑定的模型配置（可为空，表示走 fallback）。保存时必须是存在且 `status='active'` 的模型（见 §24.7.4） |
 | `fallback_tier` | VARCHAR(64) | 降级档位，**统一为模型池数字档位 `0`~`5`**（`runtime_model_pool_service.TIER_CODES`；`0`免费/极低成本、`1`经济、`2`标准、`3`高性能、`4`视觉、`5`长上下文）。缺省/非法值回落到默认档 `2`（`DEFAULT_TIER`）。历史字符串（`cheap/standard/strong/premium/vision/long_context`）只作为**输入别名**经 `canonical_tier_code` 归一，不再是可选值 |
 | `enabled` | BOOLEAN | 是否启用，禁用时直接跳过该 AI 能力 |
-| `billable` | BOOLEAN | 是否计费：true=扣用户配额，false=系统承担 |
+| `billable` | BOOLEAN | 是否计费：true=用户触发时扣用户配额（平台触发仍不扣），false=只记平台成本事件；触发分类由 `model_failover_context.trigger_kind` 决定 |
 | `deprecated` | BOOLEAN DEFAULT false | 是否已废弃（v5.2 新增）：标记确实无调用点的旧路由 feature_key。当前内置清单无条目使用该语义（`task_decomposition` 已删除）。注意：`task_classification` / `pool_intent_resolution` / `tool_selection` **仍有调用点**，不得再视为「已被指挥官替代」 |
 | `last_called_at` | TIMESTAMP NULL | 最后调用时间（60s 频控更新），用于识别未使用配置 |
 | `extra_config` | JSONB DEFAULT {} | 扩展配置 |
@@ -68,28 +68,28 @@
 
 ### 24.2.3 Alembic 迁移
 
-迁移链：建表迁移为 `a4b5c6d7e8f9_create_public_ai_feature_config`，初始数据由 `b5c6d7e8f9a0_seed_public_ai_feature_defaults` 写入 27 条。此后经 `m8b9c0d1e2f3_cleanup_public_ai_feature_config` 删除 4 条被指挥官替代的旧路由键，`f1a2b3c4d5e6` 与 `f1a2b3c4d5e7` 做字段/档位调整，`ensure_builtin_features()` 启动补齐缺失记录；`h4e5f6a7b8c9_remove_entity_resolution_feature` 删除已下线的 `memory_entity_resolution`；`e5f6a7b8c9d0_normalize_public_ai_fallback_tier` 把库内字符串档位统一改为数字档位（`cheap→1`、`standard→2`、`strong/premium→3`、`vision→4`、`long_context→5`，可回滚）。
+迁移链：建表迁移为 `a4b5c6d7e8f9_create_public_ai_feature_config`，初始数据由 `b5c6d7e8f9a0_seed_public_ai_feature_defaults` 写入 27 条。此后经 `m8b9c0d1e2f3_cleanup_public_ai_feature_config` 删除 4 条被指挥官替代的旧路由键，`f1a2b3c4d5e6` 与 `f1a2b3c4d5e7` 做字段/档位调整，`ensure_builtin_features()` 启动补齐缺失记录；`h4e5f6a7b8c9_remove_entity_resolution_feature` 删除已下线的 `memory_entity_resolution`；`e5f6a7b8c9d0_normalize_public_ai_fallback_tier` 把库内字符串档位统一改为数字档位（`cheap→1`、`standard→2`、`strong/premium→3`、`vision→4`、`long_context→5`，可回滚）；`d2f3a4b5c6d7_sync_public_ai_billing_standards`（2026-12-18）按新计费口径同步全量种子、删除 `admin_agent` 与 `memory_policy_routing`、清空纯计费开关项的无效模型绑定。
 
-**当前代码内置清单共 47 条 AI 功能**（`_BUILTIN_FEATURES` 实测，2026-12-16 新增 `knowledge_query_rewrite`）+ 4 条工具计费开关（`TOOL_BILLING_SWITCHES`，`feature_category=tool`，只被 `feature_billable` 读取）。`ensure_builtin_features()` 是**只补不删**的幂等补齐，因此全新环境启动后表内应有 51 行（47 AI + 4 计费开关）；存量环境以实际 DB 为准，但不允许出现清单外的 `fallback_tier` 词表。
+**当前代码内置清单共 45 条 AI 功能**（`_BUILTIN_FEATURES` 实测，2026-12-18 移除 `admin_agent` 与 `memory_policy_routing`）+ 4 条工具计费开关（`TOOL_BILLING_SWITCHES`，`feature_category=tool`，只被 `feature_billable` 读取）。`ensure_builtin_features()` 是**只补不删**的幂等补齐，因此全新环境启动后表内应有 49 行（45 AI + 4 计费开关）；存量环境由迁移 `d2f3a4b5c6d7` 对齐种子，但不允许出现清单外的 `fallback_tier` 词表。
 
 迁移幂等性：使用 `INSERT ... ON CONFLICT (feature_key) DO NOTHING` 确保重复执行不重复插入。
 
 ---
 
-## 24.3 预置功能清单（代码登记 47 条 AI 功能 + 4 条计费开关）
+## 24.3 预置功能清单（代码登记 45 条 AI 功能 + 4 条计费开关）
 
-> **记录来源有两条通道**：① 迁移 seed（`b5c6d7e8f9a0` 写入 27 条，`m8b9c0d1e2f3` 删 4 条 → 23 条，`h4e5f6a7b8c9` 再删 `memory_entity_resolution`）；② 应用启动时 `PublicAIFeatureService.ensure_builtin_features()` 按 `_BUILTIN_FEATURES` 补齐。**代码登记 47 条 AI 功能 + 4 条计费开关**是 `ensure_builtin_features` 的事实源；`assistant_agent` 也已显式登记（早期仅被读取、无补齐写入点的漂移已修正）。
+> **记录来源有两条通道**：① 迁移 seed（`b5c6d7e8f9a0` 写入 27 条，`m8b9c0d1e2f3` 删 4 条 → 23 条，`h4e5f6a7b8c9` 再删 `memory_entity_resolution`）；② 应用启动时 `PublicAIFeatureService.ensure_builtin_features()` 按 `_BUILTIN_FEATURES` 补齐。**代码登记 45 条 AI 功能 + 4 条计费开关**是 `ensure_builtin_features` 的事实源；`assistant_agent` 也已显式登记（早期仅被读取、无补齐写入点的漂移已修正）。
 >
 > **说明（2026-09-27 回收 4 条路由 feature）**：`task_classification` / `pool_intent_resolution` / `tool_selection` 三条曾被迁移 `m8b9c0d1e2f3` 以「指挥官已完全替代 orchestrator」为由删除，但该理由不成立——`task_classifier_service` / `pool_intent_resolver_service` 仍被 `home_service`（首页）实际调用，`tool_selector_service` 仍由 `OrchestratorService.build_tool_subset` 使用；记录缺失时 `is_feature_enabled` 返回 True、档位回落默认档 `2`，形成**静默降级**（admin 看不到、绑不了模型）。另 `public_agent_router`（`public_agent_a2a_service` 的公共 Agent 二次裁决）此前走了 `load_default_language_model`，从不经过 admin 配置。本次一并显式登记回 `_BUILTIN_FEATURES`，`fallback_tier` 取当时隐式生效的默认档 `2`，**行为零变化**、仅恢复 admin 可配可观测。
 
-### 24.3.1 图标类（2 个，全部 billable=false）
+### 24.3.1 图标类（2 个，billable=true：应用/工具创建时用户主动触发）
 
 | feature_key | model_type | 说明 |
 |---|---|---|
 | `icon_image_generation` | image | 通过配置模型生成应用图标（主路径） |
 | `icon_prompt` | chat | 生成图像 prompt 文本（辅助图标生成） |
 
-### 24.3.2 记忆系统类（11 个，全部 billable=false，model_type=chat）
+### 24.3.2 记忆系统类（10 个，billable=true，model_type=chat）
 
 | feature_key | 说明 |
 |---|---|
@@ -97,7 +97,6 @@
 | `memory_salience_scoring` | 显著性六因子评分决定显式内容写入 FULL 还是 SUMMARY（非显式走日记） |
 | `memory_entity_extraction` | 从消息中提取实体、关系、事实 |
 | `memory_write_conflict_resolution` | 写入时检测与已有记忆的冲突 |
-| `memory_policy_routing` | PolicyRouter 查询意图分类 |
 | `memory_query_rewrite` | 检索前查询改写（记忆召回的 query 归一） |
 | `memory_digest` | Digest LLM 精炼摘要 |
 | `memory_compression` | 漏斗压缩 LLM 压缩 |
@@ -105,19 +104,19 @@
 | `memory_consolidation` | 巩固引擎各阶段（情景→语义 / 冗余合并） |
 | `memory_conflict_detection` | 巩固阶段 2 冲突检测 |
 
-> **已下线**：`memory_entity_resolution`（EntityResolver 删除后无调用点）由迁移 `h4e5f6a7b8c9_remove_entity_resolution_feature` 清理，不再内置、不可绑定。
+> **已下线**：`memory_entity_resolution` 由迁移 `h4e5f6a7b8c9_remove_entity_resolution_feature` 清理；`memory_policy_routing`（PolicyRouter LLM 分类生产从未启用、已删死分支与配置）由迁移 `d2f3a4b5c6d7` 清理。两者不再内置、不可绑定。
 
 > **架构理念**：记忆系统的所有 AI 调用都是**后台异步任务**，不影响用户交互响应延迟。这类任务追求**精准度而非速度**，应使用**语义理解强大的高推理模型**异步处理——推理模型具备思维链能力，对语义的深度理解远强于非推理 chat 模型，慢几十秒无所谓因为是后台任务。**严禁因超时降级为正则匹配/默认值导致垃圾记忆污染大脑**。详见 §24.6.1。
 >
 > **当前配置**：10 个 memory_* feature_key 绑定到模型池中的高推理模型，fallback_tier 使用模型池数字档位（内部异步任务应取"质量刚好过关"的较低档以控成本）。具体绑定的模型由 admin 在后台「池治理 → 公共 AI 配置」中按需选择，文档不硬编码推荐任何具体模型版本。
 
-### 24.3.2.1 通用类（1 个，billable=false，model_type=chat）
+### 24.3.2.1 通用类（1 个，billable=true，model_type=chat）
 
 | feature_key | 说明 |
 |---|---|
-| `knowledge_query_rewrite` | 知识库检索零命中时的查询改写 / HyDE 扩展（系统自动行为，默认随功能开关启用，未显式绑定时按 fallback_tier=1 回退；管理员可关闭或绑定专用模型） |
+| `knowledge_query_rewrite` | 知识库检索零命中时的查询改写 / HyDE 扩展（用户操作/会话内触发归用户，无上下文时写平台成本；默认随功能开关启用） |
 
-### 24.3.3 路由类（10 个；9 个 billable=false + `conductor` 由配置决定，model_type=chat）
+### 24.3.3 路由类（9 个：6 个用户承担 + 3 个平台治理，model_type=chat）
 
 > **`conductor` 计费口径（2026-12-14 用户确认）**：指挥官的成本**计入用户账单**
 > （用户发起请求才触发规划）——本地 `public_ai_feature_config.conductor.billable=true`，
@@ -134,53 +133,51 @@
 | `conductor` | 指挥官决策层模型（输出 ConductorPlan 编排计划） |
 | `intent_recognition` | 首页用户意图识别（推荐问题、个性化介绍），与指挥官路由决策无关 |
 | `schedule_intent_parser` | 定时任务配置解析（一句话 → cron + 精化 prompt） |
-| `admin_agent` | 管理端 Agent 对话与板块动作执行 |
-| `task_classification` | 首页的任务意图·复杂度·执行模式分类（主路由复杂度已由 ConductorPlan 承担） |
 | `pool_intent_resolution` | 按语义把用户意图匹配到 Agent 子池（首页） |
 | `tool_selection` | 按查询语义选择最相关的 builtin 工具（`OrchestratorService.build_tool_subset` 唯一入口） |
 | `public_agent_router` | 公共 Agent 路由裁决：在召回的公共 Agent 候选中做二次相关性裁决 |
 | `subtask_completion_evaluation` | 子任务完成度评估（`agent_task_executor` 判定子代理结果是否达标） |
-| `quality_attribution` | 失败任务离线归因（9 类枚举，不计费） |
+| `quality_attribution` | 失败任务离线归因（9 类枚举，平台治理，billable=false） |
 
 > **deprecated 字段**：`public_ai_feature_config` 表的 `deprecated` 字段（v5.2 新增）标记被指挥官替代的旧路由 feature_key，运行时不再调用。当前内置清单中**没有**条目使用该语义（`task_decomposition` 已从清单与调用链删除）；`task_classification` / `pool_intent_resolution` / `tool_selection` **仍有调用点**，不得标记为废弃。
 
 > **能力声明一致性（2026-09-29）**：绑定给这些 feature 的模型必须如实声明 `capabilities`。`assistant_agent` / `conductor` / `direct_answer` 等若绑定到未声明 `tool_call` 的模型，`FunctionCallAgent` 会跳过 `bind_tools`——工具装配了却下发给模型为空，模型转而在正文里编造伪工具调用（对齐 [01-agent-tool-pool.md §10.5.3](./01-agent-tool-pool.md)）。后台能力标签**中英文均可**（`工具调用` == `tool_call`，归一化见 `language_model_manager._normalize_capability_to_feature`）。本次修复核查：`assistant_agent` / `conductor` / `task_classification` / `tool_selection` / `pool_intent_resolution` / `public_agent_router` 统一绑定到已声明 `tool_call` 的 chat 模型。
 
-### 24.3.4 助手类（6 个：4 个 billable=true + 2 个 false，model_type=chat）
+### 24.3.4 助手类（6 个：全部 billable=true，model_type=chat）
 
 | feature_key | billable | 说明 |
 |---|---|---|
 | `prompt_optimization` | true | 优化用户编写的 Agent Prompt |
 | `code_assistant` | true | 代码生成、补全、解释 |
 | `schema_assistant` | true | SQL 生成、Schema 解读 |
-| `tag_assignment` | false | 自动标签分配（系统自动行为，不扣用户算力） |
+| `tag_assignment` | true | 标签分配（归因到触发消息/活动；无用户上下文时写平台成本） |
 | `vision_analyze` | true | 视觉分析：图片 OCR 与摘要、视频关键帧/逐帧画面描述、视频时间线叙述（多模态模型）。2026-09-20 补登记前一直按「未配置视为启用」回落 tier=2，admin 不可见、不可绑定 |
-| `app_auto_creation` | false | 应用自动创建（根据描述自动生成 App 配置） |
+| `app_auto_creation` | true | 应用自动创建（用户主动发起，归因到创建活动） |
 
-### 24.3.5 会话类（6 个：2 个 billable=true + 4 个 false，model_type=chat）
+### 24.3.5 会话类（6 个：全部 billable=true，model_type=chat）
 
-> 2026-12-12：`conversation_summary` / `assistant_agent_intro` / `rerank_fallback` 改为 `billable=false`——它们是**系统自动行为**（自动命名/关段摘要、首页文案、检索兜底），用户没有主动发起，扣费只会表现为「余额少了但会话里看不到消耗」。`direct_answer` 保留计费（归属当前消息，会话累计可见）。
+> 2026-12-18 口径：会话内自然衍生的 `conversation_summary` / `rerank_fallback` 等归用户并**归因到触发消息**（计入当前消息/会话消耗）；`assistant_agent_intro` 的首页预热线程固定 `trigger_kind=platform`，仅用户显式点击生成才计入用户。
 
 | feature_key | billable | 说明 |
 |---|---|---|
 | `direct_answer` | true | 简单查询不走 Agent，直接 LLM 回答 |
-| `conversation_summary` | false | 会话自动命名 + 关段摘要（后台自动行为） |
-| `assistant_agent_intro` | false | 首页助手 Agent 自动生成介绍文案 |
-| `rerank_fallback` | false | 主检索失败时的重排兜底 |
-| `persona_guide` | false | 分身创作导师（引导对话，系统承担） |
+| `conversation_summary` | true | 会话自动命名 + 关段摘要（归因到触发消息，无上下文写平台成本） |
+| `assistant_agent_intro` | true | 首页助手 Agent 介绍文案（预热=平台成本；显式触发=用户） |
+| `rerank_fallback` | true | 主检索失败时的重排兜底（会话内衍生归用户） |
+| `persona_guide` | true | 分身创作导师（用户主动发起） |
 | `persona_call` | true | 合伙人分身调用（用户主动发起） |
 
-### 24.3.6 对话类（6 个：1 个 billable=true + 5 个 false，model_type=chat）
+### 24.3.6 对话类（6 个：全部 billable=true，model_type=chat）
 
 > 代码 `feature_category="chat"` 的条目与「助手类」分开登记，避免把主对话模型与旁路摘要混为一谈。
 
 | feature_key | billable | 说明 |
 |---|---|---|
-| `assistant_agent` | false | 助手 Agent 主对话模型（`get_assistant_agent_model_config` 优先读取；绑定即生效，未绑定按 `model_routing.assistant_fallback_tier` 走档位池）。主对话按消息 token 计费走 `consume_for_message`，此 feature 自身不重复扣费 |
-| `thought_summary` | false | 异步把本轮已完成的工具动作压成一句第一人称旁白（不阻塞主流式、不计费） |
-| `action_content_review` | false | 对外发送/发布前独立审查内容风险（只升级不降级；未绑定则一律需确认） |
-| `proactive_assessment` | false | 主动式 Agent 事件研判（后台自动） |
-| `agent_evolution` | false | 垂直 Agent 自进化（后台自动） |
+| `assistant_agent` | true | 助手 Agent 主对话模型（绑定即生效，未绑定按 `model_routing.assistant_fallback_tier` 走档位池）。主对话按消息 token 经 `BillingUsageAggregator` / `consume_for_message` 计费；LLM 层排除清单防重复扣费；管理端 Agent 复用同一模型解析但平台成本 |
+| `thought_summary` | true | 异步把本轮已完成的工具动作压成一句第一人称旁白（会话内衍生，归因到当前消息） |
+| `action_content_review` | true | 对外发送/发布前独立审查内容风险（会话内衍生，归因到消息） |
+| `proactive_assessment` | true | 主动式 Agent 事件研判（`trigger_kind=user_delegated`，归因到 `proactive_feed`） |
+| `agent_evolution` | true | 垂直 Agent 自进化（会话内派生归用户；无上下文批处理写平台成本） |
 | `digital_human` | true | 数字人口播（按秒计价） |
 
 ### 24.3.7 工具计费开关（4 个，**不属于公共 AI 配置**）
@@ -219,27 +216,28 @@
 
 ### 24.3.9 计费汇总
 
-> 计数按 2026-12-16 `_BUILTIN_FEATURES` 实测：47 条（新增 `knowledge_query_rewrite`；工具计费开关已移出本目录）。新增 feature 后必须同步本表，**以代码实测为准**，不要沿用历史数字。
+> 计数按 2026-12-18 `_BUILTIN_FEATURES` 实测：45 条（已移除 `admin_agent` / `memory_policy_routing`；工具计费开关不在本目录）。新增 feature 后必须同步本表，**以代码实测为准**。
 
 | 类别（`feature_category`） | 总数 | billable=true | billable=false |
 |---|---|---|---|
-| 图标 `icon` | 2 | 0 | 2 |
-| 记忆 `memory` | 11 | 0 | 11 |
-| 路由 `routing` | 10 | 1 | 9 |
-| 助手 `assistant` | 6 | 4 | 2 |
-| 会话 `conversation` | 6 | 2 | 4 |
-| 对话 `chat` | 6 | 1 | 5 |
+| 图标 `icon` | 2 | 2 | 0 |
+| 记忆 `memory` | 10 | 10 | 0 |
+| 路由 `routing` | 9 | 6 | 3 |
+| 助手 `assistant` | 6 | 6 | 0 |
+| 会话 `conversation` | 6 | 6 | 0 |
+| 对话 `chat` | 6 | 6 | 0 |
 | 生成 `generation` | 5 | 5 | 0 |
-| 通用 `general` | 1 | 0 | 1 |
-| **合计** | **47** | **13** | **34** |
+| 通用 `general` | 1 | 1 | 0 |
+| **合计** | **45** | **42** | **3** |
 
-**计费原则**：
-- `billable=true`（13 个）：用户**直接受益**的 AI 能力，扣用户配额（`CreditService.consume_for_feature` / 按次计价）
-- `billable=false`（34 个）：**系统基础设施**与**系统自动行为**能力，平台承担成本，不扣用户配额
+**计费原则（2026-12-18 新口径：按触发场景）**：
+- 用户触发（`user_turn` 会话内自然衍生 / `user_action` 用户主动操作 / `user_delegated` 用户委托的定时任务、主动式、会话后记忆写入）且 `billable=true`：用户承担，归因到 `message_id` 或活动 id（`schedule_run_id` / `proactive_feed_id` 等）并计入消息/会话统计；
+- 平台治理（`platform`）或无用户上下文：不扣用户，写 `account_id=NULL` 平台成本事件（尽量填 `estimated_credits/cost_credits`）；
+- `billable=false` 仅保留 3 个无用户归属的平台治理/被动路由项：`quality_attribution` / `intent_recognition` / `pool_intent_resolution`；
+- `admin_agent` 不再是公共 AI 配置项：管理端 Agent 固定 `trigger_kind=platform`，模型解析复用用户端 `assistant_agent` 链路，记账标 `admin_agent` 写平台成本事件；
+- 纯计费开关 7 项（`image_generation` / `video_generation` / `tts` / `asr` / `ocr` / `digital_human` / `persona_call`）不消费 `model_config_id`，接口拒绝绑定模型，迁移清空历史无效绑定。
 
-> 工具计费开关（4 个）单独维护，不计入本表；它们只决定工具调用的成本归属，不参与模型绑定。
-
-> **口径说明**：上表按 `feature_category` 列统计，与 `_BUILTIN_FEATURES` 同源；不再沿用历史上「视觉单列」的叙事拆分。
+> 工具计费开关（4 个）单独维护，不计入本表；只决定工具调用成本归属，不参与模型绑定。
 
 ### 24.3.10 LLM 层记账（2026-12-14，唯一记账入口）
 
@@ -256,8 +254,8 @@
 |---|---|---|
 | feature 打标 | `LanguageModelService.get_feature_model()` | 返回的 LLM 代理带 `_feature_key`；`bind_tools` / `with_structured_output` 产生的新代理在 `from_model` / `_with_transform` 继承标签 |
 | 记账出口 | `RuntimeFallbackLanguageModelProxy` 的 `invoke` / `stream` / `astream` | 出口统一调 `_record_llm_feature_usage`：`invoke` 从返回消息、`stream`/`astream` 从最后一个带 `usage_metadata` 的 chunk 提取真实用量 |
-| 归属 | `model_failover_context`（`AssistantAgentService.chat()` 注入 account/message） | 记账按**真实发起人**归属（不依赖每个调用点传 account_id）；`message_id` 同时写入扣费流水 `credit_transaction.source_id` 与用量事件 `task_id` —— `summarize_conversation_credits` 按消息聚合，功能级消耗计入「单条消息 / 会话累计消耗」；无账号的系统内部调用不归属用户账单 |
-| 计费闸门 | `resource_billing_service.feature_billable(feature_key)` | 读 `public_ai_feature_config.billable`：true → 扣费 + 写 `billing_usage_event`（`source_type=<feature_key>`，计入消息/会话消耗）；false → 不扣不记（完全不进计费列表）。60s 进程缓存，改配置最多 1 分钟全量生效 |
+| 归属 | `model_failover_context`（含 `trigger_kind` / `activity_kind` / `activity_id`；跨线程用 `propagate_context` 或 `run_in_app_context`，跨 Celery 在任务入口重建 scope） | 用户触发按**真实发起人**归属；`message_id` 优先、缺失用活动 id 写入流水 `source_id` 与事件 `task_id`（按消息/会话聚合）；`trigger_kind=platform` 一律清空账号，只写平台成本事件 |
+| 计费闸门 | `resource_billing_service.feature_billable(feature_key)` | 读 `public_ai_feature_config.billable`：true 且用户触发/有账号 → 扣费 + 写 `billing_usage_event`；平台触发/无账号/false → 不扣用户但**始终写平台成本事件**（`account_id=NULL`、`actual_credits=0`、`estimated/cost` 尽量由 PricingEngine 计算）。60s 进程缓存 |
 | 扣费+账单 | `usage_utils.charge_for_feature` | 唯一扣费入口：扣算力（`consume_for_feature`）并同步写用量事件，保证「扣了多少账单就查到多少」 |
 
 **技术性排除清单**（`_LLM_LAYER_BILLING_EXCLUDED`，不是计费名单）：这些 feature 的用量已由
@@ -316,7 +314,7 @@ def get_feature_model(cls, feature_key: str):
 
 | 侧 | 行为 |
 |---|---|
-| **保存时** | `PATCH /admin/public-ai-features/<feature_key>` 校验 `model_config_id`：非法 UUID / 模型不存在 / `status != 'active'` → **400 `validate_error`**（字段级 `model_config_id`），不允许落库无效绑定；传 `null`/空串 = 解绑（走 fallback_tier），允许 |
+| **保存时** | `PATCH /admin/public-ai-features/<feature_key>` 校验 `model_config_id`：非法 UUID / 模型不存在 / `status != 'active'` / 与功能 `model_type` 不兼容 / 属于纯计费开关项 → **400 `validate_error`**（字段级 `model_config_id`）；传 `null`/空串 = 解绑（走 fallback_tier），允许 |
 | **读取时** | `PublicAIFeatureService.get_feature_model_config()` 不再在 SQL 里按 `status='active'` 过滤，而是取出后判断；模型已失效（不存在或非 active）→ **`logger.warning` 记录 feature_key / model_config_id / status / exists** 并返回 None，调用方按 `fallback_tier` 降级。目的：管理员能发现「配置看起来绑了模型，实际没生效」 |
 
 > 两侧互补：保存时挡住新写入的无效绑定；读取时兜住历史配置与模型被停用后的存量绑定。日志字段不面向终端用户。
@@ -327,7 +325,7 @@ def get_feature_model(cls, feature_key: str):
 |---|---|---|
 | Admin UI 下拉 | `admin_routes_8.py` 的 `GET /admin/public-ai-features/models` 路由对应的模块级 DB helper | 按 `model_type` 过滤（含 image/audio 别名族），仅返回 `status='active'` |
 | 后端 fallback | `RuntimeModelPoolService.select_model_with_fallback(tier, model_type)` | 按 `tier` + `model_type` 取 active 模型，再按 `model_tier_policy.allowed_models` 白名单与 `default_model` 校正 |
-| 图像生成调用 | `icon_generator_service` 经 `LanguageModelService.get_feature_credentials("icon_image_generation")` 取凭证 | 取绑定模型对应 provider 的 api_key/base_url + 该模型 model_name |
+| 图像生成调用 | `icon_generator_service` 经 `LanguageModelService.get_feature_credentials("icon_image_generation")` 取凭证 | 取绑定模型对应 provider 的 api_key/base_url + 该模型 model_name（绑定读取统一 `touch_last_called`） |
 
 **强制约束**：`icon_image_generation` 的 `model_type` 为 `image_generation`（迁移 `c7d8e9f0a1b2` 设定），其余为 `chat`。任何路径都不允许 chat 模型生成图像或 image 模型做对话。
 
@@ -345,7 +343,7 @@ from internal.service import LanguageModelService
 llm = LanguageModelService.get_feature_model("memory_explicit_detection")
 ```
 
-改造规模：`get_feature_model()` 生产调用点在 `api/internal/` 下共 **40 处、33 个文件**（截至 2026-10-27 以 AST 实测，仅统计真实 `Call` 节点、排除 docstring/注释中的示例调用），主要分布在记忆写读链路（explicit_detector / salience_scorer / entity_extractor / write_time_conflict_resolver / consolidation_engine / conflict_detector / funnel_compressor / policy_router / digest_manager / skill_emergence / community_induction）、对话/路由（direct_answer / conductor / task_classifier / pool_intent_resolver / intent_recognition / tool_selector / rerank / tag_assignment / schedule_intent_parser / public_agent_router / subtask_completion_evaluation / quality_attribution）、助手（assistant_agent / admin_agent_chat / ai_service / conversation / app_service / action_content_review / thought_summary）与图像生成（icon_generator）等。
+改造规模：`get_feature_model()` 生产调用点分布在全仓（数量随迭代变化，以 AST 实测为准），主要分布在记忆写读链路（explicit_detector / salience_scorer / entity_extractor / write_time_conflict_resolver / consolidation_engine / conflict_detector / funnel_compressor / digest_manager / skill_emergence / community_induction）、对话/路由（direct_answer / conductor / pool_intent_resolver / intent_recognition / tool_selector / rerank / tag_assignment / schedule_intent_parser / public_agent_router / subtask_completion_evaluation / quality_attribution）、助手（assistant_agent / admin_agent_chat_service / ai_service / conversation / app_service / action_content_review / thought_summary）与图像生成（icon_generator）等。
 
 涉及服务：`MemoryWriteService` / `ConsolidationEngine` / `DigestManager` / `PolicyRouter` / `DirectAnswerExecutor` / `RerankService` / `TagAssignmentService` / `AssistantAgentService` / `ConversationService` / `AIService` / `IconGeneratorService` 等。
 
@@ -383,7 +381,7 @@ def consume_for_feature(
 
 实际调用方是 `BillingUsageAggregator.final()`（[billing_metering_service.py](../../../api/internal/service/billing_metering_service.py)）与 `usage_utils.charge_for_feature()`，而非各业务服务直接调用——业务侧只负责上报 token 用量，扣费在任务收尾时统一结算（同 model_id 合并 token 后一次 ceil）。
 
-### 24.5.2 billable 调用点的集成（13 个 billable AI feature_key）
+### 24.5.2 billable 调用点的集成（42 个 billable AI feature_key）
 
 | 服务 | feature_key | 调用方式 |
 |---|---|---|
@@ -397,7 +395,7 @@ def consume_for_feature(
 > 「谁付钱」，不是模型绑定项；由「工具管理 → 凭证与计费 → 谁来付钱」维护，
 > 按次计价仍经 `charge_resource` / `charge_api_tool`。
 
-> **系统自动行为不计费**（2026-12-12）：`conversation_summary` / `assistant_agent_intro` / `rerank_fallback` / `tag_assignment` 设为 `billable=false`。它们由系统后台触发、不归属用户消息，扣费在会话累计中不可见（历史表现为「余额少了但会话只显示 1」），现统一由平台承担。`billable=false` 的 34 个能力在 `consume_for_feature` 内直接返回 `{"consumed": False, "reason": "system_borne"}`。
+> **2026-12-18 口径**：`conversation_summary` / `assistant_agent_intro` / `rerank_fallback` / `tag_assignment` 为 `billable=true`，但用户触发时**必须归因到消息/活动**（`charge_for_feature` 自动从 `model_failover_context` 补齐 `message_id/activity_id`）；首页介绍预热、后台批处理等无用户上下文调用只写平台成本事件。`billable=false` 的 3 个平台治理/被动路由项在 `consume_for_feature` 返回 `{"consumed": False, "reason": "system_borne"}`。
 
 ### 24.5.3 失败处理
 
@@ -512,7 +510,7 @@ fallback_tier 池 (Level 2)
 
 ### 24.7.2 列表页
 
-- 显示 47 条 AI 功能配置（`ensure_builtin_features()` 补齐后；4 条工具计费开关不在本页）
+- 显示 45 条 AI 功能配置（`ensure_builtin_features()` + 迁移 `d2f3a4b5c6d7` 对齐后；4 条工具计费开关不在本页）
 - 列：feature_key / feature_name / feature_category / model_type / 绑定模型名 / fallback_tier / enabled / billable
 - 筛选：category、enabled、billable
 - 不支持"新建"和"删除"按钮
@@ -571,7 +569,7 @@ fallback_tier 池 (Level 2)
 
 ### 24.8.4 与计费系统的关系
 
-`CreditService.consume_for_feature(account_id, feature_key, ...)` 是公共 AI 功能扣减用户配额的服务层入口（实际由 `BillingUsageAggregator.final()` 在任务收尾时统一调用）。`billable=true` 的 feature_key（当前 8 个）会扣用户算力；`billable=false` 的能力在 `consume_for_feature` 内直接返回 `{"consumed": False, "reason": "system_borne"}`，成本由系统承担。
+`CreditService.consume_for_feature(account_id, feature_key, ...)` 是公共 AI 功能扣减用户配额的服务层入口（实际由 `BillingUsageAggregator.final()` 在任务收尾时统一调用）。`billable=true` 的 feature_key（当前 42 个）在用户触发且存在账号时扣用户算力；平台触发由 `trigger_kind=platform` 拦截（即使调用方带了账号也清空）；`billable=false` 返回 `{"consumed": False, "reason": "system_borne"}`；未扣用户时仍由 `charge_for_feature` 写平台成本事件。
 
 ### 24.8.5 与存储配额的关系（同名 feature_key 消歧）
 
@@ -595,12 +593,12 @@ fallback_tier 池 (Level 2)
 
 ## 24.9 实施验证清单
 
-- [x] `public_ai_feature_config` 表已通过 Alembic 迁移落库；代码内置清单 47 条 AI 功能 + 4 条工具计费开关，启动 `ensure_builtin_features()` 幂等补齐（字符串档位已由迁移 `e5f6a7b8c9d0` 统一为数字 0–5）
+- [x] `public_ai_feature_config` 表已通过 Alembic 迁移落库；代码内置清单 45 条 AI 功能 + 4 条工具计费开关，启动 `ensure_builtin_features()` 幂等补齐，迁移 `d2f3a4b5c6d7` 同步新计费口径并清理废弃项（字符串档位已由迁移 `e5f6a7b8c9d0` 统一为数字 0–5）
 - [x] `LanguageModelService.get_feature_model()` 方法实现并暴露
 - [x] `get_feature_model()` 改造完成：生产调用在 `api/internal/` 下 40 处、33 个文件（2026-10-27 AST 实测），全部使用 `get_feature_model()`
 - [x] `IconGeneratorService` 改造为配置优先 + image 类型过滤
 - [x] `CreditService.consume_for_feature()` 实现
-- [x] 13 个 billable AI feature_key 的计费集成完成（系统自动行为 4 个已改为平台承担；工具计费开关另由工具计费页管理）
+- [x] 42 个 billable AI feature_key 的计费集成与触发归因完成（平台治理 3 个保持 false；工具计费开关另由工具计费页管理）
 - [x] 后台管理页面（「池治理 → 公共 AI 配置」）可用：路由注册在 `api/app/http/admin_routes_8.py`（`/admin/public-ai-features` 系列端点），依赖经 `api/app/http/module.py` DI 注册 `PublicAIFeatureService`；权限点 `public_ai_feature:read` / `public_ai_feature:update` 见 `api/internal/core/rbac.py` 的 `PERMISSION_CATALOG`；保存时校验绑定模型 active，读取时失效绑定显式告警降级
 - [x] model_type 过滤在 UI 下拉 + 后端 fallback 两层生效
 - [x] 10 个 memory_* feature_key 绑定高推理模型，fallback_tier 使用模型池数字档位（2026-07-22 修正：原设计误用固定短超时切断推理模型思考导致降级，已改为探针式活性检测机制，详见 §24.6.1）

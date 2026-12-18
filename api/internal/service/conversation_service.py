@@ -680,7 +680,28 @@ class ConversationService(BaseService):
                     answer_preview=message.answer or "",
                 )
 
-        if usage_summary.total_token_count > 0 and self.credit_service is not None:
+        # 平台触发（管理端调试/治理复用对话运行时）绝不扣用户；quota 只归平台成本。
+        _platform_trigger = False
+        try:
+            from internal.service.model_failover_context import (
+                TRIGGER_PLATFORM,
+                get_model_failover_context,
+                normalize_trigger_kind,
+            )
+
+            _ctx = get_model_failover_context()
+            _platform_trigger = bool(
+                _ctx is not None
+                and normalize_trigger_kind(getattr(_ctx, "trigger_kind", None))
+                == TRIGGER_PLATFORM
+            )
+        except Exception:
+            _platform_trigger = False
+        if (
+            usage_summary.total_token_count > 0
+            and self.credit_service is not None
+            and not _platform_trigger
+        ):
             self.credit_service.consume_for_message(
                 account_id,
                 message.id,
@@ -713,8 +734,10 @@ class ConversationService(BaseService):
                 except Exception:
                     logger.warning("分段摘要异步执行失败（保留原文）", exc_info=True)
 
+            from internal.service.model_failover_context import propagate_context
+
             threading.Thread(
-                target=run_in_app_context(_run), daemon=True
+                target=propagate_context(run_in_app_context(_run)), daemon=True
             ).start()
         except Exception:
             logger.debug("启动分段摘要线程失败（保留原文）", exc_info=True)

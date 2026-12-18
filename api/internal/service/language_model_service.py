@@ -671,7 +671,8 @@ def _record_llm_feature_usage(llm: Any, usage: Any) -> None:
     """LLM 层统一记账：把一次真实调用的用量交给唯一扣费入口。
 
     - feature_key 为空（非公共 AI 功能，如 agent 主循环模型）或属于排除清单 → 跳过；
-    - 无 account_id（系统内部调用、后台任务）→ 跳过（用户账单只归属真实发起人）；
+    - 有用户触发上下文且账号存在：用户承担（公共 AI 配置 billable=true 时扣算力）；
+    - 平台触发 / 无账号 / billable=false：不扣用户，但仍写平台成本用量事件；
     - 扣费/事件写入失败绝不影响 LLM 调用结果。
     """
     feature_key = str(getattr(llm, "_feature_key", "") or "")
@@ -696,23 +697,22 @@ def _record_llm_feature_usage(llm: Any, usage: Any) -> None:
         if tokens <= 0 and (input_tokens + output_tokens) <= 0:
             return
         ctx = get_model_failover_context()
-        account_id = getattr(ctx, "account_id", None) if ctx is not None else None
-        if not account_id:
-            return
-        # message_id 让扣费流水/用量事件挂到当前消息：前端「单条消息消耗 / 会话累计消耗」
-        # 按 message 聚合（conversation_service.summarize_conversation_credits 读
-        # credit_transaction.source_id），功能级消耗必须累加进会话才有意义。
-        message_id = getattr(ctx, "message_id", None) if ctx is not None else None
-        charge_for_feature(
-            CreditService(),
-            account_id,
-            feature_key,
-            tokens,
-            model_id=_model_id_of(llm),
-            input_tokens=input_tokens or None,
-            output_tokens=output_tokens or None,
-            message_id=str(message_id) if message_id else None,
-        )
+        _ctx_message = getattr(ctx, "message_id", None) if ctx is not None else None
+        _ctx_activity = getattr(ctx, "activity_id", None) if ctx is not None else None
+        _ctx_trigger = getattr(ctx, "trigger_kind", None) if ctx is not None else None
+        with _ensure_app_context():
+            charge_for_feature(
+                CreditService(),
+                getattr(ctx, "account_id", None) if ctx is not None else None,
+                feature_key,
+                tokens,
+                model_id=_model_id_of(llm),
+                input_tokens=input_tokens or None,
+                output_tokens=output_tokens or None,
+                message_id=str(_ctx_message) if _ctx_message else None,
+                activity_id=str(_ctx_activity) if _ctx_activity else None,
+                trigger_kind=str(_ctx_trigger) if _ctx_trigger else None,
+            )
     except Exception:  # noqa: BLE001 - 记账失败不得影响 LLM 调用
         logger.warning("LLM 层记账失败 feature=%s", feature_key, exc_info=True)
 
@@ -2042,6 +2042,7 @@ class LanguageModelService(BaseService):
             for feature_key in ("assistant_agent", "conductor"):
                 model_config = feature_svc.get_feature_model_config(feature_key)
                 if model_config is not None:
+                    feature_svc.touch_last_called(feature_key)
                     return (
                         {
                             "provider": model_config.provider,
@@ -2511,6 +2512,16 @@ class LanguageModelService(BaseService):
             return llm
 
     @classmethod
+    def bind_billing_feature_key(cls, llm, feature_key: str):
+        """给已解析的 LLM 绑定独立记账 feature_key（不改变模型来源）。
+
+        用于「模型解析复用同一链、但成本归属到独立来源」的场景（如管理端 Agent
+        复用用户端主模型解析，记账仍标 admin_agent 以便计费中心看到平台成本）。
+        """
+        _mark_feature_key(llm, feature_key)
+        return llm
+
+    @classmethod
     def is_feature_enabled(cls, feature_key: str) -> bool:
         """检查公共 AI 功能是否启用；未配置记录视为启用。"""
         with _ensure_app_context():
@@ -2545,6 +2556,7 @@ class LanguageModelService(BaseService):
                 # 使用绑定模型的 provider 凭证
                 creds = cls.get_provider_credentials(provider=model_config.provider)
                 if creds:
+                    svc.touch_last_called(feature_key)
                     # 覆盖 model 为功能绑定的具体模型
                     creds["model"] = model_config.model_name
                     return creds

@@ -18,9 +18,15 @@ logger = logging.getLogger(__name__)
     default_retry_delay=30,
 )
 def assess_proactive_feed(self, feed_id: str) -> dict:
+    _scope_token = None
     try:
         from internal.extension.database_extension import db
         from internal.model import ProactiveFeedItem
+        from internal.service.model_failover_context import (
+            TRIGGER_USER_DELEGATED,
+            reset_model_failover_context,
+            set_model_failover_context,
+        )
         from internal.service.proactive_assessment_service import (
             ProactiveAssessmentService,
         )
@@ -31,6 +37,16 @@ def assess_proactive_feed(self, feed_id: str) -> dict:
         item = db.session.query(ProactiveFeedItem).get(UUID(str(feed_id)))
         if item is None:
             return {"skipped": "not_found"}
+        # 小钰主动研判是用户委托的主动式工作：归用户承担并绑定到本次动态。
+        _scope_token = set_model_failover_context(
+            account_id=item.owner_account_id,
+            conversation_id=None,
+            invoke_from="proactive",
+            entrypoint="proactive_assessment",
+            trigger_kind=TRIGGER_USER_DELEGATED,
+            activity_kind="proactive_feed",
+            activity_id=str(item.id),
+        )
         payload = dict(item.payload or {})
         if str(payload.get("assessment_status") or "") != "pending":
             return {"skipped": "not_pending"}
@@ -87,3 +103,13 @@ def assess_proactive_feed(self, feed_id: str) -> dict:
     except Exception:
         logger.exception("主动研判任务失败 feed_id=%s", feed_id)
         raise
+    finally:
+        if _scope_token is not None:
+            try:
+                from internal.service.model_failover_context import (
+                    reset_model_failover_context,
+                )
+
+                reset_model_failover_context(_scope_token)
+            except Exception:
+                logger.debug("重置主动研判计费上下文失败", exc_info=True)

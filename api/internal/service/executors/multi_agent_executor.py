@@ -194,8 +194,11 @@ class MultiAgentExecutor:
 
             # run_in_app_context：进入 app 上下文并在退出时归还 session
             # （自建线程不在 HTTP teardown / Celery after_return 的回收范围内）。
+            from internal.service.model_failover_context import propagate_context
+
             thread = threading.Thread(
-                target=run_in_app_context(_run_coordinator), daemon=True
+                target=propagate_context(run_in_app_context(_run_coordinator)),
+                daemon=True,
             )
             thread.start()
 

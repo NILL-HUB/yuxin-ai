@@ -1265,6 +1265,16 @@ api/internal/core/prompts/
 - **承诺"成本必记"**：即使不扣用户（系统承担/无账号），也写 `billing_usage_event` 供计费中心看真实支出。
 - 历史缺陷（2026-12-03 修复）：`tool_billing_wrapper` 查 `model_type in (builtin/mcp/skill)`，但这几类**不在 admin `MODEL_TYPES` 白名单**、线上库零行，且对应 `*_tool` feature 键缺失 → 所有工具调用从未扣费；图片/视频/语音/视觉也无计费调用。现已全部补齐（迁移 `z8a9b0c1d2e3` + feature seed）。
 
+### 计费归因与触发分类（2026-12-18）
+
+公共 AI / 模型 / 资源计费统一按**触发场景**归因，不再用「系统内部 vs 用户外部」拍脑袋划分平台成本：
+
+- **触发分类**（`model_failover_context.trigger_kind`）：`user_turn`（用户消息后的会话/上下文内自然衍生）、`user_action`（用户主动操作）、`user_delegated`（用户委托的定时任务执行、小钰主动研判/主动动态、会话后记忆写入、文档解析）、`platform`（管理端 Agent 调试、质量归因、被动预热等平台治理/基础设施）。
+- **用户承担**：非 `platform` 触发且 `billable=true` 且有账号 → 扣用户（`CreditService.consume_for_feature`）并写 `billing_usage_event`；归因键优先 `message_id`，缺失用活动 id（`schedule_run_id` / `proactive_feed_id` / `knowledge_document` 等）写入事件 `task_id` 与流水 `source_id`，计入消息/会话统计。
+- **平台承担**：`platform` 触发 / 无账号 / `billable=false` → 不扣用户，但**始终写平台成本事件**（`account_id=NULL`、`actual_credits=0`，尽量按 PricingEngine 填 `estimated_credits/cost_credits`）；同一条链路（`run_in_app_context` / `propagate_context` / Celery 任务入口重建 scope）保证上下文不丢。
+- **归属上下文传播**：`AssistantAgentService.chat`、`FunctionCallAgent`、`DirectAnswerExecutor`、`OrchestratorService`、执行协调器线程池、记忆召回/摘要/记忆写入 worker、主动研判任务、定时任务执行、文档索引/L2、WebApp/微信/OpenAPI/A2A 调试入口等均在入口注入或在嵌套层继承 `trigger_kind/activity_kind/activity_id`，中间层不得覆盖为默认值。
+- **管理端 Agent**：不再登记为公共 AI 配置项（无独立模型绑定）；`AdminAgentChatService` 复用 `assistant_agent` 主模型解析链，强制 `trigger_kind=platform`，记账仍标 `admin_agent` 以写入平台成本事件。
+
 ## 对话排队与打断（2026-11-17）
 
 交互式对话新增「运行中提交」两条支路，队列状态放服务端 Redis，跨设备/跨入口一致：
@@ -1289,7 +1299,7 @@ api/internal/core/prompts/
   2026-12-15 补齐外部入口，派发投递统一走 `celery_app.send_task` 并校验 task_id，失败把 run 收口为 failed）。
 - **对话入口统一与 Profile 分层（2026-12-15）**：`ConversationProfile` 注册表声明各入口政策——
   仅 `user_assistant` 允许小钰身份认知；应用运行时只用应用 preset，管理端 Agent / 开发者调试面工具化中性、
-  不注入用户端人格。`admin_agent` 对话接入 run 帧底座（`/admin/agents/<id>/chat` 创建 `admin_agent` run，
+  不注入用户端人格。`admin_agent` 对话接入 run 帧底座（`/admin/agents/<id>/chat` 创建 `admin_agent` run；2026-12-18 起固定平台计费上下文、复用用户端 assistant_agent 主模型解析、不再有公共 AI 配置项，
   `/admin/chat-runs/*` 状态/重连/停止并按发起管理员校验属主；worker 侧按管理员当前状态与角色实时重算权限，
   支持 `cancel_check` 停止）。应用运行时收敛到 `AppRuntimeService` 公共 runner（`build_agent_state` /
   `accumulate_agent_thought` / `format_agent_event_frame` / `iter_agent_stream` / `apply_governance_tool_subset`），

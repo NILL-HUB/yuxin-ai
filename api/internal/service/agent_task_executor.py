@@ -170,6 +170,10 @@ class AgentTaskExecutor:
             from langchain_core.messages import HumanMessage, SystemMessage
 
             from internal.service.language_model_service import LanguageModelService
+            from internal.service.model_failover_context import (
+                inherited_billing_attrs,
+                model_failover_scope,
+            )
             from internal.service.system_prompt_library_service import SystemPromptLibraryService
 
             llm = LanguageModelService.get_feature_model("subtask_completion_evaluation")
@@ -179,15 +183,30 @@ class AgentTaskExecutor:
                 "subtask_completion_evaluator"
             )
             description = str(getattr(item, "description", "") or "").strip()
-            response = llm.invoke([
-                SystemMessage(content=system_prompt),
-                HumanMessage(
-                    content=(
-                        f"子任务描述：\n{description}\n\n"
-                        f"子代理回答：\n{answer.strip() or '（空）'}"
-                    )
+            cfg = self.agent_config
+            with model_failover_scope(
+                account_id=getattr(cfg, "user_id", None) if cfg is not None else None,
+                message_id=getattr(cfg, "message_id", None) if cfg is not None else None,
+                conversation_id=(
+                    getattr(cfg, "conversation_id", None) if cfg is not None else None
                 ),
-            ])
+                invoke_from=(
+                    str(getattr(getattr(cfg, "invoke_from", ""), "value", getattr(cfg, "invoke_from", "")) or "")
+                    if cfg is not None
+                    else ""
+                ),
+                entrypoint="subtask_completion_evaluation",
+                **inherited_billing_attrs(),
+            ):
+                response = llm.invoke([
+                    SystemMessage(content=system_prompt),
+                    HumanMessage(
+                        content=(
+                            f"子任务描述：\n{description}\n\n"
+                            f"子代理回答：\n{answer.strip() or '（空）'}"
+                        )
+                    ),
+                ])
             text = str(getattr(response, "content", "") or "").strip()
             if not text:
                 return None

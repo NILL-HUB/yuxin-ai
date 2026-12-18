@@ -116,7 +116,9 @@ def recall_admin_agent_memory_for_chat(
         except Exception:
             logger.warning("admin 记忆召回失败，静默降级（不影响主流程）", exc_info=True)
 
-    worker = threading.Thread(target=_do_retrieve, daemon=True)
+    from internal.service.model_failover_context import propagate_context
+
+    worker = threading.Thread(target=propagate_context(_do_retrieve), daemon=True)
     worker.start()
     worker.join(timeout=max(0.0, budget_seconds - (_time.monotonic() - started_at)))
     timed_out = worker.is_alive()

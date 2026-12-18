@@ -239,6 +239,27 @@ def _update_public_ai_feature(feature_key, payload):
                 raise ValidateErrorException(
                     message, data={"model_config_id": [message]}
                 )
+            from internal.service.public_ai_feature_service import (
+                BILLING_ONLY_FEATURE_KEYS,
+            )
+
+            if record.feature_key in BILLING_ONLY_FEATURE_KEYS:
+                message = "该功能仅支持计费开关，不支持绑定模型（模型由对应场景路由自行选择）"
+                raise ValidateErrorException(
+                    message, data={"model_config_id": [message]}
+                )
+            if not _is_model_type_compatible(
+                getattr(record, "model_type", "chat") or "chat",
+                getattr(model, "model_type", None)
+                or getattr(record, "model_type", "chat"),
+            ):
+                message = (
+                    f"模型类型不匹配：功能需要 {getattr(record, 'model_type', 'chat')}，"
+                    f"所选模型为 {getattr(model, 'model_type', 'chat')}"
+                )
+                raise ValidateErrorException(
+                    message, data={"model_config_id": [message]}
+                )
             record.model_config_id = model_config_id
         else:
             record.model_config_id = None
@@ -357,6 +378,13 @@ def _batch_bind_feature_model(_model_type, model_config_id, fallback_tier=""):
             .all()
         )
         for record in records:
+            from internal.service.public_ai_feature_service import (
+                BILLING_ONLY_FEATURE_KEYS,
+            )
+
+            if record.feature_key in BILLING_ONLY_FEATURE_KEYS:
+                skipped += 1
+                continue
             if not _is_model_type_compatible(record.model_type, target_model_type):
                 skipped += 1
                 continue
@@ -412,6 +440,13 @@ def _preview_batch_bind_feature_model(_model_type, model_config_id):
             .all()
         )
         for record in records:
+            from internal.service.public_ai_feature_service import (
+                BILLING_ONLY_FEATURE_KEYS,
+            )
+
+            if record.feature_key in BILLING_ONLY_FEATURE_KEYS:
+                skipped += 1
+                continue
             if not _is_model_type_compatible(record.model_type, target_model_type):
                 skipped += 1
                 continue

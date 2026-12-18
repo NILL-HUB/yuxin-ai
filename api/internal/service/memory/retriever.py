@@ -15,7 +15,7 @@ Community 主题召回（P5 新皮层）:
     TOPIC_OF/MEMBER_OF 边拉起，形成「主题→成员」间接证据链。
 
 策略路由（D1 PolicyRouter 接线，2026-10-04）:
-    ``route_policy`` 用规则分类（``llm_available=False``，微秒级、不占对话预算）
+    ``route_policy`` 用规则分类（纯规则分类，微秒级、不占对话预算）
     得到意图 → ``select_views`` 视图子集 + ``should_use_system2`` 选路；
     ``retrieve_for_chat`` 是用户侧与 admin 侧**共用的对话召回入口**：
     prefer_deep 时「深检优先、空则摘要兜底」，否则「摘要优先、空则深检」。
@@ -1191,7 +1191,7 @@ class MemoryRetriever:
         """按意图决定「走哪条路 + 限定哪些视图」（规则分类，不调用 LLM）。
 
         规则关键词匹配是微秒级，放进对话召回的 1.2s 预算里可忽略；LLM 分类只在
-        ``PolicyRouter`` 显式启用时才会发生，此处固定 ``llm_available=False``。
+        ``PolicyRouter`` 显式启用时才会发生，此处固定 纯规则通道。
         任何异常退化为「不限视图 + 摘要优先」，与接线前的行为一致（fail-open）。
 
         Args:

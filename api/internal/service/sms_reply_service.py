@@ -182,5 +182,7 @@ class SmsReplyService:
             except Exception:
                 logger.warning("短信意见注入执行失败 account=%s", account_id, exc_info=True)
 
-        threading.Thread(target=_run, daemon=True).start()
+        from internal.service.model_failover_context import propagate_context
+
+        threading.Thread(target=propagate_context(_run), daemon=True).start()
         return {"ok": True, "injected": True, "conversation_id": conversation_id}

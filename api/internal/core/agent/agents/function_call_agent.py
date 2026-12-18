@@ -664,18 +664,31 @@ class FunctionCallAgent(BaseAgent):
         # 模型故障转移观测上下文：让 LLM 代理在 401/Key 失效切换模型时，
         # 能把「哪个账号/消息、原模型、实际生效模型、每一跳错误」写进 routing_log。
         from internal.service.model_failover_context import (
+            get_model_failover_context,
+            inherited_billing_attrs,
             reset_model_failover_context,
             set_model_failover_context,
         )
 
+        _prev_ctx = get_model_failover_context()
         failover_token = set_model_failover_context(
-            account_id=self.agent_config.user_id,
-            message_id=self.agent_config.message_id,
-            conversation_id=self.agent_config.conversation_id,
+            account_id=(
+                self.agent_config.user_id
+                or (getattr(_prev_ctx, "account_id", None) if _prev_ctx is not None else None)
+            ),
+            message_id=(
+                self.agent_config.message_id
+                or (getattr(_prev_ctx, "message_id", None) if _prev_ctx is not None else None)
+            ),
+            conversation_id=(
+                self.agent_config.conversation_id
+                or (getattr(_prev_ctx, "conversation_id", None) if _prev_ctx is not None else None)
+            ),
             # AgentConfig.invoke_from 是 InvokeFrom 枚举（pydantic 会强制转回枚举），
             # 这里直接取 .value，禁止 str(enum) 写出 "InvokeFrom.XXX" 脏值。
             invoke_from=getattr(self.agent_config.invoke_from, "value", self.agent_config.invoke_from) or "",
             entrypoint="agent_llm",
+            **inherited_billing_attrs(),
         )
         # 模型重试可见化：网关退避前回调这里，推一行「连接波动，正在自动重试」。
         # 使用独立 event_id，避免覆盖本轮思考卡；恢复后原地收口为 success。

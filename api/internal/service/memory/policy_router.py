@@ -11,7 +11,7 @@
     - 消费方：``MemoryRetriever.route_policy`` / ``retrieve_for_chat``——用户侧对话召回
       （``user_memory_recall``）与 admin 侧（``admin_memory_recall``）共用同一入口；
       REST ``POST /memory/retrieve`` 回填 ``intent`` 字段并支持显式 ``view_names``。
-    - 对话召回固定 ``llm_available=False``（规则通道微秒级，不占 1.2s 召回预算）；
+    - 对话召回固定 纯规则通道（规则通道微秒级，不占 1.2s 召回预算）；
       LLM 分类仅在显式启用时发生。
     - ``PREDEFINED_VIEWS`` 的 ``node_labels`` / ``pg_memory_types`` 是**检索过滤的唯一事实源**
       （标签/边名照实取自真实 schema，勿改回设计稿的臆想标签）。
@@ -220,46 +220,21 @@ class PolicyRouter:
     LLM 调用通过 ``LanguageModelService.get_cheap_chat_model()`` 获取。
     """
 
-    def __init__(self, neo4j_driver=None, llm_available: bool = True) -> None:
-        """初始化策略路由器。
+    def __init__(self, neo4j_driver=None) -> None:
+        """初始化策略路由器（规则分类为唯一通道，不再依赖已移除的 LLM 配置）。
 
         Args:
             neo4j_driver: Neo4j 驱动（同步），用于视图可用性检查
-            llm_available: 是否启用 LLM 分类（False 时仅用规则分类）
         """
         self._neo4j_driver = neo4j_driver
-        self._llm_available = llm_available
 
     def classify_query(self, query: str) -> IntentClassification:
-        """分类查询意图。
+        """分类查询意图（纯规则通道，微秒级、不占对话召回预算）。
 
-        规则分类优先，置信度 < 0.7 且 LLM 可用时调用 LLM 分类。
-        LLM 失败时回退到规则分类结果。
-
-        Args:
-            query: 用户查询文本
-
-        Returns:
-            IntentClassification 意图分类结果
+        历史 LLM 分类分支依赖已移除的 `memory_policy_routing` 配置且生产从未启用
+        （召回链固定规则分类），2026-12-18 一并删除死分支。
         """
-        rule_result = self._rule_classify(query)
-
-        # 规则置信度足够，直接返回
-        if rule_result.confidence >= 0.7:
-            return rule_result
-
-        # LLM 不可用或失败，返回规则结果
-        if not self._llm_available:
-            return rule_result
-
-        try:
-            llm_result = self._llm_classify(query)
-            if llm_result is not None:
-                return llm_result
-        except Exception:
-            logger.warning("PolicyRouter: LLM 分类失败，回退到规则分类", exc_info=True)
-
-        return rule_result
+        return self._rule_classify(query)
 
     def select_views(self, intent: IntentClassification, user_id: str) -> list[str]:
         """根据意图映射到预定义视图子集（检索视图限制的唯一事实源）。
@@ -360,56 +335,6 @@ class PolicyRouter:
             entities=[],
             time_reference=None,
         )
-
-    def _llm_classify(self, query: str) -> Optional[IntentClassification]:
-        """使用 LLM 进行意图分类。
-
-        Args:
-            query: 用户查询文本
-
-        Returns:
-            IntentClassification 或 None（调用失败时）
-        """
-        try:
-            from internal.service.language_model_service import LanguageModelService
-            from internal.service.memory.llm_activity_probe import LLMActivityProbe
-            from internal.service.system_prompt_library_service import SystemPromptLibraryService
-
-            prompt = SystemPromptLibraryService().get_prompt_or_default(
-                "memory_query_intent_prompt"
-            ).format(query=query)
-
-            llm = LanguageModelService.get_feature_model("memory_policy_routing")
-            response = LLMActivityProbe.invoke_with_probe(
-                llm, prompt, feature_key="memory_policy_routing"
-            )
-            content = response.content if hasattr(response, "content") else str(response)
-
-            # 解析 JSON
-            data = json.loads(content)
-            intent_str = data.get("intent", "factual")
-            try:
-                intent = ConversationIntent(intent_str)
-            except ValueError:
-                intent = ConversationIntent.FACTUAL
-
-            confidence = float(data.get("confidence", 0.5))
-            confidence = max(0.0, min(1.0, confidence))
-
-            entities = data.get("entities", []) or []
-            time_ref = data.get("time_reference")
-            if time_ref == "null":
-                time_ref = None
-
-            return IntentClassification(
-                intent=intent,
-                confidence=confidence,
-                entities=entities,
-                time_reference=time_ref,
-            )
-        except Exception:
-            logger.warning("PolicyRouter._llm_classify: LLM 调用失败", exc_info=True)
-            return None
 
     def _check_neo4j_quick(self) -> bool:
         """快速检查 Neo4j 连通性（不带超时，仅供降级时使用）。"""

@@ -272,6 +272,26 @@ class DigestManager:
             # Redis 不可用时不去重（宁可重复重建，也不要漏掉刷新）
             logger.debug("invalidate: 刷新去重锁失败，继续派发", exc_info=True)
 
+        attribution: dict = {}
+        try:
+            from internal.service.model_failover_context import (
+                get_model_failover_context,
+            )
+
+            ctx = get_model_failover_context()
+            if ctx is not None:
+                attribution = {
+                    "account_id": ctx.account_id,
+                    "message_id": ctx.message_id,
+                    "conversation_id": ctx.conversation_id,
+                    "invoke_from": ctx.invoke_from,
+                    "trigger_kind": ctx.trigger_kind,
+                    "activity_kind": ctx.activity_kind,
+                    "activity_id": ctx.activity_id,
+                }
+        except Exception:
+            logger.debug("invalidate: 读取计费归因上下文失败（忽略）", exc_info=True)
+
         try:
             # 用 `celery_app.send_task` 显式投递，**不用** `refresh_memory_digest.delay()`。
             #
@@ -287,10 +307,15 @@ class DigestManager:
 
             # INFO 级必现日志：确认派发真的走到了（此前无法区分「没调用」
             # 「调用失败」「投递成功但 worker 没执行」三种情况）。
+            send_kwargs = {
+                "args": [str(owner_key)],
+                "queue": "memory",
+            }
+            if attribution:
+                send_kwargs["kwargs"] = attribution
             sent = celery_app.send_task(
                 "internal.task.memory_write_tasks.refresh_memory_digest",
-                args=[str(owner_key)],
-                queue="memory",
+                **send_kwargs,
             )
             logger.info(
                 "invalidate: 已派发 Digest 重建 owner=%s task_id=%s",

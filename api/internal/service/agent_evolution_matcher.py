@@ -224,7 +224,9 @@ class AgentEvolutionMatcher:
             from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
             executor = ThreadPoolExecutor(max_workers=1)
-            future = executor.submit(model.invoke, prompt)
+            from internal.service.model_failover_context import propagate_context
+
+            future = executor.submit(propagate_context(model.invoke), prompt)
             try:
                 result = future.result(timeout=LLM_MATCH_TIMEOUT_SECONDS)
                 executor.shutdown(wait=False)

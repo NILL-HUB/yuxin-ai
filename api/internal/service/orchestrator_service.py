@@ -108,7 +108,10 @@ class OrchestratorService:
 
             try:
                 # 指挥官同样走模型池；绑定的模型/Key 失效时也必须自动转移并留观测。
-                from internal.service.model_failover_context import model_failover_scope
+                from internal.service.model_failover_context import (
+                    inherited_billing_attrs,
+                    model_failover_scope,
+                )
 
                 with model_failover_scope(
                     account_id=ctx.account_id or None,
@@ -116,6 +119,7 @@ class OrchestratorService:
                     conversation_id=ctx.conversation_id or None,
                     invoke_from=context.get("invoke_from") or "",
                     entrypoint="conductor",
+                    **inherited_billing_attrs(),
                 ):
                     decision_data = self.conductor_service.decide(
                         ctx.query,

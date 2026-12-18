@@ -220,6 +220,7 @@ class DirectAnswerExecutor:
         就走它的 ``stream_openai_chunks``，让 401/Key 失效/模型下线也能自动转移。
         """
         from internal.service.model_failover_context import (
+            inherited_billing_attrs,
             reset_model_failover_context,
             set_model_failover_context,
         )
@@ -237,6 +238,7 @@ class DirectAnswerExecutor:
             message_id=message_id,
             conversation_id=conversation_id,
             entrypoint="direct_answer_native",
+            **inherited_billing_attrs(),
         )
         try:
             for chunk in LLMActivityProbe.monitor_stream(

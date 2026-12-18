@@ -206,13 +206,25 @@ class WebAppService(BaseService):
         # 现与首页助手共用唯一实现（`attachment_context.prepare_attachment_context`）。
         from internal.core.agent.attachment_context import prepare_attachment_context
 
-        attachment_ctx = prepare_attachment_context(
-            req=req,
-            account_id=str(account.id),
-            # 公开应用在浏览器里跑：没有绑定的桌面设备，本机文件不可达
-            device_id="",
-            session_id=str(conversation.id),
-        )
+        from internal.service.model_failover_context import model_failover_scope
+
+        with model_failover_scope(
+            account_id=account.id,
+            message_id=message.id,
+            conversation_id=conversation.id,
+            invoke_from=InvokeFrom.WEB_APP.value,
+            entrypoint="web_app_attachment",
+            trigger_kind="user_turn",
+            activity_kind="web_app_message",
+            activity_id=str(message.id),
+        ):
+            attachment_ctx = prepare_attachment_context(
+                req=req,
+                account_id=str(account.id),
+                # 公开应用在浏览器里跑：没有绑定的桌面设备，本机文件不可达
+                device_id="",
+                session_id=str(conversation.id),
+            )
         if attachment_ctx.notes:
             # 让用户知道附件被如何处理（摘要/部分失败），而不是静默
             try:
@@ -289,11 +301,21 @@ class WebAppService(BaseService):
         # 一致地注入其长期记忆（fail-open，不阻断对话）。
         # 机密记忆确认卡片暂只接入首页助手/管理端对话；此处保留召回文本提示
         # （命中机密时 outcome.text 已含「请先确认」的模型提示），功能不退化。
-        user_memory_text = recall_user_memory_for_chat(
+        with model_failover_scope(
             account_id=account.id,
-            query=req.query.data,
-            conversation_id=str(conversation.id),
-        ).text
+            message_id=message.id,
+            conversation_id=conversation.id,
+            invoke_from=InvokeFrom.WEB_APP.value,
+            entrypoint="web_app_memory_recall",
+            trigger_kind="user_turn",
+            activity_kind="web_app_message",
+            activity_id=str(message.id),
+        ):
+            user_memory_text = recall_user_memory_for_chat(
+                account_id=account.id,
+                query=req.query.data,
+                conversation_id=str(conversation.id),
+            ).text
         sse_queue: "queue.Queue[Any]" = queue.Queue()
         _SENTINEL = object()
 
@@ -325,72 +347,83 @@ class WebAppService(BaseService):
             # session_scope 与 app_context 组合：worker 线程退出时归还
             # scoped_session，否则落库/reload 期间的事务会悬空占用连接。
             with app_ctx, session_scope():
-                try:
-                    for agent_thought in AppRuntimeService.iter_agent_stream(
-                        agent,
-                        llm=llm,
-                        # effective_query 已含附件文本（prepare_attachment_context 渲染）；
-                        # 落库与记忆写入仍用 req.query.data（用户原文），不要混用。
-                        query=effective_query,
-                        image_urls=req.image_urls.data,
-                        history=history,
-                        long_term_memory=long_term_memory,
-                        user_memory=user_memory_text,
-                        agent_thoughts=agent_thoughts,
-                    ):
-                        sse_queue.put(
-                            AppRuntimeService.format_agent_event_frame(
-                                agent_thought,
-                                agent_thoughts,
-                                conversation_id=str(conversation.id),
-                                message_id=str(message.id),
-                            )
-                        )
-                except Exception:
-                    logger.exception(
-                        "WebApp Agent worker 异常，conversation_id=%s message_id=%s",
-                        conversation.id,
-                        message.id,
-                    )
-                finally:
-                    # 无论客户端是否断线，worker 都会在任务真正结束后落库。
-                    _persist_thoughts(agent_thoughts)
-                    sse_queue.put(_SENTINEL)
-                    # 应用内对话写入记忆：WebApp 需登录，account 即当前登录用户。
-                    # 统一走 MemoryWriteDispatcher（Celery `memory` 队列）：此前是
-                    # **同步**调用，既拖慢 worker 收尾、又缺少持久化与重试——三入口里
-                    # 唯一与另两个不一致的写法（2026-11-12 收敛）。
+                from internal.service.model_failover_context import model_failover_scope
+                with model_failover_scope(
+                    account_id=account.id,
+                    message_id=message.id,
+                    conversation_id=conversation.id,
+                    invoke_from=InvokeFrom.WEB_APP.value,
+                    entrypoint="web_app",
+                    trigger_kind="user_turn",
+                    activity_kind="web_app_message",
+                    activity_id=str(message.id),
+                ):
                     try:
-                        answer_text = "".join(
-                            str(getattr(thought, "answer", "") or "")
-                            for thought in agent_thoughts.values()
-                        ).strip()
-                        if answer_text:
-                            from internal.service.memory.memory_write_dispatcher import (
-                                MemoryWriteDispatcher,
-                            )
-
-                            MemoryWriteDispatcher.enqueue_user(
-                                account_id=str(account.id),
-                                query=req.query.data,
-                                ai_response=answer_text,
-                                conversation_id=str(conversation.id),
-                                image_urls=list(
-                                    getattr(getattr(req, "image_urls", None), "data", []) or []
-                                ),
-                                audio_urls=list(
-                                    getattr(getattr(req, "audio_urls", None), "data", []) or []
-                                ),
-                                video_urls=list(
-                                    getattr(getattr(req, "video_urls", None), "data", []) or []
-                                ),
+                        for agent_thought in AppRuntimeService.iter_agent_stream(
+                            agent,
+                            llm=llm,
+                            # effective_query 已含附件文本（prepare_attachment_context 渲染）；
+                            # 落库与记忆写入仍用 req.query.data（用户原文），不要混用。
+                            query=effective_query,
+                            image_urls=req.image_urls.data,
+                            history=history,
+                            long_term_memory=long_term_memory,
+                            user_memory=user_memory_text,
+                            agent_thoughts=agent_thoughts,
+                        ):
+                            sse_queue.put(
+                                AppRuntimeService.format_agent_event_frame(
+                                    agent_thought,
+                                    agent_thoughts,
+                                    conversation_id=str(conversation.id),
+                                    message_id=str(message.id),
+                                )
                             )
                     except Exception:
-                        logger.warning(
-                            "WebApp 记忆写入调度失败（不影响对话），conversation_id=%s",
+                        logger.exception(
+                            "WebApp Agent worker 异常，conversation_id=%s message_id=%s",
                             conversation.id,
-                            exc_info=True,
+                            message.id,
                         )
+                    finally:
+                        # 无论客户端是否断线，worker 都会在任务真正结束后落库。
+                        _persist_thoughts(agent_thoughts)
+                        sse_queue.put(_SENTINEL)
+                        # 应用内对话写入记忆：WebApp 需登录，account 即当前登录用户。
+                        # 统一走 MemoryWriteDispatcher（Celery `memory` 队列）：此前是
+                        # **同步**调用，既拖慢 worker 收尾、又缺少持久化与重试——三入口里
+                        # 唯一与另两个不一致的写法（2026-11-12 收敛）。
+                        try:
+                            answer_text = "".join(
+                                str(getattr(thought, "answer", "") or "")
+                                for thought in agent_thoughts.values()
+                            ).strip()
+                            if answer_text:
+                                from internal.service.memory.memory_write_dispatcher import (
+                                    MemoryWriteDispatcher,
+                                )
+
+                                MemoryWriteDispatcher.enqueue_user(
+                                    account_id=str(account.id),
+                                    query=req.query.data,
+                                    ai_response=answer_text,
+                                    conversation_id=str(conversation.id),
+                                    image_urls=list(
+                                        getattr(getattr(req, "image_urls", None), "data", []) or []
+                                    ),
+                                    audio_urls=list(
+                                        getattr(getattr(req, "audio_urls", None), "data", []) or []
+                                    ),
+                                    video_urls=list(
+                                        getattr(getattr(req, "video_urls", None), "data", []) or []
+                                    ),
+                                )
+                        except Exception:
+                            logger.warning(
+                                "WebApp 记忆写入调度失败（不影响对话），conversation_id=%s",
+                                conversation.id,
+                                exc_info=True,
+                            )
 
         worker = threading.Thread(target=_agent_worker, daemon=True)
         worker.start()

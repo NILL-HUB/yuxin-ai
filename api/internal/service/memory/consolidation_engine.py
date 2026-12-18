@@ -1019,10 +1019,12 @@ class ConsolidationEngine:
         if candidates and workers > 1:
             from concurrent.futures import ThreadPoolExecutor, as_completed
 
+            from internal.service.model_failover_context import propagate_context
+
             with ThreadPoolExecutor(max_workers=min(workers, len(candidates))) as pool:
                 futures = {
                     pool.submit(
-                        self._extract_topic_summary,
+                        propagate_context(self._extract_topic_summary),
                         item["members"],
                         item["start"],
                         item["end"],

@@ -4,7 +4,16 @@ from marshmallow import Schema, fields
 from wtforms import BooleanField, StringField
 from wtforms.validators import AnyOf, Length, Optional
 
-FEATURE_CATEGORIES = ["icon", "memory", "routing", "assistant", "conversation", "general"]
+FEATURE_CATEGORIES = [
+    "icon",
+    "memory",
+    "routing",
+    "assistant",
+    "conversation",
+    "chat",
+    "generation",
+    "general",
+]
 
 
 class GetPublicAIFeaturesReq(Form):
