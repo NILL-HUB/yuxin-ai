@@ -42,6 +42,10 @@
   category: memory
   file: memory/coreference.yaml
 
+- key: memory_crosslingual
+  category: memory
+  file: memory/crosslingual_rewrite.yaml
+
 - key: memory_anchor
   category: memory
   file: memory/memory_anchor.yaml

@@ -106,44 +106,58 @@ class MemoryReranker:
     # ------------------------------------------------------------------
     @staticmethod
     def _select_candidates(results: list, max_candidates: int) -> list:
-        """选出要送进交叉编码器的候选：**按通道分组取 top，而不是按混合分取前 N**。
+        """选出要送进交叉编码器的候选：按召回分组**轮转配额**，防止尾部饥饿。
 
-        为什么（2026-11-13 针毡实测，500 条记忆）：混合分是把各通道分归一后揉在
-        一起的非权威分数（0.36–0.56 窄带），一条在**问法向量通道排第 1** 的目标
-        记忆，混合分只排到第 318–473 名。按混合分取前 300 → 它进不了 rerank
-        → colloquial 只有 48%；而一旦 rerank 看到它，分数是 0.97（噪声 0.004），
-        稳定排第 1。
+        ## 2026-12-19 实测缺陷（为什么必须改）
 
-        按通道分组取 top 保证**单一通道的强信号不被其它通道的数量淹没**：
-        每个 source（semantic / bm25 / question_vector / lexical / graph_spread…）
-        各取前 `_PER_SOURCE_CAP` 条并入候选，再用剩余名额按原顺序补足到上限。
+        事实型查询会把主检索（profile+knowledge）与 episode/diary 补召合并：
+        主检索 300 条 + episode 补召 300 条 = 600 条，而 rerank 只看前 300 条。
+        旧实现按 ``source`` 分组后**按组顺序依次填满** 300 个名额；主检索先到，
+        补召全部落进未打分的 ``tail``，随后 ``apply_recall_plan`` 把无 rerank 分的
+        tail 当 0 分过滤掉——实测 1000 条语料里 book 题目标排在 episode 补召
+        第 133 名却永远不会被 rerank 看见（n=600, scored=300, target post rank=433）。
 
-        成本：6 通道 × 60 = 最多 360 条（去重后通常 200–300），与原来取 300 条
-        同级，延迟不显著增加。
+        修复：分组使用 ``metadata.recall_segment``（episode_supplement /
+        diary_supplement）优先，其次 ``source``；按组**轮转取头部**直到名额用尽，
+        确保主检索、episode 补召、diary 补召都有候选进入交叉编码器。轮转保持每组
+        内部的混合分排序，不改变「强通道头部优先」的语义。
         """
-        cap = 60
+        if max_candidates <= 0:
+            return []
         grouped: dict[str, list] = {}
         for item in results:
-            grouped.setdefault(str(getattr(item, "source", "") or ""), []).append(item)
+            meta = getattr(item, "metadata", None) or {}
+            segment = str(meta.get("recall_segment") or "").strip()
+            source = str(getattr(item, "source", "") or "")
+            if not segment and meta.get("bridge_hit"):
+                key = "segment:bridge"
+            else:
+                key = f"segment:{segment}" if segment else (source or "unknown")
+            grouped.setdefault(key, []).append(item)
 
+        group_keys = list(grouped.keys())
+        positions = {key: 0 for key in group_keys}
         picked: list = []
         seen: set[int] = set()
-        for items in grouped.values():
-            for item in items[:cap]:
+        while len(picked) < max_candidates:
+            progressed = False
+            for key in group_keys:
                 if len(picked) >= max_candidates:
-                    return picked
-                if id(item) in seen:
+                    break
+                items = grouped[key]
+                pos = positions[key]
+                while pos < len(items) and id(items[pos]) in seen:
+                    pos += 1
+                if pos >= len(items):
+                    positions[key] = pos
                     continue
+                item = items[pos]
+                positions[key] = pos + 1
                 seen.add(id(item))
                 picked.append(item)
-        # 剩余名额按原顺序（混合分降序）补足
-        for item in results:
-            if len(picked) >= max_candidates:
+                progressed = True
+            if not progressed:
                 break
-            if id(item) in seen:
-                continue
-            seen.add(id(item))
-            picked.append(item)
         return picked
 
     # ------------------------------------------------------------------

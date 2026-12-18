@@ -1,0 +1,23 @@
+# 记忆检索：跨语言查询翻译（英文/混合语言 → 中文检索查询）
+# 此文件由 prompt_sync_service 在启动时同步到 DB prompt_template 表。
+# 用途：用户用英文（或中英混合）提问，但长期记忆以中文写入。词面通道无法跨语言，
+# 纯多语言 embedding 在 1000 条合成基准上跨语言 retrieval_full 只有 46.7%（pool_miss 40%）。
+# 先翻译成中文检索查询，再走原检索链路（并保留专有名词/书名/编号不改写）。
+#
+# 与 memory_query_rewrite 共用公共 AI 功能 memory_query_rewrite（fast model）。
+
+prompt_key: memory_crosslingual
+name: 记忆检索跨语言查询翻译
+category: memory
+description: 把英文/混合语言提问翻译成中文检索查询，保留实体与编号（跨语言记忆召回用）
+variables:
+  query: 用户原始提问（截断后）
+content: |
+  把下面这句用户提问翻译成**中文检索查询**：
+  - 只做翻译与语序调整，方便在中文长期记忆里检索；不要回答问题；
+  - **必须原样保留**专有名词、人名、店名、项目名、书名、引号内文字、数字与编号；
+    如果原句已含中文实体，保持它们不变；
+  - 不要新增原句没有的事实，不要解释；
+  - 只输出翻译后的这一句，不要引号、不要前缀。
+
+  原问题：{query}

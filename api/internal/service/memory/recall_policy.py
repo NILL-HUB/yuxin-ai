@@ -125,6 +125,13 @@ _TOPIC_STOPWORDS = frozenset({
 })
 _CJK_BLOCK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _ASCII_TERM_RE = re.compile(r"[a-z0-9_]{2,}")
+# 枚举/汇总型提问（「我有哪些偏好」「总结一下我的装修要求」「列出所有目标」）：
+# 需要把同一主题的多条证据尽量齐全地注入，而不是只取 top-12 的局部片段。
+_ENUMERATION_RECALL_RE = re.compile(
+    r"(有哪些|哪些(?:偏好|要求|习惯|目标|喜好|特点|方面|记忆|事项|内容)|"
+    r"所有(?:的)?(?:偏好|要求|习惯|目标|喜好)|列(?:出|一下|一下我的)|列举|"
+    r"总结(?:一下)?|汇总|分别(?:有|是|是什么)|都有(?:什么|哪些)|全部|清单)"
+)
 
 
 @dataclass(frozen=True)
@@ -156,6 +163,9 @@ class MemoryRecallPlan:
     # 无预算深检（2026-11-14）：用户显式要求「回头翻记忆」时为 True。
     # 效果：不做预算截断、tier 扩到 cold、冷层召回量放大、命中冷层抽回 hot。
     deep_recall: bool = False
+    # 枚举/汇总型提问（「我有哪些偏好」「总结装修要求」）：装配层放宽条数上限
+    # （最多 32 条，仍受 max_chars 约束），避免「清单只列到一半」。
+    enumeration_recall: bool = False
 
     def digest_allowed(self, digest_text: str) -> bool:
         """整份 Digest 是否可作为本次查询的命中（System 1 闸门）。
@@ -203,7 +213,7 @@ class MemoryRecallPlan:
           同一批「最相近」的偏好，表现为「量子纠缠退相干 → 每天早上喝温水」
           或「我最喜欢喝什么 → 顺带把新闻偏好也注入」。
         """
-        if self.intent in ("greeting", "meta") or self.open_ended_recall:
+        if self.intent in ("greeting", "meta") or self.open_ended_recall or self.enumeration_recall:
             return True
         if not self.topic_terms:
             return True
@@ -246,6 +256,7 @@ class MemoryRecallPolicy:
         profile_only = cls._is_external_info_query(text)
         self_reference = cls._is_self_referential(text)
         open_ended_recall = cls._is_open_ended_recall(text)
+        enumeration_recall = bool((not profile_only) and cls._is_enumeration_recall(text))
         lowered = text.lower()
         deep_recall = cls.is_deep_recall(lowered)
         # 深回忆必然要求冷层优先（否则「仔细想想」只翻了 hot/warm）
@@ -273,6 +284,7 @@ class MemoryRecallPolicy:
                 allow_digest_fallback=False,
                 self_reference=self_reference,
                 open_ended_recall=open_ended_recall,
+                enumeration_recall=False,
                 # 外部资讯不需要翻冷层：5s 预算优先保证画像响应。
                 # 但「你是不是忘了…」这类深回忆即使命中外部资讯词，也必须能翻冷层。
                 allow_cold=deep_recall,
@@ -295,6 +307,7 @@ class MemoryRecallPolicy:
             allow_digest_fallback=True,
             self_reference=self_reference,
             open_ended_recall=open_ended_recall,
+            enumeration_recall=enumeration_recall,
             allow_cold=allow_cold,
             cold_priority=cold_priority,
             deep_recall=deep_recall,
@@ -338,6 +351,9 @@ class MemoryRecallPolicy:
             self_reference=cls._is_self_referential(text),
             open_ended_recall=cls._is_open_ended_recall(text),
             deep_recall=cls.is_deep_recall(text),
+            enumeration_recall=bool(
+                (not plan.profile_only) and cls._is_enumeration_recall(text)
+            ),
         )
 
     @classmethod
@@ -346,7 +362,7 @@ class MemoryRecallPolicy:
         if plan.deep_recall:
             # 用户明确要求翻记忆：不做常规截断（见常量注释）
             return DEEP_RECALL_BUDGET_SECONDS
-        if plan.open_ended_recall:
+        if plan.open_ended_recall or plan.enumeration_recall:
             return MEMORY_CENTRIC_RECALL_BUDGET_SECONDS
         if plan.profile_only:
             return EXTERNAL_RECALL_BUDGET_SECONDS
@@ -366,6 +382,10 @@ class MemoryRecallPolicy:
     def _is_open_ended_recall(text: str) -> bool:
         lowered = str(text or "").lower()
         return any(marker in lowered for marker in _OPEN_ENDED_RECALL_MARKERS)
+
+    @staticmethod
+    def _is_enumeration_recall(text: str) -> bool:
+        return bool(_ENUMERATION_RECALL_RE.search(str(text or "")))
 
     @staticmethod
     def _is_external_info_query(text: str) -> bool:

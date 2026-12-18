@@ -126,6 +126,53 @@ class LexicalRecallService:
         except Exception:
             logger.warning("lexical_recall: 失效索引缓存失败", exc_info=True)
 
+    def rare_tokens(
+        self,
+        text: str,
+        owner_key: str,
+        *,
+        exclude_text: str = "",
+        top_k: int = 2,
+    ) -> list[str]:
+        """从一段文本里取「相对当前语料足够稀有」的词元，用于二跳桥接查询。
+
+        为什么需要（2026-12-19 多跳基准实测）：问题只提到项目名，但第二跳记忆
+        只含负责人姓名（如「卢辰」）。首轮检索能拿到项目→负责人这条 A，却拿不到
+        只含「卢辰」的 B；把 A 的全文直接拿去做词面检索会被大量模板化通用词
+        （项目/负责/增长…）淹没——IDF 之和反而压过唯一的姓名。
+
+        这里只挑出「不在原查询里、且 IDF 足够高」的最多 ``top_k`` 个词元，让调用方
+        用它们做一次极轻量的桥接词面查询；索引读取失败/无稀有词返回空列表（fail-open）。
+        """
+        cfg = getattr(settings, "lexical", None)
+        if cfg is None or not getattr(cfg, "enabled", False):
+            return []
+        tokens = self._tokens(str(text or "")[:300])
+        if not tokens:
+            return []
+        excluded = set(self._tokens(str(exclude_text or "")))
+        index = self._load_index(owner_key)
+        if not index:
+            return []
+        idf: dict[str, float] = index.get("idf") or {}
+        scored = [
+            (float(idf.get(tok, 0.0) or 0.0), tok)
+            for tok in tokens
+            if tok not in excluded and float(idf.get(tok, 0.0) or 0.0) > 0.0
+        ]
+        if not scored:
+            return []
+        # 只保留明显比语料普通词更稀有的 token：以本轮最高 IDF 为基准设高下限
+        # （65%）。实测 35% 会把「重点/会员」这类模板词一起带上，多模板词 IDF
+        # 之和反超唯一姓名，桥接候选被其它项目记忆淹没；只保留近似最稀有的实体，
+        # 才能让「卢辰」精确命中只含该姓名的第二跳记忆。
+        top_idf = max(weight for weight, _ in scored)
+        if top_idf < 1.5:
+            return []
+        floor = max(1.2, top_idf * 0.65)
+        rare = [tok for weight, tok in sorted(scored, reverse=True) if weight >= floor]
+        return rare[: max(int(top_k), 1)]
+
     def _load_index(self, owner_key: str) -> Optional[dict]:
         cfg = getattr(settings, "lexical", None)
         ttl = int(getattr(cfg, "index_ttl_seconds", 600) or 600)

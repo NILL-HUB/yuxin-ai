@@ -320,7 +320,19 @@ class PolicyRouter:
 
         for intent, confidence, keywords in _RULE_KEYWORDS:
             for kw in keywords:
-                if kw in query_lower:
+                # 中文关键词走子串；纯 ASCII 关键词必须按词边界匹配——
+                # 否则 "hi" 会命中 "Thinking"/"this"/"which"，把英文查询误判成
+                # GREETING（2026-12-19 1000 条基准实测：book 英文题被判 greeting，
+                # 视图退化为仅 profile，补召回/回答链路随之失真）。
+                if kw.isascii():
+                    import re as _re
+
+                    matched = _re.search(
+                        rf"(?<![a-z0-9]){_re.escape(kw)}(?![a-z0-9])", query_lower
+                    ) is not None
+                else:
+                    matched = kw in query_lower
+                if matched:
                     return IntentClassification(
                         intent=intent,
                         confidence=confidence,

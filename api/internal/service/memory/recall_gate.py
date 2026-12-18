@@ -101,6 +101,23 @@ _CONTINUITY_RE = re.compile(
 _PERSONALIZATION_RE = re.compile(
     r"(适合我|推荐给我|根据我|了解我|我这种|我的情况|我的偏好|对我有用|为我定制)"
 )
+# 第一人称个人事实（身份/物品/经历/偏好/关系）：答案通常只在具体记忆里，不在
+# 通用画像摘要中，必须 full 深检；不能依赖小模型主观判档。示例：
+# 「我的车牌号是多少」「我在哪家诊所查出过敏」「我名下那辆车的号牌」。
+# 刻意排除裸主语「我想/我帮我」这类无需个人记忆的任务句。
+# 风格/称呼类元偏好：只需稳定画像（Digest）就能回答，交 LLM 判 profile，
+# 不强制走具体记忆深检（既有约定：「我喜欢什么回答风格」是 profile 示例）。
+_STYLE_PREFERENCE_RE = re.compile(
+    r"(回答|回复|交流|沟通|说话).{0,4}(风格|方式|语气|格式)|称呼方式|叫我什么"
+)
+_PERSONAL_FACT_RE = re.compile(
+    r"(我的|我在|我名下|我叫|我住|我家|我有|我对|我去|我读|我养|我开|我用|我带|"
+    r"我负责|我平时|我每天|我最|我喜欢|我讨厌|我曾经|我以前|我计划|我打算|"
+    r"我今年|我最近|我们团队|我们的|我给自己|我有个|我有个|"
+    r"\bmy\b|\bi['’]m\b|\bi am\b|\bi have\b|\bi've\b|\bmine\b|"
+    r"\bam i\b|\bis my\b|\bare my\b|\bdo i\b|\bdid i\b|\bwas my\b|\bwhere am i\b)",
+    re.IGNORECASE,
+)
 # 纯外部事实（时间/天气/新闻）：系统或工具能答，不需要个人记忆；
 # 除非句中还有个人指涉/情绪（前面已优先判 full）。
 _EXTERNAL_ONLY_RE = re.compile(
@@ -161,6 +178,8 @@ def rule_need(query: str) -> RecallNeed | None:
         return RecallNeed(NEED_FULL, "指代/延续历史", source="rule")
     if _PERSONALIZATION_RE.search(haystack):
         return RecallNeed(NEED_FULL, "要求个性化", source="rule")
+    if _PERSONAL_FACT_RE.search(haystack) and not _STYLE_PREFERENCE_RE.search(haystack):
+        return RecallNeed(NEED_FULL, "第一人称个人事实，需要检索具体记忆", source="rule")
     if _EXTERNAL_ONLY_RE.search(content) or _NEWS_ONLY_RE.search(content):
         return RecallNeed(NEED_NONE, "纯外部事实，无需个人记忆", source="rule")
     return None

@@ -36,6 +36,8 @@ logger = logging.getLogger(__name__)
 PROMPT_KEY = "memory_query_rewrite"
 # 指代消解 prompt 的 YAML 键（api/internal/core/prompts/memory/coreference.yaml）
 COREFERENCE_PROMPT_KEY = "memory_coreference"
+# 跨语言翻译 prompt 的 YAML 键（api/internal/core/prompts/memory/crosslingual_rewrite.yaml）
+CROSSLINGUAL_PROMPT_KEY = "memory_crosslingual"
 # 公共 AI 配置里的 feature_key（admin 可绑模型）
 FEATURE_KEY = "memory_query_rewrite"
 
@@ -108,6 +110,35 @@ class MemoryQueryRewriter:
             logger.info("指代消解 prompt 未就绪，跳过")
             return None
         return self._complete(prompt, text, tag="指代消解")
+
+    # ------------------------------------------------------------------
+    def translate_to_chinese(self, query: str) -> Optional[str]:
+        """跨语言查询翻译：英文/混合语言提问 → 中文检索查询（失败返回 None）。
+
+        与 rewrite/resolve 共用同一模型（公共 AI feature ``memory_query_rewrite``）、
+        同一超时/并发闸/规范化出口，确保翻译失败时 fail-open 回原查询，绝不阻断召回。
+        保留专有名词/编号由 prompt 约束。
+        """
+        cfg = getattr(settings, "query_rewrite", None)
+        if cfg is None or not getattr(cfg, "enabled", False):
+            return None
+        text = str(query or "").strip()
+        if not text:
+            return None
+        try:
+            from internal.service.prompt_sync_service import PromptSyncService
+
+            prompt = PromptSyncService.get_prompt(
+                CROSSLINGUAL_PROMPT_KEY,
+                query=text[: int(cfg.max_query_chars or 120)],
+            )
+        except Exception:
+            logger.warning("跨语言查询翻译 prompt 读取失败", exc_info=True)
+            return None
+        if not prompt:
+            logger.info("跨语言查询翻译 prompt 未就绪，跳过")
+            return None
+        return self._complete(prompt, text, tag="跨语言翻译")
 
     # ------------------------------------------------------------------
     def _complete(self, prompt: Optional[str], original: str, *, tag: str) -> Optional[str]:
@@ -214,5 +245,6 @@ __all__ = [
     "MemoryQueryRewriter",
     "PROMPT_KEY",
     "COREFERENCE_PROMPT_KEY",
+    "CROSSLINGUAL_PROMPT_KEY",
     "FEATURE_KEY",
 ]

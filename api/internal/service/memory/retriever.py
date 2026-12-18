@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timezone
 from typing import Callable, Optional
@@ -195,6 +196,172 @@ def _is_pure_question_diary(content: str) -> bool:
     return True
 
 
+# ---------------------------------------------------------------------------
+# 多通道候选融合（2026-12-19 修复：通道证据不得在去重时被静默丢弃）
+# ---------------------------------------------------------------------------
+def _clamp01(value) -> float:
+    try:
+        return max(0.0, min(1.0, float(value or 0.0)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+#: 信息更新句式（只做确定性标注，不调模型）：把「原来A…现在改成B」标成
+#: 「（当前）B；（原为）A（已作废）」。此前只存在于评测脚本 qa_eval 的
+#: `--annotate`；生产注入也做同一标注，避免模型在旧值/新值间选错。
+_UPDATE_STATEMENT_RE = re.compile(
+    r"原来(?P<old>[^，。；]{2,20})[，,]?(?:现在)?(?:改成|改为|变成|是|用)(?P<new>[^。；]{2,30})"
+)
+
+
+def _annotate_update_statements(text: str) -> str:
+    if not text or "原来" not in text:
+        return text
+
+    def _sub(match: re.Match) -> str:
+        old = match.group("old").strip()
+        new = match.group("new").strip()
+        return f"（当前）{new}；（原为）{old}（已作废）"
+
+    return _UPDATE_STATEMENT_RE.sub(_sub, str(text))
+
+
+def _channel_scores_from_result(result) -> dict[str, float]:
+    """读取候选在各证据通道上的得分（semantic / keyword / graph，0–1）。
+
+    多通道候选统一用 metadata["channel_scores"] 保存「每个通道看到它时给的最大分」；
+    没有该键的历史/测试调用按 source + score_breakdown 推导，保持行为等价。
+    """
+    meta = getattr(result, "metadata", None) or {}
+    raw = meta.get("channel_scores") if isinstance(meta, dict) else None
+    if isinstance(raw, dict) and raw:
+        return {
+            key: _clamp01(raw.get(key))
+            for key in ("semantic", "keyword", "graph")
+            if key in raw and raw.get(key) is not None
+        }
+
+    source = str(getattr(result, "source", "") or "")
+    score = _clamp01(getattr(result, "score", 0.0))
+    breakdown = getattr(result, "score_breakdown", None)
+    semantic_b = _clamp01(getattr(breakdown, "semantic", 0.0))
+    keyword_b = _clamp01(getattr(breakdown, "keyword", 0.0))
+    graph_b = _clamp01(getattr(breakdown, "graph", 0.0))
+
+    if source == "hybrid":
+        out = {"semantic": semantic_b, "keyword": keyword_b, "graph": graph_b}
+        if not any(out.values()) and score > 0:
+            out["semantic"] = score
+        return {k: v for k, v in out.items() if v > 0}
+    if source in ("semantic", "question_vector"):
+        return {"semantic": score} if score > 0 else {}
+    if source in ("bm25", "lexical"):
+        return {"keyword": score} if score > 0 else {}
+    if source in ("graph_spread", "graph"):
+        return {"graph": score} if score > 0 else {}
+    if source == "community_theme":
+        out = {
+            "keyword": keyword_b or score,
+            "graph": graph_b,
+        }
+        return {k: v for k, v in out.items() if v > 0}
+    out = {"semantic": semantic_b, "keyword": keyword_b, "graph": graph_b}
+    return {k: v for k, v in out.items() if v > 0}
+
+
+def _merge_channel_scores(left: dict[str, float], right: dict[str, float]) -> dict[str, float]:
+    keys = set(left) | set(right)
+    return {
+        key: max(_clamp01(left.get(key)), _clamp01(right.get(key)))
+        for key in keys
+    }
+
+
+def _apply_merged_scores(item, scores: dict[str, float], sources: list[str]) -> None:
+    meta = dict(getattr(item, "metadata", None) or {})
+    meta["channel_scores"] = dict(scores)
+    meta["retrieval_sources"] = list(dict.fromkeys(s for s in sources if s))
+    if scores.get("semantic", 0.0) > 0:
+        meta.setdefault("semantic_score", scores["semantic"])
+    item.metadata = meta
+    item.source = (
+        "hybrid"
+        if len([v for v in scores.values() if v > 0]) > 1 or len(meta["retrieval_sources"]) > 1
+        else (item.source or (meta["retrieval_sources"][0] if meta["retrieval_sources"] else ""))
+    )
+    item.score_breakdown = RetrievalScore(
+        semantic=scores.get("semantic", 0.0),
+        keyword=scores.get("keyword", 0.0),
+        graph=scores.get("graph", 0.0),
+        time_decay=getattr(getattr(item, "score_breakdown", None), "time_decay", 1.0) or 1.0,
+        total=max(float(getattr(item, "score", 0.0) or 0.0), max(scores.values() or [0.0])),
+    )
+
+
+def _accumulate_channel_candidate(
+    candidates: dict[str, RetrievalResult],
+    result: RetrievalResult,
+) -> RetrievalResult:
+    """把某通道候选合并进候选池：同 ID 时取各通道分最大、保留更完整字段。
+
+    ## 为什么必须合并而不是跳过（2026-12-19 实测缺陷）
+
+    原实现各通道统一写 ``if mem_id in all_candidates: continue``。当语义通道先
+    返回了某个候选（top600 向量里很常见），随后词面通道把它排到 top1 时，词面
+    证据会被整个丢弃——``_hybrid_score`` 的 keyword 权重无从生效，目标反而在
+    hybrid 排序里被挤出 top300。实测 1000 条语料：词面 top1 的「青禾小馆29号店」
+    因此不进候选池前端，否定题 pool_hit 只有 80%。
+
+    现在每个候选保存 ``metadata.channel_scores``（semantic/keyword/graph 各通道
+    最大分），同一候选被多个通道命中时按通道取最大并保留全部证据，供
+    ``_hybrid_score`` 按主配置权重融合。
+    """
+    existing = candidates.get(result.memory_id)
+    incoming_scores = _channel_scores_from_result(result)
+    if existing is None:
+        item = result.model_copy(deep=True)
+        sources = [result.source] if result.source else []
+        _apply_merged_scores(item, incoming_scores, sources)
+        candidates[item.memory_id] = item
+        return item
+
+    existing_scores = _channel_scores_from_result(existing)
+    existing_meta = dict(existing.metadata or {})
+    existing_sources = list(existing_meta.get("retrieval_sources") or [])
+    if not existing_sources and existing.source:
+        existing_sources.append(str(existing.source))
+    incoming_meta = dict(result.metadata or {})
+    incoming_sources = [result.source] if result.source else []
+
+    # 时间戳：词面通道不返回记录时间，其 timestamp 是「现在」的估算值，
+    # 不得覆盖语义/BM25 返回的真实时间。
+    existing_was_estimated = bool(existing_meta.get("timestamp_estimated"))
+    if existing_was_estimated and not incoming_meta.get("timestamp_estimated"):
+        existing.timestamp = result.timestamp
+        existing_meta.pop("timestamp_estimated", None)
+    if incoming_meta.get("timestamp_estimated") and not existing_meta.get("timestamp_estimated"):
+        incoming_meta.pop("timestamp_estimated", None)
+
+    # 内容：保留更完整的那份；空则补空。
+    if not existing.content and result.content:
+        existing.content = result.content
+    elif (
+        result.content
+        and len(result.content) > len(existing.content)
+        and existing_was_estimated
+    ):
+        existing.content = result.content
+
+    merged_meta = {**existing_meta, **incoming_meta}
+    existing.metadata = merged_meta
+    if result.memory_id and str(result.memory_id) != str(existing.memory_id):
+        existing.memory_id = result.memory_id
+    merged_scores = _merge_channel_scores(existing_scores, incoming_scores)
+    existing.score = max(float(existing.score or 0.0), float(result.score or 0.0))
+    _apply_merged_scores(existing, merged_scores, existing_sources + incoming_sources)
+    return existing
+
+
 class MemoryRetriever:
     """混合检索器 System 1/2 双路。
 
@@ -229,6 +396,13 @@ class MemoryRetriever:
         self._reranker = None
         # 查询改写器（多查询并集召回；未配置/超时/失败时退回单查询）
         self._query_rewriter = None
+        # 查询向量实例缓存：一次 retrieval 内主检索 + episode/diary 补召共用同一
+        # 查询句；每次补召都重新请求 embedding API 是 2026-12-19 实测的主要延迟
+        # （3.06 次/查询，均值 3.8s）。缓存只在当前 retriever 实例生命周期内有效。
+        self._query_embedding_cache: dict[str, Optional[list[float]]] = {}
+        # 二跳桥接提取出的稀有词（供 rerank 查询增强，多跳 A→B 时把 B 的实体
+        # 也放进交叉编码器的查询侧，B 才能稳定排到注入窗口内）。
+        self._bridge_tokens_for_rerank: list[str] = []
 
     # =========================================================
     # 主入口
@@ -338,6 +512,8 @@ class MemoryRetriever:
         # 判定把相关记忆整批当「无字面命中」挡掉（2026-11-10 实测：followup
         # 候选级 81.6%，端到端只有 52.6%）。消解句由 ``extra_queries`` 唯一提供，
         # 只有追问场景才存在，普通查询不受影响。
+        # 一次 retrieve 开始：清空桥接查询词，避免跨 query 残留。
+        self._bridge_tokens_for_rerank = []
         effective_query = query
         if extra_queries:
             effective_query = next((q for q in extra_queries if q), query) or query
@@ -361,9 +537,26 @@ class MemoryRetriever:
             results = self._append_diary_recall(
                 effective_query, owner_key, search_options, plan, results
             )
+            # 二跳桥接补召（2026-12-19）：多跳题的首轮证据常只包含 A（项目→负责人），
+            # 第二跳 B 只含负责人姓名；从 A 里挑稀有实体做一次轻量词面桥接，
+            # 把 B 拉进候选池再统一 rerank。只读 Redis 词面索引、不调 embedding。
+            try:
+                results = self._append_bridge_recall(
+                    effective_query, owner_key, search_options, plan, results
+                )
+            except Exception:
+                logger.warning("桥接补召失败（不影响主结果）", exc_info=True)
             # 重排：在「扩候选 + 补召」之后、plan 过滤之前，用交叉编码器把真正
             # 相关的候选提到前面。未配置 rerank 模型或调用失败时返回原顺序。
-            results = self._maybe_rerank(effective_query, results, owner_key)
+            # 若桥接提取出了稀有实体（如多跳的负责人姓名），把它附加到 rerank
+            # 查询侧：B 记忆只含姓名而查询只含项目名，不带这个实体时交叉编码器
+            # 常把 B 排到窗口外（2026-12-19 多跳基准残留 5/15 失败）。
+            rerank_query = effective_query
+            if self._bridge_tokens_for_rerank:
+                bridge_text = " ".join(dict.fromkeys(self._bridge_tokens_for_rerank))[:80]
+                if bridge_text and bridge_text not in rerank_query:
+                    rerank_query = f"{rerank_query} {bridge_text}".strip()
+            results = self._maybe_rerank(rerank_query, results, owner_key)
             # 多查询**级联**召回（2026-11-08 实测修正）：只在「原查询没有一条像样的
             # 命中」时才用改写查询补候选。
             #
@@ -373,14 +566,14 @@ class MemoryRetriever:
             # 空注入/全是无关命中」时升级，没有可挤掉的东西，天然避免这种破坏。
             # 指代消解产出的查询是**本轮的主查询**（追问本身没有内容词），不是兜底，
             # 因此无条件并集；查询改写才是「弱命中才升级」的兜底。
-            eager = [q for q in (extra_queries or []) if q]
+            eager = [q for q in (extra_queries or []) if q and q != effective_query]
             if eager:
                 merged = self._union_extra_queries(results, eager, owner_key, search_options)
                 if len(merged) > len(results):
-                    # 重排必须用**消解后的句子**：追问本身（「那它多少钱？」）没有内容词，
-                    # 拿它去问交叉编码器，所有候选都像不相关，排序退化成随机、目标被挤出
-                    # top_k（2026-11-10 实测：followup 候选级 73.7%，端到端只有 52.6%）。
-                    results = self._maybe_rerank(eager[0], merged, owner_key)
+                    # 重排必须用**最终有效查询**（指代消解后的句子 / 跨语言翻译后的中文）：
+                    # 追问本身（「那它多少钱？」）没有内容词，拿它去问交叉编码器，所有
+                    # 候选都像不相关，排序退化成随机、目标被挤出 top_k。
+                    results = self._maybe_rerank(effective_query, merged, owner_key)
             if extra_query_provider and self._needs_rewrite_escalation(results, plan):
                 lazy = [q for q in (extra_query_provider() or []) if q]
                 merged = self._union_extra_queries(results, lazy, owner_key, search_options)
@@ -592,12 +785,187 @@ class MemoryRetriever:
             if existing is None:
                 if key != item.memory_id:
                     item.memory_id = key
+                # 合并后的候选 ID 统一为 node_id 后，需要重新记录通道来源
+                # （保留原始通道证据，避免后续 rerank/plan 丢失多通道分）。
+                sources = list((item.metadata or {}).get("retrieval_sources") or []) or (
+                    [item.source] if item.source else []
+                )
+                scores = _channel_scores_from_result(item)
                 merged[key] = item
+                _apply_merged_scores(item, scores, sources)
                 continue
+            # 同一记忆的 PG uuid / node_id 两种身份必须合并**全部通道证据**，
+            # 不能只保留先到的那份（否则词面/问法通道的强信号在 ID 归一时丢一半）。
+            existing_sources = list(
+                (existing.metadata or {}).get("retrieval_sources") or []
+            ) or ([existing.source] if existing.source else [])
+            incoming_sources = list(
+                (item.metadata or {}).get("retrieval_sources") or []
+            ) or ([item.source] if item.source else [])
+            merged_scores = _merge_channel_scores(
+                _channel_scores_from_result(existing), _channel_scores_from_result(item)
+            )
             if not existing.content and item.content:
                 existing.content = item.content
-            existing.metadata = {**item.metadata, **existing.metadata}
+            merged_meta = {
+                **(item.metadata or {}),
+                **(existing.metadata or {}),
+            }
+            if merged_meta.get("memory_type") is None and (item.metadata or {}).get("memory_type"):
+                merged_meta["memory_type"] = item.metadata.get("memory_type")
+            existing.metadata = merged_meta
+            existing.score = max(float(existing.score or 0.0), float(item.score or 0.0))
+            _apply_merged_scores(existing, merged_scores, existing_sources + incoming_sources)
         return merged
+
+    # ── 二跳桥接补召（多跳题：A 的稀有实体 → 只含实体的 B）
+    _BRIDGE_SEED_LIMIT = 3
+    _BRIDGE_RARE_TOKENS = 2
+    _BRIDGE_RESULTS = 6
+
+    def _append_bridge_recall(
+        self,
+        query: str,
+        owner_key: str,
+        options: RetrievalOptions,
+        plan,
+        results: list[RetrievalResult],
+    ) -> list[RetrievalResult]:
+        """二跳桥接：从各召回分组头部取稀有词元，做一次词面 cross-hit 补召。
+
+        只对普通查询生效（外部资讯 profile_only 不做桥接，避免把 episode/流水带回
+        画像问题）。新增候选统一标记 ``recall_segment=bridge``，交给 rerank 公平
+        分组轮转，不直接绕过相关性门槛。
+        """
+        if not results or plan is None or getattr(plan, "profile_only", False):
+            return results
+        if str(getattr(plan, "intent", "") or "") in ("greeting", "meta"):
+            return results
+        try:
+            from internal.service.memory.lexical_recall import LexicalRecallService
+
+            lex = LexicalRecallService()
+        except Exception:
+            return results
+
+        # 取每个召回分组的头部候选（主检索 + episode/diary 补召）；同一组只取第一条，
+        # 避免同一模板的相似记忆重复贡献同一批稀有词。
+        seeds: list[RetrievalResult] = []
+        seen_groups: set[str] = set()
+        for item in results:
+            meta = getattr(item, "metadata", None) or {}
+            group = str(meta.get("recall_segment") or "main")
+            if group in seen_groups:
+                continue
+            seen_groups.add(group)
+            seeds.append(item)
+            if len(seeds) >= self._BRIDGE_SEED_LIMIT:
+                break
+
+        existing_by_id = {
+            str(getattr(r, "memory_id", "") or ""): r for r in results
+        }
+        existing_by_text = {
+            str(getattr(r, "content", "") or "")[:60]: r
+            for r in results
+            if str(getattr(r, "content", "") or "").strip()
+        }
+        existing_ids = set(existing_by_id)
+        bridge_items: list[RetrievalResult] = []
+        seen_content: set[str] = set()
+        for seed in seeds:
+            content = str(getattr(seed, "content", "") or "")
+            if len(content) < 8:
+                continue
+            try:
+                rare = lex.rare_tokens(
+                    content,
+                    owner_key,
+                    exclude_text=query,
+                    top_k=self._BRIDGE_RARE_TOKENS,
+                )
+            except Exception:
+                logger.debug("_append_bridge_recall: 稀有词提取失败", exc_info=True)
+                continue
+            if not rare:
+                continue
+            try:
+                hits = lex.search(" ".join(rare), owner_key, self._BRIDGE_RESULTS)
+            except Exception:
+                logger.debug("_append_bridge_recall: 桥接词面检索失败", exc_info=True)
+                continue
+            if not hits:
+                continue
+            # 仅当桥接词真的捞到候选时才加入 rerank 查询增强，避免凭噪声词漂移查询。
+            for token in rare:
+                if token not in self._bridge_tokens_for_rerank:
+                    self._bridge_tokens_for_rerank.append(token)
+            if len(self._bridge_tokens_for_rerank) > 4:
+                self._bridge_tokens_for_rerank = self._bridge_tokens_for_rerank[:4]
+            for mid, score, text in hits:
+                mid = str(mid or "")
+                content_text = str(text or "").strip()
+                if not mid or not content_text:
+                    continue
+                text_key = content_text[:60]
+                # 候选已经在池里（同 ID 或同内容，常见于 PG uuid / node_id 双身份）：
+                # 不能简单 skip——它原本可能排在主检索深位、选不进 rerank。把桥接
+                # 证据（keyword 分 + bridge_hit）合并到该候选上，让 rerank 分组能
+                # 看到它；这是多跳第二跳 B 在第一轮候选池里却不是头部时的关键修复。
+                existing = existing_by_id.get(mid) or existing_by_text.get(text_key)
+                if existing is not None:
+                    scores = _merge_channel_scores(
+                        _channel_scores_from_result(existing),
+                        {"keyword": float(score or 0.0)},
+                    )
+                    sources = list((existing.metadata or {}).get("retrieval_sources") or [])
+                    if existing.source:
+                        sources.append(str(existing.source))
+                    sources.append("bridge_lexical")
+                    meta = dict(existing.metadata or {})
+                    meta["bridge_hit"] = True
+                    meta["bridge_tokens"] = list(rare)
+                    existing.metadata = meta
+                    _apply_merged_scores(existing, scores, sources)
+                    continue
+                if mid in existing_ids or text_key in seen_content:
+                    continue
+                seen_content.add(text_key)
+                existing_ids.add(mid)
+                item = RetrievalResult(
+                    memory_id=mid,
+                    content=content_text,
+                    score=float(score or 0.0),
+                    source="bridge_lexical",
+                    timestamp=datetime.now(UTC),
+                    metadata={
+                        "timestamp_estimated": True,
+                        "recall_segment": "bridge",
+                        "bridge_hit": True,
+                        "bridge_tokens": list(rare),
+                    },
+                )
+                item.score_breakdown = RetrievalScore(
+                    keyword=float(score or 0.0), total=float(score or 0.0)
+                )
+                bridge_items.append(item)
+        if not bridge_items and not any(
+            (getattr(r, "metadata", None) or {}).get("bridge_hit") for r in results
+        ):
+            return results
+
+        combined: dict[str, RetrievalResult] = {}
+        for item in results:
+            _accumulate_channel_candidate(combined, item)
+        for item in bridge_items:
+            _accumulate_channel_candidate(combined, item)
+        combined = self._canonicalize_candidate_ids(combined, owner_key)
+        if bridge_items:
+            logger.info(
+                "_append_bridge_recall: 桥接补召 %d 条 owner=%s query=%r",
+                len(bridge_items), owner_key, str(query or "")[:40],
+            )
+        return list(combined.values())
 
     def _append_cold_recall(
         self,
@@ -1284,8 +1652,13 @@ class MemoryRetriever:
             from internal.service.memory.policy_router import resolve_time_window_days
 
             time_window = resolve_time_window_days(query)
+        # 枚举/汇总型提问（「我有哪些偏好」「总结装修要求」）需要更宽的证据池；
+        # 装配条数最多 32 条，仍受 max_chars 预算约束（2026-12-19 注入体积修复）。
+        requested_top_k = int(top_k)
+        if getattr(plan, "enumeration_recall", False):
+            requested_top_k = max(requested_top_k, 32)
         options = RetrievalOptions(
-            top_k=top_k,
+            top_k=requested_top_k,
             budget_tokens=0,
             view_names=list(plan.views),
             prefer_deep=True,
@@ -1368,13 +1741,18 @@ class MemoryRetriever:
                         owner_key,
                         options,
                         plan=plan,
-                        extra_queries=self._coref_queries(query, history),
+                        extra_queries=self._eager_queries(query, history),
                         extra_query_provider=lambda: self._rewrite_extra_queries(query),
                         status=status,
                     )
                 )
             )
-            body = self._assemble_text(allowed, max_chars)
+            assemble_max_items = (
+                requested_top_k if getattr(plan, "enumeration_recall", False) else 0
+            )
+            body = self._assemble_text(
+                allowed, max_chars, max_items=assemble_max_items
+            )
             # 外部资讯没有主题命中的画像时，宁可不用记忆；绝不回退整份 Digest
             # （Digest 会重新把视频/周报等无关画像塞回来）。
             if not body and plan.allow_digest_fallback:
@@ -1395,14 +1773,20 @@ class MemoryRetriever:
                     owner_key,
                     options,
                     plan=plan,
-                    extra_queries=self._coref_queries(query, history),
+                    extra_queries=self._eager_queries(query, history),
                     extra_query_provider=lambda: self._rewrite_extra_queries(query),
                     status=status,
                 )
             )
         )
         return self._with_confidential_hint(
-            self._assemble_text(allowed, max_chars),
+            self._assemble_text(
+                allowed,
+                max_chars,
+                max_items=(
+                    requested_top_k if getattr(plan, "enumeration_recall", False) else 0
+                ),
+            ),
             withheld,
             confirmation_hint=confirmation_hint,
         )
@@ -1456,6 +1840,40 @@ class MemoryRetriever:
                 seen_ids.add(mid)
                 merged.append(item)
         return merged
+
+    def _eager_queries(
+        self, query: str, history: Optional[list[str]]
+    ) -> Optional[list[str]]:
+        """本轮无条件附加查询：有对话历史走指代消解，否则判断跨语言翻译。"""
+        if history:
+            return self._coref_queries(query, history)
+        return self._crosslingual_queries(query)
+
+    @staticmethod
+    def _is_crosslingual_query(query: str) -> bool:
+        """判断是否为英文/混合语言主导的提问（需要翻译成中文再检索）。"""
+        text = str(query or "")
+        latin = sum(1 for ch in text if ch.isascii() and ch.isalpha())
+        cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+        return latin >= 6 and latin >= max(6, cjk * 2)
+
+    def _crosslingual_queries(self, query: str) -> Optional[list[str]]:
+        """跨语言查询改写：英文/混合语言 → 中文检索查询（与查询改写共用快速模型）。"""
+        if not self._is_crosslingual_query(query):
+            return None
+        try:
+            if self._query_rewriter is None:
+                from internal.service.memory.query_rewriter import MemoryQueryRewriter
+
+                self._query_rewriter = MemoryQueryRewriter()
+            translated = self._query_rewriter.translate_to_chinese(query)
+        except Exception:
+            logger.warning("跨语言查询翻译失败（按原查询处理）", exc_info=True)
+            translated = None
+        translated = str(translated or "").strip()
+        if not translated or translated == str(query or "").strip():
+            return None
+        return [translated]
 
     def _coref_queries(
         self, query: str, history: Optional[list[str]]
@@ -1600,7 +2018,7 @@ class MemoryRetriever:
 
     @staticmethod
     def _assemble_text(
-        results, max_chars: int, per_item: int = 600, max_items: int = 0
+        results, max_chars: int, per_item: int = 0, max_items: int = 0
     ) -> str:
         """把检索结果组装为可注入文本（保留命中原文，逐条截断）。
 
@@ -1609,6 +2027,9 @@ class MemoryRetriever:
 
         每条再带「（记录于 YYYY-MM-DD）」锚点（2026-11-24 I-001）：记忆原文可能
         含「后天/下周X」，没有记录日期时模型无法换算，实测把已过去说成明天。
+
+        ``per_item`` 默认取 ``settings.retrieval.assemble_per_item``（默认 600），
+        不再硬编码，便于按注入预算 A/B 与配置化。
         """
         from internal.core.agent.business_time import business_now
         from internal.lib.relative_time import business_date_text
@@ -1618,9 +2039,15 @@ class MemoryRetriever:
         except Exception:
             tz = None
         limit = int(max_items or getattr(settings.retrieval, "assemble_max_items", 12) or 12)
+        per_item = int(
+            per_item
+            or getattr(settings.retrieval, "assemble_per_item", 600)
+            or 600
+        )
         lines = []
         for item in (results or [])[:limit]:
-            text = str(getattr(item, "content", "") or "").strip()[:per_item]
+            raw_text = str(getattr(item, "content", "") or "").strip()
+            text = _annotate_update_statements(raw_text)[:per_item]
             if not text:
                 continue
             metadata = getattr(item, "metadata", None) or {}
@@ -1887,7 +2314,7 @@ class MemoryRetriever:
             query, owner_key, recall_k, view_filter, time_cutoff, tier_mode
         )
         for result in tkg_results:
-            all_candidates[result.memory_id] = result
+            _accumulate_channel_candidate(all_candidates, result)
 
         # ② 向量精召回
         query_embedding = self._embed_query(query)
@@ -1896,27 +2323,7 @@ class MemoryRetriever:
                 query_embedding, owner_key, recall_k, view_filter, time_cutoff, tier_mode
             )
             for result in vector_results:
-                mem_id = result.memory_id
-                if mem_id in all_candidates:
-                    # 合并：取最大分，标记 hybrid
-                    existing = all_candidates[mem_id]
-                    max_score = max(existing.score, result.score)
-                    merged = RetrievalResult(
-                        memory_id=mem_id,
-                        content=result.content or existing.content,
-                        score=max_score,
-                        source="hybrid",
-                        timestamp=result.timestamp,
-                        metadata={**existing.metadata, **result.metadata},
-                    )
-                    merged.score_breakdown = RetrievalScore(
-                        semantic=result.score,
-                        keyword=existing.score,
-                        total=max_score,
-                    )
-                    all_candidates[mem_id] = merged
-                else:
-                    all_candidates[mem_id] = result
+                _accumulate_channel_candidate(all_candidates, result)
 
         # ②.5 词面/实体通道（jieba + IDF，按主体倒排）
         # 为什么要有：Neo4j 全文索引用 standard 分析器，整句短语在中文自然问句上恒空，
@@ -1931,9 +2338,9 @@ class MemoryRetriever:
             for mem_id, lex_score, lex_content in LexicalRecallService().search(
                 query, owner_key, lex_top, allowed_types=allowed_types
             ):
-                if mem_id in all_candidates or not lex_content:
+                if not lex_content:
                     continue
-                all_candidates[mem_id] = RetrievalResult(
+                lexical_result = RetrievalResult(
                     memory_id=mem_id,
                     content=lex_content,
                     score=lex_score,
@@ -1943,6 +2350,10 @@ class MemoryRetriever:
                     # 「记录于」锚点，避免把旧记忆标成今天记录的。
                     metadata={"timestamp_estimated": True},
                 )
+                lexical_result.score_breakdown = RetrievalScore(
+                    keyword=float(lex_score or 0.0), total=float(lex_score or 0.0)
+                )
+                _accumulate_channel_candidate(all_candidates, lexical_result)
         except Exception:
             logger.warning("词面通道检索失败（忽略）", exc_info=True)
 
@@ -1954,8 +2365,7 @@ class MemoryRetriever:
                     time_cutoff=time_cutoff,
                 )
                 for result in qv_results:
-                    if result.memory_id not in all_candidates:
-                        all_candidates[result.memory_id] = result
+                    _accumulate_channel_candidate(all_candidates, result)
             except Exception:
                 logger.warning("问法向量召回失败（忽略）", exc_info=True)
 
@@ -1965,40 +2375,56 @@ class MemoryRetriever:
             query, owner_key, recall_k, view_filter, time_cutoff, tier_mode
         )
         for result in community_results:
-            if result.memory_id not in all_candidates:
-                all_candidates[result.memory_id] = result
+            _accumulate_channel_candidate(all_candidates, result)
 
         # ④ 图扩展
         if all_candidates:
             start_ids = list(all_candidates.keys())[:5]
             spread_results = self._graph_spread(start_ids, top_k=options.top_k, owner_key=owner_key)
             for node_id, activation in spread_results:
-                if node_id not in all_candidates:
-                    # 获取节点数据（带主体谓词，防跨主体取到他人节点）
-                    node_data = self._get_node_data(
-                        node_id, owner_key=owner_key, tier_mode=tier_mode
-                    )
-                    if not node_data:
-                        continue
-                    # 视图限制与时间窗同样作用于扩展节点：不允许有分支绕过；
-                    # 节点无 created_at 时 `_get_node_data` 回落为当前时间（宽容放行，不静默丢数据）
-                    if not self._node_in_views(node_data.get("labels"), view_filter, node_data):
-                        continue
-                    if time_cutoff is not None and node_data.get("timestamp") and node_data["timestamp"] < time_cutoff:
-                        continue
-                    all_candidates[node_id] = RetrievalResult(
+                if node_id in all_candidates:
+                    spread_result = RetrievalResult(
                         memory_id=node_id,
-                        content=node_data.get("content", ""),
-                        score=activation * 0.8,
+                        content="",
+                        score=float(activation or 0.0) * 0.8,
                         source="graph_spread",
-                        timestamp=node_data.get("timestamp", datetime.now(UTC)),
-                        metadata={
-                            "memory_type": str(node_data.get("memory_type") or ""),
-                            "salience_score": float(node_data.get("salience_score") or 0.0),
-                            "importance": str(node_data.get("importance") or "normal"),
-                            "retention": str(node_data.get("retention") or "normal"),
-                        },
+                        timestamp=datetime.now(UTC),
+                        metadata={},
                     )
+                    spread_result.score_breakdown = RetrievalScore(
+                        graph=spread_result.score, total=spread_result.score
+                    )
+                    _accumulate_channel_candidate(all_candidates, spread_result)
+                    continue
+                # 获取节点数据（带主体谓词，防跨主体取到他人节点）
+                node_data = self._get_node_data(
+                    node_id, owner_key=owner_key, tier_mode=tier_mode
+                )
+                if not node_data:
+                    continue
+                # 视图限制与时间窗同样作用于扩展节点：不允许有分支绕过；
+                # 节点无 created_at 时 `_get_node_data` 回落为当前时间（宽容放行，不静默丢数据）
+                if not self._node_in_views(node_data.get("labels"), view_filter, node_data):
+                    continue
+                if time_cutoff is not None and node_data.get("timestamp") and node_data["timestamp"] < time_cutoff:
+                    continue
+                spread_result = RetrievalResult(
+                    memory_id=node_id,
+                    content=node_data.get("content", ""),
+                    score=float(activation or 0.0) * 0.8,
+                    source="graph_spread",
+                    timestamp=node_data.get("timestamp", datetime.now(UTC)),
+                    metadata={
+                        "memory_type": str(node_data.get("memory_type") or ""),
+                        "salience_score": float(node_data.get("salience_score") or 0.0),
+                        "importance": str(node_data.get("importance") or "normal"),
+                        "retention": str(node_data.get("retention") or "normal"),
+                    },
+                )
+                spread_result.score_breakdown = RetrievalScore(
+                    graph=spread_result.score, total=spread_result.score
+                )
+                _accumulate_channel_candidate(all_candidates, spread_result)
 
         if not all_candidates:
             return []
@@ -2628,7 +3054,9 @@ class MemoryRetriever:
     ) -> float:
         """混合评分：w_cosine * semantic + w_bm25 * keyword + w_graph * graph。
 
-        根据 ``result.source`` 分配通道分数，缺失通道权重重分配到其余通道。
+        各通道得分来自候选的 ``metadata.channel_scores``（多通道融合后的每通道
+        最大值）；缺失通道权重重分配到其余通道。历史候选无该 metadata 时由
+        ``_channel_scores_from_result`` 按 source/score_breakdown 等价推导。
 
         Args:
             result: 检索结果
@@ -2642,59 +3070,21 @@ class MemoryRetriever:
         w_bm25 = self._config.w_bm25
         w_graph = self._config.w_graph
 
-        source = result.source or ""
-        breakdown = result.score_breakdown
+        channels = _channel_scores_from_result(result)
+        semantic = channels.get("semantic", 0.0)
+        keyword = channels.get("keyword", 0.0)
+        graph = channels.get("graph", 0.0)
 
-        # 根据来源分配通道分数
-        if source == "hybrid":
-            semantic = breakdown.semantic or result.score
-            keyword = breakdown.keyword or result.score
-            graph = breakdown.graph or 0.0
-        elif source == "semantic":
-            semantic = result.score
-            keyword = 0.0
-            graph = 0.0
-        elif source == "bm25":
-            semantic = 0.0
-            keyword = result.score
-            graph = 0.0
-        elif source == "question_vector":
-            # 问法向量：本质是「查询 ↔ 问法」的语义相似度，按语义信号计权
-            semantic = result.score
-            keyword = 0.0
-            graph = 0.0
-        elif source == "lexical":
-            # 词面/实体通道：归一化后的 IDF 重叠分，按关键词信号计权
-            semantic = 0.0
-            keyword = result.score
-            graph = 0.0
-        elif source in ("graph_spread", "graph"):
-            semantic = 0.0
-            keyword = 0.0
-            graph = result.score
-        elif source == "community_theme":
-            semantic = 0.0
-            keyword = breakdown.keyword or result.score
-            graph = breakdown.graph or 0.0
-        else:
-            semantic = breakdown.semantic or 0.0
-            keyword = breakdown.keyword or 0.0
-            graph = breakdown.graph or 0.0
-
-        # 缺失通道权重重分配
-        has_semantic = semantic > 0
-        has_keyword = keyword > 0
-        has_graph = graph > 0
-
+        # 缺失通道权重重分配（候选只有部分通道命中时按已命中通道归一）
         active_weights = []
         active_scores = []
-        if has_semantic:
+        if semantic > 0:
             active_weights.append(w_cosine)
             active_scores.append(semantic)
-        if has_keyword:
+        if keyword > 0:
             active_weights.append(w_bm25)
             active_scores.append(keyword)
-        if has_graph:
+        if graph > 0:
             active_weights.append(w_graph)
             active_scores.append(graph)
 
@@ -2805,6 +3195,11 @@ class MemoryRetriever:
         平均排名 4.1→2.8。bge-m3 相反（加前缀 top1 5→3），所以**只对 Qwen 加**。
         只加在**查询侧**：文档向量不带前缀（官方用法），不需要重建。
         """
+        # 实例级缓存同一查询句的向量：主检索 + episode/diary 补召共用同一查询，
+        # 不缓存会造成 3 次远程 embedding 请求（实测 3.06 calls/query）。
+        cache_key = str(query or "")
+        if cache_key in self._query_embedding_cache:
+            return self._query_embedding_cache[cache_key]
         embeddings_service = self._embeddings_service or self._get_embeddings_service()
         if embeddings_service is None:
             return None
@@ -2816,8 +3211,11 @@ class MemoryRetriever:
             ).lower()
             if "qwen3-embedding" in model_name:
                 text = self._QWEN_QUERY_INSTRUCT + text
-            return embeddings_service.embeddings.embed_query(text)
+            vector = embeddings_service.embeddings.embed_query(text)
+            self._query_embedding_cache[cache_key] = vector
+            return vector
         except Exception:
+            self._query_embedding_cache[cache_key] = None
             logger.warning("_embed_query: 查询向量化失败", exc_info=True)
             return None
 
