@@ -1606,11 +1606,18 @@ export interface CommissionListResp {
 /** 来源：internal/schema/distribution_schema.py（schema） */
 export interface CommissionResp {
   id: string;
+  account_id: string | null;
+  account_name: string | null;
+  buyer_name: string | null;
   amount: number;
   rate: number | null;
   source: string;
   source_id: string | null;
   description: string;
+  frozen: boolean;
+  frozen_until: number | null;
+  frozen_resolved_at: number | null;
+  clawed_back: boolean;
   created_at: number | null;
 }
 
@@ -3495,6 +3502,7 @@ export interface OrderResp {
   transaction_id: string | null;
   paid_at: number | null;
   refund_at: number | null;
+  refund_deadline: number | null;
   created_at: number | null;
 }
 

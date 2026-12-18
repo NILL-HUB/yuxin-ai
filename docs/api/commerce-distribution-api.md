@@ -140,6 +140,7 @@
 - 周期刷新套餐（`quota_refresh_period=cycle`）：同来源批次累计 `granted_credits += cycle_grant`、`remaining_credits` 重置为当周期额度。
 
 **折算与去向（单一权威 `internal/core/billing/refund_policy.py`，2026-12-19）**：
+- **7 天退款窗口（2026-12-19 新增）**：仅支付成功后 7 天内可退款（`REFUND_WINDOW_DAYS=7`，`is_refund_window_open(paid_at)` 含边界时刻）；`preview` 超期返回 `refundable=false`、`not_refundable_reason="refund_window_expired"` 与 `refund_deadline`；`create` / `approve` 超期抛业务错误「订单支付已超过 7 天，无法退款」（先窗口内提交申请、拖到超期再审核也会被拒）；订单列表 `OrderResp` 返回 `refund_deadline`（支付时间 + 7 天）供前端隐藏/禁用超期退款入口。`manual_complete` 仅针对窗口内已审核通过转人工的单，不受 7 天限制（佣金冻结会延长至人工完成，见下）。
 - 已消耗算力 = **本订单批次**的 `consumed_credits`（不再用「订单支付后账户全部消费流水」估算）；无算力权益的订单（余额充值/存储扩容包）不建批次、消耗为 0；新订单必有批次，缺失批次但套餐应有授予的历史/异常数据直接拒绝并提示人工核对；
 - 汇率取当前 `billing_config.code='credits_per_yuan'`（默认 100，即 1 元 = 100 算力）；
 - 扣除金额 = `max(0.10 元, ceil(已消耗算力 ÷ 汇率, 2 位小数))`——哪怕只消耗 1 算力也默认扣 0.10 元；无消耗不扣；
@@ -184,11 +185,14 @@
 - 不计税：余额充值 top-up（卡密余额卡/在线充值）、提现、算力消耗、平台赠量、余额购买（购买已在支付时计税）。
 - 佣金并入 A 的共享余额（`amount_type=commission`），可购买/提现/自动续费。
 - 复购循环：佣金→余额→购买→再向 A 的上级计税；自动续费每期同样即时结算。
-- 退款回扣（**现行为说明**）：`RefundService._clawback_commission` 只在 `membership`/`credits` 订单存在佣金流水（`BalanceTransaction.source='order', source_id=订单ID, amount_type='commission'`）时触发；审核通过（或人工登记完成）时向上级余额 `debit` 原佣金的**全额**（`amount_type='refund'`），**即使本次是消耗后的部分退款也按原佣金全额回扣**（不按退款比例折算；2026-12-19 真实 E2E S6 实测：100 元订单用掉 400 算力退 96 元，上级原佣金 30 元仍全额扣回）。
-  - 上级余额足够：余额扣减、写 `amount_type='refund'` 流水，订单正常置 `refunded`；
-  - 上级余额不足：买家退款与权益回收照常完成，但订单置 `refund_hold`、退款单 `review_note` 记录「佣金回扣余额不足，订单转人工处理」，需运营人工追缴/处理；
+- 退款回扣（2026-12-19 佣金冻结版）：
+  - **佣金到账即冻结**：`membership`/`credits` **订单**支付成功后，上级返佣写入 `balance_account.frozen_balance`（不计入可消费/可提现的 `balance`），`balance_transaction.frozen_until = order.paid_at + 7 天`、`frozen_resolved_at` 为空；卡密兑换返佣无退款路径，立即进入可用余额。
+  - **可用/冻结展示**：`GET /account/balance` 返回 `balance` / `available_balance`（= 可用余额）、`frozen_balance`（冻结佣金）；`GET /distribution/commissions` 每行返回 `frozen` / `frozen_until` / `frozen_resolved_at` / `clawed_back`。冻结佣金不可消费、不可提现（`BalanceService.debit` 只扣 `balance`），但不影响累计佣金 `total_commission`。
+  - **到期解冻**：满 7 天且订单无 `manual_pending` 退款申请时自动由 `BalanceService.release_matured_frozen` 转入可用余额（打开钱包 `profile` / 提现申请 / 余额支付前都会触发，`profile` 时落库）；订单处于 `manual_pending`（窗口内已审过、待人工退款）时继续冻结，直到 `manual-complete`。
+  - **退款回扣**：审核通过（含人工登记完成）时，若佣金仍在冻结态 → 直接扣 `frozen_balance`（`debit_frozen_commission`，`amount_type='refund'`）并写 `frozen_resolved_at`，**不动可用余额、不会扣成负数、不触发 refund_hold**；上级已入可用余额且恰好足够的旧/兜底佣金才会走可用余额扣款，不足仍置 `refund_hold` 交人工。
+  - 部分退款（消耗后只退一部分）仍按原佣金**全额**回扣（不按退款比例折算；实测：100 元订单用 400 算力退 96 元，冻结佣金 20 元全额回扣）。
   - 余额充值（`balance`）、存储扩容包（`storage_addon`）订单不产生佣金，退款不触发回扣。
-  - 如需部分退款按比例回扣（如只扣 `原佣金 × 退款金额 / 订单金额`），请明确口径后再改；当前代码与实测定格在「全额回扣」。
+  - 如需部分退款按比例回扣，需另行明确口径；当前代码与实测定格在「全额回扣」。
 
 ## 四、备用开关
 

@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
 
+from internal.core.billing.refund_policy import refund_window_deadline
 from internal.extension.database_extension import db
 from internal.exception import FailException, NotFoundException
 from internal.model.account import Account
@@ -269,15 +270,20 @@ class DistributionService:
         self._settle(account_id, amount, source="redeem_code", source_id=source_id)
 
     def settle_commission_for_order(self, account_id: UUID, order: PurchaseOrder) -> None:
-        """统一订单支付成功（直购或在线）触发；balance 充值订单由调用方过滤。"""
+        """统一订单支付成功（直购或在线）触发；balance 充值订单由调用方过滤。
+
+        订单佣金冻结至订单支付 + 7 天退款窗口结束（`frozen_balance`），窗口内下级退款
+        可直接从冻结佣金回扣，不会把上级可用余额扣成负数；8 天后自动解冻为可用余额。
+        """
         if not self.is_enabled():
             return
         if order.plan_type not in ("membership", "credits"):
             return
         amount = self._purchase_amount(order.amount)
-        self._settle(account_id, amount, source="order", source_id=order.id)
+        frozen_until = refund_window_deadline(order.paid_at)
+        self._settle(account_id, amount, source="order", source_id=order.id, frozen_until=frozen_until)
 
-    def _settle(self, account_id: UUID, amount: Decimal, *, source: str, source_id: UUID) -> None:
+    def _settle(self, account_id: UUID, amount: Decimal, *, source: str, source_id: UUID, frozen_until=None) -> None:
         relation = self.relation_of(account_id)
         if relation is None:
             return
@@ -287,14 +293,20 @@ class DistributionService:
         commission = (amount * rate).quantize(Decimal("0.01"))
         if commission <= 0:
             return
+        credit_kwargs = {
+            "source": source,
+            "source_id": source_id,
+            "amount_type": "commission",
+            "rate": rate,
+            "description": f"下级购买返佣 {rate:.0%}",
+        }
+        if frozen_until is not None:
+            credit_kwargs["frozen_until"] = frozen_until
+            credit_kwargs["description"] = f"下级购买返佣 {rate:.0%}（订单 7 天退款保障期内冻结）"
         balance_service.credit(
             relation.inviter_account_id,
             commission,
-            source=source,
-            source_id=source_id,
-            amount_type="commission",
-            rate=rate,
-            description=f"下级购买返佣 {rate:.0%}",
+            **credit_kwargs,
         )
 
     @staticmethod
@@ -383,6 +395,19 @@ class DistributionService:
         rows = query.offset((current_page - 1) * page_size).limit(page_size).all()
         account_names = self._account_name_map([row.account_id for row in rows])
         buyer_names = self._commission_buyer_names(rows)
+        clawed_keys: set[tuple[str, str]] = set()
+        order_ids = [row.source_id for row in rows if row.source == "order" and row.source_id is not None]
+        if order_ids:
+            clawbacks = (
+                self.session.query(BalanceTransaction.account_id, BalanceTransaction.source_id)
+                .filter(
+                    BalanceTransaction.source == "order",
+                    BalanceTransaction.source_id.in_(order_ids),
+                    BalanceTransaction.amount_type == "refund",
+                )
+                .all()
+            )
+            clawed_keys = {(str(item[0]), str(item[1])) for item in clawbacks}
         return {
             "list": [
                 {
@@ -395,6 +420,10 @@ class DistributionService:
                     "source": row.source,
                     "source_id": str(row.source_id) if row.source_id else None,
                     "description": row.description,
+                    "frozen": bool(getattr(row, "frozen_until", None) is not None and getattr(row, "frozen_resolved_at", None) is None),
+                    "frozen_until": self._timestamp(getattr(row, "frozen_until", None)),
+                    "frozen_resolved_at": self._timestamp(getattr(row, "frozen_resolved_at", None)),
+                    "clawed_back": (str(row.account_id), str(row.source_id)) in clawed_keys,
                     "created_at": self._timestamp(row.created_at),
                 }
                 for row in rows

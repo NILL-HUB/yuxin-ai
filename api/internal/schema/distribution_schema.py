@@ -41,11 +41,18 @@ class SubordinateListResp(Schema):
 
 class CommissionResp(Schema):
     id = fields.String()
+    account_id = fields.String(allow_none=True)
+    account_name = fields.String(allow_none=True)
+    buyer_name = fields.String(allow_none=True)
     amount = fields.Float()
     rate = fields.Float(allow_none=True)
     source = fields.String()
     source_id = fields.String(allow_none=True)
     description = fields.String()
+    frozen = fields.Boolean()
+    frozen_until = fields.Integer(allow_none=True)
+    frozen_resolved_at = fields.Integer(allow_none=True)
+    clawed_back = fields.Boolean()
     created_at = fields.Integer(allow_none=True)
 
 

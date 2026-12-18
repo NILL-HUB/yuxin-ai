@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 from sqlalchemy.exc import IntegrityError
 
 from internal.core.billing.credit_lots import POOL_PERMANENT, POOL_QUOTA, create_lot
+from internal.core.billing.refund_policy import refund_window_deadline
 from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
 from internal.model.billing import CreditAccount, CreditTransaction, Membership, Plan
@@ -157,6 +158,8 @@ class OrderService:
         if order.status != "pending":
             raise FailException("订单状态不允许支付")
         balance_service = self._get_balance_service()
+        # 到期冻结佣金先转入可用余额，再按可用余额校验（冻结佣金不可直接消费）
+        balance_service.release_matured_frozen(order.account_id)
         account = balance_service.ensure_account(order.account_id)
         if _money(account.balance) < _money(order.amount):
             raise FailException(f"余额不足，当前余额 {account.balance} 元")
@@ -319,6 +322,7 @@ class OrderService:
             "transaction_id": order.transaction_id,
             "paid_at": self._timestamp(order.paid_at),
             "refund_at": self._timestamp(order.refund_at),
+            "refund_deadline": self._timestamp(refund_window_deadline(order.paid_at)),
             "created_at": self._timestamp(order.created_at),
         }
 

@@ -19,6 +19,7 @@ class OrderResp(Schema):
     transaction_id = fields.String(allow_none=True)
     paid_at = fields.Integer(allow_none=True)
     refund_at = fields.Integer(allow_none=True)
+    refund_deadline = fields.Integer(allow_none=True)
     created_at = fields.Integer(allow_none=True)
 
 

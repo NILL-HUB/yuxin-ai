@@ -5,7 +5,11 @@ from uuid import uuid4
 
 import pytest
 
-from internal.core.billing.refund_policy import compute_refund_quote
+from internal.core.billing.refund_policy import (
+    compute_refund_quote,
+    is_refund_window_open,
+    refund_window_deadline,
+)
 from internal.exception import FailException
 from internal.model.billing import CreditAccount, CreditEntitlementLot, CreditTransaction, Membership, Plan, PlanEntitlement
 from internal.model.distribution import BalanceTransaction, PurchaseOrder, ReturnRequest, WithdrawalRequest
@@ -88,12 +92,16 @@ class _BalanceStub:
         self.balance = balance
         self.credits = []
         self.debits = []
+        self.frozen_debits = []
 
     def ensure_account(self, account_id):
         return object()
 
     def get_balance(self, account_id):
         return self.balance
+
+    def release_matured_frozen(self, account_id=None, **_kwargs):
+        return 0
 
     def credit(self, account_id, amount, *, source, source_id, amount_type, rate=None, description=""):
         self.credits.append({"account_id": account_id, "amount": Decimal(str(amount)), "amount_type": amount_type, "source": source, "source_id": source_id})
@@ -103,6 +111,15 @@ class _BalanceStub:
         if self.debit_error:
             raise ValueError(self.debit_error)
         self.debits.append({"account_id": account_id, "amount": Decimal(str(amount)), "amount_type": amount_type, "source": source, "source_id": source_id})
+        return object()
+
+    def get_frozen_balance(self, account_id):
+        return Decimal("0.00")
+
+    def debit_frozen_commission(self, account_id, amount, *, source, source_id, amount_type="refund", description=""):
+        if getattr(self, "frozen_debit_error", None):
+            raise ValueError(self.frozen_debit_error)
+        self.frozen_debits.append({"account_id": account_id, "amount": Decimal(str(amount)), "amount_type": amount_type, "source": source, "source_id": source_id})
         return object()
 
 
@@ -374,6 +391,13 @@ class TestRefundPolicy:
         assert quote.credits_per_yuan == Decimal("100")
         assert quote.deducted_amount == Decimal("5.00")
 
+    def test_refund_window_is_seven_days_inclusive(self):
+        paid_at = datetime(2026, 12, 19, 10, 0, 0)
+        assert refund_window_deadline(paid_at) == paid_at + timedelta(days=7)
+        assert is_refund_window_open(paid_at, now=paid_at + timedelta(days=7)) is True
+        assert is_refund_window_open(paid_at, now=paid_at + timedelta(days=7, seconds=1)) is False
+        assert is_refund_window_open(None) is False
+
 
 class TestRefundCreate:
     def test_create_should_require_paid_order(self):
@@ -395,6 +419,29 @@ class TestRefundCreate:
         service = RefundService(session=session, balance_service=_BalanceStub())
         with pytest.raises(FailException, match="待处理"):
             service.create(account_id, "PO-1")
+
+    def test_create_should_reject_order_paid_more_than_7_days_ago(self):
+        account_id = uuid4()
+        order = _order(account_id)
+        order.paid_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=8)
+        session = _SessionStub([_QueryStub(one_or_none_result=order)])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        with pytest.raises(FailException, match="超过 7 天"):
+            service.create(account_id, "PO-1")
+
+    def test_preview_should_report_expired_refund_window(self):
+        account_id = uuid4()
+        order = _order(account_id)
+        order.paid_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=8)
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=SimpleNamespace(value_numeric=100)),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        result = service.preview(account_id, "PO-1")
+        assert result["refundable"] is False
+        assert result["not_refundable_reason"] == "refund_window_expired"
+        assert result["refund_deadline"] is not None
 
     def test_create_should_reject_when_existing_request_was_rejected(self):
         """return_request.order_id 唯一约束：被驳回后再次申请必须给业务错误而不是 500。"""
@@ -596,6 +643,61 @@ class TestRefundApprove:
         assert float(refund.deducted_amount) == 5.00
         assert float(refund.refund_amount) == 95.00
         assert balance_stub.credits[0]["amount"] == Decimal("95.00")
+
+    def test_approve_should_reject_order_after_refund_window(self):
+        account_id = uuid4()
+        order = _order(account_id)
+        order.paid_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=8)
+        refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        with pytest.raises(FailException, match="超过 7 天"):
+            service.approve(refund.id)
+
+    def test_approve_should_clawback_frozen_commission_without_touching_available_balance(self):
+        """7 天窗口内退款的佣金回扣直接扣冻结佣金，不动上级可用余额、不会为负。"""
+        account_id = uuid4()
+        inviter_id = uuid4()
+        plan = _plan(grant=1000)
+        order = _order(account_id, plan_id=plan.id)
+        member = _membership(account_id, order.id)
+        lot = _lot(account_id, order.id, pool="quota", granted=1000, consumed=0)
+        credit = _credit(account_id, permanent=0, quota=1000)
+        commission = BalanceTransaction(
+            account_id=inviter_id,
+            amount=Decimal("30.00"),
+            balance_after=Decimal("0.00"),
+            amount_type="commission",
+            source="order",
+            source_id=order.id,
+            description="下级购买返佣 30%",
+            frozen_until=datetime.now(UTC).replace(tzinfo=None) + timedelta(days=6),
+        )
+        refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(first_result=lot),
+            _QueryStub(one_or_none_result=None),
+            _QueryStub(first_result=member),
+            _QueryStub(first_result=lot),
+            _QueryStub(one_or_none_result=credit),
+            _QueryStub(one_or_none_result=commission),
+        ])
+        balance_stub = _BalanceStub()
+        service = RefundService(session=session, balance_service=balance_stub)
+
+        refund = service.approve(refund.id)
+
+        assert refund.status == "approved"
+        assert order.status == "refunded"
+        assert balance_stub.debits == []  # 不动可用余额
+        assert len(balance_stub.frozen_debits) == 1
+        assert balance_stub.frozen_debits[0]["amount"] == Decimal("30.00")
+        assert commission.frozen_resolved_at is not None
 
     def test_approve_should_hold_when_clawback_insufficient(self):
         account_id = uuid4()

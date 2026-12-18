@@ -106,7 +106,7 @@ class _BalanceStub:
     def get_account(self, account_id):
         return None
 
-    def credit(self, account_id, amount, *, source, source_id, amount_type, rate=None, description=""):
+    def credit(self, account_id, amount, *, source, source_id, amount_type, rate=None, description="", frozen_until=None):
         self.credits.append({
             "account_id": account_id,
             "amount": amount,
@@ -114,6 +114,8 @@ class _BalanceStub:
             "source_id": source_id,
             "amount_type": amount_type,
             "rate": rate,
+            "frozen_until": frozen_until,
+            "description": description,
         })
 
 
@@ -408,6 +410,33 @@ class TestListCommissions:
         assert len(balance_stub.credits) == 1
         service.settle_commission_for_order(account_id, balance_order)
         assert len(balance_stub.credits) == 1
+        assert balance_stub.credits[0]["frozen_until"] is None  # 未支付时间（测试桩）不冻结
+
+    def test_settle_order_should_freeze_commission_until_refund_window_ends(self):
+        """订单佣金必须冻结到 订单支付 + 7 天，窗口内下级退款可直接从冻结佣金回扣。"""
+        account_id = uuid4()
+        inviter_id = uuid4()
+        paid_at = datetime(2026, 12, 19, 10, 0, 0)
+        balance_stub = _BalanceStub()
+        service = DistributionService(
+            session=_SessionStub([
+                _QueryStub(one_or_none_result=_relation(account_id, inviter_id)),
+            ]),
+            balance_service=balance_stub,
+            feature_flag_service=_FlagStub(enabled=True),
+        )
+        order = PurchaseOrder(
+            id=uuid4(),
+            account_id=account_id,
+            plan_type="membership",
+            amount="100.00",
+            status="paid",
+            paid_at=paid_at,
+        )
+        service.settle_commission_for_order(account_id, order)
+        assert len(balance_stub.credits) == 1
+        assert balance_stub.credits[0]["frozen_until"] == paid_at + timedelta(days=7)
+        assert "冻结" in balance_stub.credits[0]["description"]
 
 
 class TestDistributionQueries:
@@ -423,7 +452,7 @@ class TestDistributionQueries:
         service = DistributionService(session=session, balance_service=balance_stub)
         summary = service.my_distribution_summary(account_id, base_url="http://localhost/")
         assert summary["referral_code"] == "CODE1234"
-        assert summary["share_url"] == "http://localhost/register?invite=CODE1234"
+        assert summary["share_url"] == "http://localhost/auth/login?invite=CODE1234&mode=register"
         assert summary["superior"] is None
         assert summary["subordinate_count"] == 3
         assert summary["commission_rate"] == "20"

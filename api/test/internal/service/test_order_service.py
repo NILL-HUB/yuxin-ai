@@ -172,6 +172,9 @@ class _BalanceStub:
     def get_account(self, account_id):
         return None
 
+    def release_matured_frozen(self, account_id=None, **_kwargs):
+        return 0
+
     def credit(self, account_id, amount, *, source, source_id, amount_type, rate=None, description=""):
         self.credits.append({"account_id": account_id, "amount": amount, "source": source, "source_id": source_id, "amount_type": amount_type})
         return object()

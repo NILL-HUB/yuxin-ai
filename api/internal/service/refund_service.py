@@ -10,7 +10,13 @@ from internal.core.billing.credit_lots import (
     find_order_lot,
     reclaim_lot,
 )
-from internal.core.billing.refund_policy import RefundQuote, compute_refund_quote, read_credits_per_yuan
+from internal.core.billing.refund_policy import (
+    RefundQuote,
+    compute_refund_quote,
+    is_refund_window_open,
+    read_credits_per_yuan,
+    refund_window_deadline,
+)
 from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
 from internal.model.account import Account
@@ -72,6 +78,23 @@ class RefundService:
         order = self._get_order(order_no, account_id)
         if order.status != "paid":
             raise FailException("仅已支付订单可申请退款")
+        deadline = refund_window_deadline(order.paid_at)
+        deadline_ts = self._timestamp(deadline)
+        if not is_refund_window_open(order.paid_at):
+            return {
+                "order_no": order.order_no,
+                "order_amount": float(order.amount),
+                "plan_type": order.plan_type,
+                "pay_method": order.pay_method,
+                "grant_credits": 0,
+                "consumed_credits": 0,
+                "credits_per_yuan": float(read_credits_per_yuan(self.session)),
+                "deducted_amount": 0.0,
+                "refund_amount": 0.0,
+                "refundable": False,
+                "not_refundable_reason": "refund_window_expired",
+                "refund_deadline": deadline_ts,
+            }
         quote = self._build_quote(order)
         return {
             "order_no": order.order_no,
@@ -84,12 +107,16 @@ class RefundService:
             "deducted_amount": float(quote.deducted_amount),
             "refund_amount": float(quote.refund_amount),
             "refundable": quote.refundable,
+            "not_refundable_reason": None if quote.refundable else "consumption_exceeded",
+            "refund_deadline": deadline_ts,
         }
 
     def create(self, account_id: UUID, order_no: str, reason: str = "") -> ReturnRequest:
         order = self._get_order(order_no, account_id)
         if order.status != "paid":
             raise FailException("仅已支付订单可申请退款")
+        if not is_refund_window_open(order.paid_at):
+            raise FailException("订单支付已超过 7 天，无法退款")
         existing = (
             self.session.query(ReturnRequest)
             .filter(ReturnRequest.order_id == order.id)
@@ -168,6 +195,8 @@ class RefundService:
         order = self.session.query(PurchaseOrder).filter(PurchaseOrder.id == refund.order_id).one_or_none()
         if order is None or order.status != "paid":
             raise FailException("订单状态异常，无法退款")
+        if not is_refund_window_open(order.paid_at):
+            raise FailException("订单支付已超过 7 天，无法退款")
 
         quote = self._build_quote(order)
         if not quote.refundable:
@@ -492,7 +521,12 @@ class RefundService:
         credit_account.updated_at = self._now()
 
     def _clawback_commission(self, order: PurchaseOrder) -> bool:
-        """上级佣金回扣；余额不足返回 True（标记 refund_hold）。"""
+        """上级佣金回扣；余额/冻结不足返回 True（标记 refund_hold，交人工处理）。
+
+        2026-12-19：订单佣金在 7 天退款窗口内处于冻结态（`frozen_until` 非空且未
+        `frozen_resolved_at`），回扣直接扣 `frozen_balance`，不影响上级可用余额、不会扣成负数；
+        仅在佣金已解冻/非冻结（历史数据兜底）时才退回从可用余额扣，不足转人工。
+        """
         commission_tx = (
             self.session.query(BalanceTransaction)
             .filter(
@@ -504,7 +538,19 @@ class RefundService:
         )
         if commission_tx is None:
             return False
+        is_frozen = getattr(commission_tx, "frozen_until", None) is not None and getattr(commission_tx, "frozen_resolved_at", None) is None
         try:
+            if is_frozen:
+                self._get_balance_service().debit_frozen_commission(
+                    commission_tx.account_id,
+                    commission_tx.amount,
+                    source="order",
+                    source_id=order.id,
+                    amount_type="refund",
+                    description="退款回扣佣金（冻结期内退回）",
+                )
+                commission_tx.frozen_resolved_at = self._now()
+                return False
             self._get_balance_service().debit(
                 commission_tx.account_id,
                 commission_tx.amount,
@@ -618,6 +664,12 @@ class RefundService:
     @staticmethod
     def _now() -> datetime:
         return datetime.now(UTC).replace(tzinfo=None)
+
+    @staticmethod
+    def _timestamp(value) -> int | None:
+        if value is None:
+            return None
+        return int(value.replace(tzinfo=UTC).timestamp())
 
     @staticmethod
     def _paginator(total: int, current_page: int, page_size: int) -> dict:

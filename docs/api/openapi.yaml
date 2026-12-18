@@ -44407,6 +44407,15 @@ components:
       properties:
         id:
           type: string
+        account_id:
+          type: string
+          nullable: true
+        account_name:
+          type: string
+          nullable: true
+        buyer_name:
+          type: string
+          nullable: true
         amount:
           type: number
         rate:
@@ -44419,6 +44428,16 @@ components:
           nullable: true
         description:
           type: string
+        frozen:
+          type: boolean
+        frozen_until:
+          type: integer
+          nullable: true
+        frozen_resolved_at:
+          type: integer
+          nullable: true
+        clawed_back:
+          type: boolean
         created_at:
           type: integer
           nullable: true
@@ -48030,6 +48049,9 @@ components:
           type: integer
           nullable: true
         refund_at:
+          type: integer
+          nullable: true
+        refund_deadline:
           type: integer
           nullable: true
         created_at:

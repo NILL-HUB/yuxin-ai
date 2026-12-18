@@ -76,7 +76,9 @@ class BalanceAccount(Base):
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
     account_id = Column(UUID, nullable=False)
+    # 可用余额（不含冻结佣金）；冻结佣金单独记在 frozen_balance，期内不可消费/提现
     balance = Column(Numeric(12, 2), nullable=False, server_default=text("0"))
+    frozen_balance = Column(Numeric(12, 2), nullable=False, server_default=text("0"))
     total_recharged = Column(Numeric(12, 2), nullable=False, server_default=text("0"))
     total_commission = Column(Numeric(12, 2), nullable=False, server_default=text("0"))
     total_withdrawn = Column(Numeric(12, 2), nullable=False, server_default=text("0"))
@@ -114,6 +116,9 @@ class BalanceTransaction(Base):
     rate = Column(Numeric(5, 2), nullable=True)
     source = Column(String(32), nullable=False, server_default=text("''::character varying"))
     source_id = Column(UUID, nullable=True)
+    # 佣金冻结：frozen_until 为解冻时间（订单支付 + 7 天退款窗口），frozen_resolved_at 非空表示已解冻或已回扣
+    frozen_until = Column(DateTime, nullable=True)
+    frozen_resolved_at = Column(DateTime, nullable=True)
     description = Column(String(1024), nullable=False, server_default=text("''::character varying"))
     created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))
 

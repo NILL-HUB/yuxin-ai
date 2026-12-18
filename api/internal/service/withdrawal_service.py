@@ -48,6 +48,8 @@ class WithdrawalService:
         money = self.normalize_amount(amount)
         payout = self.normalize_payout_info(account_name, bank_card_no, bank_name, phone)
         balance_service = self._get_balance_service()
+        # 到期冻结佣金先转可用，再校验可提现金额（冻结部分不可提现）
+        balance_service.release_matured_frozen(account_id)
         available = balance_service.get_balance(account_id)
         if available < money:
             raise FailException(f"提现金额超过可用余额 {available} 元")

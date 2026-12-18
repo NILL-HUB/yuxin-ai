@@ -13,11 +13,36 @@
 禁止在调用点另写一套折算公式。
 """
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 
 DEFAULT_CREDITS_PER_YUAN = Decimal("100")
 MIN_REFUND_DEDUCTION = Decimal("0.10")
 MONEY_QUANTUM = Decimal("0.01")
+# 订单退款窗口：仅允许支付成功后 7 天内完成退款；超期不可退款，同时佣金冻结至同一截止点。
+REFUND_WINDOW_DAYS = 7
+
+
+def _naive_utc(value: datetime) -> datetime:
+    if value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
+
+
+def refund_window_deadline(paid_at: datetime | None) -> datetime | None:
+    """订单退款截止时间 = 支付成功时间 + 7 天；未支付返回 None。"""
+    if paid_at is None:
+        return None
+    return _naive_utc(paid_at) + timedelta(days=REFUND_WINDOW_DAYS)
+
+
+def is_refund_window_open(paid_at: datetime | None, now: datetime | None = None) -> bool:
+    """是否仍在 7 天退款窗口内（含边界时刻）。"""
+    deadline = refund_window_deadline(paid_at)
+    if deadline is None:
+        return False
+    current = _naive_utc(now) if now is not None else datetime.now(UTC).replace(tzinfo=None)
+    return current <= deadline
 
 
 def _money(value) -> Decimal:
