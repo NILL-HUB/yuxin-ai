@@ -16,6 +16,7 @@ export const PROACTIVE_KIND_I18N_KEYS: Record<string, string> = {
   storage_quota: 'storageQuota',
   storage_recycle_auto_purge: 'storageRecycleAutoPurge',
   document_failed: 'documentFailed',
+  user_model_suggestion: 'userModelSuggestion',
   proactivity: 'proactivity',
 }
 

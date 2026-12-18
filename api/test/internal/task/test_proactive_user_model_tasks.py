@@ -1,17 +1,13 @@
-"""用户模型影子预测任务的不变量（2026-11-14）。
+"""用户模型预测任务不变量（2026-12-19 成熟化接线）。
 
-当前策略是**只写影子、不投递**（见模块注释）：预测错了比不预测更糟，
-所以先积累样本 + 保留证据链，准确率验证后再接投递链路。
-
-三条不变量：
-1. **绝不投递**：写入必须 `status='shadow'` 且 `delivery_level=0`；
-2. **证据可审**：payload 必须带 `evidence`（真实记忆 id）与 `action_type`；
-3. **幂等**：同账号同一天同 action_type 只写一条（source_id 唯一）。
+新契约：
+- 高置信（≥0.7）预测走 ``ProactiveEventService.ingest`` 统一决策链
+  （受用户主动性档位 / 预算 / 静默 / 反馈抑制约束）；
+- 低置信（0.6–0.7）预测只写 shadow 审计样本；
+- 证据链必须保留在 payload；同账号同日同 action_type 的 source_id 幂等。
 """
 
 from __future__ import annotations
-
-import pytest
 
 
 class _FakeFeed:
@@ -23,78 +19,108 @@ class _FakeFeed:
         return object()
 
 
-def test_suggestions_are_shadow_only(monkeypatch):
-    """写入必须是影子：status=shadow、delivery_level=0。"""
+def _pred(action="remind", confidence=0.82, evidence=("m1",)):
     from internal.service.memory.user_model_predictor import PredictedNeed
-    from internal.task import proactive_user_model_tasks as mod
 
-    fake_feed = _FakeFeed()
+    return PredictedNeed(
+        action_type=action,
+        label="明天体检要空腹",
+        confidence=confidence,
+        evidence=tuple(evidence),
+        reason="根据明天的日程",
+    )
+
+
+def test_high_confidence_prediction_routes_through_event_ingest(monkeypatch):
+    from internal.task import proactive_user_model_tasks as mod
+    import internal.service.memory.user_model_predictor as pred_mod
+    import internal.service.proactive_feed_service as feed_mod
+
+    calls = []
 
     class _FakePredictor:
         def predict(self, owner_key, *, limit=3):
-            return [
-                PredictedNeed(
-                    action_type="remind",
-                    label="明天体检要空腹",
-                    confidence=0.82,
-                    evidence=("m1",),
-                )
-            ]
+            return [_pred()]
 
-    import internal.service.memory.user_model_predictor as pred_mod
+    def _fake_ingest(db, *, account_id, pred, source_id, reason):
+        calls.append({
+            "account_id": account_id, "pred": pred,
+            "source_id": source_id, "reason": reason,
+        })
+        return True
 
+    fake_feed = _FakeFeed()
     monkeypatch.setattr(pred_mod, "UserModelPredictor", _FakePredictor)
-    import internal.service.proactive_feed_service as feed_mod
-
     monkeypatch.setattr(feed_mod, "ProactiveFeedService", lambda **kw: fake_feed)
+    monkeypatch.setattr(mod, "_deliver_via_ingest", _fake_ingest)
 
     written = mod.generate_suggestions_for_account("00000000-0000-0000-0000-000000000001")
 
     assert written == 1
-    call = fake_feed.calls[0]
-    assert call["status"] == "shadow", "预测未验证前不得进入未读/投递态"
-    assert call["delivery_level"] == 0, "不得投递（不打扰用户）"
-    assert call["payload"]["evidence"] == ["m1"], "证据链必须保留（可审计）"
-    assert call["payload"]["action_type"] == "remind"
-    assert call["payload"]["shadow_only"] is True
+    assert len(calls) == 1 and calls[0]["pred"].action_type == "remind"
+    assert fake_feed.calls == [], "高置信不应绕过决策链直接写影子"
 
 
-def test_source_id_is_idempotent_per_day(monkeypatch):
-    """同账号同一天同 action_type 的 source_id 必须一致（靠唯一约束去重）。"""
-    from internal.service.memory.user_model_predictor import PredictedNeed
+def test_low_confidence_prediction_stays_shadow_and_keeps_evidence(monkeypatch):
     from internal.task import proactive_user_model_tasks as mod
-
-    fake_feed = _FakeFeed()
+    import internal.service.memory.user_model_predictor as pred_mod
+    import internal.service.proactive_feed_service as feed_mod
 
     class _FakePredictor:
         def predict(self, owner_key, *, limit=3):
-            return [
-                PredictedNeed(
-                    action_type="check_status",
-                    label="看看项目进度",
-                    confidence=0.7,
-                    evidence=("m2",),
-                )
-            ]
+            return [_pred(confidence=0.65)]
 
-    import internal.service.memory.user_model_predictor as pred_mod
-
+    fake_feed = _FakeFeed()
     monkeypatch.setattr(pred_mod, "UserModelPredictor", _FakePredictor)
+    monkeypatch.setattr(feed_mod, "ProactiveFeedService", lambda **kw: fake_feed)
+    monkeypatch.setattr(
+        mod,
+        "_deliver_via_ingest",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("低置信不得投递")),
+    )
+
+    written = mod.generate_suggestions_for_account("00000000-0000-0000-0000-000000000002")
+
+    assert written == 1
+    call = fake_feed.calls[0]
+    assert call["status"] == "shadow" and call["delivery_level"] == 0
+    assert call["payload"]["evidence"] == ["m1"]
+    assert call["payload"]["action_type"] == "remind"
+    assert call["payload"]["shadow_only"] is True
+    assert call["reason"]
+
+
+def test_source_id_is_idempotent_per_day(monkeypatch):
+    from internal.task import proactive_user_model_tasks as mod
+    import internal.service.memory.user_model_predictor as pred_mod
     import internal.service.proactive_feed_service as feed_mod
 
-    monkeypatch.setattr(feed_mod, "ProactiveFeedService", lambda **kw: fake_feed)
+    ids = []
 
-    acc = "00000000-0000-0000-0000-000000000002"
+    class _FakePredictor:
+        def predict(self, owner_key, *, limit=3):
+            return [_pred(action="check_status", confidence=0.75)]
+
+    def _fake_ingest(db, *, account_id, pred, source_id, reason):
+        ids.append(source_id)
+        return True
+
+    monkeypatch.setattr(pred_mod, "UserModelPredictor", _FakePredictor)
+    monkeypatch.setattr(feed_mod, "ProactiveFeedService", lambda **kw: _FakeFeed())
+    monkeypatch.setattr(mod, "_deliver_via_ingest", _fake_ingest)
+
+    acc = "00000000-0000-0000-0000-000000000003"
     mod.generate_suggestions_for_account(acc)
     mod.generate_suggestions_for_account(acc)
 
-    ids = [c["source_id"] for c in fake_feed.calls]
-    assert len(ids) == 2 and ids[0] == ids[1], "source_id 相同才能靠唯一约束幂等"
+    assert len(ids) == 2 and ids[0] == ids[1]
+    assert ids[0].startswith(f"user_model:{acc}:")
 
 
 def test_no_prediction_writes_nothing(monkeypatch):
-    """预测为空时不得写任何动态（避免空壳噪音）。"""
     from internal.task import proactive_user_model_tasks as mod
+    import internal.service.memory.user_model_predictor as pred_mod
+    import internal.service.proactive_feed_service as feed_mod
 
     fake_feed = _FakeFeed()
 
@@ -102,14 +128,14 @@ def test_no_prediction_writes_nothing(monkeypatch):
         def predict(self, owner_key, *, limit=3):
             return []
 
-    import internal.service.memory.user_model_predictor as pred_mod
-
     monkeypatch.setattr(pred_mod, "UserModelPredictor", _EmptyPredictor)
-    import internal.service.proactive_feed_service as feed_mod
-
     monkeypatch.setattr(feed_mod, "ProactiveFeedService", lambda **kw: fake_feed)
+    monkeypatch.setattr(
+        mod, "_deliver_via_ingest",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("无预测不得投递")),
+    )
 
-    assert mod.generate_suggestions_for_account("00000000-0000-0000-0000-000000000003") == 0
+    assert mod.generate_suggestions_for_account("00000000-0000-0000-0000-000000000004") == 0
     assert fake_feed.calls == []
 
 

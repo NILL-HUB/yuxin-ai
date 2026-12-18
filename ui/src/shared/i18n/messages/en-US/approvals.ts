@@ -167,6 +167,7 @@ export default {
       storageQuota: 'Storage quota',
       storageRecycleAutoPurge: 'Recycle bin auto-purge',
       documentFailed: 'Document parsing failed',
+      userModelSuggestion: 'Xiaoyu suggestion',
       proactivity: 'Reporting style',
     },
     levelSaved: 'Proactivity level updated',

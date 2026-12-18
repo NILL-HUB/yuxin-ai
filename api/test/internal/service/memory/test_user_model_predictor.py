@@ -7,9 +7,12 @@
 from __future__ import annotations
 
 from internal.service.memory.user_model_predictor import (
+    ACTION_FOLLOW_UP,
     ACTION_TYPES,
     MIN_CONFIDENCE,
+    UserModelPredictor,
     sanitize_predictions,
+    summarize_feedback,
 )
 
 
@@ -108,3 +111,67 @@ def test_evidence_with_brackets_is_normalized():
     out = sanitize_predictions(raw, valid_memory_ids=VALID_IDS)
     assert len(out) == 1
     assert out[0].evidence == ("m1", "m2")
+
+
+def test_follow_up_action_reason_and_context_evidence_ids():
+    raw = [
+        {
+            "action_type": ACTION_FOLLOW_UP,
+            "label": "继续跟进会员增长项目",
+            "confidence": 0.84,
+            "evidence": ["[work:abc]", "recent:m9"],
+            "reason": "工作项仍在运行且刚聊到进度",
+        }
+    ]
+    assert ACTION_FOLLOW_UP in ACTION_TYPES
+    out = sanitize_predictions(raw, valid_memory_ids=["work:abc", "recent:m9", "m1"])
+    assert len(out) == 1
+    assert out[0].action_type == "follow_up"
+    assert out[0].evidence == ("work:abc", "recent:m9")
+    assert out[0].reason == "工作项仍在运行且刚聊到进度"
+
+
+def test_summarize_feedback_suppresses_muted_and_rejected_types():
+    result = summarize_feedback(
+        [
+            ("remind", "not_useful", "dismissed"),
+            ("suggest_content", None, "dismissed"),
+            ("suggest_content", None, "dismissed"),
+            ("check_status", "useful", "acted"),
+            ("follow_up", None, "dismissed"),
+        ]
+    )
+    assert result["suppressed_action_types"] == {"remind", "suggest_content"}
+    assert result["suppress_all"] is False
+    assert result["useful"]["check_status"] == 1
+
+    muted = summarize_feedback([("remind", "mute_kind", "dismissed")])
+    assert muted["suppress_all"] is True
+
+
+def test_render_context_exposes_context_ids_and_feedback():
+    signals = {
+        "work_items": [
+            {"id": "work:w1", "title": "会员增长周报", "summary": "等待数据",
+             "state": "running", "kind": "chat_run"}
+        ],
+        "schedules": [
+            {"id": "schedule:s1", "name": "每周复盘", "cron_humanized": "每周一",
+             "next_run_at": None}
+        ],
+        "goals": [
+            {"id": "goal:g1", "title": "上线新版本", "description": "",
+             "target_date": "2027-01-01", "stale_days": 9}
+        ],
+        "recent_turns": [
+            {"id": "recent:r1", "query": "周报还差哪块数据", "answer": "待补充"}
+        ],
+        "feedback": {
+            "notes": ["remind:not_useful"],
+            "suppressed_action_types": {"remind"},
+        },
+    }
+    context, feedback = UserModelPredictor._render_context(signals)
+    for token in ("work:w1", "schedule:s1", "goal:g1", "recent:r1", "9 天未推进"):
+        assert token in context
+    assert "已否决动作类型" in context and "remind" in feedback

@@ -167,6 +167,7 @@ export default {
       storageQuota: '存储空间',
       storageRecycleAutoPurge: '回收站自动清理',
       documentFailed: '素材解析失败',
+      userModelSuggestion: '小钰建议',
       proactivity: '汇报方式',
     },
     levelSaved: '已更新主动性档位',

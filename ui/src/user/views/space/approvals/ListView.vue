@@ -668,6 +668,7 @@ const FEED_KINDS = [
   'storage_quota',
   'storage_recycle_auto_purge',
   'document_failed',
+  'user_model_suggestion',
   'insight',
   'system',
 ]

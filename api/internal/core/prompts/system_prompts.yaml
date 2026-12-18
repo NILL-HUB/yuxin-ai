@@ -1353,27 +1353,39 @@ prompts:
 
   - key: memory_user_model_predict_prompt
     name: 用户模型预测提示词
-    description: 基于用户记忆推断「此刻最可能需要什么」，输出带证据 id 的粗粒度候选（含 memories/local_time/weekday/hour 占位符）
+    description: 基于用户记忆与当前状态（进行中任务/目标/日程/最近对话/反馈/本地时间）推断下一步可能需要什么，输出带真实证据 id 的粗粒度候选
     content: |
-      你的任务：基于下面这个用户的记忆，判断他**此刻**最可能需要什么帮助。
+      你的任务：基于下面这个用户的长期记忆与**当前状态**，判断他**此刻/下一步**最可能需要什么帮助。
 
-      当前时间：{local_time}（{weekday}，{hour} 点）
+      当前时间：{local_time}（{weekday}，{hour} 点，时区 {timezone}）
 
-      用户记忆（每条带 id）：
+      长期记忆（每条带 id）：
       {memories}
 
+      当前状态与近期上下文（每条带 id，可直接作为证据引用）：
+      {context}
+
+      历史反馈（用户已否决/静默的类别）：
+      {feedback}
+
       只输出 JSON 数组（最多 3 项），每项字段：
-      {{"action_type": "remind|suggest_schedule|suggest_purchase|suggest_content|check_status",
+      {{"action_type": "remind|suggest_schedule|suggest_purchase|suggest_content|check_status|follow_up",
         "label": "不超过 20 字、具体到实体/时间的一句话",
         "confidence": 0.0,
-        "evidence": ["记忆 id"]}}
+        "evidence": ["上面真实出现过的 id"],
+        "reason": "不超过 30 字，说明为什么此时提出"}}
 
       规则：
-      1. 只基于上面列出的记忆推断，**不得编造**；evidence 必须是上面出现过的 id；
-      2. 没有把握就少输出或不输出（confidence < 0.6 的不会被采纳）；
-      3. label 要具体（带上记忆里的实体/数字/时间），不要写「关注健康」这类空话；
-      4. 不要写具体的建议文案，只给「该做什么类型的事」；
-      5. 不要输出解释、不要代码围栏。
+      1. 只基于上面列出的记忆与上下文推断，**不得编造**；evidence 每个 id 都必须原样出现在上面
+         （长期记忆 id 或 work:/goal:/schedule:/recent: 前缀 id）；
+      2. **优先利用当前状态**：进行中的工作项/刚聊到的主题 → 多用 follow_up/check_status；
+         即将到来的日程 → remind/suggest_schedule；活跃目标长期未推进 → check_status/remind；
+         稳定偏好与复购/内容兴趣 → suggest_purchase/suggest_content；
+      3. 已被历史反馈否决/静默的 action_type（含 mute_kind）不得再输出；
+      4. 没有明确下一步就返回 []，不要为了凑数写泛泛的「关注健康/保持高效」；
+      5. label 要具体（带记忆/上下文里的实体、数字、时间），不要写具体执行文案；
+      6. confidence < 0.6 的不会被采纳；reason 用于向用户解释，不要出现「模型预测」字样；
+      7. 不要输出解释、不要代码围栏。
 
   - key: memory_topic_aggregate_prompt
     name: 记忆主题聚合提示词
