@@ -30,6 +30,9 @@ class _Paginator:
 class _FakeScheduleTaskService:
     def __init__(self):
         self.calls = []
+        self.owner_account_id = uuid4()
+        self.get_owner_types = []
+        self.runs_owner_types = []
 
     def _task(self, task_id=None):
         return SimpleNamespace(
@@ -54,11 +57,16 @@ class _FakeScheduleTaskService:
             last_run_status=None,
             last_result=None,
             next_run_at=None,
+            owner_type="user",
+            account_id=self.owner_account_id,
         )
 
     def list_tasks(self, account, page, page_size, owner_type="user", agent_id=None):
         self.calls.append(("list", page, owner_type, agent_id))
         return [self._task()], 1
+
+    def resolve_owner_labels(self, tasks):
+        return {str(self.owner_account_id): "林小满"}
 
     def create_task(self, account, name, prompt, cron_expression, **kwargs):
         self.calls.append(("create", name, kwargs))
@@ -69,12 +77,14 @@ class _FakeScheduleTaskService:
         return self._task(task_id)
 
     def delete_task(self, task_id, account, owner_type="user", **kwargs):
-        self.calls.append(("delete", task_id))
+        self.calls.append(("delete", task_id, owner_type))
 
     def get_task(self, task_id, account, owner_type="user"):
+        self.get_owner_types.append(owner_type)
         return self._task(task_id)
 
     def list_runs(self, task_id, account, page, page_size, owner_type="user"):
+        self.runs_owner_types.append(owner_type)
         self.calls.append(("runs", task_id))
         return [], 0
 
@@ -165,6 +175,50 @@ class TestAdminScheduleTask:
         resp, payload = asyncio.run(_run())
         assert resp.status_code == 200
         assert task_service.calls[0] == ("list", 1, "admin", agent_id)
+
+    def test_list_tasks_all_scope_returns_owner_info(self, monkeypatch):
+        """管理端全局定时任务板块：scope=all 列出用户与平台任务并补充归属显示名。"""
+        task_service, _ = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get("/admin/schedule-tasks?scope=all")
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert task_service.calls[0] == ("list", 1, "all", None)
+        item = payload["data"]["items"][0]
+        assert item["owner_type"] == "user"
+        assert item["account_id"] == str(task_service.owner_account_id)
+        assert item["owner_name"] == "林小满"
+
+    def test_list_tasks_rejects_unknown_scope(self, monkeypatch):
+        task_service, _ = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get("/admin/schedule-tasks?scope=invalid")
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 400
+        assert payload["code"] == "validate_error"
+        assert task_service.calls == []
+
+    def test_item_endpoints_allow_any_owner(self, monkeypatch):
+        """管理端全局管理：单个任务操作以 owner_type=any 放行，可管理用户归属任务。"""
+        task_service, _ = self._setup(monkeypatch)
+        task_id = uuid4()
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(f"/admin/schedule-tasks/{task_id}")
+                return resp, await resp.json
+
+        resp, _ = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert task_service.get_owner_types == ["any"]
 
     def test_create_task(self, monkeypatch):
         task_service, _ = self._setup(monkeypatch)
@@ -373,7 +427,7 @@ class TestAdminScheduleTask:
         resp, payload = asyncio.run(_run())
         assert resp.status_code == 200
         assert payload["message"] == "定时任务已删除"
-        assert task_service.calls[0] == ("delete", task_id)
+        assert task_service.calls[0] == ("delete", task_id, "any")
 
     def test_enable_task(self, monkeypatch):
         task_service, _ = self._setup(monkeypatch)
@@ -389,6 +443,7 @@ class TestAdminScheduleTask:
         resp, payload = asyncio.run(_run())
         assert resp.status_code == 200
         assert task_service.calls[0][0] == "update"
+        assert task_service.calls[0][2]["owner_type"] == "any"
 
     def test_run_now(self, monkeypatch):
         self._setup(monkeypatch)
@@ -418,6 +473,7 @@ class TestAdminScheduleTask:
         assert payload["data"]["items"] == []
         assert payload["data"]["total"] == 0
         assert task_service.calls[0] == ("runs", task_id)
+        assert task_service.runs_owner_types == ["any"]
 
 
 class _FakeAdminRedeemCodeService:

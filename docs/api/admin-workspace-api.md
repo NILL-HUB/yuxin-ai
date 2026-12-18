@@ -85,7 +85,9 @@
   手机浏览器访问 `/admin/login` 也会自动转到 `/admin/m/login`；
 - 旧桌面路径 `/admin/workspace/*` 统一重定向 `/admin/m/overview`；
   `/admin/agents` → `/admin/m/chat`，`/admin/agents/:id/chat` → `/admin/m/chat/:id`，
-  `/admin/agent-proposals`、`/admin/tool-proposals` → `/admin/m/inbox`，
-  `/admin/schedules` → `/admin/m/schedules`；
+  `/admin/agent-proposals`、`/admin/tool-proposals` → `/admin/m/inbox`；
+  `/admin/schedules` 已恢复为桌面端「资源编排 → 定时任务」管理板块（共享 `ListView.vue`，
+  列表走 `/admin/schedule-tasks?scope=all` 统一管理用户任务与平台任务；
+  移动端 `/admin/m/schedules` 复用同一 `scope=all` 列表）；
 - 管理员壳与用户壳完全分离：顶部 `ADMIN REMOTE` 控制台条 + 底部 5 项管理员导航，
   用户端「我的」自动审批 live hook 不会在管理员壳启动。

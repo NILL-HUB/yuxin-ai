@@ -544,6 +544,9 @@ class ScheduleTaskService(BaseService):
         target_conversation_id=None,
     ) -> ScheduleTask:
         task = self.get_task(task_id, account, owner_type=owner_type)
+        # get_task 可能以 owner_type="any" 放行管理端跨归属操作；后续校验必须按
+        # 任务真实归属执行（用户任务仍按用户约束校验，不能借管理员身份绕过）
+        effective_owner_type = str(getattr(task, "owner_type", "") or "user")
         updates = {}
         if name is not None:
             updates["name"] = name
@@ -557,9 +560,11 @@ class ScheduleTaskService(BaseService):
             # admin_agent」的非法组合（task_type 被后者覆盖），破坏数据不变式。
             raise FailException("绑定管理端 Agent 的任务不能同时绑定应用")
         if app_id is not None:
-            updates["app_id"] = self._validate_bound_app(app_id, task.account_id, owner_type)
+            updates["app_id"] = self._validate_bound_app(app_id, task.account_id, effective_owner_type)
             updates["task_type"] = TASK_TYPE_APP_EXECUTION
         if admin_agent_id is not None:
+            if effective_owner_type != "admin":
+                raise FailException("仅平台级任务可绑定管理端 Agent")
             updates["admin_agent_id"] = self._validate_admin_agent_binding(
                 admin_agent_id, admin_user_id
             )
@@ -607,7 +612,7 @@ class ScheduleTaskService(BaseService):
                 context_mode=context_mode if context_mode is not None else current_mode,
                 target_conversation_id=target_conversation_id,
                 existing_target=getattr(task, "target_conversation_id", None),
-                owner_type=owner_type,
+                owner_type=effective_owner_type,
             )
             effective_task_type = updates.get("task_type") or getattr(
                 task, "task_type", TASK_TYPE_ASSISTANT_CHAT
@@ -762,6 +767,9 @@ class ScheduleTaskService(BaseService):
         task = self.get(ScheduleTask, task_id)
         if task is None:
             raise NotFoundException("定时任务不存在")
+        if owner_type == "any":
+            # 管理端全局管理入口：管理员可操作任意归属（用户 / 平台）的任务
+            return task
         if owner_type == "admin":
             if task.owner_type != "admin":
                 raise NotFoundException("定时任务不存在")
@@ -778,7 +786,11 @@ class ScheduleTaskService(BaseService):
         agent_id=None,
     ) -> tuple[list[ScheduleTask], int]:
         query = self.db.session.query(ScheduleTask)
-        if owner_type == "admin":
+        if owner_type == "all":
+            # 管理端全局视图：用户任务与平台任务一并列出；可按管理端 Agent 过滤
+            if agent_id is not None:
+                query = query.filter(ScheduleTask.admin_agent_id == agent_id)
+        elif owner_type == "admin":
             query = query.filter(ScheduleTask.owner_type == "admin")
             # ADMIN-P4 T3：按管理端 Agent 维度过滤，实现"某 Agent 的周期任务"视图隔离
             if agent_id is not None:
@@ -788,8 +800,41 @@ class ScheduleTaskService(BaseService):
             if account is not None:
                 query = query.filter(ScheduleTask.account_id == account.id)
         total = query.count()
-        tasks = query.order_by(desc(ScheduleTask.created_at)).offset((page - 1) * page_size).limit(page_size).all()
+        # 管理端全局视图优先展示启用中的任务（仍按创建时间倒序），
+        # 让管理员一打开板块就能看到正在运行/待处理的任务。
+        order_cols = (
+            [ScheduleTask.enabled.desc(), desc(ScheduleTask.created_at)]
+            if owner_type == "all"
+            else [desc(ScheduleTask.created_at)]
+        )
+        tasks = (
+            query.order_by(*order_cols)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
         return tasks, total
+
+    def resolve_owner_labels(self, tasks) -> dict[str, str]:
+        """管理端全局列表：为任务归属账号补充显示名（账号昵称优先，其次用户名）。"""
+        account_ids = {
+            getattr(task, "account_id", None)
+            for task in tasks
+            if getattr(task, "account_id", None) is not None
+        }
+        if not account_ids:
+            return {}
+        rows = (
+            self.db.session.query(Account.id, Account.name, Account.username)
+            .filter(Account.id.in_(account_ids))
+            .all()
+        )
+        labels: dict[str, str] = {}
+        for account_id, name, username in rows:
+            label = str(name or username or "").strip()
+            if label:
+                labels[str(account_id)] = label
+        return labels
 
     def delete_task(
         self,
@@ -813,7 +858,7 @@ class ScheduleTaskService(BaseService):
             resource_key=str(task.id),
             resource_name=task.name,
             deleted_by=str(account.id) if account is not None else None,
-            deleted_by_type="admin" if owner_type == "admin" else "user",
+            deleted_by_type="admin" if owner_type in ("admin", "any") else "user",
             retention_days=retention_days,
             agent_id=agent_id,
         )

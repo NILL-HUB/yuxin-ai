@@ -48,17 +48,37 @@ def register_routes(quart_app):
         page = int(request.args.get("page", 1))
         page_size = int(request.args.get("page_size", 20))
         agent_id = request.args.get("agent_id") or None
-        tasks, total = await a._to_thread(
-            a._get_service(ScheduleTaskService).list_tasks,
-            None,
-            page,
-            page_size,
-            owner_type="admin",
-            agent_id=agent_id,
-        )
+        # scope=admin（默认，管理端 Agent 定时任务视图）/ user / all（管理端全局定时任务板块）
+        scope = (request.args.get("scope") or "admin").strip().lower()
+        if scope not in ("admin", "user", "all"):
+            return a._json_resp(
+                code="validate_error",
+                message="scope 不合法，可选：admin / user / all",
+                data={"scope": ["scope 不合法"]},
+                status=400,
+            )
+        service = a._get_service(ScheduleTaskService)
+
+        def _load_tasks():
+            tasks, total = service.list_tasks(
+                None, page, page_size, owner_type=scope, agent_id=agent_id
+            )
+            labels = service.resolve_owner_labels(tasks)
+            return tasks, total, labels
+
+        tasks, total, labels = await a._to_thread(_load_tasks)
         from internal.schema.schedule_task_schema import ScheduleTaskResp
 
-        return a._ok({"items": ScheduleTaskResp.dump_many(tasks), "total": total})
+        items = []
+        for task in tasks:
+            item = ScheduleTaskResp.pre_dump_process(task)
+            if item.get("owner_type") == "user":
+                account_id = item.get("account_id")
+                item["owner_name"] = labels.get(str(account_id), "") if account_id else ""
+            else:
+                item["owner_name"] = ""
+            items.append(item)
+        return a._ok({"items": items, "total": total})
 
     @quart_app.post("/admin/schedule-tasks")
     async def admin_schedule_task_create():
@@ -231,7 +251,7 @@ def register_routes(quart_app):
             a._get_service(ScheduleTaskService).get_task,
             task_id,
             None,
-            owner_type="admin",
+            owner_type="any",
         )
         from internal.schema.schedule_task_schema import ScheduleTaskResp
 
@@ -260,7 +280,7 @@ def register_routes(quart_app):
                 description=body.get("description"),
                 enabled=body.get("enabled"),
                 cron_humanized=body.get("cron_humanized"),
-                owner_type="admin",
+                owner_type="any",
                 trigger_type=body.get("trigger_type"),
                 interval_config=body.get("interval_config"),
                 run_at=body.get("run_at"),
@@ -282,7 +302,7 @@ def register_routes(quart_app):
             a._get_service(ScheduleTaskService).get_task,
             task_id,
             None,
-            owner_type="admin",
+            owner_type="any",
         )
         return a._ok(ScheduleTaskResp.pre_dump_process(task))
 
@@ -298,7 +318,7 @@ def register_routes(quart_app):
             a._get_service(ScheduleTaskService).delete_task,
             task_id,
             admin,
-            owner_type="admin",
+            owner_type="any",
             retention_days=payload.get("retention_days"),
         )
         return a._ok_msg("定时任务已删除")
@@ -314,7 +334,7 @@ def register_routes(quart_app):
             task_id,
             None,
             enabled=enabled,
-            owner_type="admin",
+            owner_type="any",
         )
         from internal.schema.schedule_task_schema import ScheduleTaskResp
 
@@ -323,7 +343,7 @@ def register_routes(quart_app):
             a._get_service(ScheduleTaskService).get_task,
             task_id,
             None,
-            owner_type="admin",
+            owner_type="any",
         )
         return a._ok(ScheduleTaskResp.pre_dump_process(task))
 
@@ -335,7 +355,7 @@ def register_routes(quart_app):
             a._get_service(ScheduleTaskService).get_task,
             task_id,
             None,
-            owner_type="admin",
+            owner_type="any",
         )
         run = await a._to_thread(
             a._get_service(ScheduleExecutionService).execute_task, task
@@ -356,7 +376,7 @@ def register_routes(quart_app):
             None,
             page,
             page_size,
-            owner_type="admin",
+            owner_type="any",
         )
         from internal.schema.schedule_task_schema import ScheduleTaskRunResp
 
