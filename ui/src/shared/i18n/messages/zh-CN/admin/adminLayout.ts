@@ -44,7 +44,6 @@ export default  {
   storage: '内容存储',
         sandbox: '沙箱配置',
         systemConfig: '系统配置',
-        orchestrationControl: '功能控制',
         orchestrationFlags: '功能开关',
         billingOps: '计费运营',
         plans: '套餐中心',

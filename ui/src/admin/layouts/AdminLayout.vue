@@ -192,13 +192,6 @@ const menuGroups = computed(() => ([
     ],
   },
   {
-    title: t('admin.adminLayout.menu.orchestrationControl'),
-    icon: 'M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83',
-    items: [
-      { to: '/admin/orchestration-flags', label: t('admin.adminLayout.menu.orchestrationFlags'), permission: 'orchestration_flag:read' },
-    ],
-  },
-  {
     title: t('admin.adminLayout.menu.systemConfig'),
     icon: 'M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12',
     items: [
@@ -210,6 +203,7 @@ const menuGroups = computed(() => ([
       { to: '/admin/sms-config', label: t('admin.adminLayout.menu.smsConfig'), permission: 'system_config:manage' },
       { to: '/admin/push-config', label: t('admin.adminLayout.menu.pushConfig'), permission: 'system_config:manage' },
       { to: '/admin/global-control-config', label: t('admin.adminLayout.menu.globalControlConfig'), permission: 'system_config:manage' },
+      { to: '/admin/orchestration-flags', label: t('admin.adminLayout.menu.orchestrationFlags'), permission: 'orchestration_flag:read' },
     ],
   },
   {

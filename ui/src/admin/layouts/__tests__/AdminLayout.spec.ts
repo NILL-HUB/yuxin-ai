@@ -154,6 +154,32 @@ describe('AdminLayout', () => {
     expect(wrapper.text()).not.toContain('套餐卡密')
   })
 
+  it('places feature flags under system config and removes the feature control group', () => {
+    useAdminStore().update({
+      id: 'admin-5',
+      username: 'superadmin',
+      email: '',
+      name: 'Root',
+      avatar: '',
+      status: 'active',
+      roles: ['super_admin'],
+      permissions: ['admin:access', 'system_config:manage', 'orchestration_flag:read'],
+    })
+
+    const wrapper = mountAdminLayout()
+    const groups = wrapper.findAll('.menu-group')
+    const groupTitles = groups.map((group) => group.find('.group-header').text())
+
+    expect(groupTitles.some((title) => title.includes('系统配置'))).toBe(true)
+    expect(groupTitles.some((title) => title.includes('功能控制'))).toBe(false)
+
+    const systemConfigGroup = groups.find((group) => group.find('.group-header').text().includes('系统配置'))!
+    const itemLabels = systemConfigGroup.findAll('.menu-item').map((item) => item.text())
+    expect(itemLabels).toContain('功能开关')
+    const flagsItem = systemConfigGroup.findAll('.menu-item').find((item) => item.text().includes('功能开关'))
+    expect(flagsItem).toBeTruthy()
+  })
+
   it('shows the pool governance center with either read permission', () => {
     useAdminStore().update({
       id: 'admin-4',

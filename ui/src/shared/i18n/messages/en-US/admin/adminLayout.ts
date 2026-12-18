@@ -44,7 +44,6 @@ export default  {
   storage: 'Content Storage',
         sandbox: 'Sandbox Config',
         systemConfig: 'System Config',
-        orchestrationControl: 'Feature Control',
         orchestrationFlags: 'Feature Flags',
         billingOps: 'Billing Operations',
         plans: 'Plan Center',
