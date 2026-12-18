@@ -189,20 +189,21 @@
 
 > **v5.33 召回等待预算按指挥官复杂度动态化 + 画像展开实验（结论：不做）**
 >
-> **一、召回等待预算动态化（已落地）**
+> **一、召回等待预算动态化（已落地；2026-12-19 随查询理解改绑 DeepSeek 放宽）**
 >
 > `MemoryRecallHandle.result(timeout)` 的等待预算改为按指挥官复杂度分档
 > （`assistant_agent_service._recall_wait_budget_for_complexity`）：
 >
 > | 复杂度 | 等待预算 | 理由 |
 > |---|---:|---|
-> | `simple`（直达回答） | 2.5s | 记忆只是锦上添花，拿不到就先用画像摘要兜底，绝不为记忆拖慢直答 |
-> | `moderate` / `medium`（占位值） | 6.0s | 沿用原通用档 |
-> | `complex`（多 Agent / 长任务） | 10.0s | 任务本身要跑很久，记忆多等几秒不可感知；复杂任务恰恰最依赖长期记忆（目标/偏好/约束） |
-> | 未知 / 空 | `None` | 沿用 `MemoryRecallPolicy` 按提问类型算出的预算 |
+> | `simple`（直达回答） | 14.0s | 查询理解改绑 DeepSeek（超时 12s）后需容纳单次翻译/消解；实际完成即返回，不固定等满 |
+> | `moderate` / `medium`（占位值） | 17.0s | 与 `MemoryRecallPolicy` 普通档 18s 保持余量 |
+> | `complex`（多 Agent / 长任务） | 22.0s | 任务本身要跑很久，记忆多等几秒不可感知；复杂任务恰恰最依赖长期记忆（目标/偏好/约束） |
+> | 未知 / 空 | `None` | 沿用 `MemoryRecallPolicy` 按提问类型算出的预算（外部 14s / 普通 18s / 开放式 20s / 深回忆 30s） |
 >
 > 语义仍是「从召回启动时刻算起的总预算」——指挥官决策/工具装配已消耗的时间自动抵扣，
-> 复杂任务不会在已等待时长上再叠一整份超时。占位决策写的 `medium` 与 `moderate` 同档。
+> 复杂任务不会在已等待时长上再叠一整份超时。占位决策写的 `medium` 与 `moderate` 同档；
+> 召回线程实际完成即返回，不会因预算放宽而固定等满。
 >
 > **二、画像展开（实验后回滚，未上线）**
 >
@@ -758,8 +759,9 @@
 > - **多查询级联**（`MemoryQueryRewriter` + `retrieve(extra_query_provider=...)`）：
 >   原查询深检 + rerank 后，只有「按绝对下限一条都留不下」时才用改写查询补候选，
 >   合并后仍用**原查询** rerank。改写模型由公共 AI 配置 `memory_query_rewrite` 绑定
->   （当前 `THUDM/GLM-4-9B-0414`，0.23–0.71s）；提示词在
->   `internal/core/prompts/memory/query_rewrite.yaml`（admin 可覆盖）；超时 2.5s /
+>   （当前 `deepseek/deepseek-v4.1-flash`，2026-12-19 回绑，单次约 2.5–5.5s、p95 7.5–8.3s；此前短期绑定的
+>   GLM-4-9B 实测严格可用率不足）；提示词在
+>   `internal/core/prompts/memory/query_rewrite.yaml`（admin 可覆盖）；超时 12s /
 >   空 / 未绑定一律退回单查询。
 >   **常开并集被实测否掉**：真实数据救回 15、打坏 25（噪声候选挤掉真目标）。
 > - **相关性门槛单一权威**：删除 `retrieve_for_chat._collect` 里的第二道混合分门槛
@@ -1174,11 +1176,11 @@ class StorageTier(enum.IntEnum):
 >   `intent ∈ (reflection, meta)` 或 `open_ended_recall`（原实现任何查询都补 20 条）。
 > - **深回忆（无预算深检，2026-11-14）**：用户**显式**说「你是不是忘了 / 再仔细想想 /
 >   我说过什么」时（`MemoryRecallPolicy.is_deep_recall()`，15 个 marker），
->   plan 为 `deep_recall=True` → 预算提到 `DEEP_RECALL_BUDGET_SECONDS=20s`
->   （不被复杂度档 2.5–10s 截断）、`tier_mode='all'`（hot+warm+cold 全域）、
+>   plan 为 `deep_recall=True` → 预算提到 `DEEP_RECALL_BUDGET_SECONDS=30s`
+>   （2026-12-19 由 20s 同步放宽；不被常规档 12–18s 截断）、`tier_mode='all'`（hot+warm+cold 全域）、
 >   `cold_top_k` 3→10；命中的冷层由既有 `reconsolidate_cold_nodes` 抽回 hot
 >   （含显著性 +0.1 与 PG 投影同步，**不另写 tier 提升**）。
->   普通提问不进入该档——否则每次 20s，进度条体验会很差。
+>   普通提问不进入该档——否则每次要等 30s，进度条体验会很差。
 > - **归档不等于删除**：`archive_owner_cold_nodes` 只写 `archived_at` 与对象存储备份，
 >   **不再把 `is_active` 置 false**；cold 节点仍可被显式深回忆读取，归档仅用于
 >   异地备份/导出。
@@ -1527,8 +1529,8 @@ class ColdStorageEntry(BaseModel):
 >
 > - `route_policy(query, owner_key)`：`PolicyRouter`（**规则分类**，`llm_available=False`，不占
 >   对话召回预算，且助手链路为「会话开始即启动、注入点再取回」）产出「意图 → `select_views` 视图子集 + `should_use_system2` 选路」；
->   异常退化为不限视图 + 摘要优先（fail-open）。召回预算由 `MemoryRecallPolicy.recall_budget_seconds`
->   分档（开放式回忆 10s / 普通 6s / 外部资讯 3s），按「启动时刻起算」抵扣下游耗时；
+>   异常退化为不限视图 + 摘要优先（fail-open）。召回预算由 `MemoryRecallPolicy.recall_budget_for_plan(plan)`
+>   分档（2026-12-19 当前：开放式回忆 20s / 普通 18s / 外部资讯 14s / 深回忆 30s），按「启动时刻起算」抵扣下游耗时；
 >   超预算返回已就绪 Digest（摘要闸门允许时），并累计 `memory_recall_timeout_total`。
 > - `retrieve_for_chat(query, owner_key)`：**用户侧（`user_memory_recall`）与 admin 侧
 >   （`admin_memory_recall`）共用的对话召回入口**——prefer_deep 时「深检优先、空则摘要兜底」，
@@ -1615,13 +1617,16 @@ class ColdStorageEntry(BaseModel):
 > - **fail-open 两道防线**：确认服务取不到（DI 未绑定 / Redis 不可用）只退化为「无卡片、保留文本提示」，
 >   绝不牵连召回本身——历史缺陷：服务获取异常冒泡到召回层被吞，使整段召回结果为空（真机定位并修复）。
 > - **实测时延与已知缺口**（真机 2026-10-05，`retrieve_for_chat` 连续 5 次）：摘要快路径 ~0ms；
->   深检中位 0.48s、最大 6.08s（嵌入/图查询抖动）。对话召回上限据此从 1.2s 放宽到 **2.5s**
->   （仅在摘要无实质内容时才走到深检，代价有界）。
+>   深检中位 0.48s、最大 6.08s（嵌入/图查询抖动）。当时对话召回上限据此从 1.2s 放宽到 2.5s；
+>   后续已按提问类型/复杂度分档放宽（2026-12-19 当前值见 `MemoryRecallPolicy`：外部资讯 14s /
+>   普通 18s / 开放式回忆 20s / 深回忆 30s；指挥官复杂度档 simple 14s / moderate·medium 17s /
+>   complex 22s，实际完成即返回）。
 > - **助手链路：召回早启动 + 晚取回**（`MemoryRecallHandle`）：深检抖动若发生在"要注入"的那一刻
 >   会直接变成用户等待，且超预算就空手而归（真机表现：同一问句"第一次没卡片、再问才有"）。
->   故 `AssistantAgentService.chat` 在**会话解析后立即启动**召回（守护线程），在注入点再
->   `result(2.5)` 取回——中间的指挥官 LLM 决策 / 工具装配（秒级）正好把抖动吸收掉。
->   admin / WebApp / 应用调试入口仍为同步 2.5s（其召回本就是回合第一步，没有可藏的下游等待）。
+>   故 `AssistantAgentService.chat` 在**会话解析后立即启动**召回（守护线程），在注入点按当前档位
+>   预算取回——中间的指挥官 LLM 决策 / 工具装配（秒级）正好把抖动吸收掉。
+>   admin / WebApp / 应用调试入口为同步召回，复用同一 `MemoryRecallPolicy` 分档预算
+>   （admin 可由 `max_wait_seconds` 显式覆盖）。
 > - **摘要实质判定（`digest_has_substance`）三类跳过**：① 键名属元数据（更新/时间/规则/说明…）；
 >   ② 值只是日期或数字；③ 值只是 PII 标签枚举（模板固定的「机密记忆：身份证/手机号/…」说明行，
 >   按 `PII_TYPE_LABELS` 的标签原子 + 去尾"号"变体比对，不维护关键词表）。真机缺陷（2026-10-05）：
@@ -3521,9 +3526,15 @@ consolidation RESOLVE 阶段）**待产品决策**，本批不强行接入（避
 7. **注入文本信息更新标注**：`_annotate_update_statements` 移入生产 `_assemble_text`，
    把「原来A…现在改成B」确定性标注为「（当前）B；（原为）A（已作废）」（此前只在评测脚本
    `qa_eval --annotate`），供答案模型分辨时效；对非更新句式零改写。
-8. **查询理解热路径模型绑定**：迁移 `e4c5d6e7f8a9_bind_memory_query_rewrite_fast_model`
-   把 `memory_query_rewrite` 绑到活跃快速模型（GLM-4-9B，实测 0.3–1.1s），此前绑大推理
-   模型 3–5s 导致 2.5s 改写/翻译超时全失效；env 无该模型时迁移安全 no-op，admin 仍可改绑。
+8. **查询理解热路径模型绑定（2026-12-19）**：先由迁移
+   `e4c5d6e7f8a9_bind_memory_query_rewrite_fast_model` 将 `memory_query_rewrite` 绑到活跃
+   快速小模型 GLM-4-9B（约 0.3–1.1s）；实测 100 条/类严格可用率翻译 89% / 消解 90% /
+   改写 73%（judge 90% / 99% / 60%），不改写锚点/会新增事实，**不保证 100% 完成**。
+   按用户决定由迁移 `c4f2a7d9e1b3_rebind_memory_query_rewrite_deepseek` 回绑活跃
+   `deepseek/deepseek-v4.1-flash`，并把 `QueryRewriteConfig.timeout_seconds` 2.5→12s、
+   召回分档预算 10/6/5/20→20/18/14/30s、指挥官复杂度等待预算 2.5/6/10→14/17/22s，
+   避免外层等待先于模型超时截断；两条迁移都按 provider/model_name 查活跃模型、不硬编码
+   环境 UUID、模型中不存在时安全 no-op，admin 仍可改绑。
 
 ### 延迟修复与实测阶段
 
@@ -3560,9 +3571,26 @@ consolidation RESOLVE 阶段）**待产品决策**，本批不强行接入（避
   无兜底文本 + 供应商尾延迟）；generic 任务 LLM gate 组 p50 3444ms / p95 6002ms；
   寒暄/时间规则 none 组 0.5ms。进一步优化方向：cache miss 时异步预热 Digest/返回
   部分检索、embedding 尾延迟治理、把查询理解与首轮检索并行。
-- **GLM-4-9B 查询理解专项**（100 条/类直连 + 60 条/类下游 + 8/20 并发）：原始输出
+- **GLM-4-9B 查询理解专项（首轮历史，2026-12-19；已被 DeepSeek 回绑取代，见下条与报告 §4）**（100 条/类直连 + 60 条/类下游 + 8/20 并发）：原始输出
   100% 非异常，但生产 2.5s 严格可用率翻译 89% / 消解 90% / 改写 73%，judge 通过率
   90% / 99% / 60%；下游 retrieval_full 跨语言/追问均 100%（靠原查询回退、
   `prev+query` 兜底与多通道）；8 并发消解可用 68.8%，20 连续突发下会大面积跳过。
   详见 `docs/research/2026-12-19-memory-latency-precision-benchmark.md §3`。
+- **DeepSeek 回绑 + 指代锚点守卫 + 12s 超时（2026-12-19 终稿）**：迁移
+  `c4f2a7d9e1b3` 把 `memory_query_rewrite` 回绑活跃 `deepseek/deepseek-v4.1-flash`，
+  `QueryRewriteConfig.timeout_seconds` 2.5→12s；召回分档预算 20/18/14/30s、指挥官
+  复杂度等待预算 14/17/22s；`MemoryQueryRewriter.resolve` 新增历史引号实体锚点校验
+  （丢失时退回确定性「上一轮提问+本轮追问」兜底，不再让残缺消解结果替换查询）。
+  100 条/类直连（10s 阈值实测）：翻译 **100%**、消解 **95%**（5 条丢 `Project xxx`
+  锚点，守卫修复后 5/5 检索命中）、改写 **97%**（3 条 10.2–10.4s 略超 10s，按 12s
+  终稿口径 100%）；独立 GLM-5.3 judge 复评 100% / 99% / 90%（GLM-4-9B 96% / 97% /
+  68%）；延迟 p50 3.5–5.4s、p95 6.4–8.3s、max 10.4s。下游 followup 60 条
+  96.7%→**100%**、跨语言 60 条 100%；清洁单请求 24 题 100%，p50 1545.7ms /
+  p95 6526.9ms；冷 Digest 召回入口个人事实组 8/8 有文本（p50 1345ms）。108 题同口径
+  复测：retrieval_full 100%、answer 99%（唯一失败为 judge 误判正确答案）、平均注入
+  18.4 条 / 1269.0 cl100k token、p50 1549.4ms / p95 7350.6ms（p95 受跨语言/追问的
+  DeepSeek 调用影响）；open_long 答案提及 30.0/30。并发：8 并发翻译 100% / 消解 96.9% /
+  改写 100%，20 连续突发受共享 8 线程池 + 16 在途上限与 12s 排队超时限制（约 47–50%
+  成功、改写 0%，按 fail-open 回退原查询/`prev+query`）——这是当前容量边界。完整报告见
+  `docs/research/2026-12-19-memory-latency-precision-benchmark.md §4`。
 

@@ -68,7 +68,7 @@
 
 ### 24.2.3 Alembic 迁移
 
-迁移链：建表迁移为 `a4b5c6d7e8f9_create_public_ai_feature_config`，初始数据由 `b5c6d7e8f9a0_seed_public_ai_feature_defaults` 写入 27 条。此后经 `m8b9c0d1e2f3_cleanup_public_ai_feature_config` 删除 4 条被指挥官替代的旧路由键，`f1a2b3c4d5e6` 与 `f1a2b3c4d5e7` 做字段/档位调整，`ensure_builtin_features()` 启动补齐缺失记录；`h4e5f6a7b8c9_remove_entity_resolution_feature` 删除已下线的 `memory_entity_resolution`；`e5f6a7b8c9d0_normalize_public_ai_fallback_tier` 把库内字符串档位统一改为数字档位（`cheap→1`、`standard→2`、`strong/premium→3`、`vision→4`、`long_context→5`，可回滚）；`d2f3a4b5c6d7_sync_public_ai_billing_standards`（2026-12-18）按新计费口径同步全量种子、删除 `admin_agent` 与 `memory_policy_routing`、清空纯计费开关项的无效模型绑定；`e4c5d6e7f8a9_bind_memory_query_rewrite_fast_model`（2026-12-19）把 `memory_query_rewrite` 按 provider/model_name 查活跃模型绑定到快速小模型（GLM-4-9B，不硬编码环境 UUID），因为它承载召回前的查询改写/跨语言翻译/指代消解，必须在对话预算内完成。
+迁移链：建表迁移为 `a4b5c6d7e8f9_create_public_ai_feature_config`，初始数据由 `b5c6d7e8f9a0_seed_public_ai_feature_defaults` 写入 27 条。此后经 `m8b9c0d1e2f3_cleanup_public_ai_feature_config` 删除 4 条被指挥官替代的旧路由键，`f1a2b3c4d5e6` 与 `f1a2b3c4d5e7` 做字段/档位调整，`ensure_builtin_features()` 启动补齐缺失记录；`h4e5f6a7b8c9_remove_entity_resolution_feature` 删除已下线的 `memory_entity_resolution`；`e5f6a7b8c9d0_normalize_public_ai_fallback_tier` 把库内字符串档位统一改为数字档位（`cheap→1`、`standard→2`、`strong/premium→3`、`vision→4`、`long_context→5`，可回滚）；`d2f3a4b5c6d7_sync_public_ai_billing_standards`（2026-12-18）按新计费口径同步全量种子、删除 `admin_agent` 与 `memory_policy_routing`、清空纯计费开关项的无效模型绑定；`e4c5d6e7f8a9_bind_memory_query_rewrite_fast_model`（2026-12-19）把 `memory_query_rewrite` 按 provider/model_name 查活跃模型绑定到快速小模型（GLM-4-9B，不硬编码环境 UUID），因为它承载召回前的查询改写/跨语言翻译/指代消解，必须在对话预算内完成；`c4f2a7d9e1b3_rebind_memory_query_rewrite_deepseek`（2026-12-19，接在 `b7d8e9f0a1c2` 后）在实测 GLM-4-9B 严格可用率不足后，按用户决定回绑活跃 `deepseek/deepseek-v4.1-flash`（同样按 provider/model_name 查找、模型中不存在时安全 no-op），并配合代码把查询理解超时 2.5s→12s、召回分档预算改为外部 14s / 普通 18s / 开放式 20s / 深回忆 30s、指挥官复杂度等待预算改为 simple 14s / moderate·medium 17s / complex 22s。
 
 **当前代码内置清单共 45 条 AI 功能**（`_BUILTIN_FEATURES` 实测，2026-12-18 移除 `admin_agent` 与 `memory_policy_routing`）+ 4 条工具计费开关（`TOOL_BILLING_SWITCHES`，`feature_category=tool`，只被 `feature_billable` 读取）。`ensure_builtin_features()` 是**只补不删**的幂等补齐，因此全新环境启动后表内应有 49 行（45 AI + 4 计费开关）；存量环境由迁移 `d2f3a4b5c6d7` 对齐种子，但不允许出现清单外的 `fallback_tier` 词表。
 
@@ -108,11 +108,13 @@
 
 > **架构理念**：记忆系统的**后台异步任务**（写入抽取/摘要/巩固/冲突检测等）不影响用户交互响应延迟，追求**精准度而非速度**，应使用**语义理解强大的高推理模型**异步处理——推理模型具备思维链能力，对语义的深度理解远强于非推理 chat 模型，慢几十秒无所谓因为是后台任务。**严禁因超时降级为正则匹配/默认值导致垃圾记忆污染大脑**。详见 §24.6.1。
 >
-> **例外（召回前查询理解，2026-12-19）**：`memory_query_rewrite` 位于对话召回热路径（改写/跨语言翻译/指代消解，2.5s 超时预算），**必须绑 1s 级快速模型**；实测绑大推理模型单次 3–5s，改写/翻译/消解全部超时降级；迁移 `e4c5d6e7f8a9` 已将其绑定到活跃的 GLM-4-9B（约 0.3–1s），admin 仍可修改绑定。
+> **例外/现状（召回前查询理解，2026-12-19）**：`memory_query_rewrite` 位于对话召回热路径（改写/跨语言翻译/指代消解），首轮尝试绑 GLM-4-9B 以缩短延迟，但 100 条/类实测**不保证 100% 可用**（见下）；按用户决定已由迁移 `c4f2a7d9e1b3` 回绑活跃 `deepseek/deepseek-v4.1-flash`，并把查询理解超时 2.5s→12s、召回分档预算改为外部 14s / 普通 18s / 开放式回忆 20s / 深回忆 30s、指挥官复杂度等待预算改为 simple 14s / moderate·medium 17s / complex 22s，避免外层等待先于模型超时截断；admin 仍可修改绑定，任何失败/超时仍 fail-open 退回原查询或 `prev+query`。
 >
-> **GLM-4-9B 实测边界（2026-12-19，100 条/类，见 `docs/research/2026-12-19-memory-latency-precision-benchmark.md §3`）**：原始输出无异常/空输出率 100%，但**不保证 100% 可用**——生产 2.5s 内严格可用率：跨语言翻译 89%、指代消解 90%、查询改写 73%；独立语义 judge 通过率 90% / 99% / 60%；查询改写最弱（会丢编号/引号对象或新增事实）。8 并发时消解可用 68.8%，连续 20 并发下共享线程池/在途上限会大面积跳过（回退原查询/`prev+query`），下游 60+60 条检索仍 100% 靠兜底与多通道托底。**结论：只可作为 fail-open 增强，不能宣称单靠它 100% 完成；查询改写需加固提示词/锚点校验或改绑更强模型后再作为可靠依赖。**
+> **GLM-4-9B 首轮实测边界（历史，2026-12-19，100 条/类，见 `docs/research/2026-12-19-memory-latency-precision-benchmark.md §3`）**：原始输出无异常/空输出率 100%，但**不保证 100% 可用**——生产 2.5s 内严格可用率：跨语言翻译 89%、指代消解 90%、查询改写 73%；独立语义 judge 通过率 90% / 99% / 60%；查询改写最弱（会丢编号/引号对象或新增事实）。8 并发时消解可用 68.8%，连续 20 并发下共享线程池/在途上限会大面积跳过（回退原查询/`prev+query`），下游 60+60 条检索仍 100% 靠兜底与多通道托底。**结论：只可作为 fail-open 增强，不能宣称单靠它 100% 完成；按用户决定改绑 DeepSeek 并放宽超时/预算后复测，DeepSeek 结果见下与报告 §4。**
 >
-> **当前配置**：除热路径的 `memory_query_rewrite` 使用快速小模型外，其余 memory_* feature_key 绑定模型池中的高推理模型，fallback_tier 使用模型池数字档位。具体绑定的模型由 admin 在后台「池治理 → 公共 AI 配置」中按需选择，文档不硬编码推荐任何具体模型版本（迁移查找的 provider/model_name 以管理员实际模型池为准）。
+> **DeepSeek 复测（100 条/类，终稿 12s 超时 + 指代锚点守卫，1000 条种子账号）**：迁移 `c4f2a7d9e1b3` 回绑 `deepseek/deepseek-v4.1-flash`，查询理解超时 2.5→12s，分档预算外部 14s / 普通 18s / 开放式 20s / 深回忆 30s，复杂度预算 14/17/22s。直连质量：跨语言翻译 100% 严格可用（p50 3.5s / p95 6.4s），指代消解 95%（5 条 `Project xxx` 锚点丢失，经 `resolve` 锚点守卫退回 `prev+query` 后 5/5 检索命中），查询改写 97%（3 条 10.2–10.4s，12s 阈值下 100%；p50 5.4s / p95 8.3s）；独立 GLM-5.3 judge 复评语义通过率 **100% / 99% / 90%**。生产链路：下游跨语言 60 条 100%、followup 60 条 100%；清洁单请求 24 题 100%（p50 1545.7ms / p95 6526.9ms）；完整基准与并发边界见报告 §4。
+>
+> **当前配置**：`memory_query_rewrite` 绑定 DeepSeek（2026-12-19 回绑，查询理解超时 12s，召回等待预算已同步放宽）；其余 memory_* feature_key 绑定模型池中的高推理模型，fallback_tier 使用模型池数字档位。具体绑定的模型由 admin 在后台「池治理 → 公共 AI 配置」中按需选择，文档不硬编码推荐任何具体模型版本（迁移查找的 provider/model_name 以管理员实际模型池为准）。
 
 ### 24.3.2.1 通用类（1 个，billable=true，model_type=chat）
 

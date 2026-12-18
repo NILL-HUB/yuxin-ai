@@ -3,9 +3,13 @@
 > 非权威调研/实测快照；当前实现以 `docs/prd/memory-system/02-storage-and-retrieval.md` 与
 > `docs/prd/memory-system/04-accuracy-measurement.md` 为准。脚本位于
 > `api/scripts/memory_eval/memory_system_benchmark.py`、
-> `api/scripts/memory_eval/eval_user_model_predict_v2.py`；原始结果 JSON 保存在
-> `api/tmp/memory_eval/bench_baseline_v2.json`、`bench_after_v2.json`、
-> `predict_v2_full.json`（不入库，可随时用同脚本复现）。
+> `api/scripts/memory_eval/eval_user_model_predict_v2.py`、
+> `api/scripts/memory_eval/eval_glm_query_understanding.py`（查询理解专项）与
+> `api/scripts/memory_eval/rejudge_query_understanding.py`（独立 judge 复评）；原始结果
+> JSON 保存在 `api/tmp/memory_eval/`（不入库，可随时用同脚本复现）：
+> `bench_baseline_v2.json`、`bench_after_v2.json`、`bench_after_deepseek.json`、
+> `predict_v2_full.json`、`glm_query_understanding_eval.json`、
+> `deepseek_query_understanding_eval.json` 及两份 `*_glm53_judge.json`。
 
 ## 1. 记忆召回基准（1000 条语料 / 108 题）
 
@@ -65,8 +69,9 @@
 3. 多跳第二跳 B 只含负责人姓名：新增 `rare_tokens` + `_append_bridge_recall` 词面桥接，
    仅在桥接有命中时把稀有实体加进 rerank 查询增强；5/15 → 15/15。
 4. 跨语言：新增 `memory_crosslingual` prompt + `translate_to_chinese`，将英文/混合语言查询
-   翻译为中文检索查询，并把 `memory_query_rewrite` 绑定 GLM-4-9B（实测 0.3–1.1s，原大模型
-   3–5s 会使 2.5s 超时预算整体失效）。
+   翻译为中文检索查询，并把 `memory_query_rewrite` 首轮绑定 GLM-4-9B（实测 0.3–1.1s，原大模型
+   3–5s 会使 2.5s 超时预算整体失效）；因 GLM-4-9B 严格可用率不足已回绑 DeepSeek 并放宽
+   超时/预算，见 §4。
 5. 延迟：查询向量实例缓存（3 次 embedding → 1 次）、重复 eager 检索去重、重排使用有效
    查询/桥接增强、召回门个人事实规则快路径（毫秒级 full）、SQL UUID 索引 cast。
 
@@ -109,7 +114,7 @@
   被误判但 top3 命中）；负例仅 10 个，误报率为方向性数据（0/10）；场景基准为固定模板
   自造数据，可能与真实用户分布的开放度不同（真实回放 n=12 亦为中小样本）。
 
-## 3. GLM-4-9B 查询理解专项实测（2026-12-19 追加）
+## 3. GLM-4-9B 查询理解专项实测（2026-12-19 追加；正文为当日首轮绑定结果，已被 DeepSeek 回绑取代，见 §4）
 
 ### 绑定范围
 
@@ -183,3 +188,114 @@ deepseek judge 判语义；之后用生产 `MemoryRetriever.retrieve_for_chat` �
    有限；下一步应上更大规模/真实语料/标准基准（如 LongMemEval/LOCOMO 同模型栈）与
    2k–5k 稠密、多跳>2 跳、写入/巩固质量回归；open_long 答案提及 27.67/30 还可通过
    答案组织/输出上限优化，但 30/30 证据已全部注入。
+
+## 4. DeepSeek 回绑 + 指代锚点守卫复测（2026-12-19 追加）
+
+### 背景与最终配置
+
+- GLM-4-9B 首轮 100 条/类实测严格可用率 89% / 90% / 73%，不满足「可靠依赖」要求；
+  按用户决定由迁移 `c4f2a7d9e1b3_rebind_memory_query_rewrite_deepseek` 把
+  `memory_query_rewrite` 回绑到活跃 `deepseek/deepseek-v4.1-flash`（按 provider/model_name
+  查找，不硬编码 UUID；模型不存在时安全 no-op，admin 仍可改绑）。
+- 超时：先以 10s 阈值复测（实测 3 条改写 10.2–10.4s 略超），终稿
+  `QueryRewriteConfig.timeout_seconds=12.0`；配套放宽召回预算：外部 14s / 普通 18s /
+  开放式回忆 20s / 深回忆 30s；指挥官复杂度等待预算 simple 14s / moderate·medium 17s /
+  complex 22s（实际召回完成即返回，不会固定等满预算）。
+- 指代锚点守卫：`MemoryQueryRewriter.resolve` 校验历史消息里引号/书名号括起的实体
+  （如 `Project B80`、`车089`）是否出现在消解结果；缺失则返回 None，由
+  `MemoryRetriever._coref_queries` 退回确定性的「上一轮提问 + 本轮追问」兜底，不让残缺
+  结果替换真实追问查询。
+
+### 直连质量与延迟（100 条/类，同 prompt/`_normalize`）
+
+| 任务 | 模型 | 严格可用（预算内） | 锚点保留 | 语义 judge（原 judge） | 语义 judge（独立 GLM-5.3 复评） | 延迟 p50 / p95 / max |
+|---|---|---:|---:|---:|---:|---|
+| 跨语言翻译 | GLM-4-9B（2.5s） | 89% | 95.5% | 90% | 96% | 1002 / 2699 / 5503 ms |
+| 跨语言翻译 | DeepSeek（10s） | **100%** | 100% | 100% | **100%** | 3525 / 6356 / 9262 ms |
+| 指代消解 | GLM-4-9B（2.5s） | 90% | 96.0% | 99% | 97% | 1081 / 2830 / 5429 ms |
+| 指代消解 | DeepSeek（10s） | **95%**（5 条丢锚点） | 95.0% | 100% | **99%** | 4477 / 7492 / 8888 ms |
+| 查询改写 | GLM-4-9B（2.5s） | 73% | 75.0% | 60% | 68% | 952 / 2032 / 3444 ms |
+| 查询改写 | DeepSeek（10s） | **97%**（3 条 10.2–10.4s 略超） | 100% | 92% | **90%** | 5410 / 8268 / 10380 ms |
+
+- DeepSeek 全量原始输出 0 异常/空、规范化有效 100%。**按终稿 12s 超时**重算同一批 100 条：
+  查询改写 3 条 10.2–10.4s 均落入预算 → 100% 严格可用（即翻译 100% / 改写 100%；
+  指代消解直连模型仍有 5% 丢引号锚点）。
+- 独立 judge（`commandcode:z-ai/glm-5.3-flash`，用 `rejudge_query_understanding.py` 对
+  GLM 与 DeepSeek 两份原输出同口径复评）显示：DeepSeek 翻译 100%、消解 99%（唯一失败为
+  `book_26` 残留「那本」）、改写 90%。改写失败 10 条绝大多数是模型按 prompt「补全省略
+  主语用我」加了「我」/「我的」，被 judge 判为视角偏移（如 `team_54`、`goal_42`）；
+  锚点保留率 100%、下游召回不受影响。GLM 的独立复评结果与初轮 judge 方向一致。
+- 指代消解 5 条锚点丢失均为旅行追问（`那趟出差是去哪里？` + 历史里的 `Project B80` 等
+  项目名；模型只保留「下个月出差」）：judge 语义判 100%，但严格锚点校验暴露了召回风险。
+  加守卫后，这 5 条在真实检索中 **5/5 命中目标记忆**；下游 followup 60 条复测
+  **retrieval_full 96.7% → 100%**（p50 6334ms / p95 10274ms / max 13388ms；
+  60 条中 0 漏召）。跨语言下游 60 条为 100%（mean 5827ms / p50 5379ms / p95 8508ms /
+  max 9995ms，10s 时代测值）。
+
+### 清洁单请求与召回入口（DeepSeek 12s 配置、1000 条种子账号）
+
+- 单请求串行 `retrieve_for_chat`（24 题、8 题型各 3）：retrieval_full **100%**，
+  p50 **1545.7ms** / p95 **6526.9ms** / max 6667.0ms（GLM 阶段为 2154.4 / 3901.1 / 6289.5）。
+  分题型 p50：direct 1420、colloquial 1302、conflict 1248、negation 1217、multihop 1201、
+  crosslingual 4784、followup 5588、open_long 1333 ms——非跨语言/追问题型仍 ~1.2–1.5s，
+  跨语言/追问增加 DeepSeek 单次调用延迟（4.8–6.7s），p95 由 GLM 的 3.9s 升至 6.5s。
+- 召回入口（冷 Digest 状态；缓存本来已不存在，delete 计数 0）：个人事实规则 full 组
+  **8/8 有文本**（GLM 阶段 6/8），p50 1345ms / p95 2443ms（GLM 2933 / 6002）；
+  generic 任务 LLM gate 组 p50 2621ms / p95 3239ms，0/4 注入文本（设计上通用任务不注入
+  画像）；寒暄/时间规则 none 组 p50 0.5ms。日间 6s 预算导致的个人事实空结果在预算放宽到
+  20s + DeepSeek 后消失。
+
+### 完整 108 题基准复测（1000 条种子、4 并发、终稿 12s 配置）
+
+| 指标 | 首轮优化后（GLM 2.5s） | DeepSeek 12s 终稿复测 | 变化 |
+|---|---:|---:|---:|
+| retrieval_full | 100.0% | **100.0%** | 持平 |
+| answer_correct（非 open_long） | 99.0% | **99.0%** | 持平（唯一失败见下） |
+| 平均注入条数 | 18.3 | 18.4 | +0.1 |
+| 平均注入字符 / cl100k token | 1261.6 / 1263.5 | 1265.7 / 1269.0 | 持平 |
+| p50 延迟 | 2040.2 ms | **1549.4 ms** | -24.1% |
+| p95 延迟 | 4608.9 ms | **7350.6 ms** | +59.5% |
+| open_long 30 条长偏好答案提及 | 27.67 / 30 | **30.0 / 30** | 全部提及 |
+
+各题型（retrieval_full / answer_correct / p50 / p95，DeepSeek 复测）：
+direct 100/100、1622/4226；colloquial 100/93.3、1406/5663；crosslingual
+100/100、5049/7351；negation 100/100、1549/8859；conflict 100/100、1438/5134；
+followup 100/100、6284/13427；multihop 100/100、1339/2184；open_long 证据覆盖 100%、
+p50/p95 1305/1496、30.0/30 提及。唯一 judge 失败：colloquial 题答案「燕麦拿铁，小杯
+无糖。」与 gold「燕麦拿铁」语义一致且目标证据已注入（covered=1），属 judge 噪声；
+negation 上一轮唯一失败本轮通过。p95 上移来自 crosslingual（4.8–6.6s）与 followup
+（5.6–6.7s）的 DeepSeek 真实调用；非跨语言/追问题型维持在 ~1.2–1.6s。
+
+### 并发与背压实测（32 条/组，生产 `_complete` 共享 8 线程池 + 16 在途上限 + 12s 超时）
+
+| 场景 | 跨语言翻译 | 指代消解 | 查询改写 |
+|---|---:|---:|---:|
+| 8 并发成功/32 | **32（100%）**，p50 4.0s / p95 5.4s | **31（96.9%）**，p50 4.7s / p95 6.4s | **32（100%）**，p50 5.6s / p95 7.9s |
+| 20 连续突发成功/32 | 16（50%），p95 8.2s | 15（46.9%），p95 11.2s | 0（0%，全部排队超时） |
+
+- 8 并发下 DeepSeek 版已达到 96.9–100%（GLM 阶段消解仅 68.8%）；20 突发仍受
+  **共享 8 线程池 + 16 在途上限 + 12s 排队超时**限制：请求在池外排队耗时超过 12s 时
+  `_complete` 返回 None，生产按 fail-open 回退原查询 / `prev+query`（下游检索与
+  多通道仍兜住结果，不是报错）。并发突发场景下无法保证每个查询理解都生效，是当前
+  明确的容量边界；后续可调高 `_MAX_WORKERS`/`_MAX_INFLIGHT` 或改为每请求独立并发闸，
+  但需同步压测上游限流。recall entry 在同轮并发后测得个人事实组 8/8 有文本
+  （p50 1361ms / p95 2872ms）、generic gate 2706ms、寒暄 0.4ms，与清洁探测一致。
+
+### 优化空间（DeepSeek 复测后）
+
+1. **查询理解尾延迟与并发**：跨语言/追问因 DeepSeek 单次 3.5–5.6s，使全基准 p95
+   从 4.6s 升至 7.35s（p50 反降 2040→1549ms）；可评估查询理解与首轮原查询检索并行、
+   跨请求 query/history 缓存、按 query 复杂度分级超时；20 并发突发的共享池排队是容量
+   边界，需调参并压测上游限流。
+2. **消解提示词直接保留锚点**：已用确定性 `resolve` 锚点守卫兜住 5% 丢 `Project xxx`
+   场景（5/5 检索覆盖、followup 60 条 100%），但 guarded 时走的是 `prev+query` 长查询；
+   下一步可在 `coreference.yaml` 强化「原样保留引号实体」示例并复测，减少守卫触发率。
+3. **改写 judge 语义口径**：独立 judge 90%，失败多为 prompt 要求补「我」主语被判为
+   视角偏移；锚点 100%、下游 100%，影响主要在答案语义判定而非检索。若需提高 judge
+   分数可调整 `query_rewrite.yaml` 主语指令并重测下游，但可能改变检索质量，需 A/B。
+4. **冷 Digest 召回入口已改善**：个人事实 8/8 有文本、p50 1.35s；generic 任务仍走
+   LLM gate（约 2.6–3.2s）且 0/4 注入（设计上通用任务不注入画像，可保留），如进一步
+   压延迟可加规则缓存/专用门控（需防个人事实误判，参考 GLM 直接当门控的历史缺陷）。
+5. **精度边界**：1000/108 合成基准仍为 100%/99%（唯一失败为 judge 噪声），下一步仍是
+   真实语料/标准基准（LongMemEval/LOCOMO 同栈）、更大规模与写入巩固质量回归；open_long
+   30/30 提及已满分。
