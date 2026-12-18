@@ -133,6 +133,13 @@ class WithdrawalRequest(Base):
     reviewed_by = Column(UUID, nullable=True)
     reviewed_at = Column(DateTime, nullable=True)
     review_note = Column(String(1024), nullable=False, server_default=text("''::character varying"))
+    # 收款信息（提现打款用）：持卡人姓名、银行卡号、开户行、手机号
+    account_name = Column(String(64), nullable=False, server_default=text("''::character varying"))
+    bank_card_no = Column(String(32), nullable=False, server_default=text("''::character varying"))
+    bank_name = Column(String(128), nullable=False, server_default=text("''::character varying"))
+    phone = Column(String(32), nullable=False, server_default=text("''::character varying"))
+    # 管理员线下打款备注（流水号/打款凭证说明）
+    payout_note = Column(String(256), nullable=False, server_default=text("''::character varying"))
     created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))
 
 
@@ -214,6 +221,14 @@ class ReturnRequest(Base):
     reviewed_by = Column(UUID, nullable=True)
     reviewed_at = Column(DateTime, nullable=True)
     review_note = Column(String(1024), nullable=False, server_default=text("''::character varying"))
+    # 折算退款快照：已消耗算力、折算扣除、实际退款金额、退款渠道与结果
+    consumed_credits = Column(BigInteger, nullable=False, server_default=text("0"))
+    deducted_amount = Column(Numeric(12, 2), nullable=False, server_default=text("0"))
+    refund_amount = Column(Numeric(12, 2), nullable=False, server_default=text("0"))
+    refund_channel = Column(String(32), nullable=False, server_default=text("''::character varying"))
+    refund_no = Column(String(64), nullable=False, server_default=text("''::character varying"))
+    channel_status = Column(String(32), nullable=False, server_default=text("''::character varying"))
+    channel_message = Column(String(1024), nullable=False, server_default=text("''::character varying"))
     created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))
 
 

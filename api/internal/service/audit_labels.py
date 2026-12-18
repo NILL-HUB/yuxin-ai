@@ -135,6 +135,7 @@ ACTION_LABELS: dict[str, str] = {
     "withdraw_reject": "提现审批驳回",
     "refund_approve": "退款审批通过",
     "refund_reject": "退款审批驳回",
+    "refund_manual_complete": "退款人工完成登记",
     "file_delete": "删除文件",
     "sweep_summary": "清扫汇总",
     "low_success_rate": "低成功率告警",

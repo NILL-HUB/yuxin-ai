@@ -345,6 +345,7 @@ export type ApiRoute =
   | 'GET /push/vapid-public-key'
   | 'GET /push/web-status'
   | 'GET /refunds'
+  | 'GET /refunds/preview'
   | 'GET /routing-logs/summary'
   | 'GET /schedule-tasks'
   | 'GET /schedule-tasks/{task_id}'
@@ -3493,6 +3494,7 @@ export interface OrderResp {
   status: string;
   transaction_id: string | null;
   paid_at: number | null;
+  refund_at: number | null;
   created_at: number | null;
 }
 
@@ -3914,9 +3916,21 @@ export interface RefundListResp {
 export interface RefundResp {
   id: string;
   order_no: string;
+  plan_type: string;
+  pay_method: string;
+  order_status: string;
   amount: number;
+  order_amount: number;
   reason: string;
   status: string;
+  review_note: string;
+  consumed_credits: number;
+  deducted_amount: number;
+  refund_amount: number;
+  refund_channel: string;
+  refund_no: string;
+  channel_status: string;
+  channel_message: string;
   created_at: number | null;
 }
 
@@ -4930,6 +4944,14 @@ export interface WebAppChatReq {
 export interface WithdrawCreateReq {
   /** amount */
   amount: string;
+  /** account_name */
+  account_name: string;
+  /** bank_card_no */
+  bank_card_no: string;
+  /** bank_name */
+  bank_name: string;
+  /** phone */
+  phone: string;
 }
 
 /** 来源：internal/schema/withdraw_schema.py（schema） */
@@ -4945,6 +4967,11 @@ export interface WithdrawResp {
   amount: number;
   status: string;
   review_note: string;
+  payout_note: string;
+  account_name: string;
+  bank_name: string;
+  bank_card_masked: string;
+  phone_masked: string;
   created_at: number | null;
 }
 
@@ -4952,6 +4979,8 @@ export interface WithdrawResp {
 export interface WithdrawReviewReq {
   /** note */
   note?: string;
+  /** payout_note */
+  payout_note?: string;
 }
 
 /** 来源：internal/schema/admin_workflow_schema.py（schema） */

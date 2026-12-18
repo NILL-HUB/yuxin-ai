@@ -13091,7 +13091,14 @@ paths:
                     data:
                       type: object
                       properties:
+                        channel_message: {}
+                        channel_status: {}
+                        consumed_credits: {}
+                        deducted_amount: {}
                         id: {}
+                        refund_amount: {}
+                        refund_channel: {}
+                        refund_no: {}
                         status: {}
         default:
           description: 业务错误（HTTP 200，code != success）
@@ -26221,7 +26228,27 @@ paths:
           description: account_id 的 header 等价写法
           x-inferred-type: true
         x-required: unknown
+      - name: account_name
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
       - name: amount
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: bank_card_no
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: bank_name
+        in: body
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: phone
         in: body
         schema:
           x-type: unknown
@@ -26233,6 +26260,14 @@ paths:
               type: object
               properties:
                 amount:
+                  x-type: unknown
+                account_name:
+                  x-type: unknown
+                bank_card_no:
+                  x-type: unknown
+                bank_name:
+                  x-type: unknown
+                phone:
                   x-type: unknown
       responses:
         '200':
@@ -35332,9 +35367,58 @@ paths:
                     data:
                       type: object
                       properties:
+                        consumed_credits: {}
+                        deducted_amount: {}
                         id: {}
                         order_no: {}
+                        refund_amount: {}
                         status: {}
+        default:
+          description: 业务错误（HTTP 200，code != success）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /refunds/preview:
+    get:
+      tags:
+      - commerce_routes
+      operationId: refund_preview
+      summary: 退款折算预览：按当前算力汇率给出消耗扣除与实际退款金额
+      x-auth: user
+      x-handler: refund_preview
+      x-source: app/http/commerce_routes.py
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: account_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+          description: 显式指定账号；必须与 JWT 的 sub 一致（防冒用）
+          x-inferred-type: true
+        x-required: unknown
+      - name: order_no
+        in: query
+        schema:
+          x-type: unknown
+        x-required: unknown
+      - name: X-Account-Id
+        in: header
+        schema:
+          type: string
+          format: uuid
+          description: account_id 的 header 等价写法
+          x-inferred-type: true
+        x-required: unknown
+      responses:
+        '200':
+          description: 成功响应；业务错误同样返回 HTTP 200，需按 code 判断
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiEnvelope'
         default:
           description: 业务错误（HTTP 200，code != success）
           content:
@@ -47945,6 +48029,9 @@ components:
         paid_at:
           type: integer
           nullable: true
+        refund_at:
+          type: integer
+          nullable: true
         created_at:
           type: integer
           nullable: true
@@ -48708,11 +48795,35 @@ components:
           type: string
         order_no:
           type: string
+        plan_type:
+          type: string
+        pay_method:
+          type: string
+        order_status:
+          type: string
         amount:
+          type: number
+        order_amount:
           type: number
         reason:
           type: string
         status:
+          type: string
+        review_note:
+          type: string
+        consumed_credits:
+          type: integer
+        deducted_amount:
+          type: number
+        refund_amount:
+          type: number
+        refund_channel:
+          type: string
+        refund_no:
+          type: string
+        channel_status:
+          type: string
+        channel_message:
           type: string
         created_at:
           type: integer
@@ -50635,8 +50746,24 @@ components:
         amount:
           type: string
           description: amount
+        account_name:
+          type: string
+          description: account_name
+        bank_card_no:
+          type: string
+          description: bank_card_no
+        bank_name:
+          type: string
+          description: bank_name
+        phone:
+          type: string
+          description: phone
       required:
       - amount
+      - account_name
+      - bank_card_no
+      - bank_name
+      - phone
       x-source: internal/schema/withdraw_schema.py
       x-kind: form
     WithdrawListResp:
@@ -50663,6 +50790,16 @@ components:
           type: string
         review_note:
           type: string
+        payout_note:
+          type: string
+        account_name:
+          type: string
+        bank_name:
+          type: string
+        bank_card_masked:
+          type: string
+        phone_masked:
+          type: string
         created_at:
           type: integer
           nullable: true
@@ -50675,6 +50812,10 @@ components:
           type: string
           description: note
           maxLength: 1024
+        payout_note:
+          type: string
+          description: payout_note
+          maxLength: 256
       x-source: internal/schema/withdraw_schema.py
       x-kind: form
     WorkflowVersionListResp:

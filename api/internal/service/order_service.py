@@ -317,6 +317,7 @@ class OrderService:
             "status": order.status,
             "transaction_id": order.transaction_id,
             "paid_at": self._timestamp(order.paid_at),
+            "refund_at": self._timestamp(order.refund_at),
             "created_at": self._timestamp(order.created_at),
         }
 
@@ -344,7 +345,7 @@ class OrderService:
         与 AutoRenewalService.create 语义一致，但不单独 commit，
         由 confirm_paid 尾部 _commit_idempotent 统一提交，保证订单履约原子性。
         """
-        if order.plan_type == "balance":
+        if order.plan_type in ("balance", "storage_addon"):
             return
         plan = self.session.query(Plan).filter(Plan.id == order.plan_id).one_or_none()
         if plan is None or not plan.is_active:

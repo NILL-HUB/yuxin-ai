@@ -11,6 +11,10 @@ class PaymentChannelNotConfigured(Exception):
     """支付渠道未开通：未配置密钥或未启用。"""
 
 
+class PaymentRefundError(Exception):
+    """支付渠道退款失败（可转人工处理，不抛成 500）。"""
+
+
 class PaymentGatewayProtocol:
     provider: str = ""
 
@@ -41,4 +45,13 @@ class PaymentGatewayProtocol:
 
     def query_status(self, order_no: str) -> dict:
         """主动查询订单状态，返回 {status, transaction_id}。"""
+        raise NotImplementedError
+
+    def refund(self, order, *, amount: float, refund_no: str, reason: str = "") -> dict:
+        """原路退款（支持部分退款），返回 {refund_id, status, refund_no}。
+
+        - `amount`：本次退款金额（元）；微信按分、支付宝按两位小数元提交；
+        - `refund_no`：商户侧退款单号（幂等键，同一订单重试应复用同一单号）；
+        - 渠道未配置/未启用抛 `PaymentChannelNotConfigured`，渠道拒绝或网络失败抛 `PaymentRefundError`。
+        """
         raise NotImplementedError

@@ -95,6 +95,9 @@ def register_routes(quart_app):
         page_size = max(min(_int_arg("page_size", 20), 50), 1)
 
         def _load():
+            from internal.entity.storage_quota_entity import STORAGE_QUOTA_FEATURE_KEY
+            from internal.model.billing import PlanEntitlement
+
             session = a._get_service(BalanceService).session
             query = (
                 session.query(Plan)
@@ -103,6 +106,22 @@ def register_routes(quart_app):
             )
             total = query.count()
             rows = query.offset((current_page - 1) * page_size).limit(page_size).all()
+            quota_map: dict[str, int] = {}
+            plan_ids = [plan.id for plan in rows]
+            if plan_ids:
+                entitlements = (
+                    session.query(PlanEntitlement)
+                    .filter(
+                        PlanEntitlement.plan_id.in_(plan_ids),
+                        PlanEntitlement.feature_key == STORAGE_QUOTA_FEATURE_KEY,
+                    )
+                    .all()
+                )
+                for entitlement in entitlements:
+                    try:
+                        quota_map[str(entitlement.plan_id)] = max(int(entitlement.parsed_value), 0)
+                    except (TypeError, ValueError, ArithmeticError):
+                        continue
             return {
                 "list": [
                     {
@@ -116,6 +135,7 @@ def register_routes(quart_app):
                         # 契约（ui/src/shared/models/commerce.ts: CommercePlan.price）为 string，
                         # 统一输出两位小数文本，避免 number/string 两种形态并存。
                         "price": _money_str(plan.price),
+                        "storage_quota_gb": quota_map.get(str(plan.id), 0),
                         "auto_renew_threshold_percent": int(plan.auto_renew_threshold_percent or 5),
                         "auto_renew_threshold_days": int(plan.auto_renew_threshold_days or 1),
                         "purchase_limit": int(plan.purchase_limit or 0),
@@ -357,13 +377,28 @@ def register_routes(quart_app):
             WithdrawalService.normalize_amount(amount)
         except FailException as exc:
             return a._json_resp(code="validate_error", message=exc.message, data={"amount": [exc.message]}, status=400)
-        row = await a._to_thread(a._get_service(WithdrawalService).create, account.id, amount)
+        # 提现必须填写收款信息（持卡人姓名/手机号/开户行/银行卡号），校验同一入口。
+        try:
+            payout = WithdrawalService.normalize_payout_info(
+                payload.get("account_name"),
+                payload.get("bank_card_no"),
+                payload.get("bank_name"),
+                payload.get("phone"),
+            )
+        except FailException as exc:
+            return a._json_resp(code="validate_error", message=exc.message, data={"payout": [exc.message]}, status=400)
+        row = await a._to_thread(a._get_service(WithdrawalService).create, account.id, amount, **payout)
         return a._ok(WithdrawResp().dump({
             "id": str(row.id),
             "account_id": str(row.account_id),
             "amount": float(row.amount),
             "status": row.status,
             "review_note": row.review_note,
+            "payout_note": row.payout_note or "",
+            "account_name": row.account_name or "",
+            "bank_name": row.bank_name or "",
+            "bank_card_masked": WithdrawalService.mask_bank_card(row.bank_card_no),
+            "phone_masked": WithdrawalService.mask_phone(row.phone),
             "created_at": None,
         }))
 
@@ -401,12 +436,32 @@ def register_routes(quart_app):
             "amount": float(row.amount),
             "status": row.status,
             "review_note": row.review_note,
+            "payout_note": row.payout_note or "",
+            "account_name": row.account_name or "",
+            "bank_name": row.bank_name or "",
+            "bank_card_masked": WithdrawalService.mask_bank_card(row.bank_card_no),
+            "phone_masked": WithdrawalService.mask_phone(row.phone),
             "created_at": None,
         }))
 
     # =====================================================
     # 售后退款
     # =====================================================
+    @quart_app.get("/refunds/preview")
+    async def refund_preview():
+        """退款折算预览：按当前算力汇率给出消耗扣除与实际退款金额。"""
+        from app.http import asgi_app as a
+        from internal.service.refund_service import RefundService
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        order_no = str(request.args.get("order_no") or "").strip()
+        if not order_no:
+            return a._json_resp(code="validate_error", message="订单号不能为空", data={"order_no": ["订单号不能为空"]}, status=400)
+        result = await a._to_thread(a._get_service(RefundService).preview, account.id, order_no)
+        return a._ok(result)
+
     @quart_app.post("/refunds")
     async def refund_create():
         from app.http import asgi_app as a
@@ -425,7 +480,14 @@ def register_routes(quart_app):
             order_no,
             str(payload.get("reason") or "").strip(),
         )
-        return a._ok({"id": str(refund.id), "order_no": order_no, "status": refund.status})
+        return a._ok({
+            "id": str(refund.id),
+            "order_no": order_no,
+            "status": refund.status,
+            "refund_amount": float(refund.refund_amount or 0),
+            "deducted_amount": float(refund.deducted_amount or 0),
+            "consumed_credits": int(refund.consumed_credits or 0),
+        })
 
     @quart_app.get("/refunds")
     async def refund_list():

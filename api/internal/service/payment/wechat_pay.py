@@ -22,7 +22,11 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from internal.exception import FailException
-from internal.service.payment.protocol import PaymentChannelNotConfigured, PaymentGatewayProtocol
+from internal.service.payment.protocol import (
+    PaymentChannelNotConfigured,
+    PaymentGatewayProtocol,
+    PaymentRefundError,
+)
 
 WECHAT_API_BASE = "https://api.mch.weixin.qq.com"
 USER_AGENT = "yujianwo-payment/1.0"
@@ -255,6 +259,59 @@ class WechatPayAdapter(PaymentGatewayProtocol):
             "transaction_id": data.get("transaction_id"),
         }
 
+    def refund(self, order, *, amount: float, refund_no: str, reason: str = "") -> dict:
+        """微信支付 V3 原路退款。
+
+        `POST /v3/refund/domestic/refunds`：支持部分退款，`amount.refund` 为本次退款分，
+        `amount.total` 为原订单总额分；`out_refund_no` 为商户退款单号（幂等键）。
+        """
+        config = self._require("app_id", "mch_id", "serial_no", "private_key")
+        path = "/v3/refund/domestic/refunds"
+        refund_fen = int(round(float(amount) * 100))
+        total_fen = int(round(float(order.amount) * 100))
+        if refund_fen <= 0 or refund_fen > total_fen:
+            raise PaymentRefundError("微信退款金额无效")
+        try:
+            body = {
+                "out_trade_no": order.order_no,
+                "out_refund_no": refund_no,
+                "reason": (reason or "用户售后退款")[:80],
+                "amount": {"refund": refund_fen, "total": total_fen, "currency": "CNY"},
+            }
+            body_text = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+            headers = {
+                "Authorization": _authorization("POST", path, body_text, config),
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": USER_AGENT,
+            }
+            resp = requests.post(
+                WECHAT_API_BASE + path,
+                data=body_text.encode("utf-8"),
+                headers=headers,
+                timeout=20,
+            )
+        except PaymentChannelNotConfigured:
+            raise
+        except Exception as exc:
+            raise PaymentRefundError(f"微信退款请求失败：{exc}") from exc
+        if resp.status_code not in (200, 201):
+            try:
+                detail = resp.json()
+                message = detail.get("message") or detail.get("code") or ""
+            except Exception:
+                message = resp.text[:200]
+            raise PaymentRefundError(f"微信退款失败({resp.status_code})：{message}".strip())
+        try:
+            data = resp.json() or {}
+        except Exception as exc:
+            raise PaymentRefundError("微信退款响应格式错误") from exc
+        return {
+            "refund_id": data.get("refund_id") or "",
+            "status": str(data.get("status") or "UNKNOWN").upper(),
+            "refund_no": data.get("out_refund_no") or refund_no,
+        }
+
     @staticmethod
     def _description(order) -> str:
         plan_type = (order.plan_type or "").strip()
@@ -264,6 +321,8 @@ class WechatPayAdapter(PaymentGatewayProtocol):
             return "算力包购买"
         if plan_type == "balance":
             return "余额充值"
+        if plan_type == "storage_addon":
+            return "存储扩容包购买"
         return "订单支付"
 
     @staticmethod

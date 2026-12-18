@@ -1,12 +1,15 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from internal.exception import FailException, NotFoundException
-from internal.model.billing import CreditAccount, CreditTransaction, Membership, Plan
+from internal.core.billing.refund_policy import compute_refund_quote
+from internal.exception import FailException
+from internal.model.billing import CreditAccount, CreditTransaction, Membership, Plan, PlanEntitlement
 from internal.model.distribution import BalanceTransaction, PurchaseOrder, ReturnRequest, WithdrawalRequest
+from internal.service.payment.protocol import PaymentChannelNotConfigured, PaymentRefundError
 from internal.service.refund_service import RefundService
 from internal.service.withdrawal_service import WithdrawalService
 
@@ -93,14 +96,50 @@ class _BalanceStub:
         return self.balance
 
     def credit(self, account_id, amount, *, source, source_id, amount_type, rate=None, description=""):
-        self.credits.append({"account_id": account_id, "amount": amount, "amount_type": amount_type, "source": source, "source_id": source_id})
+        self.credits.append({"account_id": account_id, "amount": Decimal(str(amount)), "amount_type": amount_type, "source": source, "source_id": source_id})
         return object()
 
     def debit(self, account_id, amount, *, source, source_id, amount_type, description=""):
         if self.debit_error:
             raise ValueError(self.debit_error)
-        self.debits.append({"account_id": account_id, "amount": amount, "amount_type": amount_type, "source": source, "source_id": source_id})
+        self.debits.append({"account_id": account_id, "amount": Decimal(str(amount)), "amount_type": amount_type, "source": source, "source_id": source_id})
         return object()
+
+
+class _PaymentConfigStub:
+    def __init__(self, enabled=True, config=None):
+        self.enabled = enabled
+        self.config = config if config is not None else {"app_id": "demo"}
+
+    def is_enabled(self, provider):
+        return self.enabled
+
+    def get(self, provider):
+        return {"provider": provider}
+
+    def decrypt_payload(self, config):
+        return self.config
+
+
+class _RefundAdapterStub:
+    def __init__(self, result=None, error=None):
+        self.result = result
+        self.error = error
+        self.calls = []
+
+    def refund(self, order, *, amount, refund_no, reason=""):
+        self.calls.append({"order_no": order.order_no, "amount": amount, "refund_no": refund_no, "reason": reason})
+        if self.error:
+            raise self.error
+        return self.result or {"refund_id": "wx-refund-1", "status": "SUCCESS", "refund_no": refund_no}
+
+
+VALID_PAYOUT = {
+    "account_name": "张三",
+    "bank_card_no": "62220212345678903",
+    "bank_name": "中国工商银行北京分行",
+    "phone": "13800138000",
+}
 
 
 def _order(account_id, plan_id=None, plan_type="membership", pay_method="balance", amount="100.00", status="paid"):
@@ -116,8 +155,8 @@ def _order(account_id, plan_id=None, plan_type="membership", pay_method="balance
     )
 
 
-def _plan(grant=100):
-    return Plan(id=uuid4(), code="pro", name="Pro", plan_type="membership", grant_token_credits=grant, status="active")
+def _plan(grant=100, plan_type="membership"):
+    return Plan(id=uuid4(), code="pro", name="Pro", plan_type=plan_type, grant_token_credits=grant, status="active")
 
 
 def _membership(account_id, order_id):
@@ -140,25 +179,68 @@ def _commission_tx(account_id):
     return BalanceTransaction(account_id=account_id, amount=Decimal("30.00"), balance_after=Decimal("30.00"), amount_type="commission", source="order", source_id=uuid4())
 
 
+def _consume_tx(account_id, credits):
+    return CreditTransaction(
+        account_id=account_id,
+        amount=-int(credits),
+        balance_after=0,
+        transaction_type="consume",
+        source="msg",
+        source_id=uuid4(),
+        description="consume",
+    )
+
+
 class TestWithdrawal:
-    def test_create_should_debit_and_flush_id(self):
+    def test_create_should_debit_and_persist_payout_info(self):
         account_id = uuid4()
         balance_stub = _BalanceStub()
         session = _SessionStub([])
         service = WithdrawalService(session=session, balance_service=balance_stub)
 
-        row = service.create(account_id, "50.00")
+        row = service.create(account_id, "50.00", **VALID_PAYOUT)
 
         assert row.id is not None
         assert row.status == "pending"
         assert float(row.amount) == 50.00
+        assert row.account_name == "张三"
+        assert row.bank_card_no == "62220212345678903"
+        assert row.bank_name == "中国工商银行北京分行"
+        assert row.phone == "13800138000"
         assert len(balance_stub.debits) == 1
         assert balance_stub.debits[0]["amount_type"] == "withdraw"
+
+    def test_create_should_require_payout_info(self):
+        service = WithdrawalService(session=_SessionStub([]), balance_service=_BalanceStub())
+        with pytest.raises(FailException, match="持卡人姓名"):
+            service.create(uuid4(), "50.00")
+        with pytest.raises(FailException, match="开户行"):
+            service.create(uuid4(), "50.00", **{**VALID_PAYOUT, "bank_name": ""})
+        with pytest.raises(FailException, match="11 位手机号"):
+            service.create(uuid4(), "50.00", **{**VALID_PAYOUT, "phone": "12345"})
+        with pytest.raises(FailException, match="银行卡号"):
+            service.create(uuid4(), "50.00", **{**VALID_PAYOUT, "bank_card_no": "622202"})
+        with pytest.raises(FailException, match="校验未通过"):
+            service.create(uuid4(), "50.00", **{**VALID_PAYOUT, "bank_card_no": "62220212345678904"})
+
+    def test_normalize_payout_info_strips_common_separators(self):
+        info = WithdrawalService.normalize_payout_info(
+            " 李四 ",
+            "6222 0212 3456 7890 3",
+            " 招商银行 ",
+            "+86 138-0013-8000",
+        )
+        assert info == {
+            "account_name": "李四",
+            "bank_card_no": "62220212345678903",
+            "bank_name": "招商银行",
+            "phone": "13800138000",
+        }
 
     def test_create_should_reject_below_minimum(self):
         service = WithdrawalService(session=_SessionStub([]), balance_service=_BalanceStub())
         with pytest.raises(FailException, match="最低提现金额"):
-            service.create(uuid4(), "0.50")
+            service.create(uuid4(), "0.50", **VALID_PAYOUT)
 
     @pytest.mark.parametrize("raw", ["nan", "NaN", "Infinity", "-Infinity", "abc", "", "-1", "0", "999999999999999999999"])
     def test_create_should_reject_non_finite_or_out_of_range_without_side_effects(self, raw):
@@ -168,7 +250,7 @@ class TestWithdrawal:
         service = WithdrawalService(session=session, balance_service=balance_stub)
 
         with pytest.raises(FailException):
-            service.create(uuid4(), raw)
+            service.create(uuid4(), raw, **VALID_PAYOUT)
 
         assert session.added == []
         assert balance_stub.debits == []
@@ -179,7 +261,7 @@ class TestWithdrawal:
         service = WithdrawalService(session=session, balance_service=balance_stub)
 
         with pytest.raises(FailException, match="可用余额"):
-            service.create(uuid4(), "50.00")
+            service.create(uuid4(), "50.00", **VALID_PAYOUT)
 
         assert session.added == []
         assert balance_stub.debits == []
@@ -210,6 +292,70 @@ class TestWithdrawal:
         assert len(balance_stub.credits) == 1
         assert session.commits == 1
 
+    def test_approve_should_record_payout_note(self):
+        row = WithdrawalRequest(account_id=uuid4(), amount=Decimal("50.00"), status="pending", **VALID_PAYOUT)
+        session = _SessionStub([_QueryStub(one_or_none_result=row)])
+        service = WithdrawalService(session=session, balance_service=_BalanceStub())
+
+        row = service.approve(row.id, reviewer_id=uuid4(), review_note="已打款", payout_note="流水号 20261219001")
+
+        assert row.status == "approved"
+        assert row.payout_note == "流水号 20261219001"
+
+    def test_serialize_masks_payout_info_for_user_and_exposes_full_for_admin(self):
+        row = WithdrawalRequest(account_id=uuid4(), amount=Decimal("50.00"), status="pending", **VALID_PAYOUT)
+        row.id = uuid4()
+        user_view = WithdrawalService._serialize(row)
+        admin_view = WithdrawalService._serialize(row, admin=True)
+
+        assert user_view["bank_card_masked"] == "6222 **** **** 8903"
+        assert user_view["phone_masked"] == "138****8000"
+        assert "bank_card_no" not in user_view
+        assert "phone" not in user_view
+        assert admin_view["bank_card_no"] == "62220212345678903"
+        assert admin_view["phone"] == "13800138000"
+
+
+class TestRefundPolicy:
+    def test_unconsumed_order_refunds_full_amount(self):
+        quote = compute_refund_quote(order_amount="100.00", grant_credits=10000, consumed_credits=0, credits_per_yuan=100)
+        assert quote.deducted_amount == Decimal("0.00")
+        assert quote.refund_amount == Decimal("100.00")
+        assert quote.refundable is True
+
+    def test_single_consumed_credit_still_deducts_minimum_010(self):
+        quote = compute_refund_quote(order_amount="100.00", grant_credits=10000, consumed_credits=1, credits_per_yuan=100)
+        assert quote.deducted_amount == Decimal("0.10")
+        assert quote.refund_amount == Decimal("99.90")
+
+    def test_consumed_credits_convert_at_current_rate(self):
+        quote = compute_refund_quote(order_amount="100.00", grant_credits=10000, consumed_credits=500, credits_per_yuan=100)
+        assert quote.deducted_amount == Decimal("5.00")
+        assert quote.refund_amount == Decimal("95.00")
+
+    def test_fractional_deduction_rounds_up_to_cents(self):
+        # 消耗 3 算力 / 汇率 100 = 0.03 元；向上取整到分仍为 0.03（最低 0.10 生效前先看是否高于最低）
+        quote = compute_refund_quote(order_amount="100.00", grant_credits=10000, consumed_credits=15, credits_per_yuan=100)
+        assert quote.deducted_amount == Decimal("0.15")
+        assert quote.refund_amount == Decimal("99.85")
+
+    def test_consumed_capped_by_order_grant(self):
+        quote = compute_refund_quote(order_amount="100.00", grant_credits=100, consumed_credits=5000, credits_per_yuan=1)
+        assert quote.consumed_credits == 100
+        assert quote.refund_amount == Decimal("0.00")
+        assert quote.refundable is False
+
+    def test_deduction_over_order_amount_is_not_refundable(self):
+        quote = compute_refund_quote(order_amount="0.05", grant_credits=100, consumed_credits=1, credits_per_yuan=100)
+        assert quote.deducted_amount == Decimal("0.10")
+        assert quote.refund_amount == Decimal("0.00")
+        assert quote.refundable is False
+
+    def test_invalid_rate_falls_back_to_default_100(self):
+        quote = compute_refund_quote(order_amount="100.00", grant_credits=10000, consumed_credits=500, credits_per_yuan=0)
+        assert quote.credits_per_yuan == Decimal("100")
+        assert quote.deducted_amount == Decimal("5.00")
+
 
 class TestRefundCreate:
     def test_create_should_require_paid_order(self):
@@ -220,52 +366,123 @@ class TestRefundCreate:
         with pytest.raises(FailException, match="仅已支付"):
             service.create(account_id, "PO-1")
 
-    def test_create_should_reject_when_rights_consumed(self):
+    def test_create_should_reject_duplicate_pending_request(self):
         account_id = uuid4()
         order = _order(account_id)
+        existing = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
         session = _SessionStub([
-            _QueryStub(one_or_none_result=order),          # order
-            _QueryStub(one_or_none_result=None),          # 待处理申请
-            _QueryStub(first_result=uuid4()),             # 支付后的 consume 记录存在
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(first_result=existing),
         ])
         service = RefundService(session=session, balance_service=_BalanceStub())
-        with pytest.raises(FailException, match="已发生消耗"):
+        with pytest.raises(FailException, match="待处理"):
             service.create(account_id, "PO-1")
+
+    def test_create_should_reject_when_consumption_exceeds_order_amount(self):
+        account_id = uuid4()
+        plan = _plan(grant=100)
+        order = _order(account_id, plan_id=plan.id)
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(first_result=None),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(all_result=[_consume_tx(account_id, 100)]),
+            _QueryStub(one_or_none_result=SimpleNamespace(value_numeric=1)),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        with pytest.raises(FailException, match="已超过可退金额"):
+            service.create(account_id, "PO-1")
+
+    def test_create_should_allow_partial_refund_after_usage_with_deduction(self):
+        account_id = uuid4()
+        plan = _plan(grant=100)
+        order = _order(account_id, plan_id=plan.id, amount="100.00")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(first_result=None),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(all_result=[_consume_tx(account_id, 1)]),
+            _QueryStub(one_or_none_result=SimpleNamespace(value_numeric=100)),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        refund = service.create(account_id, "PO-1", reason="用了一点")
+        assert refund.status == "pending"
+        assert refund.consumed_credits == 1
+        assert float(refund.deducted_amount) == 0.10
+        assert float(refund.refund_amount) == 99.90
+        assert any(isinstance(item, ReturnRequest) for item in session.added)
 
     def test_create_should_allow_when_unconsumed(self):
         account_id = uuid4()
-        order = _order(account_id)
+        plan = _plan(grant=100)
+        order = _order(account_id, plan_id=plan.id, amount="100.00")
         session = _SessionStub([
             _QueryStub(one_or_none_result=order),
-            _QueryStub(one_or_none_result=None),
             _QueryStub(first_result=None),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(all_result=[]),
+            _QueryStub(one_or_none_result=None),
         ])
         service = RefundService(session=session, balance_service=_BalanceStub())
         refund = service.create(account_id, "PO-1", reason="不想要了")
         assert refund.status == "pending"
-        assert any(isinstance(item, ReturnRequest) for item in session.added)
+        assert float(refund.deducted_amount) == 0.00
+        assert float(refund.refund_amount) == 100.00
+
+    def test_create_should_reject_storage_addon_when_usage_exceeds_remaining_quota(self, monkeypatch):
+        account_id = uuid4()
+        plan = _plan(grant=0, plan_type="storage_addon")
+        order = _order(account_id, plan_id=plan.id, plan_type="storage_addon", amount="10.00")
+        entitlement = PlanEntitlement(plan_id=plan.id, feature_key="storage_quota_gb", feature_value="10", value_type="number")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(first_result=None),
+            _QueryStub(one_or_none_result=plan),      # _build_quote → _plan_for
+            _QueryStub(one_or_none_result=None),       # read_credits_per_yuan
+            _QueryStub(one_or_none_result=plan),       # _ensure_storage_addon_refundable → _plan_for
+            _QueryStub(one_or_none_result=entitlement),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        gb = 1024 ** 3
+        monkeypatch.setattr(service, "_storage_addon_quota_snapshot", lambda _order: (15 * gb, 6 * gb))
+        with pytest.raises(FailException, match="已用存储超过退款后可用容量"):
+            service.create(account_id, "PO-1")
+
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(first_result=None),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(one_or_none_result=None),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(one_or_none_result=entitlement),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        monkeypatch.setattr(service, "_storage_addon_quota_snapshot", lambda _order: (15 * gb, 4 * gb))
+        refund = service.create(account_id, "PO-1")
+        assert float(refund.refund_amount) == 10.00
 
 
 class TestRefundApprove:
-    def _approve_stubs(self, refund, account_id, order, membership, credit_account, commission_tx):
-        return _SessionStub([
-            _QueryStub(one_or_none_result=refund),       # 退款申请
-            _QueryStub(one_or_none_result=order),        # order
-            _QueryStub(first_result=membership),         # membership
-            _QueryStub(one_or_none_result=_plan()),      # plan
-            _QueryStub(one_or_none_result=credit_account),  # credit account
-            _QueryStub(one_or_none_result=commission_tx),   # commission tx
-        ])
-
     def test_approve_balance_membership_order_should_refund_and_clawback(self):
         account_id = uuid4()
         inviter_id = uuid4()
-        order = _order(account_id)
+        plan = _plan(grant=100)
+        order = _order(account_id, plan_id=plan.id)
         member = _membership(account_id, order.id)
         credit = _credit(account_id, permanent=0, quota=100)
         commission = _commission_tx(inviter_id)
         refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
-        session = self._approve_stubs(refund, account_id, order, member, credit, commission)
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),          # ReturnRequest
+            _QueryStub(one_or_none_result=order),           # PurchaseOrder
+            _QueryStub(one_or_none_result=plan),            # _build_quote → Plan
+            _QueryStub(all_result=[]),                      # consume 流水（未使用）
+            _QueryStub(one_or_none_result=None),            # BillingConfig
+            _QueryStub(first_result=member),                # membership
+            _QueryStub(one_or_none_result=plan),            # _adjust_credit → Plan
+            _QueryStub(one_or_none_result=credit),          # _adjust_credit → CreditAccount
+            _QueryStub(one_or_none_result=commission),      # _clawback_commission
+        ])
         balance_stub = _BalanceStub()
         service = RefundService(session=session, balance_service=balance_stub)
 
@@ -275,21 +492,66 @@ class TestRefundApprove:
         assert order.status == "refunded"
         assert member.status == "expired"
         assert credit.quota_credit == 0
+        assert refund.refund_channel == "balance"
+        assert refund.channel_status == "success"
+        assert float(refund.refund_amount) == 100.00
         assert len(balance_stub.credits) == 1
         assert balance_stub.credits[0]["amount_type"] == "refund"
+        assert balance_stub.credits[0]["amount"] == Decimal("100.00")
         assert len(balance_stub.debits) == 1
         assert balance_stub.debits[0]["amount_type"] == "refund"
         assert session.commits == 1
 
+    def test_approve_should_deduct_consumed_credits_from_balance_refund(self):
+        account_id = uuid4()
+        plan = _plan(grant=10000)
+        order = _order(account_id, plan_id=plan.id, amount="100.00")
+        member = _membership(account_id, order.id)
+        credit = _credit(account_id, permanent=0, quota=100)
+        refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(all_result=[_consume_tx(account_id, 500)]),
+            _QueryStub(one_or_none_result=SimpleNamespace(value_numeric=100)),
+            _QueryStub(first_result=member),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(one_or_none_result=credit),
+            _QueryStub(one_or_none_result=None),            # 无佣金流水
+        ])
+        balance_stub = _BalanceStub()
+        service = RefundService(session=session, balance_service=balance_stub)
+
+        refund = service.approve(refund.id)
+
+        assert refund.status == "approved"
+        assert credit.quota_credit == 0
+        assert refund.consumed_credits == 500
+        assert float(refund.deducted_amount) == 5.00
+        assert float(refund.refund_amount) == 95.00
+        assert balance_stub.credits[0]["amount"] == Decimal("95.00")
+
     def test_approve_should_hold_when_clawback_insufficient(self):
         account_id = uuid4()
         inviter_id = uuid4()
-        order = _order(account_id)
+        plan = _plan(grant=100)
+        order = _order(account_id, plan_id=plan.id)
         member = _membership(account_id, order.id)
         credit = _credit(account_id, permanent=0, quota=100)
         commission = _commission_tx(inviter_id)
         refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
-        session = self._approve_stubs(refund, account_id, order, member, credit, commission)
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(all_result=[]),
+            _QueryStub(one_or_none_result=None),
+            _QueryStub(first_result=member),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(one_or_none_result=credit),
+            _QueryStub(one_or_none_result=commission),
+        ])
         balance_stub = _BalanceStub(debit_error="余额不足")
         service = RefundService(session=session, balance_service=balance_stub)
 
@@ -299,22 +561,218 @@ class TestRefundApprove:
         assert order.status == "refund_hold"
         assert "人工" in refund.review_note
 
-    def test_approve_balance_topup_order_should_deduct_balance(self):
+    def test_approve_balance_topup_order_should_refund_via_channel_and_deduct_balance(self, monkeypatch):
+        from internal.service.payment import gateway_base
+
         account_id = uuid4()
         order = _order(account_id, plan_type="balance", pay_method="alipay", amount="50.00")
         refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),
             _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=None),             # Plan（充值单无套餐）
+            _QueryStub(one_or_none_result=None),             # BillingConfig
         ])
         balance_stub = _BalanceStub()
-        service = RefundService(session=session, balance_service=balance_stub)
+        adapter = _RefundAdapterStub(result={"refund_id": "ali-1", "status": "SUCCESS"})
+        monkeypatch.setattr(gateway_base, "get_payment_adapter", lambda provider, config: adapter)
+        service = RefundService(session=session, balance_service=balance_stub, payment_config_service=_PaymentConfigStub())
 
         refund = service.approve(refund.id)
 
         assert order.status == "refunded"
+        assert refund.status == "approved"
+        assert refund.refund_channel == "alipay"
+        assert refund.refund_no == "RFPO-1"
+        assert refund.channel_status == "success"
+        assert len(adapter.calls) == 1
+        assert adapter.calls[0]["amount"] == 50.0
         assert len(balance_stub.debits) == 1
         assert balance_stub.debits[0]["amount_type"] == "refund"
+        assert balance_stub.debits[0]["amount"] == Decimal("50.00")
+
+    def test_approve_balance_topup_should_go_manual_when_channel_fails(self, monkeypatch):
+        from internal.service.payment import gateway_base
+
+        account_id = uuid4()
+        order = _order(account_id, plan_type="balance", pay_method="wechat", amount="50.00")
+        refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=None),
+            _QueryStub(one_or_none_result=None),
+        ])
+        balance_stub = _BalanceStub()
+        adapter = _RefundAdapterStub(error=PaymentRefundError("商户退款余额不足"))
+        monkeypatch.setattr(gateway_base, "get_payment_adapter", lambda provider, config: adapter)
+        service = RefundService(session=session, balance_service=balance_stub, payment_config_service=_PaymentConfigStub())
+
+        refund = service.approve(refund.id)
+
+        assert refund.status == "manual_pending"
+        assert order.status == "paid"
+        assert balance_stub.debits == []
+        assert "商户退款余额不足" in refund.channel_message
+        assert float(refund.refund_amount) == 50.00
+
+    def test_approve_online_credits_order_should_refund_via_channel_and_reclaim_remaining(self, monkeypatch):
+        from internal.service.payment import gateway_base
+
+        account_id = uuid4()
+        plan = _plan(grant=100, plan_type="credits")
+        order = _order(account_id, plan_id=plan.id, plan_type="credits", pay_method="wechat", amount="100.00")
+        credit = _credit(account_id, permanent=100, quota=0)
+        refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(all_result=[]),                       # 未消耗
+            _QueryStub(one_or_none_result=None),             # BillingConfig
+            _QueryStub(one_or_none_result=plan),             # _adjust_credit → Plan
+            _QueryStub(one_or_none_result=credit),           # _adjust_credit → CreditAccount
+            _QueryStub(one_or_none_result=None),             # 无佣金流水
+        ])
+        adapter = _RefundAdapterStub()
+        monkeypatch.setattr(gateway_base, "get_payment_adapter", lambda provider, config: adapter)
+        service = RefundService(session=session, balance_service=_BalanceStub(), payment_config_service=_PaymentConfigStub())
+
+        refund = service.approve(refund.id)
+
+        assert refund.status == "approved"
+        assert order.status == "refunded"
+        assert refund.refund_channel == "wechat"
+        assert refund.refund_no == "RFPO-1"
+        assert refund.channel_status == "success"
+        assert credit.permanent_credit == 0
+        assert len(adapter.calls) == 1
+        assert adapter.calls[0]["amount"] == 100.0
+
+    def test_approve_online_should_go_manual_when_channel_not_configured(self, monkeypatch):
+        from internal.service.payment import gateway_base
+
+        account_id = uuid4()
+        plan = _plan(grant=100, plan_type="credits")
+        order = _order(account_id, plan_id=plan.id, plan_type="credits", pay_method="alipay", amount="100.00")
+        credit = _credit(account_id, permanent=100, quota=0)
+        refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(all_result=[]),
+            _QueryStub(one_or_none_result=None),
+        ])
+
+        def _raise_not_configured(provider, config):
+            raise PaymentChannelNotConfigured("支付宝渠道未启用")
+
+        monkeypatch.setattr(gateway_base, "get_payment_adapter", _raise_not_configured)
+        service = RefundService(session=session, balance_service=_BalanceStub(), payment_config_service=_PaymentConfigStub(enabled=False))
+
+        refund = service.approve(refund.id)
+
+        assert refund.status == "manual_pending"
+        assert order.status == "paid"
+        assert credit.permanent_credit == 100
+        assert "未配置或未启用" in refund.channel_message
+
+    def test_manual_complete_should_reclaim_rights_and_close_manual_pending(self):
+        account_id = uuid4()
+        plan = _plan(grant=100, plan_type="credits")
+        order = _order(account_id, plan_id=plan.id, plan_type="credits", pay_method="wechat", amount="100.00")
+        credit = _credit(account_id, permanent=100, quota=0)
+        refund = ReturnRequest(
+            account_id=account_id,
+            order_id=order.id,
+            amount=order.amount,
+            status="manual_pending",
+            consumed_credits=0,
+            deducted_amount=Decimal("0.00"),
+            refund_amount=Decimal("100.00"),
+            refund_channel="wechat",
+            channel_status="failed",
+            channel_message="渠道退款失败",
+        )
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(one_or_none_result=credit),
+            _QueryStub(one_or_none_result=None),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+
+        refund = service.manual_complete(refund.id, reviewer_id=uuid4(), review_note="已通过微信商户后台人工退款")
+
+        assert refund.status == "approved"
+        assert refund.channel_status == "manual"
+        assert order.status == "refunded"
+        assert credit.permanent_credit == 0
+
+    def test_approve_should_reject_when_consumption_exceeds_refundable_amount(self):
+        account_id = uuid4()
+        plan = _plan(grant=100)
+        order = _order(account_id, plan_id=plan.id, amount="100.00")
+        refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(all_result=[_consume_tx(account_id, 100)]),
+            _QueryStub(one_or_none_result=SimpleNamespace(value_numeric=1)),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        with pytest.raises(FailException, match="已超过可退金额"):
+            service.approve(refund.id)
+
+    def test_approve_storage_addon_should_refund_balance_and_release_quota(self, monkeypatch):
+        account_id = uuid4()
+        plan = _plan(grant=0, plan_type="storage_addon")
+        order = _order(account_id, plan_id=plan.id, plan_type="storage_addon", pay_method="balance", amount="10.00")
+        entitlement = PlanEntitlement(plan_id=plan.id, feature_key="storage_quota_gb", feature_value="10", value_type="number")
+        refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=plan),      # _build_quote → Plan
+            _QueryStub(one_or_none_result=None),       # BillingConfig
+            _QueryStub(one_or_none_result=plan),       # _ensure_storage_addon_refundable → Plan
+            _QueryStub(one_or_none_result=entitlement),
+            _QueryStub(one_or_none_result=None),       # 无佣金流水
+        ])
+        balance_stub = _BalanceStub()
+        service = RefundService(session=session, balance_service=balance_stub)
+        gb = 1024 ** 3
+        monkeypatch.setattr(service, "_storage_addon_quota_snapshot", lambda _order: (15 * gb, 4 * gb))
+
+        refund = service.approve(refund.id)
+
+        assert refund.status == "approved"
+        assert order.status == "refunded"
+        assert refund.refund_channel == "balance"
+        assert balance_stub.credits[0]["amount"] == Decimal("10.00")
+
+    def test_approve_should_reject_storage_addon_when_usage_exceeds_remaining_quota(self, monkeypatch):
+        account_id = uuid4()
+        plan = _plan(grant=0, plan_type="storage_addon")
+        order = _order(account_id, plan_id=plan.id, plan_type="storage_addon", pay_method="balance", amount="10.00")
+        entitlement = PlanEntitlement(plan_id=plan.id, feature_key="storage_quota_gb", feature_value="10", value_type="number")
+        refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(one_or_none_result=None),
+            _QueryStub(one_or_none_result=plan),
+            _QueryStub(one_or_none_result=entitlement),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        gb = 1024 ** 3
+        monkeypatch.setattr(service, "_storage_addon_quota_snapshot", lambda _order: (15 * gb, 6 * gb))
+        with pytest.raises(FailException, match="已用存储超过退款后可用容量"):
+            service.approve(refund.id)
 
     def test_reject_should_close_request(self):
         account_id = uuid4()

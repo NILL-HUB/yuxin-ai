@@ -20,6 +20,6 @@
 | PUT | `/admin/payment-configs/{provider}` | admin(payment_config:manage) | path(provider:str!) | {enabled, provider} | — |
 | POST | `/admin/payment-configs/{provider}/enabled` | admin(payment_config:manage) | path(provider:str!) | {enabled, provider} | — |
 | GET | `/admin/refunds` | admin(refund:view) | query(current_page:int, page_size:int) | unknown | — |
-| POST | `/admin/refunds/{refund_id}/{action}` | admin(refund:manage) | path(refund_id:str!, action:str!) | {id, status} | — |
+| POST | `/admin/refunds/{refund_id}/{action}` | admin(refund:manage) | path(refund_id:str!, action:str!) | {channel_message, channel_status, consumed_credits, deducted_amount, id, refund_amount, refund_channel, refund_no, status} | — |
 | GET | `/admin/withdrawals` | admin(withdraw:view) | query(current_page:int, page_size:int) | unknown | — |
 | POST | `/admin/withdrawals/{withdraw_id}/{action}` | admin(withdraw:manage) | path(withdraw_id:str!, action:str!) | {id, status} | — |

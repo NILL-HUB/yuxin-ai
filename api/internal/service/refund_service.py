@@ -1,27 +1,46 @@
-from decimal import Decimal
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
+from internal.core.billing.refund_policy import RefundQuote, compute_refund_quote, read_credits_per_yuan
 from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
 from internal.model.account import Account
-from internal.model.billing import CreditAccount, CreditTransaction
+from internal.model.billing import CreditAccount, CreditTransaction, Plan
 from internal.model.distribution import BalanceTransaction, PurchaseOrder, ReturnRequest
 from internal.service.membership_resolver import find_membership_by_source
 
+ONLINE_METHODS = ("wechat", "alipay")
+BALANCE_METHOD = "balance"
+
+
+def _money(value) -> Decimal:
+    try:
+        return Decimal(str(value or 0)).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError, TypeError):
+        return Decimal("0.00")
+
 
 class RefundService:
-    """售后退款：申请 → 审核 → 资金回补 + 权益回收 + 佣金回扣。
+    """售后退款：申请 → 审核 → 按原付款账户返还 + 权益回收 + 佣金回扣。
 
-    - 可退范围：paid 订单；直购订单（membership/credits）要求支付后未发生任何算力消耗；
-      在线充值订单（balance）直接可退。
-    - 审核通过：资金回补（余额购买回余额 / 在线充值扣回 / 线上直购标记线退）；
-      权益回收（会员终止+清额度 / 永久算力扣回）；上级佣金回扣（余额不足 → refund_hold 人工）。
+    - 折算（单一权威 `internal.core.billing.refund_policy`）：购买套餐后已使用套餐的，
+      按当前 `credits_per_yuan` 汇率把「该订单授予权益的消耗」折算成金额扣除，
+      最低扣 0.10 元；无消耗全额退；
+    - 原路返还：
+      * 余额支付直购（membership/credits/storage_addon）→ 退回余额；
+      * 微信/支付宝支付直购 → 自动调用渠道退款接口退回原支付平台，
+        渠道未配置/退款失败 → 转 `manual_pending` 待管理员人工退款并登记；
+      * 余额充值订单（在线充值到余额）→ 先从余额扣回充值金额，再退回原支付渠道；
+    - 权益回收：会员终止并清套餐额度；永久算力按「订单授予 - 已消耗」回收剩余部分；
+      存储扩容包退款后配额自动减少（退款前校验已用容量不超退款后配额）；
+    - 上级佣金回扣；余额不足 → 订单转 refund_hold 人工处理。
     """
 
-    def __init__(self, session=None, balance_service=None):
+    def __init__(self, session=None, balance_service=None, payment_config_service=None):
         self.session = session or db.session
         self._balance_service = balance_service
+        self._payment_config_service = payment_config_service
 
     def _get_balance_service(self):
         if self._balance_service is None:
@@ -30,28 +49,63 @@ class RefundService:
             self._balance_service = BalanceService(session=self.session)
         return self._balance_service
 
+    def _get_payment_config_service(self):
+        if self._payment_config_service is None:
+            from internal.service.payment_config_service import PaymentConfigService
+
+            self._payment_config_service = PaymentConfigService(session=self.session)
+        return self._payment_config_service
+
+    # ------------------------------------------------------------------
+    # 预估 / 申请
+    # ------------------------------------------------------------------
+    def preview(self, account_id: UUID, order_no: str) -> dict:
+        """退款折算预览（用户端申请前展示预计退款金额与扣除明细）。"""
+        order = self._get_order(order_no, account_id)
+        if order.status != "paid":
+            raise FailException("仅已支付订单可申请退款")
+        quote = self._build_quote(order)
+        return {
+            "order_no": order.order_no,
+            "order_amount": float(quote.order_amount),
+            "plan_type": order.plan_type,
+            "pay_method": order.pay_method,
+            "grant_credits": quote.grant_credits,
+            "consumed_credits": quote.consumed_credits,
+            "credits_per_yuan": float(quote.credits_per_yuan),
+            "deducted_amount": float(quote.deducted_amount),
+            "refund_amount": float(quote.refund_amount),
+            "refundable": quote.refundable,
+        }
+
     def create(self, account_id: UUID, order_no: str, reason: str = "") -> ReturnRequest:
         order = self._get_order(order_no, account_id)
         if order.status != "paid":
             raise FailException("仅已支付订单可申请退款")
         existing = (
             self.session.query(ReturnRequest)
-            .filter(ReturnRequest.order_id == order.id, ReturnRequest.status == "pending")
-            .one_or_none()
+            .filter(ReturnRequest.order_id == order.id, ReturnRequest.status.in_(("pending", "manual_pending")))
+            .first()
         )
         if existing is not None:
             raise FailException("该订单已有待处理的退款申请")
-        if order.plan_type != "balance" and self._order_rights_consumed(order):
-            raise FailException("订单权益已发生消耗，无法退款")
+        quote = self._build_quote(order)
+        if not quote.refundable:
+            raise FailException("订单权益消耗已超过可退金额，无法退款")
+        if order.plan_type == "storage_addon":
+            self._ensure_storage_addon_refundable(order, self._plan_for(order))
         refund = ReturnRequest(
             account_id=account_id,
             order_id=order.id,
             amount=order.amount,
             reason=(reason or "")[:1024],
             status="pending",
+            consumed_credits=quote.consumed_credits,
+            deducted_amount=quote.deducted_amount,
+            refund_amount=quote.refund_amount,
         )
         self.session.add(refund)
-        self.session.commit()
+        self.commit()
         return refund
 
     def list_mine(self, account_id: UUID, current_page: int = 1, page_size: int = 20) -> dict:
@@ -82,34 +136,72 @@ class RefundService:
         rows = query.offset((current_page - 1) * page_size).limit(page_size).all()
         return {"list": [self._serialize(refund, order, account) for refund, order, account in rows], "paginator": self._paginator(total, current_page, page_size)}
 
+    # ------------------------------------------------------------------
+    # 审核
+    # ------------------------------------------------------------------
     def approve(self, request_id: UUID, reviewer_id: UUID | None = None, review_note: str = "") -> ReturnRequest:
+        """审核通过：按原付款账户返还（自动优先），失败转人工（manual_pending）。"""
         refund = self._find(request_id)
+        if refund.status == "manual_pending":
+            raise FailException("该退款申请已转人工处理，请登记人工退款结果")
         if refund.status != "pending":
             raise FailException("该退款申请已处理")
         order = self.session.query(PurchaseOrder).filter(PurchaseOrder.id == refund.order_id).one_or_none()
         if order is None or order.status != "paid":
             raise FailException("订单状态异常，无法退款")
 
-        self._refund_funds(order)
-        if order.plan_type != "balance":
-            self._reclaim_rights(order)
-            hold = self._clawback_commission(order)
-            if hold:
-                order.status = "refund_hold"
-                order.refund_at = self._now()
-                refund.status = "approved"
-                refund.reviewed_by = reviewer_id
-                refund.reviewed_at = self._now()
-                refund.review_note = "佣金回扣余额不足，订单转人工处理：" + (review_note or "")
-                self._commit()
+        quote = self._build_quote(order)
+        if not quote.refundable:
+            raise FailException("订单权益消耗已超过可退金额，无法退款")
+        if order.plan_type == "storage_addon":
+            self._ensure_storage_addon_refundable(order, self._plan_for(order))
+
+        if order.plan_type == "balance":
+            # 在线充值订单：余额扣回 + 原支付渠道退回
+            self._ensure_balance_can_clawback(order)
+            if order.pay_method in ONLINE_METHODS:
+                channel = self._try_channel_refund(order, quote.refund_amount)
+                if not channel["success"]:
+                    self._mark_manual_pending(refund, order, quote, order.pay_method, channel["message"])
+                    return refund
+                try:
+                    self._clawback_recharge_to_balance(order)
+                except ValueError as exc:
+                    raise FailException(f"余额不足，无法扣回在线充值金额：{exc}") from exc
+                self._finalize_refund(
+                    order, refund, quote,
+                    reviewer_id=reviewer_id, review_note=review_note,
+                    channel=order.pay_method, refund_no=channel["refund_no"],
+                    channel_status=channel["channel_status"],
+                )
+            else:
+                self._mark_manual_pending(refund, order, quote, order.pay_method or "manual", "该充值订单不支持自动原路退款，请人工处理")
+            return refund
+
+        if order.pay_method == BALANCE_METHOD:
+            # 余额购买直购：折算后退回余额
+            self._refund_to_balance(order, quote)
+            self._finalize_refund(
+                order, refund, quote,
+                reviewer_id=reviewer_id, review_note=review_note,
+                channel="balance", refund_no="", channel_status="success",
+            )
+            return refund
+
+        if order.pay_method in ONLINE_METHODS:
+            channel = self._try_channel_refund(order, quote.refund_amount)
+            if not channel["success"]:
+                self._mark_manual_pending(refund, order, quote, order.pay_method, channel["message"])
                 return refund
-        order.status = "refunded"
-        order.refund_at = self._now()
-        refund.status = "approved"
-        refund.reviewed_by = reviewer_id
-        refund.reviewed_at = self._now()
-        refund.review_note = review_note or ""
-        self._commit()
+            self._finalize_refund(
+                order, refund, quote,
+                reviewer_id=reviewer_id, review_note=review_note,
+                channel=order.pay_method, refund_no=channel["refund_no"],
+                channel_status=channel["channel_status"],
+            )
+            return refund
+
+        self._mark_manual_pending(refund, order, quote, order.pay_method or "manual", "不支持的支付方式，请人工处理退款")
         return refund
 
     def reject(self, request_id: UUID, reviewer_id: UUID | None = None, review_note: str = "") -> ReturnRequest:
@@ -120,37 +212,215 @@ class RefundService:
         refund.reviewed_by = reviewer_id
         refund.reviewed_at = self._now()
         refund.review_note = review_note or ""
-        self._commit()
+        self.commit()
+        return refund
+
+    def manual_complete(self, request_id: UUID, reviewer_id: UUID | None = None, review_note: str = "") -> ReturnRequest:
+        """管理员人工退款后登记完成（`manual_pending` → `approved`）。
+
+        使用审核通过时锁定的退款金额快照：回收权益（充值订单先从余额扣回充值额）、
+        回扣佣金，订单置 refunded（或 refund_hold）。
+        """
+        refund = self._find(request_id)
+        if refund.status != "manual_pending":
+            raise FailException("仅待人工处理的退款申请可登记完成")
+        order = self.session.query(PurchaseOrder).filter(PurchaseOrder.id == refund.order_id).one_or_none()
+        if order is None or order.status != "paid":
+            raise FailException("订单状态异常，无法登记人工退款")
+        quote = RefundQuote(
+            order_amount=_money(order.amount),
+            grant_credits=0,
+            consumed_credits=int(refund.consumed_credits or 0),
+            credits_per_yuan=Decimal("100"),
+            deducted_amount=_money(refund.deducted_amount),
+            refund_amount=_money(refund.refund_amount) if refund.refund_amount else _money(order.amount),
+        )
+        if order.plan_type == "balance":
+            try:
+                self._clawback_recharge_to_balance(order)
+            except ValueError as exc:
+                raise FailException(f"余额不足，无法扣回在线充值金额：{exc}") from exc
+            hold = False
+        else:
+            self._reclaim_rights(order, consumed_credits=quote.consumed_credits)
+            hold = self._clawback_commission(order)
+
+        now = self._now()
+        if hold:
+            order.status = "refund_hold"
+            order.refund_at = now
+            refund.review_note = "佣金回扣余额不足，订单转人工处理：" + (review_note or "")
+        else:
+            order.status = "refunded"
+            order.refund_at = now
+            refund.review_note = review_note or ""
+        refund.status = "approved"
+        refund.reviewed_by = reviewer_id
+        refund.reviewed_at = now
+        refund.refund_channel = refund.refund_channel or "manual"
+        refund.refund_no = refund.refund_no or f"MANUAL-{str(refund.id)[:8]}"
+        refund.channel_status = "manual"
+        self.commit()
         return refund
 
     # ------------------------------------------------------------------
-    # 内部
+    # 内部：折算
     # ------------------------------------------------------------------
-    def _refund_funds(self, order: PurchaseOrder) -> None:
-        balance_service = self._get_balance_service()
-        if order.plan_type == "balance":
-            # 在线充值：从余额扣回并标记线退
-            balance_service.debit(
-                order.account_id,
-                order.amount,
-                source="order",
-                source_id=order.id,
-                amount_type="refund",
-                description="退款扣回在线充值金额",
-            )
-        elif order.pay_method == "balance":
-            # 余额购买直购：金额回补余额
-            balance_service.credit(
-                order.account_id,
-                order.amount,
-                source="order",
-                source_id=order.id,
-                amount_type="refund",
-                description="退款回补余额",
-            )
-        # 在线支付直购：标记 refund_at 即可（线下/未来网关退款）
+    def _plan_for(self, order: PurchaseOrder) -> Plan | None:
+        return self.session.query(Plan).filter(Plan.id == order.plan_id).one_or_none()
 
-    def _reclaim_rights(self, order: PurchaseOrder) -> None:
+    def _order_consumed_credits(self, order: PurchaseOrder, plan: Plan | None) -> int:
+        """该订单授予权益的消耗（算力）。
+
+        口径：订单支付后账户 `consume` 流水绝对值合计，封顶该订单授予算力
+        `grant_token_credits`；无算力权益的订单（余额充值/存储扩容包）为 0。
+        """
+        if order.plan_type not in ("membership", "credits"):
+            return 0
+        grant = int((getattr(plan, "grant_token_credits", 0) if plan is not None else 0) or 0)
+        if grant <= 0:
+            return 0
+        query = self.session.query(CreditTransaction).filter(
+            CreditTransaction.account_id == order.account_id,
+            CreditTransaction.transaction_type == "consume",
+        )
+        if order.paid_at is not None:
+            query = query.filter(CreditTransaction.created_at >= order.paid_at)
+        total = sum(abs(int(tx.amount or 0)) for tx in query.all())
+        return min(total, grant)
+
+    def _build_quote(self, order: PurchaseOrder) -> RefundQuote:
+        plan = self._plan_for(order)
+        grant = int((getattr(plan, "grant_token_credits", 0) if plan is not None else 0) or 0)
+        consumed = self._order_consumed_credits(order, plan)
+        rate = read_credits_per_yuan(self.session)
+        return compute_refund_quote(
+            order_amount=order.amount,
+            grant_credits=grant,
+            consumed_credits=consumed,
+            credits_per_yuan=rate,
+        )
+
+    # ------------------------------------------------------------------
+    # 内部：资金返还
+    # ------------------------------------------------------------------
+    def _refund_to_balance(self, order: PurchaseOrder, quote: RefundQuote) -> None:
+        self._get_balance_service().credit(
+            order.account_id,
+            quote.refund_amount,
+            source="order",
+            source_id=order.id,
+            amount_type="refund",
+            description="退款回补余额",
+        )
+
+    def _ensure_balance_can_clawback(self, order: PurchaseOrder) -> None:
+        available = self._get_balance_service().get_balance(order.account_id)
+        if available < _money(order.amount):
+            raise FailException(f"余额不足，无法退回该笔充值（当前余额 {available} 元，充值金额 {_money(order.amount)} 元）")
+
+    def _clawback_recharge_to_balance(self, order: PurchaseOrder) -> None:
+        self._get_balance_service().debit(
+            order.account_id,
+            order.amount,
+            source="order",
+            source_id=order.id,
+            amount_type="refund",
+            description="退款扣回在线充值金额",
+        )
+
+    def _try_channel_refund(self, order: PurchaseOrder, refund_amount: Decimal) -> dict:
+        """调用支付渠道退款（自动优先）；任何失败都返回 success=False 交人工处理。"""
+        from internal.service.payment.gateway_base import get_payment_adapter, normalize_provider
+        from internal.service.payment.protocol import PaymentChannelNotConfigured, PaymentRefundError
+
+        provider = normalize_provider(order.pay_method)
+        refund_no = f"RF{order.order_no}"
+        try:
+            service = self._get_payment_config_service()
+            if not service.is_enabled(provider):
+                raise PaymentChannelNotConfigured("支付渠道未启用")
+            config = service.get(provider)
+            payload = service.decrypt_payload(config) if config is not None else {}
+            adapter = get_payment_adapter(provider, payload)
+            result = adapter.refund(
+                order,
+                amount=float(refund_amount),
+                refund_no=refund_no,
+                reason="用户售后退款",
+            )
+        except PaymentChannelNotConfigured as exc:
+            return {"success": False, "message": f"支付渠道未配置或未启用：{exc}"}
+        except PaymentRefundError as exc:
+            return {"success": False, "message": f"渠道退款失败：{exc}"}
+        except FailException as exc:
+            return {"success": False, "message": f"渠道退款失败：{getattr(exc, 'message', exc)}"}
+        except Exception as exc:
+            return {"success": False, "message": f"渠道退款失败：{exc}"}
+        status = str((result or {}).get("status") or "success")
+        if status.upper() in {"FAILED", "CLOSED", "ABNORMAL"}:
+            return {"success": False, "message": f"渠道退款状态异常：{status}"}
+        return {
+            "success": True,
+            "refund_no": str((result or {}).get("refund_no") or refund_no),
+            "channel_status": status.lower() or "success",
+        }
+
+    def _mark_manual_pending(self, refund: ReturnRequest, order: PurchaseOrder, quote: RefundQuote, channel: str, message: str) -> None:
+        refund.consumed_credits = quote.consumed_credits
+        refund.deducted_amount = quote.deducted_amount
+        refund.refund_amount = quote.refund_amount
+        refund.refund_channel = (channel or "manual")[:32]
+        refund.channel_status = "failed"
+        refund.channel_message = (message or "")[:1024]
+        refund.status = "manual_pending"
+        self.commit()
+
+    def _finalize_refund(
+        self,
+        order: PurchaseOrder,
+        refund: ReturnRequest,
+        quote: RefundQuote,
+        *,
+        reviewer_id: UUID | None,
+        review_note: str,
+        channel: str,
+        refund_no: str,
+        channel_status: str,
+    ) -> None:
+        """退款成功后的落库：权益回收 + 佣金回扣 + 订单/退款终态。"""
+        if order.plan_type != "balance":
+            self._reclaim_rights(order, consumed_credits=quote.consumed_credits)
+            hold = self._clawback_commission(order)
+        else:
+            hold = False
+
+        now = self._now()
+        if hold:
+            order.status = "refund_hold"
+            order.refund_at = now
+            refund.review_note = "佣金回扣余额不足，订单转人工处理：" + (review_note or "")
+        else:
+            order.status = "refunded"
+            order.refund_at = now
+            refund.review_note = review_note or ""
+
+        refund.consumed_credits = quote.consumed_credits
+        refund.deducted_amount = quote.deducted_amount
+        refund.refund_amount = quote.refund_amount
+        refund.refund_channel = (channel or "")[:32]
+        refund.refund_no = (refund_no or "")[:64]
+        refund.channel_status = (channel_status or "")[:32]
+        refund.channel_message = ""
+        refund.status = "approved"
+        refund.reviewed_by = reviewer_id
+        refund.reviewed_at = now
+        self.commit()
+
+    # ------------------------------------------------------------------
+    # 内部：权益回收 / 佣金 / 存储扩容包校验
+    # ------------------------------------------------------------------
+    def _reclaim_rights(self, order: PurchaseOrder, *, consumed_credits: int = 0) -> None:
         if order.plan_type == "membership":
             # 按来源精确定位本订单开通的那条会员：多会员并存时「取到期时间最大的一条」
             # 可能命中另一张卡（该退的没退、不该退的被退），2026-10-08 收敛到解析器。
@@ -165,11 +435,10 @@ class RefundService:
                 membership.updated_at = self._now()
             self._adjust_credit(order, quota=True)
         elif order.plan_type == "credits":
-            self._adjust_credit(order, quota=False)
+            self._adjust_credit(order, quota=False, consumed_credits=consumed_credits)
+        # storage_addon 的配额由已支付订单派生（storage_quota_service），订单置 refunded 即自动回收。
 
-    def _adjust_credit(self, order: PurchaseOrder, *, quota: bool) -> None:
-        from internal.model.billing import Plan
-
+    def _adjust_credit(self, order: PurchaseOrder, *, quota: bool, consumed_credits: int = 0) -> None:
         plan = self.session.query(Plan).filter(Plan.id == order.plan_id).one_or_none()
         grant = int(plan.grant_token_credits or 0) if plan else 0
         credit_account = (
@@ -183,8 +452,10 @@ class RefundService:
         if quota:
             credit_account.quota_credit = 0
         else:
+            # 已消耗部分已在退款金额里折算扣除，只回收未消耗的剩余部分
+            reclaim = max(grant - max(int(consumed_credits or 0), 0), 0)
             remaining = int(credit_account.permanent_credit or 0)
-            credit_account.permanent_credit = max(remaining - grant, 0)
+            credit_account.permanent_credit = max(remaining - reclaim, 0)
         credit_account.updated_at = self._now()
 
     def _clawback_commission(self, order: PurchaseOrder) -> bool:
@@ -213,18 +484,55 @@ class RefundService:
         except ValueError:
             return True
 
-    def _order_rights_consumed(self, order: PurchaseOrder) -> bool:
-        return (
-            self.session.query(CreditTransaction.id)
+    def _plan_addon_gb(self, plan: Plan | None) -> int:
+        """读取套餐的存储扩容容量（storage_quota_gb 权益，单位 GB）。"""
+        if plan is None:
+            return 0
+        from internal.entity.storage_quota_entity import STORAGE_QUOTA_FEATURE_KEY
+        from internal.model.billing import PlanEntitlement
+
+        entitlement = (
+            self.session.query(PlanEntitlement)
             .filter(
-                CreditTransaction.account_id == order.account_id,
-                CreditTransaction.transaction_type == "consume",
-                CreditTransaction.created_at >= order.paid_at,
+                PlanEntitlement.plan_id == plan.id,
+                PlanEntitlement.feature_key == STORAGE_QUOTA_FEATURE_KEY,
             )
-            .first()
-            is not None
+            .one_or_none()
+        )
+        if entitlement is None:
+            return 0
+        try:
+            return max(int(entitlement.parsed_value), 0)
+        except (TypeError, ValueError, ArithmeticError):
+            return 0
+
+    def _storage_addon_quota_snapshot(self, order: PurchaseOrder) -> tuple[int, int]:
+        """(当前总配额字节, 已用字节)，供退款前容量校验使用。"""
+        from internal.service.storage_quota_service import StorageQuotaService
+
+        quota_service = StorageQuotaService(db=db)
+        return (
+            int(quota_service.resolve_total_quota_bytes(order.account_id)),
+            int(quota_service.get_used_bytes(order.account_id)),
         )
 
+    def _ensure_storage_addon_refundable(self, order: PurchaseOrder, plan: Plan | None) -> None:
+        """退款回收存储扩容包前校验：退款后剩余配额必须仍覆盖已用容量。"""
+        addon_gb = self._plan_addon_gb(plan)
+        if addon_gb <= 0:
+            return
+        from internal.entity.storage_quota_entity import BYTES_PER_GB
+
+        total_bytes, used_bytes = self._storage_addon_quota_snapshot(order)
+        remaining_bytes = max(total_bytes - addon_gb * BYTES_PER_GB, 0)
+        if used_bytes > remaining_bytes:
+            raise FailException(
+                "当前已用存储超过退款后可用容量，请先清理知识库、文件中心或回收站文件后再申请退款"
+            )
+
+    # ------------------------------------------------------------------
+    # 内部：查询与序列化
+    # ------------------------------------------------------------------
     def _get_order(self, order_no: str, account_id: UUID) -> PurchaseOrder:
         order = (
             self.session.query(PurchaseOrder)
@@ -241,7 +549,7 @@ class RefundService:
             raise NotFoundException("退款申请不存在")
         return refund
 
-    def _commit(self) -> None:
+    def commit(self) -> None:
         try:
             self.session.commit()
         except Exception:
@@ -257,10 +565,20 @@ class RefundService:
             "user_email": (account.email or "") if account else "",
             "order_no": order.order_no,
             "plan_type": order.plan_type,
+            "pay_method": order.pay_method,
+            "order_status": order.status,
             "amount": float(refund.amount),
+            "order_amount": float(order.amount),
             "reason": refund.reason,
             "status": refund.status,
             "review_note": refund.review_note,
+            "consumed_credits": int(refund.consumed_credits or 0),
+            "deducted_amount": float(refund.deducted_amount or 0),
+            "refund_amount": float(refund.refund_amount or 0),
+            "refund_channel": refund.refund_channel or "",
+            "refund_no": refund.refund_no or "",
+            "channel_status": refund.channel_status or "",
+            "channel_message": refund.channel_message or "",
             "created_at": int(refund.created_at.replace(tzinfo=UTC).timestamp()) if refund.created_at else None,
         }
 

@@ -18,7 +18,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
 from internal.exception import FailException
-from internal.service.payment.protocol import PaymentChannelNotConfigured, PaymentGatewayProtocol
+from internal.service.payment.protocol import (
+    PaymentChannelNotConfigured,
+    PaymentGatewayProtocol,
+    PaymentRefundError,
+)
 
 ALIPAY_GATEWAY = "https://openapi.alipay.com/gateway.do"
 PAID_TRADE_STATUS = ("TRADE_SUCCESS", "TRADE_FINISHED")
@@ -179,6 +183,40 @@ class AlipayAdapter(PaymentGatewayProtocol):
             "transaction_id": data.get("trade_no") or None,
         }
 
+    def refund(self, order, *, amount: float, refund_no: str, reason: str = "") -> dict:
+        """支付宝原路退款（alipay.trade.refund，支持部分退款）。
+
+        必填 `out_trade_no`、`refund_amount`；`out_request_no` 为商户退款请求号（幂等键）。
+        返回 `code=10000` 视为受理成功（`fund_change=Y` 表示资金已变更）。
+        """
+        config = self._require("app_id", "private_key", "ali_public_key")
+        try:
+            biz_content = {
+                "out_trade_no": order.order_no,
+                "refund_amount": f"{float(amount):.2f}",
+                "refund_reason": (reason or "用户售后退款")[:256],
+                "out_request_no": refund_no,
+            }
+            params = self._common_params("alipay.trade.refund", biz_content)
+            params["sign"] = rsa2_sign(config["private_key"], _sign_str(params))
+            resp = requests.post(ALIPAY_GATEWAY, data=params, timeout=20)
+        except PaymentChannelNotConfigured:
+            raise
+        except Exception as exc:
+            raise PaymentRefundError(f"支付宝退款请求失败：{exc}") from exc
+        try:
+            payload = (resp.json() or {}).get("alipay_trade_refund_response") or {}
+        except Exception as exc:
+            raise PaymentRefundError("支付宝退款响应格式错误") from exc
+        if str(payload.get("code") or "") != "10000":
+            message = payload.get("sub_msg") or payload.get("msg") or "未知错误"
+            raise PaymentRefundError(f"支付宝退款失败：{message}")
+        return {
+            "refund_id": payload.get("trade_no") or "",
+            "status": "SUCCESS" if payload.get("fund_change") == "Y" else "ACCEPTED",
+            "refund_no": refund_no,
+        }
+
     @staticmethod
     def _description(order) -> str:
         plan_type = (order.plan_type or "").strip()
@@ -188,4 +226,6 @@ class AlipayAdapter(PaymentGatewayProtocol):
             return "算力包购买"
         if plan_type == "balance":
             return "余额充值"
+        if plan_type == "storage_addon":
+            return "存储扩容包购买"
         return "订单支付"

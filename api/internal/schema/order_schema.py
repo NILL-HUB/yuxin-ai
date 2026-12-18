@@ -18,6 +18,7 @@ class OrderResp(Schema):
     status = fields.String()
     transaction_id = fields.String(allow_none=True)
     paid_at = fields.Integer(allow_none=True)
+    refund_at = fields.Integer(allow_none=True)
     created_at = fields.Integer(allow_none=True)
 
 
@@ -39,9 +40,21 @@ class RefundCreateReq(Form):
 class RefundResp(Schema):
     id = fields.String()
     order_no = fields.String()
+    plan_type = fields.String()
+    pay_method = fields.String()
+    order_status = fields.String()
     amount = fields.Float()
+    order_amount = fields.Float()
     reason = fields.String()
     status = fields.String()
+    review_note = fields.String()
+    consumed_credits = fields.Integer()
+    deducted_amount = fields.Float()
+    refund_amount = fields.Float()
+    refund_channel = fields.String()
+    refund_no = fields.String()
+    channel_status = fields.String()
+    channel_message = fields.String()
     created_at = fields.Integer(allow_none=True)
 
 

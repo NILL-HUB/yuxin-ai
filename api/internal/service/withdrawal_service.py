@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
@@ -13,7 +14,15 @@ MONEY_QUANTUM = Decimal("0.01")
 
 
 class WithdrawalService:
-    """提现申请与审核。申请即扣余额挂起；审核通过=线下打款，驳回/取消=金额回余额。"""
+    """提现申请与审核。申请即扣余额挂起；审核通过=线下打款（记录打款备注），驳回/取消=金额回余额。
+
+    提现必须填写收款信息（持卡人姓名、手机号、开户行、银行卡号）：校验统一走
+    `normalize_payout_info`（service 与路由共用），用户端序列化只输出脱敏信息，
+    仅管理端审核视图返回完整收款信息用于线下打款。
+    """
+
+    _PHONE_PATTERN = re.compile(r"^1[3-9]\d{9}$")
+    _CARD_PATTERN = re.compile(r"^\d{16,19}$")
 
     def __init__(self, session=None, balance_service=None):
         self.session = session or db.session
@@ -26,13 +35,31 @@ class WithdrawalService:
             self._balance_service = BalanceService(session=self.session)
         return self._balance_service
 
-    def create(self, account_id: UUID, amount) -> WithdrawalRequest:
+    def create(
+        self,
+        account_id: UUID,
+        amount,
+        *,
+        account_name="",
+        bank_card_no="",
+        bank_name="",
+        phone="",
+    ) -> WithdrawalRequest:
         money = self.normalize_amount(amount)
+        payout = self.normalize_payout_info(account_name, bank_card_no, bank_name, phone)
         balance_service = self._get_balance_service()
         available = balance_service.get_balance(account_id)
         if available < money:
             raise FailException(f"提现金额超过可用余额 {available} 元")
-        request = WithdrawalRequest(account_id=account_id, amount=money, status="pending")
+        request = WithdrawalRequest(
+            account_id=account_id,
+            amount=money,
+            status="pending",
+            account_name=payout["account_name"],
+            bank_card_no=payout["bank_card_no"],
+            bank_name=payout["bank_name"],
+            phone=payout["phone"],
+        )
         self.session.add(request)
         self.session.flush()
         try:
@@ -79,14 +106,21 @@ class WithdrawalService:
         self.session.commit()
         return row
 
-    def approve(self, request_id: UUID, reviewer_id: UUID | None = None, review_note: str = "") -> WithdrawalRequest:
+    def approve(
+        self,
+        request_id: UUID,
+        reviewer_id: UUID | None = None,
+        review_note: str = "",
+        payout_note: str = "",
+    ) -> WithdrawalRequest:
         row = self._find(request_id)
         if row.status != "pending":
             raise FailException("该提现申请已处理")
         row.status = "approved"
         row.reviewed_by = reviewer_id
         row.reviewed_at = self._now()
-        row.review_note = review_note
+        row.review_note = (review_note or "")[:1024]
+        row.payout_note = (payout_note or "").strip()[:256]
         try:
             self.session.commit()
         except Exception:
@@ -126,7 +160,10 @@ class WithdrawalService:
         total = query.count()
         rows = query.offset((current_page - 1) * page_size).limit(page_size).all()
         accounts = self._account_map([row.account_id for row in rows])
-        return {"list": [self._serialize(row, accounts) for row in rows], "paginator": self._paginator(total, current_page, page_size)}
+        return {
+            "list": [self._serialize(row, accounts, admin=True) for row in rows],
+            "paginator": self._paginator(total, current_page, page_size),
+        }
 
     def _get_mine(self, account_id: UUID, request_id: UUID) -> WithdrawalRequest:
         row = (
@@ -178,9 +215,77 @@ class WithdrawalService:
         return datetime.now(UTC).replace(tzinfo=None)
 
     @staticmethod
-    def _serialize(row: WithdrawalRequest, accounts: dict | None = None) -> dict:
-        account = (accounts or {}).get(str(row.account_id))
+    def normalize_payout_info(account_name, bank_card_no, bank_name, phone) -> dict:
+        """提现收款信息的唯一校验入口（service 与路由共用）。
+
+        校验：持卡人姓名 2-32 字符；手机号 11 位（归一化空格/横线/+86）；
+        银行卡号 16-19 位数字且通过 Luhn 校验；开户行 2-64 字符。
+        返回归一化后的字段 dict，校验失败抛 FailException。
+        """
+        name = str(account_name or "").strip()
+        if not name:
+            raise FailException("请填写持卡人姓名")
+        if len(name) < 2 or len(name) > 32:
+            raise FailException("持卡人姓名长度需为 2-32 个字符")
+
+        phone_raw = str(phone or "").strip()
+        phone_norm = re.sub(r"[\s-]", "", phone_raw)
+        if phone_norm.startswith("+86"):
+            phone_norm = phone_norm[3:]
+        if not WithdrawalService._PHONE_PATTERN.match(phone_norm):
+            raise FailException("请填写正确的 11 位手机号")
+
+        card_raw = str(bank_card_no or "").strip()
+        card = re.sub(r"[\s-]", "", card_raw)
+        if not WithdrawalService._CARD_PATTERN.match(card):
+            raise FailException("请填写正确的 16-19 位银行卡号")
+        if not WithdrawalService._luhn_valid(card):
+            raise FailException("银行卡号校验未通过，请检查后重新填写")
+
+        bank = str(bank_name or "").strip()
+        if not bank:
+            raise FailException("请填写开户行")
+        if len(bank) < 2 or len(bank) > 64:
+            raise FailException("开户行名称长度需为 2-64 个字符")
+
         return {
+            "account_name": name,
+            "bank_card_no": card,
+            "bank_name": bank,
+            "phone": phone_norm,
+        }
+
+    @staticmethod
+    def _luhn_valid(card: str) -> bool:
+        digits = [int(ch) for ch in card]
+        checksum = 0
+        parity = len(digits) % 2
+        for idx, digit in enumerate(digits):
+            if idx % 2 == parity:
+                doubled = digit * 2
+                checksum += doubled - 9 if doubled > 9 else doubled
+            else:
+                checksum += digit
+        return checksum % 10 == 0
+
+    @staticmethod
+    def mask_bank_card(card: str) -> str:
+        value = str(card or "").strip()
+        if len(value) >= 8:
+            return f"{value[:4]} **** **** {value[-4:]}"
+        return "****" if value else ""
+
+    @staticmethod
+    def mask_phone(phone: str) -> str:
+        value = str(phone or "").strip()
+        if len(value) >= 7:
+            return f"{value[:3]}****{value[-4:]}"
+        return "****" if value else ""
+
+    @staticmethod
+    def _serialize(row: WithdrawalRequest, accounts: dict | None = None, *, admin: bool = False) -> dict:
+        account = (accounts or {}).get(str(row.account_id))
+        payload = {
             "id": str(row.id),
             "account_id": str(row.account_id),
             "user_name": (account.name or account.username or "") if account else "",
@@ -188,8 +293,18 @@ class WithdrawalService:
             "amount": float(row.amount),
             "status": row.status,
             "review_note": row.review_note,
+            "payout_note": row.payout_note or "",
+            "account_name": row.account_name or "",
+            "bank_name": row.bank_name or "",
+            "bank_card_masked": WithdrawalService.mask_bank_card(row.bank_card_no),
+            "phone_masked": WithdrawalService.mask_phone(row.phone),
             "created_at": int(row.created_at.replace(tzinfo=UTC).timestamp()) if row.created_at else None,
         }
+        if admin:
+            # 完整收款信息仅管理端审核视图可见（线下打款需要）
+            payload["bank_card_no"] = row.bank_card_no or ""
+            payload["phone"] = row.phone or ""
+        return payload
 
     def _account_map(self, account_ids) -> dict:
         from internal.model.account import Account

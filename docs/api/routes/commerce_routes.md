@@ -8,8 +8,8 @@
 > 完整定义（含类型、枚举、nullable）以 `docs/api/openapi.yaml` 为准。
 
 - 源码：`app/http/commerce_routes.py`
-- 路由数：24
-- 鉴权分布：user 20、public 4
+- 路由数：25
+- 鉴权分布：user 21、public 4
 
 | Method | Path | 鉴权 | 参数 | 响应 | 摘要 |
 |---|---|---|---|---|---|
@@ -18,7 +18,7 @@
 | POST | `/auto-renewals` | user | body(plan_id:?, pay_method:?) | {id, pay_method, plan_id, plan_type, status} | — |
 | POST | `/auto-renewals/{renewal_id}/{action}` | user | path(renewal_id:str!, action:str!) | {id, status} | — |
 | GET | `/balance/transactions` | user | query(current_page:int, page_size:int) | unknown | 当前账号的余额流水（分页，倒序） |
-| POST | `/balance/withdraw` | user | body(amount:?) | WithdrawResp | — |
+| POST | `/balance/withdraw` | user | body(amount:?, account_name:?, bank_card_no:?, bank_name:?, phone:?) | WithdrawResp | — |
 | GET | `/balance/withdrawals` | user | query(current_page:int, page_size:int) | WithdrawListResp | — |
 | POST | `/balance/withdrawals/{withdraw_id}/cancel` | user | path(withdraw_id:str!) | WithdrawResp | — |
 | GET | `/distribution/commissions` | user | query(current_page:int, page_size:int) | CommissionListResp | — |
@@ -36,4 +36,5 @@
 | POST | `/payments/notify/{provider}` | public | path(provider:str!) | unknown | 支付网关异步回调：微信（JSON body + Wechatpay-* 头）与支付宝（表单）走真实验签 |
 | GET | `/plans` | public | query(current_page:int, page_size:int) | unknown | — |
 | GET | `/refunds` | user | query(current_page:int, page_size:int) | RefundListResp | — |
-| POST | `/refunds` | user | body(order_no:?, reason:?) | {id, order_no, status} | — |
+| POST | `/refunds` | user | body(order_no:?, reason:?) | {consumed_credits, deducted_amount, id, order_no, refund_amount, status} | — |
+| GET | `/refunds/preview` | user | query(order_no:?) | unknown | 退款折算预览：按当前算力汇率给出消耗扣除与实际退款金额 |

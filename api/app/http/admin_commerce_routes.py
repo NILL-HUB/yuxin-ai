@@ -134,15 +134,24 @@ def register_routes(quart_app):
             return err
         payload = await _json_payload()
         note = str((payload or {}).get("note") or "")
+        payout_note = str((payload or {}).get("payout_note") or "")
         service = a._get_service(WithdrawalService)
         parsed_id = parse_uuid_param(withdraw_id, "withdraw_id")
         if action == "approve":
-            row = await a._to_thread(service.approve, parsed_id, admin["id"], note)
+            row = await a._to_thread(service.approve, parsed_id, admin["id"], note, payout_note)
         elif action == "reject":
             row = await a._to_thread(service.reject, parsed_id, admin["id"], note)
         else:
             return a._json_resp(code="validate_error", message="不支持的操作", status=400)
-        _write_audit(admin["id"], f"withdraw_{action}", "withdrawal_request", withdraw_id, {}, {"status": row.status}, note)
+        _write_audit(
+            admin["id"],
+            f"withdraw_{action}",
+            "withdrawal_request",
+            withdraw_id,
+            {},
+            {"status": row.status, "payout_note": row.payout_note or ""},
+            note,
+        )
         return a._ok({"id": str(row.id), "status": row.status})
 
     # =====================================================
@@ -180,10 +189,32 @@ def register_routes(quart_app):
             row = await a._to_thread(service.approve, parsed_id, admin["id"], note)
         elif action == "reject":
             row = await a._to_thread(service.reject, parsed_id, admin["id"], note)
+        elif action in ("manual-complete", "manual_complete"):
+            row = await a._to_thread(service.manual_complete, parsed_id, admin["id"], note)
         else:
             return a._json_resp(code="validate_error", message="不支持的操作", status=400)
-        _write_audit(admin["id"], f"refund_{action}", "return_request", refund_id, {}, {"status": row.status}, note)
-        return a._ok({"id": str(row.id), "status": row.status})
+        action_key = action.replace("-", "_")
+        result = {
+            "id": str(row.id),
+            "status": row.status,
+            "refund_amount": float(row.refund_amount or 0),
+            "deducted_amount": float(row.deducted_amount or 0),
+            "consumed_credits": int(row.consumed_credits or 0),
+            "refund_channel": row.refund_channel or "",
+            "refund_no": row.refund_no or "",
+            "channel_status": row.channel_status or "",
+            "channel_message": row.channel_message or "",
+        }
+        _write_audit(
+            admin["id"],
+            f"refund_{action_key}",
+            "return_request",
+            refund_id,
+            {},
+            {"status": row.status, "refund_amount": result["refund_amount"], "channel_status": result["channel_status"]},
+            note,
+        )
+        return a._ok(result)
 
     # =====================================================
     # 支付配置
