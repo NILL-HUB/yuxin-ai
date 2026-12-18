@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import zhCN from '@/shared/i18n/messages/zh-CN/space'
@@ -46,8 +46,8 @@ vi.mock('@arco-design/web-vue', () => ({
 
 import SchedulesListView from '../ListView.vue'
 
-const task = {
-  id: 'task-1',
+const baseTask = {
+  id: 'task-user-1',
   name: '每天提醒我喝水',
   prompt: '提醒喝水',
   app_id: null,
@@ -73,6 +73,15 @@ const task = {
   next_run_at: null,
   created_at: 1710000000,
   updated_at: 1710000000,
+}
+
+const adminTask = {
+  ...baseTask,
+  id: 'task-admin-1',
+  name: '平台巡检任务',
+  owner_type: 'admin' as const,
+  account_id: 'platform-acc',
+  owner_name: '',
 }
 
 const slotStub = { template: '<div><slot /></div>' }
@@ -114,30 +123,59 @@ function mountAdminList() {
   })
 }
 
-describe('SchedulesListView (admin global board)', () => {
-  it('requests scope=all, renders owner column and labels user/platform tasks', async () => {
+function findAdminTab(wrapper: ReturnType<typeof mountAdminList>, label: string) {
+  return wrapper.findAll('.schedule-admin-tab').find((btn) => btn.text().includes(label))!
+}
+
+describe('SchedulesListView (admin tabs)', () => {
+  beforeEach(() => {
+    routeState.path = '/admin/schedules'
+    routeState.meta = { realm: 'admin' }
+    routeState.query = {}
+    mocks.listScheduleTasks.mockReset()
+  })
+
+  it('defaults to the admin tab: shows platform tasks in any state, without owner column or user search', async () => {
+    const disabledAdminTask = { ...adminTask, id: 'task-admin-2', name: '平台备份任务', enabled: false }
     mocks.listScheduleTasks.mockResolvedValue({
-      data: {
-        items: [
-          task,
-          { ...task, id: 'task-2', name: '巡检任务', owner_type: 'admin', owner_name: '' },
-        ],
-        total: 2,
-      },
+      data: { items: [adminTask, disabledAdminTask], total: 2 },
     })
     const wrapper = mountAdminList()
     await flushPromises()
 
-    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 50, true, '', 'all', true, undefined)
-    expect(wrapper.text()).toContain('归属')
-    expect(wrapper.text()).toContain('用户 · 林小满')
-    expect(wrapper.text()).toContain('平台任务')
-    expect(wrapper.text()).toContain('巡检任务')
+    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 50, true, '', 'admin', undefined, undefined)
+    expect(wrapper.text()).toContain('管理员任务')
+    expect(wrapper.text()).toContain('用户任务')
+    expect(wrapper.text()).toContain('平台巡检任务')
+    expect(wrapper.text()).toContain('平台备份任务')
+    expect(wrapper.text()).not.toContain('归属')
+    expect(wrapper.find('.user-search').exists()).toBe(false)
   })
 
-  it('searches admin user tasks by user ID / username keyword', async () => {
+  it('switches to user tab: requests enabled user tasks, shows owner column and search box', async () => {
+    mocks.listScheduleTasks
+      .mockResolvedValueOnce({ data: { items: [adminTask], total: 1 } })
+      .mockResolvedValueOnce({ data: { items: [baseTask], total: 1 } })
+    const wrapper = mountAdminList()
+    await flushPromises()
+
+    await findAdminTab(wrapper, '用户任务').trigger('click')
+    await flushPromises()
+
+    expect(mocks.listScheduleTasks).toHaveBeenLastCalledWith(1, 50, true, '', 'user', true, undefined)
+    expect(wrapper.text()).toContain('归属')
+    expect(wrapper.text()).toContain('用户 · 林小满')
+    expect(wrapper.text()).toContain('每天提醒我喝水')
+    expect(wrapper.text()).not.toContain('平台巡检任务')
+    expect(wrapper.find('.user-search').exists()).toBe(true)
+  })
+
+  it('searches user tasks by user ID / username keyword only on the user tab', async () => {
     mocks.listScheduleTasks.mockResolvedValue({ data: { items: [], total: 0 } })
     const wrapper = mountAdminList()
+    await flushPromises()
+
+    await findAdminTab(wrapper, '用户任务').trigger('click')
     await flushPromises()
     mocks.listScheduleTasks.mockClear()
 
@@ -147,20 +185,19 @@ describe('SchedulesListView (admin global board)', () => {
     await input.trigger('keyup.enter')
     await flushPromises()
 
-    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(
-      1, 50, true, '', 'all', true, '43113740',
-    )
+    expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 50, true, '', 'user', true, '43113740')
     expect(wrapper.text()).toContain('没有匹配的定时任务')
   })
 
-  it('keeps the owner column hidden for user-side context and does not pass admin scope', async () => {
+  it('keeps tabs hidden for user-side context and does not pass admin scope', async () => {
     routeState.path = '/schedules'
     routeState.meta = {}
-    mocks.listScheduleTasks.mockResolvedValue({ data: { items: [task], total: 1 } })
+    mocks.listScheduleTasks.mockResolvedValue({ data: { items: [baseTask], total: 1 } })
     const wrapper = mountAdminList()
     await flushPromises()
 
     expect(mocks.listScheduleTasks).toHaveBeenCalledWith(1, 20, false, '', undefined, undefined, undefined)
+    expect(wrapper.find('.schedule-admin-tabs').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('归属')
     expect(wrapper.find('.user-search').exists()).toBe(false)
   })

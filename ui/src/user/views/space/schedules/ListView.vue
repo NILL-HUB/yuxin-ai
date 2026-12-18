@@ -41,6 +41,19 @@ const page = ref(1)
 // 管理端全局板块默认一次展示 50 条（当前规模下用户+平台任务一页可见，便于直接启停）
 const pageSize = ref(isAdminContext.value ? 50 : 20)
 
+// 管理端定时任务按归属拆成「管理员任务 / 用户任务」两个 tab，不混在同一列表：
+// - 管理员任务（平台任务）：全部启停状态都显示
+// - 用户任务：数量大，只显示启用中的，并支持按用户ID/用户名检索
+type AdminScheduleTab = 'admin' | 'user'
+const activeAdminTab = ref<AdminScheduleTab>('admin')
+const showOwnerColumn = computed(() => isAdminContext.value && activeAdminTab.value === 'user')
+const switchAdminTab = (tab: AdminScheduleTab) => {
+  if (activeAdminTab.value === tab) return
+  activeAdminTab.value = tab
+  page.value = 1
+  void loadTasks()
+}
+
 // 管理端用户任务检索：按用户ID（user_no）/用户名（username）/姓名/邮箱/账号ID 查询
 const adminUserSearchInput = ref('')
 const adminUserKeyword = ref('')
@@ -54,16 +67,16 @@ const handleAdminUserSearch = (value?: string | Event) => {
 const loadTasks = async () => {
   loading.value = true
   try {
-    // 管理端全局定时任务板块显示策略：平台任务（管理员创建）无论启停都显示；
-    // 用户任务数量大只显示启用中的（user_enabled_only=true），避免列表被暂停任务刷爆
+    const adminTab = isAdminContext.value ? activeAdminTab.value : undefined
+    const isUserTab = isAdminContext.value && activeAdminTab.value === 'user'
     const res = await listScheduleTasks(
       page.value,
       pageSize.value,
       isAdminContext.value,
       agentFilter.value,
-      isAdminContext.value ? 'all' : undefined,
-      isAdminContext.value ? true : undefined,
-      isAdminContext.value ? adminUserKeyword.value || undefined : undefined,
+      adminTab,
+      isUserTab ? true : undefined,
+      isUserTab ? adminUserKeyword.value || undefined : undefined,
     )
     tasks.value = res.data.items || []
     total.value = res.data.total || 0
@@ -277,12 +290,38 @@ onMounted(() => {
           <!-- 表头标题区 -->
           <div class="flex flex-col gap-2 border-b border-border-c px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 class="schedule-subtitle text-lg font-semibold">全部任务</h2>
+              <div
+                v-if="isAdminContext"
+                class="schedule-admin-tabs"
+                role="tablist"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  class="schedule-admin-tab"
+                  :class="{ 'is-active': activeAdminTab === 'admin' }"
+                  :aria-selected="activeAdminTab === 'admin'"
+                  @click="switchAdminTab('admin')"
+                >
+                  {{ t('space.schedules.tabAdminTasks') }}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="schedule-admin-tab"
+                  :class="{ 'is-active': activeAdminTab === 'user' }"
+                  :aria-selected="activeAdminTab === 'user'"
+                  @click="switchAdminTab('user')"
+                >
+                  {{ t('space.schedules.tabUserTasks') }}
+                </button>
+              </div>
+              <h2 v-else class="schedule-subtitle text-lg font-semibold">全部任务</h2>
               <p class="mt-0.5 text-xs text-muted">
                 共 {{ total }} 个定时任务 · 支持单次、cron 与间隔三种触发方式
               </p>
             </div>
-            <div v-if="isAdminContext" class="flex flex-wrap items-center gap-2">
+            <div v-if="isAdminContext && activeAdminTab === 'user'" class="flex flex-wrap items-center gap-2">
               <div class="schedule-user-search">
                 <a-input-search
                   v-model="adminUserSearchInput"
@@ -294,7 +333,7 @@ onMounted(() => {
                 />
               </div>
             </div>
-            <p v-else class="flex items-center gap-1.5 text-xs text-muted">
+            <p v-else-if="!isAdminContext" class="flex items-center gap-1.5 text-xs text-muted">
               <icon-history class="h-3.5 w-3.5" />
               点击任务行查看运行记录
             </p>
@@ -321,7 +360,7 @@ onMounted(() => {
               <icon-schedule class="h-5 w-5" />
             </div>
             <p class="schedule-subtitle mt-4 text-lg font-bold">
-              {{ isAdminContext && adminUserKeyword ? t('space.schedules.userSearchEmpty') : t('space.schedules.empty') }}
+              {{ isAdminContext && activeAdminTab === 'user' && adminUserKeyword ? t('space.schedules.userSearchEmpty') : t('space.schedules.empty') }}
             </p>
           </div>
 
@@ -330,12 +369,12 @@ onMounted(() => {
           <div class="overflow-x-auto">
             <table
               class="schedule-table w-full text-sm"
-              :class="isAdminContext ? 'min-w-[1040px]' : 'min-w-[1080px]'"
+              :class="showOwnerColumn ? 'min-w-[1040px]' : 'min-w-[1080px]'"
             >
               <thead>
                 <tr class="border-b border-border-c bg-surface-2">
                   <th class="schedule-th px-5 py-4 text-left text-xs font-medium uppercase tracking-wider">名称</th>
-                  <th v-if="isAdminContext" class="schedule-th px-5 py-4 text-left text-xs font-medium uppercase tracking-wider">
+                  <th v-if="showOwnerColumn" class="schedule-th px-5 py-4 text-left text-xs font-medium uppercase tracking-wider">
                     {{ t('space.schedules.ownerColumn') }}
                   </th>
                   <th class="schedule-th px-5 py-4 text-left text-xs font-medium uppercase tracking-wider">频率</th>
@@ -354,7 +393,7 @@ onMounted(() => {
                     :class="{ 'schedule-row-open': expandedRows[task.id] }"
                     @click="toggleExpand(task)"
                   >
-                    <td class="px-5 py-4" :class="{ 'max-w-[220px]': isAdminContext }">
+                    <td class="px-5 py-4" :class="{ 'max-w-[220px]': showOwnerColumn }">
                       <div class="flex items-center gap-3">
                         <span class="schedule-type-icon grid h-9 w-9 shrink-0 place-items-center rounded-[var(--aicss-radius)]">
                           <component :is="typeIcon(task)" class="h-4 w-4" />
@@ -365,7 +404,7 @@ onMounted(() => {
                         </div>
                       </div>
                     </td>
-                    <td v-if="isAdminContext" class="px-5 py-4">
+                    <td v-if="showOwnerColumn" class="px-5 py-4">
                       <span
                         class="schedule-executor inline-flex whitespace-nowrap rounded-[var(--aicss-radius)] px-3 py-1 text-xs font-medium"
                         :class="task.owner_type === 'admin' ? 'schedule-executor-app' : 'schedule-executor-assistant'"
@@ -473,7 +512,7 @@ onMounted(() => {
 
                   <!-- 展开行：运行记录 -->
                   <tr v-if="expandedRows[task.id]" class="bg-surface-2/60">
-                    <td :colspan="isAdminContext ? 8 : 7" class="px-5 py-4">
+                    <td :colspan="showOwnerColumn ? 8 : 7" class="px-5 py-4">
                       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div class="flex items-center gap-2 text-xs font-medium text-brand-text">
                           <icon-list class="h-4 w-4" />
@@ -705,6 +744,41 @@ onMounted(() => {
 }
 .sd-switch-on .sd-switch-dot {
   transform: translateX(16px);
+}
+
+/* 管理端「管理员任务 / 用户任务」分 tab 切换 */
+.schedule-admin-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--aicss-radius);
+  background: var(--aicss-bg-subtle);
+  border: 1px solid var(--aicss-border);
+}
+
+.schedule-admin-tab {
+  padding: 6px 14px;
+  border: none;
+  border-radius: calc(var(--aicss-radius) - 4px);
+  background: transparent;
+  color: var(--aicss-muted);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.schedule-admin-tab:hover {
+  color: var(--aicss-text);
+}
+
+.schedule-admin-tab.is-active {
+  background: var(--aicss-surface);
+  color: var(--aicss-text);
+  box-shadow: var(--aicss-shadow-card);
 }
 
 /* 管理端用户任务检索框：固定合理宽度，窄屏撑满 */

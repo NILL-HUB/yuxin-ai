@@ -523,6 +523,8 @@ export default  {
       deleteConfirmContent: '删除后该任务的运行记录也会一并删除，且不可恢复。',
       deleteSuccess: '定时任务已删除',
       ownerColumn: '归属',
+      tabAdminTasks: '管理员任务',
+      tabUserTasks: '用户任务',
       userSearchPlaceholder: '按用户ID / 用户名搜索',
       userSearchEmpty: '没有匹配的定时任务',
       ownerPlatform: '平台任务',

@@ -367,7 +367,7 @@ admin 分支）。`budget_config` 未配置（空 dict）→ 恒放行。
 
 | 方法/路径 | 说明 |
 | --- | --- |
-| `GET /admin/schedule-tasks?page&page_size&agent_id=&scope=` | 任务列表；`scope=admin`（默认）仅平台级任务（`owner_type='admin'`，管理端 Agent 通道沿用），`scope=user` 仅用户任务，`scope=all` 返回用户+平台任务（管理端桌面「定时任务」板块用）；可选 `enabled=true|false` 对所有归属做通用启停过滤；可选 `user_enabled_only=true` 表示管理端显示策略——**平台任务（`owner_type='admin'`）无论启停全部保留，用户任务只保留启用中的**（管理端桌面与移动端板块前端固定传 `scope=all&user_enabled_only=true`）；可选 `user_keyword=` 按归属账号搜索用户任务（匹配 `user_no` 用户ID / `username` 用户名 / `name` 姓名 / `email` 邮箱 / 固定账号 ID 的 UUID 片段，最长 100 字符），带该参数时只返回匹配用户的用户任务、不混入平台任务；`agent_id` 过滤绑定该 Agent 的任务；返回 `{items, total}`，每项含 `owner_type` / `account_id` / `owner_name`（用户任务归属显示名，平台任务为空） |
+| `GET /admin/schedule-tasks?page&page_size&agent_id=&scope=` | 任务列表；`scope=admin`（默认）仅平台级任务（`owner_type='admin'`，管理端 Agent 通道沿用），`scope=user` 仅用户任务，`scope=all` 返回用户+平台任务（管理端桌面「定时任务」板块用）；可选 `enabled=true|false` 对所有归属做通用启停过滤；可选 `user_enabled_only=true` 表示「平台任务（`owner_type='admin'`）无论启停全部保留、用户任务只保留启用中」的组合过滤（与 `scope=all` 配合；管理端分 tab 后分别使用 `scope=admin` 与 `scope=user&user_enabled_only=true`）；可选 `user_keyword=` 按归属账号搜索用户任务（匹配 `user_no` 用户ID / `username` 用户名 / `name` 姓名 / `email` 邮箱 / 固定账号 ID 的 UUID 片段，最长 100 字符），带该参数时只返回匹配用户的用户任务、不混入平台任务；`agent_id` 过滤绑定该 Agent 的任务；返回 `{items, total}`，每项含 `owner_type` / `account_id` / `owner_name`（用户任务归属显示名，平台任务为空） |
 | `POST /admin/schedule-tasks` | 创建任务。字段：`name`（必填）、`prompt`（必填）、`trigger_type`（`cron`/`interval`/`once`）、`cron_expression`、`interval_config`、`description`、`cron_humanized`、`admin_agent_id`、`app_id`、`task_type`、`input_params`、`run_at`；传 `admin_agent_id` 时同时写入 `admin_user_id`（当前操作者） |
 | `PUT /admin/schedule-tasks/<uuid:task_id>` | 更新任务 |
 | `DELETE /admin/schedule-tasks/<uuid:task_id>` | 删除任务 |
@@ -375,7 +375,7 @@ admin 分支）。`budget_config` 未配置（空 dict）→ 恒放行。
 | `POST /admin/schedule-tasks/<uuid:task_id>/run-now` | 立即执行一次 |
 | `POST /admin/schedule-tasks/parse` / `confirm` / `reject-suggestion` / `humanize` | 自然语言解析、确认、拒绝建议、文案人性化 |
 
-权限：创建/更新/删除均按管理端 RBAC 门禁（路由在 `api/app/http/admin_routes_5.py`）；绑定 Agent 时 `ScheduleTaskService._validate_admin_agent_binding` 额外校验 Agent 归属。单个任务端点（GET/PUT/DELETE/enable/run-now/runs）以 `owner_type='any'` 放行管理端跨归属操作（可查看/启停/删除用户归属任务）；更新任务时后续应用/上下文/Agent 绑定校验仍按任务真实归属（`ScheduleTask.owner_type`）执行，不能借管理员身份给用户任务绑定管理端 Agent。管理端桌面「资源编排 → 定时任务」页（`/admin/schedules`）复用共享 `ListView.vue` / `RunsView.vue`，列表传 `scope=all&user_enabled_only=true`：平台任务（管理员自己创建）无论启停都显示，用户任务数量大只显示启用中的（避免已暂停用户任务刷爆列表），并支持 `user_keyword` 按用户ID/用户名查询用户任务；移动端 `/admin/m/schedules` 同策略并提供搜索框。
+权限：创建/更新/删除均按管理端 RBAC 门禁（路由在 `api/app/http/admin_routes_5.py`）；绑定 Agent 时 `ScheduleTaskService._validate_admin_agent_binding` 额外校验 Agent 归属。单个任务端点（GET/PUT/DELETE/enable/run-now/runs）以 `owner_type='any'` 放行管理端跨归属操作（可查看/启停/删除用户归属任务）；更新任务时后续应用/上下文/Agent 绑定校验仍按任务真实归属（`ScheduleTask.owner_type`）执行，不能借管理员身份给用户任务绑定管理端 Agent。管理端桌面「资源编排 → 定时任务」页（`/admin/schedules`）复用共享 `ListView.vue` / `RunsView.vue`，按归属分两个 tab 不混展示：**管理员任务** tab 传 `scope=admin`（平台任务，管理员创建，无论启停都显示）；**用户任务** tab 传 `scope=user&user_enabled_only=true`（仅启用中的用户任务，避免暂停任务刷爆列表），并提供 `user_keyword` 搜索框按用户ID/用户名等查询用户任务。移动端 `/admin/m/schedules` 同 tab 划分与策略。
 
 **错误**：`400 validate_error`（名称/需求为空、`trigger_type` 非法、cron 非法、Agent 绑定不合法）、`404 not_found`（任务/Agent 不存在）。
 

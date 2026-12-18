@@ -19,8 +19,17 @@ const loading = ref(false)
 const error = ref('')
 const tasks = ref<ScheduleTaskItem[]>([])
 const actionId = ref('')
+// 管理端按归属拆 tab：管理员任务（全部启停）/ 用户任务（仅启用中，支持用户搜索）
+type AdminScheduleTab = 'admin' | 'user'
+const activeTab = ref<AdminScheduleTab>('admin')
 const userSearchInput = ref('')
 const userKeyword = ref('')
+
+const switchTab = (tab: AdminScheduleTab) => {
+  if (activeTab.value === tab) return
+  activeTab.value = tab
+  void load()
+}
 
 const applyUserSearch = () => {
   userKeyword.value = userSearchInput.value.trim()
@@ -94,16 +103,15 @@ const load = async () => {
   loading.value = true
   error.value = ''
   try {
-    // 管理端全局显示策略：平台任务全部显示；用户任务只显示启用中（user_enabled_only）；
-    // userKeyword 按用户ID/用户名等检索用户任务
+    const isUserTab = activeTab.value === 'user'
     const res = await listScheduleTasks(
       1,
       100,
       true,
       undefined,
-      'all',
-      true,
-      userKeyword.value || undefined,
+      activeTab.value,
+      isUserTab ? true : undefined,
+      isUserTab ? userKeyword.value || undefined : undefined,
     )
     tasks.value = res.data.items || []
   } catch (err) {
@@ -155,7 +163,30 @@ onMounted(load)
       </div>
     </header>
 
-    <div class="ms-search">
+    <div class="ms-tabs" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        class="ms-tab"
+        :class="{ 'is-active': activeTab === 'admin' }"
+        :aria-selected="activeTab === 'admin'"
+        @click="switchTab('admin')"
+      >
+        {{ t('space.schedules.tabAdminTasks') }}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="ms-tab"
+        :class="{ 'is-active': activeTab === 'user' }"
+        :aria-selected="activeTab === 'user'"
+        @click="switchTab('user')"
+      >
+        {{ t('space.schedules.tabUserTasks') }}
+      </button>
+    </div>
+
+    <div v-if="activeTab === 'user'" class="ms-search">
       <input
         v-model="userSearchInput"
         class="ms-input"
@@ -197,7 +228,7 @@ onMounted(load)
 
     <p v-if="error" class="ms-error">{{ error }}</p>
     <p v-if="!loading && !tasks.length" class="ms-empty">
-      {{ userKeyword ? t('space.schedules.userSearchEmpty') : t('admin.workspace.mobile.noSchedules') }}
+      {{ activeTab === 'user' && userKeyword ? t('space.schedules.userSearchEmpty') : t('admin.workspace.mobile.noSchedules') }}
     </p>
 
     <article v-for="task in tasks" :key="task.id" class="ms-card">
@@ -255,6 +286,28 @@ onMounted(load)
 .ms-head-actions {
   display: flex;
   gap: 6px;
+}
+
+.ms-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.ms-tab {
+  flex: 1;
+  border: 1px solid var(--color-border-2);
+  border-radius: 999px;
+  background: var(--color-bg-2);
+  color: var(--color-text-2);
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.ms-tab.is-active {
+  border-color: var(--aicss-accent);
+  background: var(--aicss-accent-soft);
+  color: var(--aicss-accent);
+  font-weight: 600;
 }
 
 .ms-search {
