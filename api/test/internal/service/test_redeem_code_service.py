@@ -153,6 +153,11 @@ class TestRedeemCodeService:
         assert any(isinstance(item, Membership) for item in session.added)
         assert any(isinstance(item, CreditAccount) for item in session.added)
         assert any(isinstance(item, CreditTransaction) for item in session.added)
+        from internal.model.billing import CreditEntitlementLot
+
+        lots = [item for item in session.added if isinstance(item, CreditEntitlementLot)]
+        assert len(lots) == 1
+        assert lots[0].source == "redeem_code" and lots[0].pool == "quota" and lots[0].granted_credits == 100
         assert session.commits == 1
 
     def test_redeem_code_should_lock_code_row_before_granting_benefits(self):
@@ -422,6 +427,7 @@ class TestRedeemCodeService:
             _QueryStub(all_result=[overdue]),               # 到期扫描：命中已过期 active
             _QueryStub(one_or_none_result=None),            # 生效会员解析：无 → 清套餐额度
             _QueryStub(one_or_none_result=credit_account),  # 额度账户（加锁清套餐额度）
+            _QueryStub(all_result=[]),                      # 到期作废批次（active_lots）
             _QueryStub(one_or_none_result=None),            # 当前会员（已收敛为 expired）
             _QueryStub(one_or_none_result=credit_account),  # 额度账户（摘要展示）
             _QueryStub(all_result=[]),                      # 最近流水

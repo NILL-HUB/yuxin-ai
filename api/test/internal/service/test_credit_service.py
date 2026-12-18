@@ -426,12 +426,20 @@ class TestCreditService:
         assert result["reconciliation"] is True
         assert result["idempotent"] is False
         assert credit_account.permanent_credit == 105
-        transaction = session.added[0]
+        transactions = [x for x in session.added if isinstance(x, CreditTransaction)]
+        assert len(transactions) == 1
+        transaction = transactions[0]
         assert isinstance(transaction, CreditTransaction)
         assert transaction.amount == 5
         assert transaction.transaction_type == "adjust"
         assert transaction.source == "reconciliation"
         assert str(transaction.source_id) == str(TASK_ID)
+        # 退还的算力登记为独立 permanent 批次，不混入原订单批次
+        from internal.model.billing import CreditEntitlementLot
+
+        lots = [x for x in session.added if isinstance(x, CreditEntitlementLot)]
+        assert len(lots) == 1
+        assert lots[0].pool == "permanent" and lots[0].granted_credits == 5 and lots[0].source == "reconciliation"
 
     def test_adjust_credits_negative_charges_more(self):
         credit_account = CreditAccount(account_id=ACCOUNT_ID, permanent_credit=10, quota_credit=20, total_granted=30, total_consumed=0)
@@ -463,18 +471,21 @@ class TestCreditService:
             _QueryStub(one_or_none_result=None),              # 幂等查询：第一次无已存在 adjust
             _QueryStub(one_or_none_result=credit_account),    # credit account（for update）
             _QueryStub(first_result=_membership(ACCOUNT_ID)),  # current membership
+            _QueryStub(all_result=[]),                        # 批次分配查询（quota 池）
             existing_stub,                                    # 幂等查询：第二次命中第一次的交易
         ])
         svc = CreditService(session=session)
 
         first = svc.adjust_credits(ACCOUNT_ID, diff_credits=3, source="reconciliation", source_id=TASK_ID, description="")
-        existing_stub._one_or_none_result = session.added[0]
+        existing_stub._one_or_none_result = next(
+            x for x in session.added if isinstance(x, CreditTransaction)
+        )
         second = svc.adjust_credits(ACCOUNT_ID, diff_credits=3, source="reconciliation", source_id=TASK_ID, description="")
 
         assert second["idempotent"] is True
         assert second["amount"] == first["amount"]
         assert second["amount"] == -3
-        assert len(session.added) == 1
+        assert len([x for x in session.added if isinstance(x, CreditTransaction)]) == 1
 
 # ─── consume_units：按算力直扣（按次计价场景）───────────────────────────────
 

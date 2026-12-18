@@ -172,6 +172,26 @@ class AdminCreditAdjustService:
         self.db.session.add(tx)
         self.db.session.flush()
 
+        # 批次账本同步：加算力建 permanent 批次；追缴只减少批次 remaining，不计入用户消费。
+        from internal.core.billing.credit_lots import POOL_PERMANENT, create_lot, reduce_remaining
+
+        if delta > 0:
+            create_lot(
+                self.db.session,
+                account_id=account_id,
+                source=SOURCE_ADMIN_ADJUST,
+                source_id=dedup_id or tx.id,
+                pool=POOL_PERMANENT,
+                granted_credits=delta,
+            )
+        else:
+            reduce_remaining(
+                self.db.session,
+                account_id,
+                pool=POOL_PERMANENT,
+                credits=-delta,
+            )
+
         # 审计留痕（失败不阻断业务，但要记 warning）
         try:
             if self.audit_log_service is not None:

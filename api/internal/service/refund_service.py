@@ -4,11 +4,17 @@ from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 
+from internal.core.billing.credit_lots import (
+    POOL_PERMANENT,
+    POOL_QUOTA,
+    find_order_lot,
+    reclaim_lot,
+)
 from internal.core.billing.refund_policy import RefundQuote, compute_refund_quote, read_credits_per_yuan
 from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
 from internal.model.account import Account
-from internal.model.billing import CreditAccount, CreditTransaction, Plan
+from internal.model.billing import CreditAccount, Plan
 from internal.model.distribution import BalanceTransaction, PurchaseOrder, ReturnRequest
 from internal.service.membership_resolver import find_membership_by_source
 
@@ -255,7 +261,7 @@ class RefundService:
                 raise FailException(f"余额不足，无法扣回在线充值金额：{exc}") from exc
             hold = False
         else:
-            self._reclaim_rights(order, consumed_credits=quote.consumed_credits)
+            self._reclaim_rights(order)
             hold = self._clawback_commission(order)
 
         now = self._now()
@@ -282,30 +288,37 @@ class RefundService:
     def _plan_for(self, order: PurchaseOrder) -> Plan | None:
         return self.session.query(Plan).filter(Plan.id == order.plan_id).one_or_none()
 
-    def _order_consumed_credits(self, order: PurchaseOrder, plan: Plan | None) -> int:
-        """该订单授予权益的消耗（算力）。
-
-        口径：订单支付后账户 `consume` 流水绝对值合计，封顶该订单授予算力
-        `grant_token_credits`；无算力权益的订单（余额充值/存储扩容包）为 0。
-        """
-        if order.plan_type not in ("membership", "credits"):
-            return 0
-        grant = int((getattr(plan, "grant_token_credits", 0) if plan is not None else 0) or 0)
-        if grant <= 0:
-            return 0
-        query = self.session.query(CreditTransaction).filter(
-            CreditTransaction.account_id == order.account_id,
-            CreditTransaction.transaction_type == "consume",
+    def _order_lot(self, order: PurchaseOrder):
+        """该订单对应的算力权益批次（会员=quota 池 / 算力包=permanent 池）。"""
+        if order.plan_type == "membership":
+            pool = POOL_QUOTA
+        elif order.plan_type == "credits":
+            pool = POOL_PERMANENT
+        else:
+            return None
+        return find_order_lot(
+            self.session,
+            order_id=order.id,
+            account_id=order.account_id,
+            pool=pool,
         )
-        if order.paid_at is not None:
-            query = query.filter(CreditTransaction.created_at >= order.paid_at)
-        total = sum(abs(int(tx.amount or 0)) for tx in query.all())
-        return min(total, grant)
 
     def _build_quote(self, order: PurchaseOrder) -> RefundQuote:
-        plan = self._plan_for(order)
-        grant = int((getattr(plan, "grant_token_credits", 0) if plan is not None else 0) or 0)
-        consumed = self._order_consumed_credits(order, plan)
+        """按**本订单批次**的已消耗算力折算；不再混算账户其它订单/卡密/加油包的消耗。"""
+        lot = self._order_lot(order)
+        if lot is not None:
+            grant = int(lot.granted_credits or 0)
+            consumed = int(lot.consumed_credits or 0)
+        else:
+            grant = 0
+            consumed = 0
+            if order.plan_type in ("membership", "credits"):
+                plan = self._plan_for(order)
+                plan_grant = int((getattr(plan, "grant_token_credits", 0) if plan is not None else 0) or 0)
+                if plan_grant > 0:
+                    # 新订单支付时必建批次；缺失批次且套餐本应有授予 → 历史存量订单或异常数据。
+                    # 不回退旧的时间窗口估算，直接拒绝并交人工核对，避免按 0 消耗全额退款。
+                    raise FailException("该订单缺少算力权益批次记录，无法按订单折算退款，请联系管理员")
         rate = read_credits_per_yuan(self.session)
         return compute_refund_quote(
             order_amount=order.amount,
@@ -403,7 +416,7 @@ class RefundService:
     ) -> None:
         """退款成功后的落库：权益回收 + 佣金回扣 + 订单/退款终态。"""
         if order.plan_type != "balance":
-            self._reclaim_rights(order, consumed_credits=quote.consumed_credits)
+            self._reclaim_rights(order)
             hold = self._clawback_commission(order)
         else:
             hold = False
@@ -433,7 +446,7 @@ class RefundService:
     # ------------------------------------------------------------------
     # 内部：权益回收 / 佣金 / 存储扩容包校验
     # ------------------------------------------------------------------
-    def _reclaim_rights(self, order: PurchaseOrder, *, consumed_credits: int = 0) -> None:
+    def _reclaim_rights(self, order: PurchaseOrder) -> None:
         if order.plan_type == "membership":
             # 按来源精确定位本订单开通的那条会员：多会员并存时「取到期时间最大的一条」
             # 可能命中另一张卡（该退的没退、不该退的被退），2026-10-08 收敛到解析器。
@@ -446,14 +459,24 @@ class RefundService:
             if membership is not None and membership.status == "active":
                 membership.status = "expired"
                 membership.updated_at = self._now()
-            self._adjust_credit(order, quota=True)
+            self._reclaim_order_lot(order, POOL_QUOTA)
         elif order.plan_type == "credits":
-            self._adjust_credit(order, quota=False, consumed_credits=consumed_credits)
+            self._reclaim_order_lot(order, POOL_PERMANENT)
         # storage_addon 的配额由已支付订单派生（storage_quota_service），订单置 refunded 即自动回收。
 
-    def _adjust_credit(self, order: PurchaseOrder, *, quota: bool, consumed_credits: int = 0) -> None:
-        plan = self.session.query(Plan).filter(Plan.id == order.plan_id).one_or_none()
-        grant = int(plan.grant_token_credits or 0) if plan else 0
+    def _reclaim_order_lot(self, order: PurchaseOrder, pool: str) -> None:
+        """只回收**本订单批次**的剩余未消耗额度，保留同账户其它订单/卡密的额度。"""
+        lot = find_order_lot(
+            self.session,
+            order_id=order.id,
+            account_id=order.account_id,
+            pool=pool,
+        )
+        if lot is None:
+            return
+        reclaimed = reclaim_lot(self.session, lot)
+        if reclaimed <= 0:
+            return
         credit_account = (
             self.session.query(CreditAccount)
             .filter(CreditAccount.account_id == order.account_id)
@@ -462,13 +485,10 @@ class RefundService:
         )
         if credit_account is None:
             return
-        if quota:
-            credit_account.quota_credit = 0
+        if pool == POOL_QUOTA:
+            credit_account.quota_credit = max(int(credit_account.quota_credit or 0) - reclaimed, 0)
         else:
-            # 已消耗部分已在退款金额里折算扣除，只回收未消耗的剩余部分
-            reclaim = max(grant - max(int(consumed_credits or 0), 0), 0)
-            remaining = int(credit_account.permanent_credit or 0)
-            credit_account.permanent_credit = max(remaining - reclaim, 0)
+            credit_account.permanent_credit = max(int(credit_account.permanent_credit or 0) - reclaimed, 0)
         credit_account.updated_at = self._now()
 
     def _clawback_commission(self, order: PurchaseOrder) -> bool:

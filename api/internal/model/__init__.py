@@ -55,7 +55,7 @@ from .admin import AdminUser, AdminSession, Role, Permission, AdminUserRole, Rol
 from .admin_agent import AdminAgent
 from .admin_agent_conversation import AdminAgentConversation, AdminAgentMessage
 from .admin_workspace import AdminAgentRun, AdminWorkItem
-from .billing import Plan, PlanEntitlement, Membership, CreditAccount, CreditTransaction, RedeemCodeBatch, RedeemCode
+from .billing import Plan, PlanEntitlement, Membership, CreditAccount, CreditTransaction, CreditEntitlementLot, RedeemCodeBatch, RedeemCode
 from .routing_log import RoutingLog
 from .orchestration_feature_flag import OrchestrationFeatureFlagModel
 from .distribution import (
@@ -128,7 +128,7 @@ __all__ = [
     "AdminAgentRun",
     "AdminWorkItem",
     "AdminAgentMessage",
-    "Plan", "PlanEntitlement", "Membership", "CreditAccount", "CreditTransaction", "RedeemCodeBatch", "RedeemCode",
+    "Plan", "PlanEntitlement", "Membership", "CreditAccount", "CreditTransaction", "CreditEntitlementLot", "RedeemCodeBatch", "RedeemCode",
     "ReferralCode", "DistributionRelation", "BalanceAccount", "BalanceTransaction", "WithdrawalRequest",
     "PaymentProviderConfig", "PurchaseOrder", "ReturnRequest", "AutoRenewal",
     "RoutingLog", "OrchestrationFeatureFlagModel",

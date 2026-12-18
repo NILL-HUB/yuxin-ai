@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 
 from sqlalchemy.exc import IntegrityError
 
+from internal.core.billing.credit_lots import POOL_PERMANENT, POOL_QUOTA, create_lot
 from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
 from internal.model.billing import CreditAccount, CreditTransaction, Membership, Plan
@@ -434,6 +435,15 @@ class OrderService:
             source_id=source_id,
             description="订单支付赠送算力值",
         ))
+        # 订单权益按批次登记：退款折算/回收只认本订单批次，不再与其它订单的算力混算。
+        create_lot(
+            self.session,
+            account_id=account_id,
+            source="order",
+            source_id=source_id,
+            pool=POOL_QUOTA if pool == "quota" else POOL_PERMANENT,
+            granted_credits=granted,
+        )
 
     def _debit_purchase(self, account_id: UUID, order: PurchaseOrder) -> None:
         self._get_balance_service().debit(

@@ -7,7 +7,7 @@ import pytest
 
 from internal.core.billing.refund_policy import compute_refund_quote
 from internal.exception import FailException
-from internal.model.billing import CreditAccount, CreditTransaction, Membership, Plan, PlanEntitlement
+from internal.model.billing import CreditAccount, CreditEntitlementLot, CreditTransaction, Membership, Plan, PlanEntitlement
 from internal.model.distribution import BalanceTransaction, PurchaseOrder, ReturnRequest, WithdrawalRequest
 from internal.service.payment.protocol import PaymentChannelNotConfigured, PaymentRefundError
 from internal.service.refund_service import RefundService
@@ -144,6 +144,7 @@ VALID_PAYOUT = {
 
 def _order(account_id, plan_id=None, plan_type="membership", pay_method="balance", amount="100.00", status="paid"):
     return PurchaseOrder(
+        id=uuid4(),
         account_id=account_id,
         order_no="PO-1",
         plan_id=plan_id or uuid4(),
@@ -153,6 +154,23 @@ def _order(account_id, plan_id=None, plan_type="membership", pay_method="balance
         status=status,
         paid_at=datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1),
     )
+
+
+def _lot(account_id, order_id, *, pool="quota", granted=100, consumed=0, remaining=None, status="active"):
+    if remaining is None:
+        remaining = max(int(granted) - int(consumed), 0)
+    lot = CreditEntitlementLot(
+        account_id=account_id,
+        source="order",
+        source_id=order_id,
+        pool=pool,
+        granted_credits=granted,
+        consumed_credits=consumed,
+        remaining_credits=remaining,
+        status=status,
+    )
+    lot.id = uuid4()
+    return lot
 
 
 def _plan(grant=100, plan_type="membership"):
@@ -405,9 +423,8 @@ class TestRefundCreate:
         session = _RaceSession([
             _QueryStub(one_or_none_result=order),
             _QueryStub(first_result=None),
-            _QueryStub(one_or_none_result=plan),
-            _QueryStub(all_result=[]),
-            _QueryStub(one_or_none_result=None),
+            _QueryStub(first_result=_lot(account_id, order.id, granted=100, consumed=0)),  # 批次
+            _QueryStub(one_or_none_result=None),  # BillingConfig
         ])
         service = RefundService(session=session, balance_service=_BalanceStub())
         with pytest.raises(FailException, match="已有退款申请"):
@@ -421,8 +438,7 @@ class TestRefundCreate:
         session = _SessionStub([
             _QueryStub(one_or_none_result=order),
             _QueryStub(first_result=None),
-            _QueryStub(one_or_none_result=plan),
-            _QueryStub(all_result=[_consume_tx(account_id, 100)]),
+            _QueryStub(first_result=_lot(account_id, order.id, granted=100, consumed=100)),
             _QueryStub(one_or_none_result=SimpleNamespace(value_numeric=1)),
         ])
         service = RefundService(session=session, balance_service=_BalanceStub())
@@ -436,8 +452,7 @@ class TestRefundCreate:
         session = _SessionStub([
             _QueryStub(one_or_none_result=order),
             _QueryStub(first_result=None),
-            _QueryStub(one_or_none_result=plan),
-            _QueryStub(all_result=[_consume_tx(account_id, 1)]),
+            _QueryStub(first_result=_lot(account_id, order.id, granted=100, consumed=1)),
             _QueryStub(one_or_none_result=SimpleNamespace(value_numeric=100)),
         ])
         service = RefundService(session=session, balance_service=_BalanceStub())
@@ -455,8 +470,7 @@ class TestRefundCreate:
         session = _SessionStub([
             _QueryStub(one_or_none_result=order),
             _QueryStub(first_result=None),
-            _QueryStub(one_or_none_result=plan),
-            _QueryStub(all_result=[]),
+            _QueryStub(first_result=_lot(account_id, order.id, granted=100, consumed=0)),
             _QueryStub(one_or_none_result=None),
         ])
         service = RefundService(session=session, balance_service=_BalanceStub())
@@ -464,6 +478,21 @@ class TestRefundCreate:
         assert refund.status == "pending"
         assert float(refund.deducted_amount) == 0.00
         assert float(refund.refund_amount) == 100.00
+
+    def test_create_should_reject_when_order_lot_is_missing_for_positive_grant(self):
+        """新订单都有批次；缺失批次且套餐有授予（历史/异常数据）→ 拒绝而不是按 0 消耗全额退。"""
+        account_id = uuid4()
+        plan = _plan(grant=100)
+        order = _order(account_id, plan_id=plan.id)
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(first_result=None),
+            _QueryStub(first_result=None),          # 无批次
+            _QueryStub(one_or_none_result=plan),    # 查套餐确认应有授予
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+        with pytest.raises(FailException, match="缺少算力权益批次记录"):
+            service.create(account_id, "PO-1")
 
     def test_create_should_reject_storage_addon_when_usage_exceeds_remaining_quota(self, monkeypatch):
         account_id = uuid4()
@@ -473,7 +502,6 @@ class TestRefundCreate:
         session = _SessionStub([
             _QueryStub(one_or_none_result=order),
             _QueryStub(first_result=None),
-            _QueryStub(one_or_none_result=plan),      # _build_quote → _plan_for
             _QueryStub(one_or_none_result=None),       # read_credits_per_yuan
             _QueryStub(one_or_none_result=plan),       # _ensure_storage_addon_refundable → _plan_for
             _QueryStub(one_or_none_result=entitlement),
@@ -487,7 +515,6 @@ class TestRefundCreate:
         session = _SessionStub([
             _QueryStub(one_or_none_result=order),
             _QueryStub(first_result=None),
-            _QueryStub(one_or_none_result=plan),
             _QueryStub(one_or_none_result=None),
             _QueryStub(one_or_none_result=plan),
             _QueryStub(one_or_none_result=entitlement),
@@ -505,18 +532,18 @@ class TestRefundApprove:
         plan = _plan(grant=100)
         order = _order(account_id, plan_id=plan.id)
         member = _membership(account_id, order.id)
+        lot = _lot(account_id, order.id, pool="quota", granted=100, consumed=0)
         credit = _credit(account_id, permanent=0, quota=100)
         commission = _commission_tx(inviter_id)
         refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),          # ReturnRequest
             _QueryStub(one_or_none_result=order),           # PurchaseOrder
-            _QueryStub(one_or_none_result=plan),            # _build_quote → Plan
-            _QueryStub(all_result=[]),                      # consume 流水（未使用）
+            _QueryStub(first_result=lot),                   # 折算：订单批次
             _QueryStub(one_or_none_result=None),            # BillingConfig
             _QueryStub(first_result=member),                # membership
-            _QueryStub(one_or_none_result=plan),            # _adjust_credit → Plan
-            _QueryStub(one_or_none_result=credit),          # _adjust_credit → CreditAccount
+            _QueryStub(first_result=lot),                   # 回收：订单批次
+            _QueryStub(one_or_none_result=credit),          # 回收：CreditAccount
             _QueryStub(one_or_none_result=commission),      # _clawback_commission
         ])
         balance_stub = _BalanceStub()
@@ -527,6 +554,7 @@ class TestRefundApprove:
         assert refund.status == "approved"
         assert order.status == "refunded"
         assert member.status == "expired"
+        assert lot.status == "reclaimed" and lot.remaining_credits == 0
         assert credit.quota_credit == 0
         assert refund.refund_channel == "balance"
         assert refund.channel_status == "success"
@@ -543,16 +571,16 @@ class TestRefundApprove:
         plan = _plan(grant=10000)
         order = _order(account_id, plan_id=plan.id, amount="100.00")
         member = _membership(account_id, order.id)
-        credit = _credit(account_id, permanent=0, quota=100)
+        lot = _lot(account_id, order.id, pool="quota", granted=10000, consumed=500)
+        credit = _credit(account_id, permanent=0, quota=9500)
         refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),
             _QueryStub(one_or_none_result=order),
-            _QueryStub(one_or_none_result=plan),
-            _QueryStub(all_result=[_consume_tx(account_id, 500)]),
+            _QueryStub(first_result=lot),                   # 折算批次
             _QueryStub(one_or_none_result=SimpleNamespace(value_numeric=100)),
             _QueryStub(first_result=member),
-            _QueryStub(one_or_none_result=plan),
+            _QueryStub(first_result=lot),                   # 回收批次
             _QueryStub(one_or_none_result=credit),
             _QueryStub(one_or_none_result=None),            # 无佣金流水
         ])
@@ -563,6 +591,7 @@ class TestRefundApprove:
 
         assert refund.status == "approved"
         assert credit.quota_credit == 0
+        assert lot.status == "reclaimed" and lot.remaining_credits == 0
         assert refund.consumed_credits == 500
         assert float(refund.deducted_amount) == 5.00
         assert float(refund.refund_amount) == 95.00
@@ -574,17 +603,17 @@ class TestRefundApprove:
         plan = _plan(grant=100)
         order = _order(account_id, plan_id=plan.id)
         member = _membership(account_id, order.id)
+        lot = _lot(account_id, order.id, pool="quota", granted=100, consumed=0)
         credit = _credit(account_id, permanent=0, quota=100)
         commission = _commission_tx(inviter_id)
         refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),
             _QueryStub(one_or_none_result=order),
-            _QueryStub(one_or_none_result=plan),
-            _QueryStub(all_result=[]),
+            _QueryStub(first_result=lot),
             _QueryStub(one_or_none_result=None),
             _QueryStub(first_result=member),
-            _QueryStub(one_or_none_result=plan),
+            _QueryStub(first_result=lot),
             _QueryStub(one_or_none_result=credit),
             _QueryStub(one_or_none_result=commission),
         ])
@@ -597,6 +626,36 @@ class TestRefundApprove:
         assert order.status == "refund_hold"
         assert "人工" in refund.review_note
 
+    def test_approve_should_preserve_other_orders_credits_when_reclaiming_order_lot(self):
+        """按订单拆分核心：回收只扣本订单批次剩余，不动同账户其它订单/加油包的额度。"""
+        account_id = uuid4()
+        plan = _plan(grant=10000)
+        order = _order(account_id, plan_id=plan.id, amount="100.00")
+        member = _membership(account_id, order.id)
+        # 本订单批次：授予 10000，已用 500，剩余 9500
+        lot = _lot(account_id, order.id, pool="quota", granted=10000, consumed=500, remaining=9500)
+        # 账户配额池共 14500 = 本订单剩余 9500 + 另一张订单/卡密剩余 5000
+        credit = _credit(account_id, permanent=0, quota=14500)
+        refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=refund),
+            _QueryStub(one_or_none_result=order),
+            _QueryStub(first_result=lot),
+            _QueryStub(one_or_none_result=SimpleNamespace(value_numeric=100)),
+            _QueryStub(first_result=member),
+            _QueryStub(first_result=lot),
+            _QueryStub(one_or_none_result=credit),
+            _QueryStub(one_or_none_result=None),
+        ])
+        service = RefundService(session=session, balance_service=_BalanceStub())
+
+        refund = service.approve(refund.id)
+
+        assert refund.status == "approved"
+        assert credit.quota_credit == 5000  # 其它来源的 5000 额度保留
+        assert lot.status == "reclaimed" and lot.remaining_credits == 0
+        assert refund.refund_amount == Decimal("95.00")
+
     def test_approve_balance_topup_order_should_refund_via_channel_and_deduct_balance(self, monkeypatch):
         from internal.service.payment import gateway_base
 
@@ -606,7 +665,6 @@ class TestRefundApprove:
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),
             _QueryStub(one_or_none_result=order),
-            _QueryStub(one_or_none_result=None),             # Plan（充值单无套餐）
             _QueryStub(one_or_none_result=None),             # BillingConfig
         ])
         balance_stub = _BalanceStub()
@@ -636,8 +694,7 @@ class TestRefundApprove:
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),
             _QueryStub(one_or_none_result=order),
-            _QueryStub(one_or_none_result=None),
-            _QueryStub(one_or_none_result=None),
+            _QueryStub(one_or_none_result=None),             # BillingConfig
         ])
         balance_stub = _BalanceStub()
         adapter = _RefundAdapterStub(error=PaymentRefundError("商户退款余额不足"))
@@ -658,16 +715,16 @@ class TestRefundApprove:
         account_id = uuid4()
         plan = _plan(grant=100, plan_type="credits")
         order = _order(account_id, plan_id=plan.id, plan_type="credits", pay_method="wechat", amount="100.00")
+        lot = _lot(account_id, order.id, pool="permanent", granted=100, consumed=0)
         credit = _credit(account_id, permanent=100, quota=0)
         refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),
             _QueryStub(one_or_none_result=order),
-            _QueryStub(one_or_none_result=plan),
-            _QueryStub(all_result=[]),                       # 未消耗
+            _QueryStub(first_result=lot),                   # 折算批次
             _QueryStub(one_or_none_result=None),             # BillingConfig
-            _QueryStub(one_or_none_result=plan),             # _adjust_credit → Plan
-            _QueryStub(one_or_none_result=credit),           # _adjust_credit → CreditAccount
+            _QueryStub(first_result=lot),                   # 回收批次
+            _QueryStub(one_or_none_result=credit),           # 回收 CreditAccount
             _QueryStub(one_or_none_result=None),             # 无佣金流水
         ])
         adapter = _RefundAdapterStub()
@@ -682,6 +739,7 @@ class TestRefundApprove:
         assert refund.refund_no == "RFPO-1"
         assert refund.channel_status == "success"
         assert credit.permanent_credit == 0
+        assert lot.status == "reclaimed" and lot.remaining_credits == 0
         assert len(adapter.calls) == 1
         assert adapter.calls[0]["amount"] == 100.0
 
@@ -691,13 +749,13 @@ class TestRefundApprove:
         account_id = uuid4()
         plan = _plan(grant=100, plan_type="credits")
         order = _order(account_id, plan_id=plan.id, plan_type="credits", pay_method="alipay", amount="100.00")
+        lot = _lot(account_id, order.id, pool="permanent", granted=100, consumed=0)
         credit = _credit(account_id, permanent=100, quota=0)
         refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),
             _QueryStub(one_or_none_result=order),
-            _QueryStub(one_or_none_result=plan),
-            _QueryStub(all_result=[]),
+            _QueryStub(first_result=lot),
             _QueryStub(one_or_none_result=None),
         ])
 
@@ -712,12 +770,14 @@ class TestRefundApprove:
         assert refund.status == "manual_pending"
         assert order.status == "paid"
         assert credit.permanent_credit == 100
+        assert lot.remaining_credits == 100
         assert "未配置或未启用" in refund.channel_message
 
     def test_manual_complete_should_reclaim_rights_and_close_manual_pending(self):
         account_id = uuid4()
         plan = _plan(grant=100, plan_type="credits")
         order = _order(account_id, plan_id=plan.id, plan_type="credits", pay_method="wechat", amount="100.00")
+        lot = _lot(account_id, order.id, pool="permanent", granted=100, consumed=0)
         credit = _credit(account_id, permanent=100, quota=0)
         refund = ReturnRequest(
             account_id=account_id,
@@ -734,7 +794,7 @@ class TestRefundApprove:
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),
             _QueryStub(one_or_none_result=order),
-            _QueryStub(one_or_none_result=plan),
+            _QueryStub(first_result=lot),        # 回收批次
             _QueryStub(one_or_none_result=credit),
             _QueryStub(one_or_none_result=None),
         ])
@@ -746,17 +806,18 @@ class TestRefundApprove:
         assert refund.channel_status == "manual"
         assert order.status == "refunded"
         assert credit.permanent_credit == 0
+        assert lot.status == "reclaimed" and lot.remaining_credits == 0
 
     def test_approve_should_reject_when_consumption_exceeds_refundable_amount(self):
         account_id = uuid4()
         plan = _plan(grant=100)
         order = _order(account_id, plan_id=plan.id, amount="100.00")
+        lot = _lot(account_id, order.id, pool="quota", granted=100, consumed=100)
         refund = ReturnRequest(account_id=account_id, order_id=order.id, amount=order.amount, status="pending")
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),
             _QueryStub(one_or_none_result=order),
-            _QueryStub(one_or_none_result=plan),
-            _QueryStub(all_result=[_consume_tx(account_id, 100)]),
+            _QueryStub(first_result=lot),
             _QueryStub(one_or_none_result=SimpleNamespace(value_numeric=1)),
         ])
         service = RefundService(session=session, balance_service=_BalanceStub())
@@ -772,8 +833,7 @@ class TestRefundApprove:
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),
             _QueryStub(one_or_none_result=order),
-            _QueryStub(one_or_none_result=plan),      # _build_quote → Plan
-            _QueryStub(one_or_none_result=None),       # BillingConfig
+            _QueryStub(one_or_none_result=None),       # read_credits_per_yuan
             _QueryStub(one_or_none_result=plan),       # _ensure_storage_addon_refundable → Plan
             _QueryStub(one_or_none_result=entitlement),
             _QueryStub(one_or_none_result=None),       # 无佣金流水
@@ -799,7 +859,6 @@ class TestRefundApprove:
         session = _SessionStub([
             _QueryStub(one_or_none_result=refund),
             _QueryStub(one_or_none_result=order),
-            _QueryStub(one_or_none_result=plan),
             _QueryStub(one_or_none_result=None),
             _QueryStub(one_or_none_result=plan),
             _QueryStub(one_or_none_result=entitlement),

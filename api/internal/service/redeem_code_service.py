@@ -5,6 +5,12 @@ from uuid import UUID
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
+from internal.core.billing.credit_lots import (
+    POOL_PERMANENT,
+    POOL_QUOTA,
+    create_lot,
+    expire_lots,
+)
 from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
 from internal.lib.task_query_display import display_task_query
@@ -298,6 +304,14 @@ class RedeemCodeService:
             source_id=source_id,
             description="卡密兑换赠送算力值",
         ))
+        create_lot(
+            self.session,
+            account_id=account_id,
+            source="redeem_code",
+            source_id=source_id,
+            pool=POOL_QUOTA if pool == "quota" else POOL_PERMANENT,
+            granted_credits=granted,
+        )
         return credit_account
 
     def _list_user_redeem_codes(self, account_id: UUID) -> list[RedeemCode]:
@@ -509,6 +523,8 @@ class RedeemCodeService:
         if credit_account is not None and int(credit_account.quota_credit or 0) != 0:
             credit_account.quota_credit = 0
             credit_account.updated_at = now
+        # 会员到期：配额池所有批次剩余同步作废（非消费，不计入 consumed_credits）。
+        expire_lots(self.session, account_id, pool=POOL_QUOTA)
         self.session.commit()
 
     def _serialize_credit_account(self, credit_account: CreditAccount) -> dict:

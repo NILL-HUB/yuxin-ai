@@ -2,6 +2,13 @@ import math
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from internal.core.billing.credit_lots import (
+    POOL_PERMANENT,
+    POOL_QUOTA,
+    allocate_consumption,
+    create_lot,
+    replenish_lot,
+)
 from internal.core.billing.pricing_engine import PricingEngine
 from internal.exception import FailException
 from internal.extension.database_extension import db
@@ -180,6 +187,13 @@ class CreditService:
         self._refresh_quota_if_due(credit_account, membership)
         before_available = credit_account.available_tokens
         result = self._apply_consume(credit_account, membership, compute_units)
+        # 批次归属：把本次真实消费按 FIFO 落到具体订单/来源批次（先 quota 池再 permanent 池）。
+        allocate_consumption(
+            self.session,
+            account_id,
+            quota_used=result["quota_used"],
+            permanent_used=result["permanent_used"],
+        )
 
         total_used = result["quota_used"] + result["permanent_used"]
         credit_account.total_consumed = int(credit_account.total_consumed or 0) + total_used
@@ -382,8 +396,16 @@ class CreditService:
         amount = -diff_credits
         # 退还（amount>0）：永久算力优先；补扣（amount<0）：配额→永久 顺序扣
         if amount > 0:
-            # 退还统一进永久算力（不区分周期包，简化并可追溯）
+            # 退还统一进永久算力（不区分周期包，简化并可追溯）；批次账本单列 new lot，不混回原订单批次
             credit_account.permanent_credit = int(credit_account.permanent_credit or 0) + amount
+            create_lot(
+                self.session,
+                account_id=account_id,
+                source=source,
+                source_id=source_id,
+                pool=POOL_PERMANENT,
+                granted_credits=amount,
+            )
         else:
             remaining = -amount
             membership = self._get_current_membership(account_id)
@@ -399,6 +421,12 @@ class CreditService:
                 remaining -= used_permanent
             if remaining > 0:
                 raise FailException("算力不足，无法完成对账补扣")
+            allocate_consumption(
+                self.session,
+                account_id,
+                quota_used=used_quota,
+                permanent_used=used_permanent,
+            )
 
         credit_account.updated_at = self._now()
         transaction = CreditTransaction(
@@ -451,10 +479,21 @@ class CreditService:
         if reset_at is None or granted <= 0 or cycle_days <= 0:
             return
         now = self._now()
+        member_source = str(getattr(membership, "source", "") or "")
+        member_source_id = getattr(membership, "source_id", None)
         while now >= reset_at:
             credit_account.quota_credit = granted
             credit_account.quota_reset_at = reset_at + timedelta(days=cycle_days)
             reset_at = credit_account.quota_reset_at
+            if member_source and member_source_id is not None:
+                replenish_lot(
+                    self.session,
+                    account_id=credit_account.account_id,
+                    source=member_source,
+                    source_id=member_source_id,
+                    pool=POOL_QUOTA,
+                    cycle_grant=granted,
+                )
 
     def _apply_consume(self, credit_account: CreditAccount, membership: Membership | None, compute_units: int) -> dict:
         """按顺序扣减：套餐额度 → 永久算力。两者均 0 时 insufficient=True。"""

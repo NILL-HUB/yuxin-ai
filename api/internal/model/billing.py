@@ -177,6 +177,37 @@ class CreditTransaction(Base):
     created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))
 
 
+class CreditEntitlementLot(Base):
+    """算力权益批次账本（按订单/来源拆分）。
+
+    每笔算力发放（订单支付、卡密兑换、运营加算力、结算退回）建一条批次：
+    - pool: quota（会员套餐额度池）/ permanent（永久算力池）
+    - granted_credits: 累计授予（周期刷新时累加）
+    - consumed_credits: 真实消费归属量（退款折算按此精确到订单）
+    - remaining_credits: 当前剩余可消费量（非消费扣减/到期只减此值）
+    - status: active / depleted / reclaimed / expired
+    """
+
+    __tablename__ = "credit_entitlement_lot"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="pk_credit_entitlement_lot_id"),
+        Index("credit_entitlement_lot_account_pool_idx", "account_id", "pool", "status"),
+        Index("credit_entitlement_lot_source_idx", "source", "source_id"),
+    )
+
+    id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
+    account_id = Column(UUID, nullable=False)
+    source = Column(String(64), nullable=False, server_default=text("''::character varying"))
+    source_id = Column(UUID, nullable=True)
+    pool = Column(String(16), nullable=False, server_default=text("'permanent'::character varying"))
+    granted_credits = Column(BigInteger, nullable=False, server_default=text("0"))
+    consumed_credits = Column(BigInteger, nullable=False, server_default=text("0"))
+    remaining_credits = Column(BigInteger, nullable=False, server_default=text("0"))
+    status = Column(String(16), nullable=False, server_default=text("'active'::character varying"))
+    updated_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"), server_onupdate=text("CURRENT_TIMESTAMP(0)"), default=_utcnow_naive)
+    created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"), default=_utcnow_naive)
+
+
 class RedeemCodeBatch(Base):
     __tablename__ = "redeem_code_batch"
     __table_args__ = (

@@ -47,6 +47,12 @@ class _FakeSession:
             def with_for_update(self):
                 return self
 
+            def order_by(self, *_a, **_kw):
+                return self
+
+            def all(self):
+                return []
+
             def one_or_none(self):
                 name = getattr(model, "__name__", "")
                 if name == "Account":
@@ -109,6 +115,11 @@ def test_grant_increases_balance():
     assert tx.transaction_type == TRANSACTION_GRANT
     assert tx.source == SOURCE_ADMIN_ADJUST
     assert "服务故障补偿" in tx.description
+    from internal.model.billing import CreditEntitlementLot
+
+    lots = [x for x in session.added if isinstance(x, CreditEntitlementLot)]
+    assert len(lots) == 1
+    assert lots[0].pool == "permanent" and lots[0].granted_credits == 500 and lots[0].source == SOURCE_ADMIN_ADJUST
     assert len(audit_calls) == 1
     assert audit_calls[0]["action"] == "account.credit.grant"
 

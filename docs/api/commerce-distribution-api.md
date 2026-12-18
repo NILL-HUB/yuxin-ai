@@ -133,13 +133,19 @@
 
 ### 6. 售后退款
 
+**订单权益批次（`credit_entitlement_lot`，2026-12-19 落地）**：
+- 每笔算力发放登记一个批次：`source`（`order` / `redeem_code` / `admin_manual_adjust` / 对账调整等）+ `source_id`、`pool`（`quota` 会员套餐额度池 / `permanent` 永久算力池）、`granted_credits`（累计授予；周期刷新累加）、`consumed_credits`（真实消费归属）、`remaining_credits`（当前剩余）、`status`（`active` / `depleted` / `reclaimed` / `expired`）。批次时间为应用层微秒级时间，FIFO 归属顺序按创建先后确定。
+- 消费归属：`CreditService` 扣减（quota→permanent）后把实际扣减量按池内批次 `created_at ASC` **FIFO** 记账——会员送的额度记在会员订单的 `quota` 批次，单独充的永久算力包/加油包记在各自 `permanent` 批次，互不混淆；
+- 非消费扣减（运营追缴、会员到期/周期作废）只减批次 `remaining_credits`，不增加 `consumed_credits`；
+- 周期刷新套餐（`quota_refresh_period=cycle`）：同来源批次累计 `granted_credits += cycle_grant`、`remaining_credits` 重置为当周期额度。
+
 **折算与去向（单一权威 `internal/core/billing/refund_policy.py`，2026-12-19）**：
-- 已消耗算力 = 该订单授予权益的消耗（订单支付后账户 `consume` 流水绝对值合计，封顶订单 `grant_token_credits`）；
+- 已消耗算力 = **本订单批次**的 `consumed_credits`（不再用「订单支付后账户全部消费流水」估算）；无算力权益的订单（余额充值/存储扩容包）不建批次、消耗为 0；新订单必有批次，缺失批次但套餐应有授予的历史/异常数据直接拒绝并提示人工核对；
 - 汇率取当前 `billing_config.code='credits_per_yuan'`（默认 100，即 1 元 = 100 算力）；
 - 扣除金额 = `max(0.10 元, ceil(已消耗算力 ÷ 汇率, 2 位小数))`——哪怕只消耗 1 算力也默认扣 0.10 元；无消耗不扣；
 - 实际退款金额 = `max(0, 订单金额 − 扣除金额)`；扣除 ≥ 订单金额则不可退（`refundable=false`）；
 - 原路返还：余额支付直购 → 退回余额；微信/支付宝直购 → 自动调用渠道退款接口（`WechatPayAdapter.refund` / `AlipayAdapter.refund`），失败或渠道未启用 → 转 `manual_pending` 待管理员人工退款并登记；余额充值订单（在线充值）→ 先从余额扣回充值金额再原渠道退回（余额不足拒绝）；存储扩容包退款前校验已用容量不超过退款后配额；
-- 权益回收：会员终止并清套餐额度；永久算力按「订单授予 − 已消耗」回收剩余部分；存储扩容包置订单 `refunded` 后配额自动减少。
+- 权益回收：**只回收本订单批次剩余**（`reclaim_lot` 置 `reclaimed`）——会员订单到期其会员并扣减该 `quota` 批次剩余（不动同账户其他订单/卡密的额度）；永久算力包只扣减该 `permanent` 批次剩余（不动其他加油包/充值余额）；存储扩容包置订单 `refunded` 后配额自动减少；已消耗部分已在退款金额折算扣除，不再回收。
 
 | 方法/路径 | 说明 |
 |---|---|
@@ -178,7 +184,11 @@
 - 不计税：余额充值 top-up（卡密余额卡/在线充值）、提现、算力消耗、平台赠量、余额购买（购买已在支付时计税）。
 - 佣金并入 A 的共享余额（`amount_type=commission`），可购买/提现/自动续费。
 - 复购循环：佣金→余额→购买→再向 A 的上级计税；自动续费每期同样即时结算。
-- 退款回扣：审核通过时从上级余额回扣佣金（`amount_type=refund`），不足置 `refund_hold`。
+- 退款回扣（**现行为说明**）：`RefundService._clawback_commission` 只在 `membership`/`credits` 订单存在佣金流水（`BalanceTransaction.source='order', source_id=订单ID, amount_type='commission'`）时触发；审核通过（或人工登记完成）时向上级余额 `debit` 原佣金的**全额**（`amount_type='refund'`），**即使本次是消耗后的部分退款也按原佣金全额回扣**（不按退款比例折算；2026-12-19 真实 E2E S6 实测：100 元订单用掉 400 算力退 96 元，上级原佣金 30 元仍全额扣回）。
+  - 上级余额足够：余额扣减、写 `amount_type='refund'` 流水，订单正常置 `refunded`；
+  - 上级余额不足：买家退款与权益回收照常完成，但订单置 `refund_hold`、退款单 `review_note` 记录「佣金回扣余额不足，订单转人工处理」，需运营人工追缴/处理；
+  - 余额充值（`balance`）、存储扩容包（`storage_addon`）订单不产生佣金，退款不触发回扣。
+  - 如需部分退款按比例回扣（如只扣 `原佣金 × 退款金额 / 订单金额`），请明确口径后再改；当前代码与实测定格在「全额回扣」。
 
 ## 四、备用开关
 
