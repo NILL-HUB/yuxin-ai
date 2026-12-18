@@ -44,7 +44,7 @@ const title = computed(
       <button
         v-if="canBack"
         type="button"
-        class="wb-icon-btn"
+        class="wb-icon-btn wb-icon-btn--back"
         :aria-label="t('workbench.back')"
         :title="t('workbench.back')"
         @click="workbenchBack"
@@ -63,7 +63,7 @@ const title = computed(
       <span class="wb-title" :title="title">{{ title }}</span>
       <button
         type="button"
-        class="wb-icon-btn"
+        class="wb-icon-btn wb-icon-btn--close"
         :aria-label="t('workbench.close')"
         :title="t('workbench.close')"
         @click="closeWorkbench"
@@ -103,18 +103,22 @@ const title = computed(
 
 /* ── 统一头部：返回 / 标题 / 关闭（所有作业面共用） ─────────────────── */
 .wb-header {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 10px 0 6px;
+  justify-content: center;
   height: 42px;
   flex: none;
+  /* 两侧留出返回/关闭按钮位置，保证标题始终相对整个面板水平居中 */
+  padding: 0 38px;
   border-bottom: 1px solid rgba(15, 23, 42, 0.08);
 }
 
 .wb-title {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
+  text-align: center;
   font-size: 13px;
   font-weight: 600;
   line-height: 1.4;
@@ -125,6 +129,9 @@ const title = computed(
 }
 
 .wb-icon-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -139,6 +146,14 @@ const title = computed(
   transition:
     background 0.15s ease,
     color 0.15s ease;
+}
+
+.wb-icon-btn--back {
+  left: 6px;
+}
+
+.wb-icon-btn--close {
+  right: 10px;
 }
 
 .wb-icon-btn:hover {
