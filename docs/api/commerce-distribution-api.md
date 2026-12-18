@@ -44,8 +44,8 @@
 | 方法/路径 | 说明 |
 |---|---|
 | `GET /account/balance` | `{balance, recharge_balance, commission_balance, total_withdrawn, total_purchased, high_rate_locked, quota_credit, permanent_credit}` |
-| `POST /balance/withdraw` | `{amount}` 申请提现（**单笔 1.00~50000.00 元**，申请即扣余额挂起）→ `{id,amount,status,...}` |
-| `GET /balance/withdrawals?status&current_page&page_size` | 我的提现记录 |
+| `POST /balance/withdraw` | `{amount, account_name, phone, bank_name, bank_card_no}` 申请提现（**单笔 1.00~50000.00 元**，申请即扣余额挂起）→ `{id,amount,status,account_name,bank_name,bank_card_masked,phone_masked,...}`（用户端只回脱敏卡号/手机号） |
+| `GET /balance/withdrawals?status&current_page&page_size` | 我的提现记录（脱敏收款信息） |
 | `POST /balance/withdrawals/:id/cancel` | 取消待审核提现（金额回余额） |
 | `GET /balance/transactions?current_page&page_size` | 余额流水（按 `created_at` 倒序，分页）：`{list:[{id,account_id,amount,balance_after,amount_type,rate,source,source_id,description,created_at}], paginator}`；`created_at` 为秒级时间戳，`rate` 可为 null |
 
@@ -55,6 +55,7 @@
 - `> 0` 且 `>= 1.00`（`MIN_WITHDRAW_AMOUNT`）、`<= 50000.00`（`MAX_WITHDRAW_AMOUNT`，同时保证落在 `withdrawal_request.amount Numeric(12,2)` 内）；
 - 通过后 `quantize(0.01)`；申请时先比对可用余额，再在 `debit()` 内按 `with_for_update` 二次校验，覆盖并发申请；
 - 路由层在进入 service 前先调同一校验函数，非法金额返回 400 `validate_error` 而不是 500。
+- **提现收款信息（2026-12-19）**：必须填写 `account_name`（持卡人姓名 2-32 字符）、`phone`（11 位手机号，可带 +86/空格/横线）、`bank_name`（开户行 2-64 字符）、`bank_card_no`（16-19 位数字且 Luhn 校验通过）。校验单一入口 `WithdrawalService.normalize_payout_info`（service 与路由共用）。审核通过=管理员线下打款并登记 `payout_note`（打款备注/流水号）。
 
 余额=真金白银（充值+佣金共享），仅用于：购买套餐/算力、提现、自动续费；**不参与算力直接计费**（消费只烧套餐额度→永久算力，双 0 停止并引导充值）。`GET /balance/transactions` 当前是**能力接口**：数据由 `balance_service` 的 credit/debit 全量写入，用户端 UI 暂无调用入口。
 
@@ -132,10 +133,21 @@
 
 ### 6. 售后退款
 
+**折算与去向（单一权威 `internal/core/billing/refund_policy.py`，2026-12-19）**：
+- 已消耗算力 = 该订单授予权益的消耗（订单支付后账户 `consume` 流水绝对值合计，封顶订单 `grant_token_credits`）；
+- 汇率取当前 `billing_config.code='credits_per_yuan'`（默认 100，即 1 元 = 100 算力）；
+- 扣除金额 = `max(0.10 元, ceil(已消耗算力 ÷ 汇率, 2 位小数))`——哪怕只消耗 1 算力也默认扣 0.10 元；无消耗不扣；
+- 实际退款金额 = `max(0, 订单金额 − 扣除金额)`；扣除 ≥ 订单金额则不可退（`refundable=false`）；
+- 原路返还：余额支付直购 → 退回余额；微信/支付宝直购 → 自动调用渠道退款接口（`WechatPayAdapter.refund` / `AlipayAdapter.refund`），失败或渠道未启用 → 转 `manual_pending` 待管理员人工退款并登记；余额充值订单（在线充值）→ 先从余额扣回充值金额再原渠道退回（余额不足拒绝）；存储扩容包退款前校验已用容量不超过退款后配额；
+- 权益回收：会员终止并清套餐额度；永久算力按「订单授予 − 已消耗」回收剩余部分；存储扩容包置订单 `refunded` 后配额自动减少。
+
 | 方法/路径 | 说明 |
 |---|---|
-| `POST /refunds` | `{order_no, reason}` 申请退款；直购订单要求支付后无任何算力消耗 |
-| `GET /refunds?current_page&page_size` | `{list:[{id,order_no,plan_type,amount,reason,status,review_note,created_at}], paginator}` |
+| `GET /refunds/preview?order_no=...` | 退款折算预览：`{order_no,order_amount,plan_type,pay_method,grant_credits,consumed_credits,credits_per_yuan,deducted_amount,refund_amount,refundable}` |
+| `POST /refunds` | `{order_no, reason}` 申请退款（存在 `pending`/`manual_pending` 申请时拒绝）→ `{id,order_no,status,refund_amount,deducted_amount,consumed_credits}` |
+| `GET /refunds?current_page&page_size` | `{list:[{id,order_no,plan_type,pay_method,order_status,amount,order_amount,reason,status,review_note,consumed_credits,deducted_amount,refund_amount,refund_channel,refund_no,channel_status,channel_message,created_at}], paginator}` |
+
+退款状态：`pending`（待审核）/ `approved`（完成）/ `rejected`（驳回）/ `manual_pending`（审核通过但渠道退款失败或未启用，待管理员人工退款并登记完成）。
 
 ## 二、管理端接口（均需权限码）
 
@@ -146,10 +158,10 @@
 | `GET /admin/orders?status&order_source&account_id&...` | order:view | 订单列表（含 auto_renew 筛选） |
 | `GET /admin/orders/:id` | order:view | 订单详情 |
 | `POST /admin/orders/:id/close` | order:manage | 关闭待支付订单（写审计） |
-| `GET /admin/withdrawals?status&...` | withdraw:view | 提现申请列表 |
-| `POST /admin/withdrawals/:id/approve\|reject` | withdraw:manage | `{note?}` 审核（通过=线下打款；驳回=金额回余额，写审计） |
-| `GET /admin/refunds?status&...` | refund:view | 退款申请列表 |
-| `POST /admin/refunds/:id/approve\|reject` | refund:manage | `{note?}`；通过=资金回补+权益回收+**佣金回扣**（上级余额不足→订单 `refund_hold` 人工） |
+| `GET /admin/withdrawals?status&...` | withdraw:view | 提现申请列表（含完整收款信息 `account_name/phone/bank_name/bank_card_no` 与 `payout_note`） |
+| `POST /admin/withdrawals/:id/approve\|reject` | withdraw:manage | `{note?, payout_note?}` 审核（通过=确认已线下打款并记录 `payout_note`；驳回=金额回余额，写审计） |
+| `GET /admin/refunds?status&...` | refund:view | 退款申请列表（含订单金额/已消耗算力/折算扣除/退款金额/渠道结果） |
+| `POST /admin/refunds/:id/approve\|reject\|manual-complete` | refund:manage | `{note?}`；`approve`=执行折算退款（余额回补或渠道自动退款，失败转 `manual_pending`）+权益回收+佣金回扣（上级余额不足→订单 `refund_hold` 人工）；`manual-complete`=人工退款后登记完成（回收权益、订单置 `refunded`）；写审计 `refund_*` |
 | `GET /admin/payment-configs` | payment_config:read | 渠道列表（密钥固定掩码 `******`，不暴露原文长度；未配置自动补占位行） |
 | `PUT /admin/payment-configs/:provider` | payment_config:manage | `{name?, configs{app_id,mch_id,mch_key,...}}`；密钥 Fernet 加密落库；未提交/`******` 字段沿用原密文，显式空串清除 |
 | `POST /admin/payment-configs/:provider/enabled` | payment_config:manage | `{enabled}` 渠道启停 |

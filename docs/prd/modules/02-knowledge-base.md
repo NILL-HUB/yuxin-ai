@@ -442,6 +442,7 @@ used_bytes  = account_storage_usage.used_bytes   （上传/删除事件同步增
 
 - **配额承载**：走 `PlanEntitlement` 的 `feature_key='storage_quota_gb'` 自由键值（非给 `Plan` 加列），管理员在会员套餐板块新增该权益即生效，不改表结构、不改代码。常量与枚举定义在 `internal/entity/storage_quota_entity.py`。该 `feature_key` 属**套餐权益域**，与公共 AI 配置表的同名 `feature_key` 不是同一概念（详见 §24.8.5）。
 - **扩展包**：`Plan.plan_type='storage_addon'`，复用既有 `PurchaseOrder` 与 `BalanceAccount` 扣款链路；已放行 `admin_billing_plan_schema` 与 `order_service` 的 plan_type 白名单，`_fulfill_rights` 对其不发放会员/算力权益（容量由已支付订单直接参与配额计算）。
+- **扩容包商品化（2026-12-19）**：迁移 `c230ae20d681` 种子默认套餐 `storage_addon_10gb`（「存储容量扩容包 10GB」¥10，`storage_quota_gb=10`，管理员可在 `/admin/plans` 改价/改容量；`storage_addon` 编辑页提供专属「扩容容量（GB）」字段，保存时写回 `storage_quota_gb` 权益）；用户端 `/plans` 返回 `storage_quota_gb`，网页会员中心（`MembershipView`）与移动端会员中心（`MobileMembership`）新增「存储容量扩容包」专区，可按余额或在线支付购买；退款走 `RefundService` 原路规则，退款前校验已用容量必须 ≤ 退款后剩余配额（否则拒绝并要求先清理知识库/文件中心/回收站），订单置 `refunded` 后 `StorageQuotaService._resolve_purchased_addon_gb` 自动不再计入该扩容包容量。
 - **计量**：新增 `account_storage_usage` 表（`account_id` 唯一，`used_bytes` 为 `BigInteger`）缓存已用字节，避免每次上传都全表 `sum(upload_file.size)`。
 - **服务与收口**：`StorageQuotaService`（`internal/service/storage_quota_service.py`）提供 `resolve_total_quota_bytes` / `get_used_bytes` / `get_usage_summary` / `check_quota` / `add_usage` / `release_usage`；配额校验统一收口到 `RuntimeStorageProxy`——`upload_file` 与 `upload_bytes` 均在写入前 `check_quota`、成功后 `add_usage`，一处覆盖全部后端与全部调用方。超配额抛 `ForbiddenException`（`reason_code=storage_quota_exceeded`），引导购买扩展包。详细存储侧说明见 [06-file-storage.md §17.4](./06-file-storage.md#174-存储配额与用量计量p1-新增)。
 

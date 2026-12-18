@@ -60,8 +60,8 @@
 
 | 页面 | 负责 | 数据/操作 |
 |---|---|---|
-| 会员中心 `/m/membership` | **充值、兑换、订单记录、算力流水** | 会员状态与算力余额（`/membership/summary`，`is_active` 为身份唯一权威）；会员套餐（`plan_type=membership`，默认选第一个付费套餐避免落到 0 元体验卡）与算力充值（`balance` 余额充值 + `credits` 算力包）；余额/在线支付下单（`/orders`）；**分组标题行展示账户余额 `¥x.xx`**，余额支付不可用时提示「账户余额 ¥a，不足以支付 ¥b，可改用在线支付或先充值」；兑换码；算力流水（`/membership/credit-transactions`，10 条/页「加载更多」）；最近订单 |
-| 分享赚钱 `/m/referral` | **分销、提现、查看下级** | **可提现余额 = 账户余额 `balance`**（佣金与充值都入 balance，提现也扣 balance；`commission_balance` 是只增的累计佣金 `total_commission`，买套餐后不会减少，不能用作可提现口径）；累计提现/下级人数（`/account/balance` + `/distribution/me`）；邀请码、邀请链接、佣金比例；**二维码由前端基于 `share_url` 生成**（`/distribution/qrcode` 在服务端缺 qrcode 库时降级 JSON、无可用图；`qrcode` 包为 CJS，必须动态 `import()` 取默认导出，静态默认导入在生产构建为 `undefined`）；申请提现（`/balance/withdraw`，最低 1 元且不超过账户余额）与提现记录；我的下级（`/distribution/subordinates`）；佣金记录（`/distribution/commissions`） |
+| 会员中心 `/m/membership` | **充值、兑换、订单记录与退款、算力流水、存储扩容包** | 会员状态与算力余额（`/membership/summary`，`is_active` 为身份唯一权威）；会员套餐（`plan_type=membership`，默认选第一个付费套餐避免落到 0 元体验卡）与算力充值（`balance` 余额充值 + `credits` 算力包）；**存储扩容包**（`plan_type=storage_addon`，展示容量 GB / 价格，余额或在线支付）；余额/在线支付下单（`/orders`）；**订单退款**：已支付订单可申请退款，先调 `GET /refunds/preview` 展示订单金额/已消耗算力/折算扣除/预计退款与汇率说明，填原因提交 `POST /refunds`，下方展示退款记录（`GET /refunds`）；**分组标题行展示账户余额 `¥x.xx`**，余额支付不可用时提示「账户余额 ¥a，不足以支付 ¥b，可改用在线支付或先充值」；兑换码；算力流水（`/membership/credit-transactions`，10 条/页「加载更多」）；最近订单；底注指引「去提现 →」跳 `/m/referral` |
+| 分享赚钱 `/m/referral` | **分销、提现、查看下级** | **可提现余额 = 账户余额 `balance`**（佣金与充值都入 balance，提现也扣 balance；`commission_balance` 是只增的累计佣金 `total_commission`，买套餐后不会减少，不能用作可提现口径）；累计提现/下级人数（`/account/balance` + `/distribution/me`）；邀请码、邀请链接、佣金比例；**二维码由前端基于 `share_url` 生成**（`/distribution/qrcode` 在服务端缺 qrcode 库时降级 JSON、无可用图；`qrcode` 包为 CJS，必须动态 `import()` 取默认导出，静态默认导入在生产构建为 `undefined`）；**申请提现**（`/balance/withdraw`，最低 1 元且不超过账户余额）：必须填写收款信息（持卡人姓名、11 位手机号、开户行、16-19 位银行卡号），二次确认后提交，待 admin 审核后线下打款；提现记录展示脱敏卡号与状态；我的下级（`/distribution/subordinates`）；佣金记录（`/distribution/commissions`） |
 
 入口均在「我的 → 我的东西」，两页都用 `MobileTopBar` 返回 `/m/mine`。
 
