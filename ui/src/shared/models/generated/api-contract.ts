@@ -1606,9 +1606,11 @@ export interface CommissionListResp {
 /** 来源：internal/schema/distribution_schema.py（schema） */
 export interface CommissionResp {
   id: string;
+  entry_type: string;
   account_id: string | null;
   account_name: string | null;
   buyer_name: string | null;
+  order_no: string | null;
   amount: number;
   rate: number | null;
   source: string;

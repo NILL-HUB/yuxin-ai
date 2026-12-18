@@ -44407,6 +44407,8 @@ components:
       properties:
         id:
           type: string
+        entry_type:
+          type: string
         account_id:
           type: string
           nullable: true
@@ -44414,6 +44416,9 @@ components:
           type: string
           nullable: true
         buyer_name:
+          type: string
+          nullable: true
+        order_no:
           type: string
           nullable: true
         amount:

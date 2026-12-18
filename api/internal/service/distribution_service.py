@@ -4,6 +4,9 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
 
+from sqlalchemy import and_, exists, or_
+from sqlalchemy.orm import aliased
+
 from internal.core.billing.refund_policy import refund_window_deadline
 from internal.extension.database_extension import db
 from internal.exception import FailException, NotFoundException
@@ -382,11 +385,37 @@ class DistributionService:
         }
 
     def list_commissions(self, account_id: UUID | None = None, current_page: int = 1, page_size: int = 20) -> dict:
+        """佣金记录 + 下级退款导致的佣金回退记录（负数），按时间倒序统一分页。
+
+        - `entry_type='commission'`：正常返佣（+金额，冻结中/可用）；
+        - `entry_type='commission_refund'`：下级退款触发的佣金回退（-金额，`amount_type='refund'`），
+          仅纳入「同账号/同来源/同单据存在佣金流水」的退款流水，避免把上级自己作为买家时
+          的订单退款混进佣金列表。
+        """
         current_page = max(int(current_page or 1), 1)
         page_size = max(min(int(page_size or 20), 50), 1)
+        commission_probe = aliased(BalanceTransaction)
+        clawback_exists = exists().where(
+            and_(
+                commission_probe.account_id == BalanceTransaction.account_id,
+                commission_probe.source == BalanceTransaction.source,
+                commission_probe.source_id == BalanceTransaction.source_id,
+                commission_probe.amount_type == "commission",
+            )
+        )
         query = (
             self.session.query(BalanceTransaction)
-            .filter(BalanceTransaction.amount_type == "commission")
+            .filter(
+                or_(
+                    BalanceTransaction.amount_type == "commission",
+                    and_(
+                        BalanceTransaction.amount_type == "refund",
+                        BalanceTransaction.source == "order",
+                        BalanceTransaction.source_id.isnot(None),
+                        clawback_exists,
+                    ),
+                )
+            )
             .order_by(BalanceTransaction.created_at.desc())
         )
         if account_id is not None:
@@ -395,6 +424,7 @@ class DistributionService:
         rows = query.offset((current_page - 1) * page_size).limit(page_size).all()
         account_names = self._account_name_map([row.account_id for row in rows])
         buyer_names = self._commission_buyer_names(rows)
+        order_nos = self._commission_order_nos(rows)
         clawed_keys: set[tuple[str, str]] = set()
         order_ids = [row.source_id for row in rows if row.source == "order" and row.source_id is not None]
         if order_ids:
@@ -408,27 +438,60 @@ class DistributionService:
                 .all()
             )
             clawed_keys = {(str(item[0]), str(item[1])) for item in clawbacks}
-        return {
-            "list": [
+        serialized = []
+        for row in rows:
+            entry_type = "commission_refund" if row.amount_type == "refund" else "commission"
+            buyer_name = buyer_names.get(str(row.id))
+            description = row.description
+            if entry_type == "commission_refund":
+                description = (
+                    f"下级 {buyer_name} 退款，佣金回退" if buyer_name else "下级退款，佣金回退"
+                )
+            serialized.append(
                 {
                     "id": str(row.id),
+                    "entry_type": entry_type,
                     "account_id": str(row.account_id),
                     "account_name": account_names.get(row.account_id),
-                    "buyer_name": buyer_names.get(str(row.id)),
+                    "buyer_name": buyer_name,
+                    "order_no": order_nos.get(str(row.id)),
                     "amount": float(row.amount),
                     "rate": float(row.rate) * 100 if row.rate is not None else None,
                     "source": row.source,
                     "source_id": str(row.source_id) if row.source_id else None,
-                    "description": row.description,
-                    "frozen": bool(getattr(row, "frozen_until", None) is not None and getattr(row, "frozen_resolved_at", None) is None),
-                    "frozen_until": self._timestamp(getattr(row, "frozen_until", None)),
-                    "frozen_resolved_at": self._timestamp(getattr(row, "frozen_resolved_at", None)),
-                    "clawed_back": (str(row.account_id), str(row.source_id)) in clawed_keys,
+                    "description": description,
+                    "frozen": bool(
+                        entry_type == "commission"
+                        and getattr(row, "frozen_until", None) is not None
+                        and getattr(row, "frozen_resolved_at", None) is None
+                    ),
+                    "frozen_until": self._timestamp(getattr(row, "frozen_until", None)) if entry_type == "commission" else None,
+                    "frozen_resolved_at": self._timestamp(getattr(row, "frozen_resolved_at", None)) if entry_type == "commission" else None,
+                    "clawed_back": entry_type == "commission_refund" or (str(row.account_id), str(row.source_id)) in clawed_keys,
                     "created_at": self._timestamp(row.created_at),
                 }
-                for row in rows
-            ],
+            )
+        return {
+            "list": serialized,
             "paginator": self._paginator(total, current_page, page_size),
+        }
+
+    def _commission_order_nos(self, rows: list[BalanceTransaction]) -> dict:
+        """订单类佣金/佣金回退流水反查订单号（用于展示哪笔下级订单退款）。"""
+        order_rows = [row for row in rows if row.source == "order" and row.source_id is not None]
+        if not order_rows:
+            return {}
+        order_ids = list({row.source_id for row in order_rows})
+        orders = (
+            self.session.query(PurchaseOrder.id, PurchaseOrder.order_no)
+            .filter(PurchaseOrder.id.in_(order_ids))
+            .all()
+        )
+        order_no_by_id = {order.id: order.order_no for order in orders}
+        return {
+            str(row.id): order_no_by_id.get(row.source_id)
+            for row in order_rows
+            if order_no_by_id.get(row.source_id)
         }
 
     def _commission_buyer_names(self, rows: list[BalanceTransaction]) -> dict:
@@ -451,7 +514,6 @@ class DistributionService:
                 for row in order_rows:
                     if row.source_id == order.id:
                         buyer_account_ids[str(row.id)] = order.account_id
-                        break
         if redeem_rows:
             from internal.model.billing import RedeemCode
 
@@ -467,7 +529,6 @@ class DistributionService:
                 for row in redeem_rows:
                     if row.source_id == code.id:
                         buyer_account_ids[str(row.id)] = code.redeemed_by
-                        break
         if not buyer_account_ids:
             return self._fallback_buyer_names(rows)
         accounts = (

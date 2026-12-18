@@ -380,6 +380,46 @@ class TestListCommissions:
         assert result["list"][0]["account_id"] == str(account_id)
         assert result["list"][0]["account_name"] is None
 
+    def test_should_include_commission_refund_rows_with_subordinate_and_order_no(self):
+        """下级退款导致的佣金回退（负数）也要出现在佣金列表，标明下级与订单号。"""
+        from types import SimpleNamespace
+
+        inviter_id, buyer_id, order_id = uuid4(), uuid4(), uuid4()
+        commission_tx = self._tx(inviter_id, Decimal("20.00"))
+        commission_tx.source_id = order_id
+        commission_tx.frozen_until = datetime(2026, 12, 26, 0, 0, 0)
+        commission_tx.frozen_resolved_at = datetime(2026, 12, 20, 0, 0, 0)
+        refund_tx = BalanceTransaction(
+            id=uuid4(),
+            account_id=inviter_id,
+            amount=Decimal("-20.00"),
+            balance_after=Decimal("0.00"),
+            amount_type="refund",
+            rate=None,
+            source="order",
+            source_id=order_id,
+            description="退款回扣佣金（冻结期内退回）",
+            created_at=datetime(2026, 12, 20, 0, 0, 0),
+        )
+        session = _SessionStub([
+            _QueryStub(count_result=2, all_result=[commission_tx, refund_tx]),                      # 主列表
+            _QueryStub(all_result=[SimpleNamespace(id=inviter_id, name="DistA", username="", email="")]),  # 账号名
+            _QueryStub(all_result=[SimpleNamespace(id=order_id, account_id=buyer_id)]),              # 买家反查：订单
+            _QueryStub(all_result=[SimpleNamespace(id=buyer_id, name="下级小明", username="", email="")]),  # 买家反查：账号
+            _QueryStub(all_result=[SimpleNamespace(id=order_id, order_no="PO-REFUND-1")]),            # 订单号反查
+            _QueryStub(all_result=[(inviter_id, order_id)]),                                          # 回扣流水
+        ])
+        result = DistributionService(session=session).list_commissions(inviter_id, current_page=1, page_size=20)
+
+        commission_row = next(r for r in result["list"] if r["entry_type"] == "commission")
+        refund_row = next(r for r in result["list"] if r["entry_type"] == "commission_refund")
+        assert commission_row["amount"] == 20.0 and commission_row["clawed_back"] is True
+        assert refund_row["amount"] == -20.0
+        assert refund_row["buyer_name"] == "下级小明"
+        assert refund_row["order_no"] == "PO-REFUND-1"
+        assert refund_row["description"] == "下级 下级小明 退款，佣金回退"
+        assert refund_row["frozen"] is False and refund_row["clawed_back"] is True
+
     def test_settle_should_skip_when_disabled_or_no_relation(self):
         account_id = uuid4()
         plan = _plan()

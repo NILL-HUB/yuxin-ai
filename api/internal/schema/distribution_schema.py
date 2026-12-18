@@ -41,9 +41,11 @@ class SubordinateListResp(Schema):
 
 class CommissionResp(Schema):
     id = fields.String()
+    entry_type = fields.String()
     account_id = fields.String(allow_none=True)
     account_name = fields.String(allow_none=True)
     buyer_name = fields.String(allow_none=True)
+    order_no = fields.String(allow_none=True)
     amount = fields.Float()
     rate = fields.Float(allow_none=True)
     source = fields.String()

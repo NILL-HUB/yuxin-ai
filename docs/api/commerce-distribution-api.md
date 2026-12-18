@@ -150,11 +150,17 @@
 
 | 方法/路径 | 说明 |
 |---|---|
-| `GET /refunds/preview?order_no=...` | 退款折算预览：`{order_no,order_amount,plan_type,pay_method,grant_credits,consumed_credits,credits_per_yuan,deducted_amount,refund_amount,refundable}` |
+| `GET /refunds/preview?order_no=...` | 退款折算预览：`{order_no,order_amount,plan_type,pay_method,grant_credits,consumed_credits,credits_per_yuan,deducted_amount,refund_amount,refundable,not_refundable_reason,refund_deadline}`（超 7 天窗口 `refundable=false` 且 `not_refundable_reason="refund_window_expired"`） |
 | `POST /refunds` | `{order_no, reason}` 申请退款（存在 `pending`/`manual_pending` 申请时拒绝）→ `{id,order_no,status,refund_amount,deducted_amount,consumed_credits}` |
 | `GET /refunds?current_page&page_size` | `{list:[{id,order_no,plan_type,pay_method,order_status,amount,order_amount,reason,status,review_note,consumed_credits,deducted_amount,refund_amount,refund_channel,refund_no,channel_status,channel_message,created_at}], paginator}` |
 
 退款状态：`pending`（待审核）/ `approved`（完成）/ `rejected`（驳回）/ `manual_pending`（审核通过但渠道退款失败或未启用，待管理员人工退款并登记完成）。
+
+**退款记录统一列表与展示口径（2026-12-19）**：Web `/membership` 与移动 `/m/referral` 的「退款记录」列表（桌面端复用 Web 视图）合并展示两类记录，按时间倒序、用不同标签区分：
+- **我的订单退款**：来自 `GET /refunds`（自己的订单退款），标注「我的订单退款」/“My Order Refund”，正金额 `+¥`，展示退款状态；移动 `/m/membership` 的退款记录行同样标注「我的订单退款」；
+- **下级退款**：来自 `GET /distribution/commissions` 的 `entry_type=commission_refund` 负数行（下级订单退款导致上级佣金回退），标注「下级退款」/“Subordinate Refund”，负金额 `-¥`，展示下级用户名、订单号与「佣金回退」状态。
+
+同时，前端佣金记录状态文案由「已回扣」统一改为「退款」/“Refund”（含原正向佣金行因下级退款被标记 `clawed_back=true` 的状态）；佣金回退行在佣金记录里显示负数金额与「退款导致佣金回退」来源后缀。
 
 **一单一申请（2026-12-19 真实环境 E2E 修复）**：`return_request.order_id` 为唯一约束，同一订单只允许一条退款申请——
 - 已存在 `pending` / `manual_pending` → 业务错误「该订单已有待处理的退款申请」；
@@ -183,11 +189,12 @@
 - 一级分销：A 邀请 B，B 的**每次权益购买支付**（卡密兑换权益卡 / 订单支付）按 `rate` 给 A 佣金，单次计税。
 - 税率：默认 20%；A 直接下级满 5 人 → 永久锁定 30%（`balance_account.high_rate_locked`，不回退、不追溯既往）。
 - 不计税：余额充值 top-up（卡密余额卡/在线充值）、提现、算力消耗、平台赠量、余额购买（购买已在支付时计税）。
-- 佣金并入 A 的共享余额（`amount_type=commission`），可购买/提现/自动续费。
+- 佣金：订单佣金先入 `balance_account.frozen_balance`（冻结期 = 订单支付后 7 天退款窗口），到期解冻后并入可用 `balance` 才可购买/提现/自动续费；卡密兑换返佣立即进入可用余额。
 - 复购循环：佣金→余额→购买→再向 A 的上级计税；自动续费每期同样即时结算。
 - 退款回扣（2026-12-19 佣金冻结版）：
   - **佣金到账即冻结**：`membership`/`credits` **订单**支付成功后，上级返佣写入 `balance_account.frozen_balance`（不计入可消费/可提现的 `balance`），`balance_transaction.frozen_until = order.paid_at + 7 天`、`frozen_resolved_at` 为空；卡密兑换返佣无退款路径，立即进入可用余额。
-  - **可用/冻结展示**：`GET /account/balance` 返回 `balance` / `available_balance`（= 可用余额）、`frozen_balance`（冻结佣金）；`GET /distribution/commissions` 每行返回 `frozen` / `frozen_until` / `frozen_resolved_at` / `clawed_back`。冻结佣金不可消费、不可提现（`BalanceService.debit` 只扣 `balance`），但不影响累计佣金 `total_commission`。
+  - **可用/冻结展示**：`GET /account/balance` 返回 `balance` / `available_balance`（= 可用余额）、`frozen_balance`（冻结佣金）；`GET /distribution/commissions` 每行返回 `entry_type`（`commission` / `commission_refund`）、`order_no`、`buyer_name`、`frozen` / `frozen_until` / `frozen_resolved_at` / `clawed_back`。冻结佣金不可消费、不可提现（`BalanceService.debit` 只扣 `balance`），但不影响累计佣金 `total_commission`。
+  - **佣金回退负数行展示**：`GET /distribution/commissions` 除 `amount_type='commission'` 外，还纳入 `amount_type='refund' AND source='order'` 且「同账号/同来源/同单据存在 `commission` 流水」的负数行（用户自己订单退款没有对应佣金流水，不会混入佣金列表）；回退行 `entry_type=commission_refund`、金额为负、`description="下级 {buyer_name} 退款，佣金回退"`（无名字时「下级退款，佣金回退」）、`buyer_name` 与 `order_no` 反查得到、`frozen=false`、`clawed_back=true`；同单据的原正向佣金行 `clawed_back=true`。
   - **到期解冻**：满 7 天且订单无 `manual_pending` 退款申请时自动由 `BalanceService.release_matured_frozen` 转入可用余额（打开钱包 `profile` / 提现申请 / 余额支付前都会触发，`profile` 时落库）；订单处于 `manual_pending`（窗口内已审过、待人工退款）时继续冻结，直到 `manual-complete`。
   - **退款回扣**：审核通过（含人工登记完成）时，若佣金仍在冻结态 → 直接扣 `frozen_balance`（`debit_frozen_commission`，`amount_type='refund'`）并写 `frozen_resolved_at`，**不动可用余额、不会扣成负数、不触发 refund_hold**；上级已入可用余额且恰好足够的旧/兜底佣金才会走可用余额扣款，不足仍置 `refund_hold` 交人工。
   - 部分退款（消耗后只退一部分）仍按原佣金**全额**回扣（不按退款比例折算；实测：100 元订单用 400 算力退 96 元，冻结佣金 20 元全额回扣）。
