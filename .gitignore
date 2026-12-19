@@ -122,6 +122,7 @@ yarn-error.log*
 dist/
 build/
 desktop/dist-nsis/
+desktop/dist-dev-test*/
 # 桌面更新源分发目录（生产同步的安装包与 latest.yml，体积数百 MB，禁止入库）
 desktop-updates/
 desktop/dist-verify/
