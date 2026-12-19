@@ -19,6 +19,8 @@ from typing import Optional
 
 import httpx
 
+from internal.service.memory import recall_cache
+
 logger = logging.getLogger(__name__)
 
 
@@ -63,6 +65,19 @@ class MemoryReranker:
         if base.endswith("/v1"):
             return base + "/rerank"
         return base + "/v1/rerank" if base else ""
+
+    @staticmethod
+    def _cache_model_signature(creds: dict) -> str:
+        model = str(creds.get("model") or "").strip()
+        if not model:
+            return ""
+        return "|".join(
+            [
+                str(creds.get("provider") or "").strip(),
+                model,
+                str(creds.get("base_url") or "").rstrip("/"),
+            ]
+        )
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -161,7 +176,7 @@ class MemoryReranker:
         return picked
 
     # ------------------------------------------------------------------
-    def rerank(self, query: str, results: list) -> list:
+    def rerank(self, query: str, results: list, *, cache_scope: str = "") -> list:
         """按相关性重排；失败返回原列表（调用方无需 try/except）。"""
         if not query or len(results) < 2:
             return results
@@ -177,7 +192,46 @@ class MemoryReranker:
             return results
 
         try:
-            scores = self._score_documents(query, documents, creds)
+            # 整批分数缓存（owner 作用域 + rerank 模型 + 截断 query + 文档表示序列）：
+            # 同一问题重问/重试且候选记忆未变时跳过 0.87s 的远程 rerank 调用；
+            # 一个 query 只存一条记录（避免 300 候选中每候选一条 key 的 Redis 内存膨胀）；
+            # 候选按文档文本排序成 canonical 序列再建键（cross-encoder 分数与文档顺序无关，
+            # 检索/轮转顺序抖动不会造成整批失配）；文档内容变化（hash 变）自动失配整批重排，
+            # 不缓存记忆结果本身。
+            cache_sig = self._cache_model_signature(creds)
+            query_text = str(query)[:1000]
+            order = sorted(range(len(documents)), key=lambda i: documents[i])
+            canonical_docs = [documents[i] for i in order]
+            cached_scores = (
+                recall_cache.get_rerank_scores(
+                    cache_scope, cache_sig, query_text, canonical_docs
+                )
+                if cache_scope
+                else None
+            )
+            if cached_scores is not None:
+                scores = {
+                    orig_idx: float(cached_scores[pos])
+                    for pos, orig_idx in enumerate(order)
+                }
+            else:
+                canonical_scores = self._score_documents(query, canonical_docs, creds)
+                canonical_values = [
+                    float(canonical_scores.get(pos, 0.0) or 0.0)
+                    for pos in range(len(canonical_docs))
+                ]
+                if cache_scope and cache_sig and canonical_scores:
+                    recall_cache.set_rerank_scores(
+                        cache_scope,
+                        cache_sig,
+                        query_text,
+                        canonical_docs,
+                        canonical_values,
+                    )
+                scores = {
+                    orig_idx: canonical_values[pos]
+                    for pos, orig_idx in enumerate(order)
+                }
             if not scores:
                 return results
         except Exception:

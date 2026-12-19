@@ -258,10 +258,10 @@ def test_crosslingual_detection_and_eager_translation(monkeypatch):
     assert retriever._is_crosslingual_query("《Deep Work》我读到第几页了？") is False
 
     class _FakeRewriter:
-        def translate_to_chinese(self, query):
+        def translate_to_chinese(self, query, **kwargs):  # noqa: ARG002
             return "我的车牌号是多少"
 
-        def resolve(self, query, history):
+        def resolve(self, query, history, **kwargs):  # noqa: ARG002
             return "那辆车的车牌号是多少"
 
     retriever._query_rewriter = _FakeRewriter()

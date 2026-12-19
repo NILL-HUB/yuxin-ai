@@ -635,7 +635,7 @@ class MemoryRetriever:
                     max_candidates=int(getattr(cfg, "top_n", 300) or 300),
                     batch_size=int(getattr(cfg, "batch_size", 50) or 50),
                 )
-            return self._reranker.rerank(query, results)
+            return self._reranker.rerank(query, results, cache_scope=owner_key)
         except Exception:
             logger.warning("记忆重排失败，保持原顺序", exc_info=True)
             return results
@@ -1741,8 +1741,12 @@ class MemoryRetriever:
                         owner_key,
                         options,
                         plan=plan,
-                        extra_queries=self._eager_queries(query, history),
-                        extra_query_provider=lambda: self._rewrite_extra_queries(query),
+                        extra_queries=self._eager_queries(
+                            query, history, owner_key=owner_key
+                        ),
+                        extra_query_provider=lambda: self._rewrite_extra_queries(
+                            query, cache_scope=owner_key
+                        ),
                         status=status,
                     )
                 )
@@ -1773,8 +1777,12 @@ class MemoryRetriever:
                     owner_key,
                     options,
                     plan=plan,
-                    extra_queries=self._eager_queries(query, history),
-                    extra_query_provider=lambda: self._rewrite_extra_queries(query),
+                    extra_queries=self._eager_queries(
+                        query, history, owner_key=owner_key
+                    ),
+                    extra_query_provider=lambda: self._rewrite_extra_queries(
+                        query, cache_scope=owner_key
+                    ),
                     status=status,
                 )
             )
@@ -1842,12 +1850,12 @@ class MemoryRetriever:
         return merged
 
     def _eager_queries(
-        self, query: str, history: Optional[list[str]]
+        self, query: str, history: Optional[list[str]], *, owner_key: str = ""
     ) -> Optional[list[str]]:
         """本轮无条件附加查询：有对话历史走指代消解，否则判断跨语言翻译。"""
         if history:
-            return self._coref_queries(query, history)
-        return self._crosslingual_queries(query)
+            return self._coref_queries(query, history, cache_scope=owner_key)
+        return self._crosslingual_queries(query, cache_scope=owner_key)
 
     @staticmethod
     def _is_crosslingual_query(query: str) -> bool:
@@ -1857,7 +1865,9 @@ class MemoryRetriever:
         cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
         return latin >= 6 and latin >= max(6, cjk * 2)
 
-    def _crosslingual_queries(self, query: str) -> Optional[list[str]]:
+    def _crosslingual_queries(
+        self, query: str, *, cache_scope: str = ""
+    ) -> Optional[list[str]]:
         """跨语言查询改写：英文/混合语言 → 中文检索查询（与查询改写共用快速模型）。"""
         if not self._is_crosslingual_query(query):
             return None
@@ -1866,7 +1876,9 @@ class MemoryRetriever:
                 from internal.service.memory.query_rewriter import MemoryQueryRewriter
 
                 self._query_rewriter = MemoryQueryRewriter()
-            translated = self._query_rewriter.translate_to_chinese(query)
+            translated = self._query_rewriter.translate_to_chinese(
+                query, cache_scope=cache_scope
+            )
         except Exception:
             logger.warning("跨语言查询翻译失败（按原查询处理）", exc_info=True)
             translated = None
@@ -1876,7 +1888,7 @@ class MemoryRetriever:
         return [translated]
 
     def _coref_queries(
-        self, query: str, history: Optional[list[str]]
+        self, query: str, history: Optional[list[str]], *, cache_scope: str = ""
     ) -> Optional[list[str]]:
         """指代消解：追问本身没有内容词，补全后的查询才是本轮真正该检索的那句。
 
@@ -1890,7 +1902,9 @@ class MemoryRetriever:
                 from internal.service.memory.query_rewriter import MemoryQueryRewriter
 
                 self._query_rewriter = MemoryQueryRewriter()
-            resolved = self._query_rewriter.resolve(query, history)
+            resolved = self._query_rewriter.resolve(
+                query, history, cache_scope=cache_scope
+            )
         except Exception:
             logger.warning("指代消解失败（按单轮处理）", exc_info=True)
             resolved = None
@@ -1915,7 +1929,9 @@ class MemoryRetriever:
             return [f"{prev} {str(query or '').strip()}".strip()]
         return None
 
-    def _rewrite_extra_queries(self, query: str) -> Optional[list[str]]:
+    def _rewrite_extra_queries(
+        self, query: str, *, cache_scope: str = ""
+    ) -> Optional[list[str]]:
         """多查询召回的附加查询；改写不可用/超时/无变化时返回 None（退回单查询）。
 
         只在**真正要走深检**的分支调用（摘要快路径命中时不做无谓的模型调用）。
@@ -1926,7 +1942,7 @@ class MemoryRetriever:
                 from internal.service.memory.query_rewriter import MemoryQueryRewriter
 
                 self._query_rewriter = MemoryQueryRewriter()
-            rewritten = self._query_rewriter.rewrite(query)
+            rewritten = self._query_rewriter.rewrite(query, cache_scope=cache_scope)
         except Exception:
             logger.warning("多查询召回：改写失败（退回单查询）", exc_info=True)
             return None
@@ -3211,7 +3227,15 @@ class MemoryRetriever:
             ).lower()
             if "qwen3-embedding" in model_name:
                 text = self._QWEN_QUERY_INSTRUCT + text
-            vector = embeddings_service.embeddings.embed_query(text)
+            # 查询向量复用既有权威缓存入口 EmbeddingsService.embed_query_cached：
+            # key 含 model_id/provider/model/dimension + 文本 sha256 + TTL（1h），
+            # 同一问题重问/重试/多入口重放不再远程 embed（2026-12-19 实测 embedding
+            # 均值 0.46s、尾延迟最高 7.7s）。不另建第二套向量缓存。
+            cached_embed = getattr(embeddings_service, "embed_query_cached", None)
+            if callable(cached_embed):
+                vector = cached_embed(text)[0]
+            else:
+                vector = embeddings_service.embeddings.embed_query(text)
             self._query_embedding_cache[cache_key] = vector
             return vector
         except Exception:

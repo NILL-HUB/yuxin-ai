@@ -453,6 +453,25 @@ class QueryRewriteConfig(BaseModel):
     max_query_chars: int = 120
 
 
+class RecallCacheConfig(BaseModel):
+    """记忆召回纯函数中间结果缓存（2026-12-19 延迟优化）。
+
+    只缓存「输入确定则输出确定」的纯计算结果，不缓存最终记忆文本：
+    - 查询理解（翻译/指代消解/改写）：键含提示词原文 + 模型身份 + 原句，Redis 跨请求复用；
+    - rerank 逐文档分数：键含 rerank 模型 + 截断 query + 文档表示文本；
+      候选文档变化自动失配。
+    查询向量复用既有权威入口 ``EmbeddingsService.embed_query_cached``（模型作用域 +
+    Redis 缓存），不在本模块再建第二套向量缓存。
+    记忆写入/删除/权限变化不需要失效本缓存（每次仍执行真实检索/过滤，不会返回陈旧记忆），
+    TTL 仅作为跨模型/跨提示词旧键的兜底清理。Redis 不可用时 fail-open 回落原始计算。
+    """
+
+    enabled: bool = True
+    query_understanding_ttl_seconds: int = 604800  # 7 天
+    rerank_ttl_seconds: int = 604800  # 7 天
+    key_prefix: str = "memory:recall_cache:"
+
+
 class CeleryConfig(BaseModel):
     """Celery 异步任务队列配置。
 
@@ -499,6 +518,9 @@ class Settings(BaseSettings):
     rerank: "RerankConfig" = Field(default_factory=lambda: RerankConfig())
     query_rewrite: "QueryRewriteConfig" = Field(
         default_factory=lambda: QueryRewriteConfig()
+    )
+    recall_cache: "RecallCacheConfig" = Field(
+        default_factory=lambda: RecallCacheConfig()
     )
     lexical: "LexicalConfig" = Field(default_factory=lambda: LexicalConfig())
     anchor: "AnchorConfig" = Field(default_factory=lambda: AnchorConfig())

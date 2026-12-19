@@ -187,7 +187,7 @@ def test_retrieve_for_chat_uses_rewrite(monkeypatch):
     monkeypatch.setattr(
         MemoryRetriever,
         "_rewrite_extra_queries",
-        lambda self, query: ["我固定哪天出门采买"],
+        lambda self, query, **kwargs: ["我固定哪天出门采买"],
     )
     retriever = MemoryRetriever(neo4j_driver=None, db=None)
 

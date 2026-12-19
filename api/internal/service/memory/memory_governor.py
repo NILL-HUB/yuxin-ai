@@ -862,7 +862,11 @@ class MemoryGovernor:
         - ``memory:digest:v2:{owner_key}`` ← ``DigestManager._cache_key``
           （唯一构造入口 ``build_digest_cache_key``，含输出格式版本，勿再硬编码）
         - ``skill:pool:{owner_key}``    ← ``DigestManager._fetch_skills``
+        - ``skill:pool:{owner_key}``    ← ``DigestManager._fetch_skills``
         - ``skill:stats:{owner_key}``   ← ``SkillEmergence``（技能使用统计）
+        - 词面倒排索引缓存（``LexicalRecallService.invalidate``）：删除后若不失效，
+          TTL 内词面通道仍会把已删记忆内容召回（2026-12-19 缓存新鲜度实测暴露）
+        - 查询理解纯函数缓存（``recall_cache.purge_owner``）
         注：``profile:`` 无写入方（画像走 Neo4j），已从白名单移除。
         """
         from internal.service.memory.digest_manager import build_digest_cache_key
@@ -878,6 +882,20 @@ class MemoryGovernor:
             ]
             for key in keys:
                 redis_client.delete(key)
+            # 词面索引缓存同步失效（单一失效入口）：否则删/改记忆后 TTL 内仍可被词面召回。
+            try:
+                from internal.service.memory.lexical_recall import LexicalRecallService
+
+                LexicalRecallService().invalidate(owner_key)
+            except Exception:
+                logger.debug("_clear_user_cache: 词面索引缓存清理失败", exc_info=True)
+            # 召回查询理解缓存（含用户问题文本派生结果）随主体清理；键格式含 owner 段。
+            try:
+                from internal.service.memory.recall_cache import purge_owner
+
+                purge_owner(owner_key)
+            except Exception:
+                logger.debug("_clear_user_cache: 召回查询缓存清理失败", exc_info=True)
         except Exception:
             logger.warning("_clear_user_cache: 清理失败 owner=%s", owner_key, exc_info=True)
 

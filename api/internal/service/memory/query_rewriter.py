@@ -31,6 +31,7 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from typing import Optional
 
 from internal.config.memory_settings import settings
+from internal.service.memory import recall_cache
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,24 @@ def _loses_history_anchor(output: str, history: list[str]) -> bool:
     return any(anchor.lower() not in text for anchor in _history_quoted_anchors(history))
 
 
+def _model_cache_signature(model) -> str:
+    """取模型身份用于缓存键；无身份（测试 fake/未绑定）返回空串 → 跳过缓存。"""
+    model_name = ""
+    for attr in ("model_name", "model", "_pool_model_id"):
+        value = getattr(model, attr, None)
+        if isinstance(value, str) and value.strip():
+            model_name = value.strip()
+            break
+    if not model_name:
+        return ""
+    provider = ""
+    ref = getattr(model, "_requested_model_ref", None)
+    if isinstance(ref, dict):
+        provider = str(ref.get("provider") or "").strip()
+    pool_id = str(getattr(model, "_pool_model_id", "") or "").strip()
+    return f"{provider}:{model_name}:{pool_id}"
+
+
 class MemoryQueryRewriter:
     """把用户提问改写成一句完整检索查询；不可用时返回 None（调用方退回单查询）。"""
 
@@ -84,7 +103,7 @@ class MemoryQueryRewriter:
     _model = None
 
     # ------------------------------------------------------------------
-    def rewrite(self, query: str) -> Optional[str]:
+    def rewrite(self, query: str, *, cache_scope: str = "") -> Optional[str]:
         cfg = getattr(settings, "query_rewrite", None)
         if cfg is None or not getattr(cfg, "enabled", False):
             return None
@@ -93,10 +112,12 @@ class MemoryQueryRewriter:
             return None
 
         prompt = self._build_prompt(text[: int(cfg.max_query_chars or 120)])
-        return self._complete(prompt, text, tag="查询改写")
+        return self._complete(prompt, text, tag="查询改写", cache_scope=cache_scope)
 
     # ------------------------------------------------------------------
-    def resolve(self, query: str, history: list[str] | None) -> Optional[str]:
+    def resolve(
+        self, query: str, history: list[str] | None, *, cache_scope: str = ""
+    ) -> Optional[str]:
         """多轮指代消解：把「上一轮问题 + 本轮追问」合成自包含检索问题。
 
         为什么需要（2026-11-08 实测）：追问（「那它贵不贵」）本身不含目标信息，
@@ -133,14 +154,14 @@ class MemoryQueryRewriter:
         if not prompt:
             logger.info("指代消解 prompt 未就绪，跳过")
             return None
-        resolved = self._complete(prompt, text, tag="指代消解")
+        resolved = self._complete(prompt, text, tag="指代消解", cache_scope=cache_scope)
         if resolved and _loses_history_anchor(resolved, prev):
             logger.info("指代消解丢失历史锚点，退回确定性兜底 query=%r", text[:80])
             return None
         return resolved
 
     # ------------------------------------------------------------------
-    def translate_to_chinese(self, query: str) -> Optional[str]:
+    def translate_to_chinese(self, query: str, *, cache_scope: str = "") -> Optional[str]:
         """跨语言查询翻译：英文/混合语言提问 → 中文检索查询（失败返回 None）。
 
         与 rewrite/resolve 共用同一模型（公共 AI feature ``memory_query_rewrite``）、
@@ -166,10 +187,17 @@ class MemoryQueryRewriter:
         if not prompt:
             logger.info("跨语言查询翻译 prompt 未就绪，跳过")
             return None
-        return self._complete(prompt, text, tag="跨语言翻译")
+        return self._complete(prompt, text, tag="跨语言翻译", cache_scope=cache_scope)
 
     # ------------------------------------------------------------------
-    def _complete(self, prompt: Optional[str], original: str, *, tag: str) -> Optional[str]:
+    def _complete(
+        self,
+        prompt: Optional[str],
+        original: str,
+        *,
+        tag: str,
+        cache_scope: str = "",
+    ) -> Optional[str]:
         """统一的「一次 LLM 补全 → 规范化」执行器（rewrite/resolve/expand 共用）。
 
         三条路共用一个线程池、一个并发闸（背压）和同一套超时语义：任何失败都
@@ -183,6 +211,14 @@ class MemoryQueryRewriter:
         model = self._get_model()
         if model is None:
             return None
+        cache_sig = _model_cache_signature(model)
+        if cache_sig:
+            cached = recall_cache.get_query_understanding(
+                cache_scope, tag, cache_sig, prompt, original
+            )
+            if cached:
+                logger.debug("记忆%s命中查询理解缓存", tag)
+                return cached
 
         with self._lock:
             if self._inflight >= _MAX_INFLIGHT:
@@ -210,7 +246,12 @@ class MemoryQueryRewriter:
         finally:
             with self._lock:
                 type(self)._inflight -= 1
-        return self._normalize(raw, original)
+        result = self._normalize(raw, original)
+        if result and cache_sig:
+            recall_cache.set_query_understanding(
+                cache_scope, tag, cache_sig, prompt, original, result
+            )
+        return result
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
