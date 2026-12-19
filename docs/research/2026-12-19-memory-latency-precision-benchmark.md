@@ -4,12 +4,15 @@
 > `docs/prd/memory-system/04-accuracy-measurement.md` 为准。脚本位于
 > `api/scripts/memory_eval/memory_system_benchmark.py`、
 > `api/scripts/memory_eval/eval_user_model_predict_v2.py`、
-> `api/scripts/memory_eval/eval_glm_query_understanding.py`（查询理解专项）与
-> `api/scripts/memory_eval/rejudge_query_understanding.py`（独立 judge 复评）；原始结果
-> JSON 保存在 `api/tmp/memory_eval/`（不入库，可随时用同脚本复现）：
+> `api/scripts/memory_eval/eval_glm_query_understanding.py`（查询理解专项）、
+> `api/scripts/memory_eval/rejudge_query_understanding.py`（独立 judge 复评）、
+> `api/scripts/memory_eval/memory_recall_cache_benchmark.py`（召回缓存 A/B 与热点并发）与
+> `api/scripts/memory_eval/memory_recall_cache_freshness_probe.py`（删记忆新鲜度探测）；
+> 原始结果 JSON 保存在 `api/tmp/memory_eval/`（不入库，可随时用同脚本复现）：
 > `bench_baseline_v2.json`、`bench_after_v2.json`、`bench_after_deepseek.json`、
 > `predict_v2_full.json`、`glm_query_understanding_eval.json`、
-> `deepseek_query_understanding_eval.json` 及两份 `*_glm53_judge.json`。
+> `deepseek_query_understanding_eval.json` 及两份 `*_glm53_judge.json`、
+> `recall_cache_benchmark_final.json`、`recall_cache_freshness_probe.json`。
 
 ## 1. 记忆召回基准（1000 条语料 / 108 题）
 
@@ -299,3 +302,82 @@ negation 上一轮唯一失败本轮通过。p95 上移来自 crosslingual（4.8
 5. **精度边界**：1000/108 合成基准仍为 100%/99%（唯一失败为 judge 噪声），下一步仍是
    真实语料/标准基准（LongMemEval/LOCOMO 同栈）、更大规模与写入巩固质量回归；open_long
    30/30 提及已满分。
+
+## 5. 记忆召回纯函数缓存实测（2026-12-19 追加）
+
+### 设计（只缓存纯函数中间结果，不复用记忆结果）
+
+- 目标：让重复/重试/多入口重放不再从零调用 DeepSeek 查询理解（单次 3.5–5.4s）、
+  远程 embedding（均值 0.46s、尾延迟最高 7.7s）与 rerank（约 0.88s）。
+- 三层缓存：
+  1. **查询理解缓存**（翻译/指代消解/改写，`MemoryQueryRewriter._complete`）：
+     Redis key = `memory:recall_cache:v1:qu:{owner}:{sha256(tag|model_signature|prompt|original)}`，
+     TTL 7 天；模型身份（provider/model/pool_id）、提示词原文、原句任一变化自动失配；
+     owner 作用域独立，`MemoryGovernor._clear_user_cache` 会按主体清理。
+  2. **rerank 整批分数缓存**（`MemoryReranker.rerank`）：Redis key =
+     `memory:recall_cache:v1:rerank:{owner}:{sha256(model|query[:1000]|canonical_docs)}`，
+     一个 query 仅一条记录（float32 打包 base64，300 候选约 1.6KB；避免 300 key/查询膨胀），
+     候选文档按文本排序成 canonical 序列（cross-encoder 分数与顺序无关，检索顺序抖动不
+     失配）；TTL 7 天；文档文本变化自然失配整批重排。
+  3. **查询向量缓存**：复用既有权威入口 `EmbeddingsService.embed_query_cached`
+     （key 含 model_id/provider/model/dimension + 文本 sha256，TTL 1h），不新建平行实现；
+     `MemoryRetriever._embed_query` 改为优先走该接口，实例级 L1 缓存仍保留。
+- 不缓存最终召回文本/记忆条目：避免记忆编辑/删除/合并/机密切换后的陈旧结果；
+  每次仍执行真实检索、计划装配与机密切分。Redis 异常全部 fail-open 回落原计算。
+- 配置：`memory_settings.RecallCacheConfig`（enabled / query_understanding_ttl_seconds /
+  rerank_ttl_seconds / key_prefix），默认开启。
+
+### 真实 A/B（1000 条种子账号、24 题/8 题型各 3、串行新 retriever/题）
+
+| 阶段 | 24 题墙钟 | retrieval_full | p50 | p95 | mean | max |
+|---|---:|---:|---:|---:|---:|---:|
+| cache_off（绕新缓存 + 既有查询向量缓存，复现改动前） | 79.5s | 100% | 1863.8ms | 7217.6ms | 3311.3ms | 7609.8ms |
+| cache_on_cold（清空评测前缀/测试新增 kb 键后首轮） | 90.5s | 100% | 1851.7ms | 11357.2ms | 3772.7ms | 12313.6ms |
+| cache_on_warm（同序列第二轮） | **9.1s** | **100%** | **369.7ms** | **484.6ms** | **378.7ms** | **496.5ms** |
+
+- 冷路径 p50 与改动前持平（1851.7 vs 1863.8ms）；本次 cold 的 mean/p95 偏高来自上游
+  DeepSeek/embedding 尾延迟波动（阶段均值 `_eager_queries` 1958 vs 1570ms、
+  `_embed_query` 575 vs 464ms），不是缓存写开销（rerank 868 vs 884ms）；cache_stats 显示
+  cold 轮 qu **0/7 命中**、rerank **0/7200 文档命中**，新建 24 个查询向量键。
+- 热路径命中：qu **7/7**（跨语言 3 + 追问 3 + 改写 1）、rerank **7200/7200**（24×300 候选）、
+  query embedding 新建键 **0**（全部命中既有缓存）。阶段均值：
+  `_eager_queries` 1569.9→**0.3ms**、`_embed_query` 464.4→**0.6ms**、
+  `_maybe_rerank` 884.3→**16.6ms**、`_system2_deep_search` 818.6→319.1ms
+  （剩余为 Neo4j/PG/graph_spread/episode 补召，未缓存）。
+- 逐题加速比：中位 **6.82×**、均值 **8.92×**、最大 20.06×、最小 2.46×。
+  分题型 p50（off → warm）：direct 1745→361、colloquial 1864→362、crosslingual
+  6672→365、negation 1350→361、conflict 1190→362、followup 5565→371、multihop
+  1466→374、open_long 1244→201 ms。
+
+### 热点并发（已预热同一查询，32 次/组、20 并发）
+
+- 跨语言：**32/32 成功（100%）**，p50 2809.7ms / p95 3734.8ms / max 4205.2ms；
+  qu 命中 32/32、rerank 命中 9600/9600。
+- 追问：**32/32 成功（100%）**，p50 2829.4ms / p95 3806.6ms / max 3871.5ms；
+  qu 命中 32/32、rerank 命中 9600/9600。
+- 对比 §4 未缓存的不同查询 20 连续突发（约 47–50% fail-open）：缓存把重复热点查询从
+  共享 8 线程池/12s 排队超时路径中移出；不同查询的冷突发仍受线程池容量约束（边界不变）。
+  20 并发时单次延迟仍高于串行热路径（~2.8s vs 0.37s），是同时打 Neo4j/PG 检索的并发开销。
+
+### 新鲜度真实探测（预热→删除目标记忆→再次查询）
+
+- 对跨语言任务连续召回：预热前目标命中、记录查询理解/重排缓存键；
+  `MemoryGovernor.hard_delete_memory` 删除目标后，主体缓存键 **4→0**，再次查询
+  `covered=false`、`target_content_leaked=false`（延迟 7702ms，真实重算，不是旧结果）。
+- **顺带发现并修复既有失效断链**：`MemoryGovernor._clear_user_cache` 此前只删 Digest/
+  技能缓存，**未失效 `LexicalRecallService` 词面倒排索引缓存（TTL 600s）**——删除记忆后
+  词面通道仍可能召回已删内容（首轮探测复现 `covered=true`，Redis 词面缓存含已删
+  memory_id/plate）。已在 `_clear_user_cache` 单一入口补 `LexicalRecallService.invalidate`
+  （并清理查询理解缓存）；修后探测通过。
+- 不做最终结果缓存的理由：上述删除/编辑/机密授权路径多，错误缓存会直接召回已删记忆；
+  当前热路径已压到 ~0.37s，保留每次真实检索更符合准确性优先。若后续要压到 <100ms，
+  可在 owner 记忆 epoch 失效链完备后单独评估结果缓存。
+
+### 已知边界
+
+- 查询理解/rerank 缓存依赖 owner scoped key 与 7d TTL；Redis 故障自动回退原始路径
+  （延迟回到 §4 基线，不报错）。
+- 仅消除重复计算的模型/向量/重排开销；Neo4j/PG/graph_spread/episode 补召仍每次执行
+  （约 0.37s 热路径主体），这是有意保留的新鲜度成本。
+- 完整 108 题基准与缓存 A/B 是两套口径：前者 4 并发全题型，后者 24 题串行分层；
+  热路径数字说明缓存收益，不代表所有冷查询都变快。

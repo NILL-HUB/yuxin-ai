@@ -3594,3 +3594,43 @@ consolidation RESOLVE 阶段）**待产品决策**，本批不强行接入（避
   成功、改写 0%，按 fail-open 回退原查询/`prev+query`）——这是当前容量边界。完整报告见
   `docs/research/2026-12-19-memory-latency-precision-benchmark.md §4`。
 
+### 2026-12-19 追加：召回纯函数缓存系统（查询理解 / rerank / 复用既有查询向量缓存）
+
+- **目标与边界**：重复/重试/多入口重放不再从零调用 DeepSeek 查询理解（3.5–5.4s）、
+  远程 embedding（均值 0.46s、尾延迟最高 7.7s）与 rerank（约 0.88s）。只缓存纯函数中间
+  结果，**不缓存最终记忆文本/条目**（记忆删除/编辑/机密切换后每轮仍真实检索，避免陈旧召回）。
+- **实现（单一权威 `internal/service/memory/recall_cache.py` + 既有 embedding 入口）**：
+  1. 查询理解：`MemoryQueryRewriter._complete` 按
+     `memory:recall_cache:v1:qu:{owner}:{sha(tag|model_signature|prompt|original)}`
+     缓存规范化结果，TTL 7 天；模型 provider/model/pool_id、提示词或原句变化自然失配；
+     owner 作用域，`MemoryGovernor._clear_user_cache` 调用 `purge_owner` 清理。
+  2. rerank 整批分数：`MemoryReranker.rerank` 按
+     `memory:recall_cache:v1:rerank:{owner}:{sha(model|query[:1000]|canonical_docs)}`
+     存 float32 packed base64（一个 query 一条记录 ~1.6KB；候选文档按文本 canonical 排序，
+     交叉编码器分数与顺序无关，检索轮转顺序抖动不会整批失配；文档内容变化自动失配）；
+     TTL 7 天。
+  3. 查询向量：复用既有权威入口 `EmbeddingsService.embed_query_cached`（model/provider/
+     dimension 作用域 + 文本 sha256 + TTL 1h），`MemoryRetriever._embed_query` 改走该入口，
+     不新建第二套向量缓存；实例级 L1 缓存保留。
+  配置：`memory_settings.RecallCacheConfig`（enabled / query_understanding_ttl_seconds /
+  rerank_ttl_seconds / key_prefix）；Redis 不可用/异常全部 fail-open 回落原计算。
+- **真实 A/B**（1000 条种子、24 题 8 题型各 3、串行 new retriever/题，详见报告 §5）：
+  cache_off 墙钟 79.5s、p50 1863.8ms / p95 7217.6ms / mean 3311.3ms（retrieval 100%）；
+  cache_on_cold 90.5s、p50 1851.7ms（与基线持平，upstream DeepSeek/embedding 尾延迟波动）、
+  qu 0/7 命中、rerank 0/7200 命中、新建 24 个查询向量键；
+  cache_on_warm **9.1s**、p50 **369.7ms** / p95 **484.6ms** / mean **378.7ms**
+  （retrieval 100%；qu 7/7、rerank 7200/7200、查询向量新建 0；逐题中位加速 **6.82×**、
+  均值 8.92×、最大 20.06×；阶段均值 `_eager_queries` 1569.9→0.3ms、
+  `_embed_query` 464.4→0.6ms、`_maybe_rerank` 884.3→16.6ms、`_system2_deep_search`
+  818.6→319.1ms，剩余为未缓存的 Neo4j/PG/graph_spread/episode 补召）。
+- **热点并发**（已预热同一查询 32 次/组、20 并发）：跨语言/追问均 **32/32 成功**（100%），
+  p50 2809.7 / 2829.4ms、p95 3734.8 / 3806.6ms；qu 命中 32/32、rerank 9600/9600。
+  未预热的不同查询 20 突发仍受共享线程池/12s 排队超时约束（边界不变）。
+- **新鲜度探测与顺带修复**：预热后 `hard_delete_memory` 删除目标，主体缓存键 4→0，
+  再查 `covered=false`、无内容泄漏（真实重算 7702ms）。探测同时暴露既有断链：
+  `MemoryGovernor._clear_user_cache` 未失效 `LexicalRecallService` 词面索引缓存
+  （TTL 600s，删记忆后词面通道仍可能召回已删内容）；已在 `_clear_user_cache` 单一入口
+  补 `LexicalRecallService().invalidate(owner_key)`，复测通过。
+- **不做最终结果缓存**：删除/编辑/机密授权路径多，结果缓存一旦漏失效即召回已删或越权
+  记忆；当前热路径已 ~0.37s，若未来要 <100ms 需先建立 owner 记忆 epoch 失效链再单独评估。
+

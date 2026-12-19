@@ -484,6 +484,12 @@ v5.2 修复了 3 个设计与实现之间的断裂点：
   **从召回启动时刻计算**，下游指挥官/工具装配耗时自动抵扣；超出预算时返回已就绪的
   Digest 画像（前提是摘要闸门判定与查询相关），不再整轮降级为空；
   超预算次数记录 `memory_recall_timeout_total`，供「记忆变多后是否长期降级」观测。
+- **纯函数召回缓存（2026-12-19）**：查询理解（`recall_cache`，owner 作用域 7d TTL）、
+  rerank 整批分数（owner+canonical 文档序列单 key，7d TTL）与既有
+  `EmbeddingsService.embed_query_cached` 查询向量缓存（1h TTL）共同消除重复模型/向量/
+  重排调用；同一批 24 题热路径 p50 1864→370ms、中位加速 6.82×。只缓存纯函数中间结果，
+  不缓存最终记忆文本；Redis 异常 fail-open，删除/编辑仍真实检索（`_clear_user_cache`
+  同时失效 Digest/词面索引/查询理解缓存）。
 - **模板占位**：`agent_system_prompt_template` / `react_agent_system_prompt_template`
   原有 `<用户长期记忆>` 占位；`deep_thinking_system_prompt` 已补充该占位，
   `DeepThinkingAgent` 同步从 state 读取 `user_memory` 注入。
