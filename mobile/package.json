@@ -1,6 +1,6 @@
 {
   "name": "yujianwo-mobile",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "description": "钰见我 手机 App（Capacitor 封装 Web UI）",
   "scripts": {
